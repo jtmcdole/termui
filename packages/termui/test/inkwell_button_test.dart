@@ -1,15 +1,13 @@
 import 'package:fake_async/fake_async.dart';
 import 'package:test/test.dart';
-import 'package:termui/ui/buffer.dart';
-import 'package:termui/ui/widgets/core/widget.dart';
-import 'package:termui/ui/widgets/core/geometry.dart';
-import 'package:termui/ui/style.dart';
-import 'package:termui/ui/color.dart';
-import 'package:termui/ui/event.dart' hide Modifier;
-import 'package:termui/ui/widget_toolkit.dart';
+import 'package:termui/termui.dart';
 import 'package:termui_recorder/termui_recorder.dart';
 
 void main() {
+  setUp(() {
+    FocusManager.instance.setPrimaryFocus(null);
+  });
+
   group('InkwellButton Tests', () {
     test('Initialization with default values', () {
       final btn = InkwellButton(text: 'Test', onPressed: () {});
@@ -238,6 +236,152 @@ void main() {
         buffer,
         matchesAnsiGolden('test/goldens/inkwell_button_custom_size.ansi'),
       );
+    });
+  });
+
+  group('Wide CJK/emoji label rendering (#457)', () {
+    test('wide emoji followed by ASCII does not erase preceding glyph', () {
+      final btn = InkwellButton(
+        text: '🚀A',
+        onPressed: () {},
+        color1: Colors.red,
+        color2: Colors.yellow,
+      );
+
+      final tree = ElementWidget(btn);
+      final buffer = Buffer.blank(10, 4);
+
+      tree.layout(BoxConstraints.tight(const Size(10, 4)));
+      tree.paint(buffer, Offset.zero);
+
+      // bodyWidth = 9, displayWidth('🚀A') = 3 -> textX = (9 - 3) ~/ 2 = 3.
+      expect(buffer.getCharacter(3, 1), equals('🚀'));
+      expect(buffer.getForeground(3, 1), equals(Colors.white.argb));
+      expect(buffer.getBackground(3, 1), equals(Colors.red.argb));
+      expect(buffer.getCharacter(4, 1), equals(''));
+      expect(buffer.getCharacter(5, 1), equals('A'));
+      expect(buffer.getForeground(5, 1), equals(Colors.white.argb));
+      expect(buffer.getBackground(5, 1), equals(Colors.red.argb));
+    });
+
+    test('wide CJK label centers by display width without erasing glyphs', () {
+      final btn = InkwellButton(
+        text: '漢字',
+        onPressed: () {},
+        color1: Colors.blue,
+        color2: Colors.yellow,
+      );
+
+      final tree = ElementWidget(btn);
+      final buffer = Buffer.blank(11, 4);
+
+      tree.layout(BoxConstraints.tight(const Size(11, 4)));
+      tree.paint(buffer, Offset.zero);
+
+      // bodyWidth = 10, displayWidth('漢字') = 4 -> textX = (10 - 4) ~/ 2 = 3.
+      expect(buffer.getCharacter(3, 1), equals('漢'));
+      expect(buffer.getCharacter(4, 1), equals(''));
+      expect(buffer.getCharacter(5, 1), equals('字'));
+      expect(buffer.getCharacter(6, 1), equals(''));
+    });
+
+    test('wide glyph at body right edge does not bleed into hover shadow', () {
+      final btn = InkwellButton(
+        text: 'AA🚀',
+        onPressed: () {},
+        color1: Colors.red,
+        color2: Colors.yellow,
+      );
+
+      final tree = ElementWidget(btn);
+      final buffer = Buffer.blank(4, 4);
+
+      tree.layout(BoxConstraints.tight(const Size(4, 4)));
+      tree.paint(buffer, Offset.zero);
+
+      btn.handleMouseEvent(
+        const MouseEvent(
+          x: 1,
+          y: 1,
+          button: MouseButton.none,
+          type: MouseEventType.move,
+        ),
+        1,
+        1,
+      );
+
+      tree.layout(BoxConstraints.tight(const Size(4, 4)));
+      tree.paint(buffer, Offset.zero);
+
+      // bodyWidth = 3: 'A' at 0, 'A' at 1, '🚀' at bx=2 overflows bodyWidth=3
+      // and must be skipped so hover shadow '▐' at column 3 stays intact.
+      expect(buffer.getCharacter(3, 1), equals('▐'));
+      expect(buffer.getCharacter(0, 1), equals('A'));
+      expect(buffer.getCharacter(1, 1), equals('A'));
+      expect(buffer.getCharacter(2, 1), equals(' '));
+    });
+
+    test(
+      'wide glyphs overflowing both edges and zero-width graphemes clip safely',
+      () {
+        final btn = InkwellButton(
+          text: '🚀\u200BA🚀',
+          onPressed: () {},
+          color1: Colors.red,
+          color2: Colors.yellow,
+        );
+
+        final tree = ElementWidget(btn);
+        final buffer = Buffer.blank(4, 4);
+
+        tree.layout(BoxConstraints.tight(const Size(4, 4)));
+        tree.paint(buffer, Offset.zero);
+
+        btn.handleMouseEvent(
+          const MouseEvent(
+            x: 1,
+            y: 1,
+            button: MouseButton.none,
+            type: MouseEventType.move,
+          ),
+          1,
+          1,
+        );
+
+        tree.layout(BoxConstraints.tight(const Size(4, 4)));
+        tree.paint(buffer, Offset.zero);
+
+        // bodyWidth = 3, displayWidth('🚀\u200BA🚀') = 5 -> textX = -1.
+        // Leading '🚀' (-1..0) skipped, zero-width skipped, 'A' painted at 1,
+        // trailing '🚀' (2..3) skipped so hover shadow at 3 stays intact.
+        expect(buffer.getCharacter(0, 1), equals(' '));
+        expect(buffer.getCharacter(1, 1), equals('A'));
+        expect(buffer.getCharacter(2, 1), equals(' '));
+        expect(buffer.getCharacter(3, 1), equals('▐'));
+      },
+    );
+
+    test('compact mode centers wide CJK label by display cell width', () {
+      final btn = InkwellButton(
+        text: '漢字',
+        onPressed: () {},
+        color1: Colors.blue,
+        color2: Colors.yellow,
+      );
+
+      final tree = ElementWidget(btn);
+      final buffer = Buffer.blank(8, 1);
+
+      tree.layout(BoxConstraints.tight(const Size(8, 1)));
+      tree.paint(buffer, Offset.zero);
+
+      // W = 8, displayWidth('漢字') = 4 -> startX = (8 - 4) ~/ 2 = 2.
+      expect(buffer.getCharacter(1, 0), equals(' '));
+      expect(buffer.getCharacter(2, 0), equals('漢'));
+      expect(buffer.getCharacter(3, 0), equals(''));
+      expect(buffer.getCharacter(4, 0), equals('字'));
+      expect(buffer.getCharacter(5, 0), equals(''));
+      expect(buffer.getCharacter(6, 0), equals(' '));
     });
   });
 }
