@@ -599,7 +599,7 @@ void main() {
         expect(bottomText, contains('Primary DA Sentinel'));
         expect(bottomText, isNot(contains('Kitty Graphics Query')));
 
-        // Tall viewport (height=50) fits all rows without scrollbar or range indicator.
+        // Tall viewport fits all rows without scrollbar or range indicator.
         final tallBuf = _renderDashboard(
           KttyProbeViewState(
             report: report,
@@ -611,7 +611,7 @@ void main() {
             lastActionMessage: 'Ready',
           ),
           width: 100,
-          height: 50,
+          height: totalEntries + 10,
         );
         final tallText = _bufferToText(tallBuf);
         expect(tallText, contains('Kitty Graphics Query'));
@@ -1087,7 +1087,11 @@ void main() {
 
         replies.add(ascii.encode('\x1b[5~'));
         await _pumpEventQueue(10);
-        expect(_bufferToText(vt.buffer), contains('4-21/$totalEntries'));
+        final pageUpOffset = max(0, (totalEntries - 18) - 17);
+        expect(
+          _bufferToText(vt.buffer),
+          contains('${pageUpOffset + 1}-${pageUpOffset + 18}/$totalEntries'),
+        );
 
         replies.add(ascii.encode('\x1b[H'));
         await _pumpEventQueue(10);
@@ -1182,8 +1186,9 @@ void main() {
         replies.add(ascii.encode('\x1b[F'));
         await _pumpEventQueue(10);
         expect(_bufferToText(vt.buffer), contains('Primary DA Sentinel'));
-        vt.resize(100, 50);
-        backend.updateSize(100, 50);
+        final tallHeight = totalEntries + 10;
+        vt.resize(100, tallHeight);
+        backend.updateSize(100, tallHeight);
         await _pumpEventQueue(12);
         vt.resize(100, 24);
         backend.updateSize(100, 24);
