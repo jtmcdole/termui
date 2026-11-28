@@ -7,9 +7,13 @@ import 'package:termui/termui.dart';
 /// ### Column Widths and Layout Alignment
 /// - Layout alignments are governed by [columnWidths], representing the physical
 ///   column span sizes in character cells.
-/// - Cell text content is truncated or space-padded to exactly fit the specified
-///   width of its column.
+/// - Plain-text cell content is sanitized to a single line and truncated or
+///   space-padded to fit its visible column width. Columns past the table's right
+///   edge are clipped.
 /// - Separate cells within the same row are separated by a space divider character.
+/// - [Widget] cells paint inside a clipped [Viewport] and register a selectable
+///   region on the [Buffer]. Plain-text cells write directly to the [Buffer]
+///   without registering per-cell selectable regions.
 ///
 /// ### Row Selection and Scrolling
 /// - Selected row index is tracked via [selectedRowIndex].
