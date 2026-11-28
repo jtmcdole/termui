@@ -1,3 +1,56 @@
+## 0.18.0
+
+> Note: This release has breaking changes.
+
+ - **REFACTOR**(api): apply API review mitigations.
+ - **REFACTOR**(termui_flutter): extract KittyTextureUploadCache and expand test coverage.
+ - **FIX**(flutter): address PR #503 review findings for HiDPI Kitty cell offsets and OSC 66 decorations.
+ - **FIX**(termui_flutter): decode Kitty PNGs on CPU and defer GPU direct priming.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(termui_flutter): upload RGBA Kitty images directly and evict replaced IDs.
+ - **FEAT**(flutter): drive lifecycle-safe Kitty animation timer and pre-decode in TerminalSurface.
+ - **FEAT**(flutter): wire 3-pass Kitty quad rendering across Impeller GPU, WebGL2, and ShaderHost.
+ - **FEAT**(flutter): render 3-pass Kitty layering and OSC 66 text sizing in TuiAtlasPainter.
+ - **FEAT**(flutter): add 3-pass Kitty quads, per-frame cacheSlot, and OSC 66 fallback to GpuAtlasBatch.
+ - **FEAT**(flutter): add layered Kitty placement resolver, crop/offset UVs, and OSC 66 row fingerprinting.
+ - **FEAT**(flutter,fterm): wire live OSC 22 pointer shapes to TerminalSurface.
+ - **FEAT**(fterm): add VS Code-style Command Palette with scrollback jump and search (#486).
+ - **FEAT**(termui_flutter): export TerminalSurfaceState and add external iMouse pointer injection (#480).
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align GlyphAtlasController physical cell metrics and notify listeners on combined resize.
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align physical cell metrics, TIOCSWINSZ ordering, and DECSET 2048 resize handling.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(termui_flutter,termui_pty): report physical cell pixels and support DECSET 2048 resize notifications.
+
+## 0.17.1
+
+ - **FEAT**(fterm): add VS Code-style Command Palette with scrollback jump and search (#486).
+ - **FEAT**(termui_flutter): export TerminalSurfaceState and add external iMouse pointer injection (#480).
+
+## 0.17.0
+
+> Note: This release has breaking changes.
+
+ - **REFACTOR**(termui_flutter): extract _handleDirectSyncOutcome from _renderDirectForPaintImpl.
+ - **FIX**(termui_flutter): address all 18 PR #474 review findings (H1-H7, M1-M7, L1-L4).
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(termui_flutter): load fresh ShaderLibrary on reload instead of in-place reinit.
+ - **FIX**(termui_flutter): skip failed shader pipelines and stop black priming loops.
+ - **FIX**(termui_flutter): target GLSL ES 3.00 in impellerc and bump cache schema.
+ - **FEAT**(termui_flutter): add per-shader warmup window to GpuFrameWatchdog.
+ - **FEAT**(termui_flutter): track and skip quarantined custom shaders in host.
+ - **FEAT**(termui_flutter): wire multi-span diagnostics into impellerc and WebGL2.
+ - **FEAT**(termui_flutter): add pure-Dart GLSL diagnostic log parser.
+ - **FEAT**(termui_flutter): add static GLSL linter for stage and GPU hazards.
+ - **FEAT**(termui_flutter): attach source spans to GLSL shim errors.
+ - **FEAT**(termui_flutter): track per-pass shader compile errors.
+ - **FEAT**(termui_flutter): add span-annotated shader diagnostics.
+ - **FEAT**(termui_flutter): scope watchdog custom shaders by source.
+ - **BREAKING** **FEAT**(termui_flutter): add HostShortcutResult and TerminalMetaKeyPolicy to TerminalImeClient (#464).
+
+## 0.16.1
+
+ - Update a dependency to the latest release.
+
 ## 0.16.0
 
 > Note: This release has breaking changes.

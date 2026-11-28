@@ -497,20 +497,16 @@ class DecoratedBoxElement extends SingleChildElement {
   void performPaint(Buffer buffer, Offset offset) {
     final db = widget as DecoratedBox;
     final area = Rect(offset.dx, offset.dy, size.width, size.height);
+
+    // Merge backgroundStyle and backgroundColor correctly
     var bgStyle = db.decoration.backgroundStyle;
-    if (db.decoration.backgroundColor case final bgColor?) {
-      final fallbackBg = Style(background: bgColor);
+    if (db.decoration.backgroundColor != null) {
+      final fallbackBg = Style(background: db.decoration.backgroundColor);
       bgStyle = bgStyle != null ? fallbackBg.merge(bgStyle) : fallbackBg;
     }
 
     if (bgStyle != null) {
-      buffer.fillRect(
-        area,
-        char: ' ',
-        fg: bgStyle.foreground?.argb,
-        bg: bgStyle.background?.argb,
-        modifiers: bgStyle.modifiers,
-      );
+      _paintBackground(buffer, area, bgStyle);
     }
 
     final border = db.decoration.border;
@@ -520,6 +516,33 @@ class DecoratedBoxElement extends SingleChildElement {
 
     if (childElement != null) {
       childElement!.paint(buffer, offset + childElement!.relativeOffset);
+    }
+  }
+
+  void _paintBackground(Buffer buffer, Rect area, Style bgStyle) {
+    final bgFg = bgStyle.foreground?.argb;
+    final bgBg = bgStyle.background?.argb;
+    final bgModifiers = bgStyle.modifiers;
+
+    final startY = max(0, -area.y);
+    final endY = min(area.height, buffer.height - area.y);
+    final startX = max(0, -area.x);
+    final endX = min(area.width, buffer.width - area.x);
+
+    if (startX >= endX || startY >= endY) return;
+
+    for (var y = startY; y < endY; y++) {
+      final drawY = area.y + y;
+      for (var x = startX; x < endX; x++) {
+        buffer.setAttributes(
+          area.x + x,
+          drawY,
+          char: ' ',
+          fg: bgFg,
+          bg: bgBg,
+          modifiers: bgModifiers,
+        );
+      }
     }
   }
 
@@ -533,24 +556,30 @@ class DecoratedBoxElement extends SingleChildElement {
     final baseStyle = bgStyle != null
         ? bgStyle.merge(border.style)
         : border.style;
-    final gradient = _BorderGradient.fromDecoration(
-      decoration,
-      size,
-      baseStyle,
-    );
-    Style cellStyle(int x, int y) =>
-        gradient?.styleAt(x, y, baseStyle) ?? baseStyle;
 
-    _paintHorizontalBorders(buffer, area, border, cellStyle);
-    _paintVerticalBorders(buffer, area, border, cellStyle);
-    _paintBorderCorners(buffer, area, border, cellStyle);
+    final borderStart = decoration.borderStartColor;
+    final borderEnd = decoration.borderEndColor;
+    final gradient = borderStart != null && borderEnd != null
+        ? _BorderGradient.create(
+            baseStyle: baseStyle,
+            start: borderStart,
+            end: borderEnd,
+            angle: decoration.borderGradientAngle,
+            size: size,
+          )
+        : null;
+
+    _paintHorizontalBorders(buffer, area, border, baseStyle, gradient);
+    _paintVerticalBorders(buffer, area, border, baseStyle, gradient);
+    _paintBorderCorners(buffer, area, border, baseStyle, gradient);
   }
 
   void _paintHorizontalBorders(
     Buffer buffer,
     Rect area,
     Border border,
-    Style Function(int x, int y) cellStyle,
+    Style baseStyle,
+    _BorderGradient? gradient,
   ) {
     if (border.topChar.isNotEmpty && area.height > 0) {
       final step = max(1, _topCharWidth);
@@ -559,7 +588,12 @@ class DecoratedBoxElement extends SingleChildElement {
         x < area.width - _cachedRightOffset;
         x += step
       ) {
-        buffer.writeString(area.x + x, area.y, border.topChar, cellStyle(x, 0));
+        buffer.writeString(
+          area.x + x,
+          area.y,
+          border.topChar,
+          gradient?.styleAt(x, 0) ?? baseStyle,
+        );
       }
     }
     if (border.bottomChar.isNotEmpty && area.height > 1) {
@@ -573,7 +607,7 @@ class DecoratedBoxElement extends SingleChildElement {
           area.x + x,
           area.y + area.height - 1,
           border.bottomChar,
-          cellStyle(x, area.height - 1),
+          gradient?.styleAt(x, area.height - 1) ?? baseStyle,
         );
       }
     }
@@ -583,7 +617,8 @@ class DecoratedBoxElement extends SingleChildElement {
     Buffer buffer,
     Rect area,
     Border border,
-    Style Function(int x, int y) cellStyle,
+    Style baseStyle,
+    _BorderGradient? gradient,
   ) {
     if (border.leftChar.isNotEmpty && area.width > 0) {
       for (
@@ -595,7 +630,7 @@ class DecoratedBoxElement extends SingleChildElement {
           area.x,
           area.y + y,
           border.leftChar,
-          cellStyle(0, y),
+          gradient?.styleAt(0, y) ?? baseStyle,
         );
       }
     }
@@ -610,7 +645,7 @@ class DecoratedBoxElement extends SingleChildElement {
           area.x + area.width - _cachedRightOffset,
           area.y + y,
           border.rightChar,
-          cellStyle(area.width - _cachedRightOffset, y),
+          gradient?.styleAt(area.width - _cachedRightOffset, y) ?? baseStyle,
         );
       }
     }
@@ -620,36 +655,49 @@ class DecoratedBoxElement extends SingleChildElement {
     Buffer buffer,
     Rect area,
     Border border,
-    Style Function(int x, int y) cellStyle,
+    Style baseStyle,
+    _BorderGradient? gradient,
   ) {
-    final hasRightRoom = area.width > _cachedLeftOffset + _cachedRightOffset;
-    final hasBottomRoom = area.height > _cachedTopOffset + _cachedBottomOffset;
-
     if (border.topLeftChar.isNotEmpty && area.width > 0 && area.height > 0) {
-      buffer.writeString(area.x, area.y, border.topLeftChar, cellStyle(0, 0));
+      buffer.writeString(
+        area.x,
+        area.y,
+        border.topLeftChar,
+        gradient?.styleAt(0, 0) ?? baseStyle,
+      );
     }
-    if (border.topRightChar.isNotEmpty && hasRightRoom && area.height > 0) {
+    if (border.topRightChar.isNotEmpty &&
+        area.width > _cachedLeftOffset + _cachedRightOffset &&
+        area.height > 0) {
       buffer.writeString(
         area.x + area.width - _topRightCharWidth,
         area.y,
         border.topRightChar,
-        cellStyle(area.width - _topRightCharWidth, 0),
+        gradient?.styleAt(area.width - _topRightCharWidth, 0) ?? baseStyle,
       );
     }
-    if (border.bottomLeftChar.isNotEmpty && area.width > 0 && hasBottomRoom) {
+    if (border.bottomLeftChar.isNotEmpty &&
+        area.width > 0 &&
+        area.height > _cachedTopOffset + _cachedBottomOffset) {
       buffer.writeString(
         area.x,
         area.y + area.height - 1,
         border.bottomLeftChar,
-        cellStyle(0, area.height - 1),
+        gradient?.styleAt(0, area.height - 1) ?? baseStyle,
       );
     }
-    if (border.bottomRightChar.isNotEmpty && hasRightRoom && hasBottomRoom) {
+    if (border.bottomRightChar.isNotEmpty &&
+        area.width > _cachedLeftOffset + _cachedRightOffset &&
+        area.height > _cachedTopOffset + _cachedBottomOffset) {
       buffer.writeString(
         area.x + area.width - _bottomRightCharWidth,
         area.y + area.height - 1,
         border.bottomRightChar,
-        cellStyle(area.width - _bottomRightCharWidth, area.height - 1),
+        gradient?.styleAt(
+              area.width - _bottomRightCharWidth,
+              area.height - 1,
+            ) ??
+            baseStyle,
       );
     }
   }
@@ -660,87 +708,12 @@ class DecoratedBoxElement extends SingleChildElement {
   }
 }
 
-sealed class _BorderGradient {
-  const _BorderGradient();
-
-  static _BorderGradient? fromDecoration(
-    BoxDecoration decoration,
-    Size size,
-    Style baseStyle,
-  ) {
-    final start = decoration.borderStartColor;
-    final end = decoration.borderEndColor;
-    if (start == null || end == null) return null;
-
-    final angle = decoration.borderGradientAngle;
-    final diffR = end.r - start.r;
-    final diffG = end.g - start.g;
-    final diffB = end.b - start.b;
-
-    if (angle == 0.0) {
-      final cache = List<Style>.generate(size.width, (x) {
-        final ratio = size.width <= 1 ? 0.0 : x / (size.width - 1);
-        final color = size.width <= 1
-            ? start
-            : _interpolateRgb(start, diffR, diffG, diffB, ratio);
-        return Style(
-          foreground: color,
-          background: baseStyle.background,
-          modifiers: baseStyle.modifiers,
-        );
-      });
-      return _HorizontalBorderGradient(cache);
-    }
-
-    final cosA = cos(angle);
-    final sinA = sin(angle);
-    final dx = size.width - 1.0;
-    final dy = size.height - 1.0;
-    final pW0 = dx * cosA;
-    final p0H = dy * sinA;
-    final pWH = pW0 + p0H;
-    final pMin = min(min(0.0, pW0), min(p0H, pWH));
-    final pMax = max(max(0.0, pW0), max(p0H, pWH));
-
-    return _AngledBorderGradient(
-      startColor: start,
-      diffR: diffR,
-      diffG: diffG,
-      diffB: diffB,
-      cosA: cosA,
-      sinA: sinA,
-      pMin: pMin,
-      pRange: pMax - pMin,
-    );
-  }
-
-  Style styleAt(int x, int y, Style baseStyle);
-
-  static Color _interpolateRgb(
-    Color start,
-    int diffR,
-    int diffG,
-    int diffB,
-    double ratio,
-  ) {
-    final r = (start.r + diffR * ratio).round().clamp(0, 255);
-    final g = (start.g + diffG * ratio).round().clamp(0, 255);
-    final b = (start.b + diffB * ratio).round().clamp(0, 255);
-    return Color(r, g, b);
-  }
-}
-
-final class _HorizontalBorderGradient extends _BorderGradient {
-  final List<Style> _cache;
-
-  const _HorizontalBorderGradient(this._cache);
-
-  @override
-  Style styleAt(int x, int y, Style baseStyle) => _cache[x];
-}
-
-final class _AngledBorderGradient extends _BorderGradient {
+final class _BorderGradient {
+  final Style baseStyle;
   final Color startColor;
+  final int startR;
+  final int startG;
+  final int startB;
   final int diffR;
   final int diffG;
   final int diffB;
@@ -748,9 +721,14 @@ final class _AngledBorderGradient extends _BorderGradient {
   final double sinA;
   final double pMin;
   final double pRange;
+  final List<Style>? horizontalStyleCache;
 
-  const _AngledBorderGradient({
+  const _BorderGradient._({
+    required this.baseStyle,
     required this.startColor,
+    required this.startR,
+    required this.startG,
+    required this.startB,
     required this.diffR,
     required this.diffG,
     required this.diffB,
@@ -758,14 +736,115 @@ final class _AngledBorderGradient extends _BorderGradient {
     required this.sinA,
     required this.pMin,
     required this.pRange,
+    required this.horizontalStyleCache,
   });
 
-  @override
-  Style styleAt(int x, int y, Style baseStyle) {
-    final color = !pRange.isFinite || pRange.abs() < 1e-5
+  factory _BorderGradient.create({
+    required Style baseStyle,
+    required Color start,
+    required Color end,
+    required double angle,
+    required Size size,
+  }) {
+    final startR = start.r;
+    final startG = start.g;
+    final startB = start.b;
+    final diffR = end.r - startR;
+    final diffG = end.g - startG;
+    final diffB = end.b - startB;
+
+    if (angle == 0.0) {
+      final w = max(0, size.width);
+      final cache = List<Style>.generate(w, (x) {
+        final color = w <= 1
+            ? start
+            : _lerpColor(
+                startR,
+                startG,
+                startB,
+                diffR,
+                diffG,
+                diffB,
+                x / (w - 1),
+              );
+        return Style(
+          foreground: color,
+          background: baseStyle.background,
+          modifiers: baseStyle.modifiers,
+        );
+      });
+      return _BorderGradient._(
+        baseStyle: baseStyle,
+        startColor: start,
+        startR: startR,
+        startG: startG,
+        startB: startB,
+        diffR: diffR,
+        diffG: diffG,
+        diffB: diffB,
+        cosA: 0.0,
+        sinA: 0.0,
+        pMin: 0.0,
+        pRange: 0.0,
+        horizontalStyleCache: cache,
+      );
+    }
+
+    final cosA = cos(angle);
+    final sinA = sin(angle);
+    final dx = size.width - 1.0;
+    final dy = size.height - 1.0;
+    const p00 = 0.0;
+    final pW0 = dx * cosA;
+    final p0H = dy * sinA;
+    final pWH = dx * cosA + dy * sinA;
+
+    final pMin = min(min(p00, pW0), min(p0H, pWH));
+    final pMax = max(max(p00, pW0), max(p0H, pWH));
+
+    return _BorderGradient._(
+      baseStyle: baseStyle,
+      startColor: start,
+      startR: startR,
+      startG: startG,
+      startB: startB,
+      diffR: diffR,
+      diffG: diffG,
+      diffB: diffB,
+      cosA: cosA,
+      sinA: sinA,
+      pMin: pMin,
+      pRange: pMax - pMin,
+      horizontalStyleCache: null,
+    );
+  }
+
+  static Color _lerpColor(
+    int startR,
+    int startG,
+    int startB,
+    int diffR,
+    int diffG,
+    int diffB,
+    double ratio,
+  ) => Color(
+    (startR + diffR * ratio).round().clamp(0, 255),
+    (startG + diffG * ratio).round().clamp(0, 255),
+    (startB + diffB * ratio).round().clamp(0, 255),
+  );
+
+  Style styleAt(int x, int y) {
+    final cache = horizontalStyleCache;
+    if (cache != null) {
+      return cache.isEmpty ? baseStyle : cache[x.clamp(0, cache.length - 1)];
+    }
+
+    final color = pRange.abs() < 1e-5
         ? startColor
-        : _BorderGradient._interpolateRgb(
-            startColor,
+        : _lerpColor(
+            startR,
+            startG,
+            startB,
             diffR,
             diffG,
             diffB,

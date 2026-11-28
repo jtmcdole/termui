@@ -1,3 +1,5 @@
+import 'dart:math' show min;
+
 import 'package:termui/termui.dart';
 
 /// A widget for displaying tabular columns of data with optional row selection.
@@ -5,9 +7,13 @@ import 'package:termui/termui.dart';
 /// ### Column Widths and Layout Alignment
 /// - Layout alignments are governed by [columnWidths], representing the physical
 ///   column span sizes in character cells.
-/// - Cell text content is truncated or space-padded to exactly fit the specified
-///   width of its column.
+/// - Plain-text cell content is sanitized to a single line and truncated or
+///   space-padded to fit its visible column width. Columns past the table's right
+///   edge are clipped.
 /// - Separate cells within the same row are separated by a space divider character.
+/// - [Widget] cells paint inside a clipped [Viewport] and register a selectable
+///   region on the [Buffer]. Plain-text cells write directly to the [Buffer]
+///   without registering per-cell selectable regions.
 ///
 /// ### Row Selection and Scrolling
 /// - Selected row index is tracked via [selectedRowIndex].
@@ -138,45 +144,47 @@ class TableElement extends Element {
   @override
   void rebuild() {
     final table = widget as Table;
-    final colCount = table.headers.length;
+    // Reconcile cell elements list
     while (cellElements.length < table.rows.length) {
-      cellElements.add(List.filled(colCount, null, growable: false));
+      cellElements.add(
+        List.filled(table.headers.length, null, growable: false),
+      );
     }
     while (cellElements.length > table.rows.length) {
-      _unmountRow(cellElements.removeLast());
+      final removed = cellElements.removeLast();
+      for (final el in removed) {
+        el?.unmount();
+      }
     }
 
     for (var r = 0; r < table.rows.length; r++) {
-      _reconcileRow(r, table.rows[r], colCount);
-    }
-  }
-
-  static void _unmountRow(List<Element?> row) {
-    for (final el in row) {
-      el?.unmount();
-    }
-  }
-
-  void _reconcileRow(int rowIdx, List<Object?> rowData, int colCount) {
-    if (cellElements[rowIdx].length != colCount) {
-      _unmountRow(cellElements[rowIdx]);
-      cellElements[rowIdx] = List.filled(colCount, null, growable: false);
-    }
-    for (var c = 0; c < colCount; c++) {
-      final cellData = c < rowData.length ? rowData[c] : '';
-      if (cellData is Widget) {
-        final existing = cellElements[rowIdx][c];
-        if (existing != null && Widget.canUpdate(existing.widget, cellData)) {
-          existing.update(cellData);
-        } else {
-          existing?.unmount();
-          final created = cellData.createElement();
-          created.mount(this);
-          cellElements[rowIdx][c] = created;
+      final rowData = table.rows[r];
+      if (cellElements[r].length != table.headers.length) {
+        for (final el in cellElements[r]) {
+          el?.unmount();
         }
-      } else {
-        cellElements[rowIdx][c]?.unmount();
-        cellElements[rowIdx][c] = null;
+        cellElements[r] = List.filled(
+          table.headers.length,
+          null,
+          growable: false,
+        );
+      }
+      for (var c = 0; c < table.headers.length; c++) {
+        final cellData = c < rowData.length ? rowData[c] : '';
+        if (cellData case Widget _) {
+          Element? cellEl = cellElements[r][c];
+          if (cellEl != null && Widget.canUpdate(cellEl.widget, cellData)) {
+            cellEl.update(cellData);
+          } else {
+            cellEl?.unmount();
+            cellEl = cellData.createElement();
+            cellEl.mount(this);
+            cellElements[r][c] = cellEl;
+          }
+        } else {
+          cellElements[r][c]?.unmount();
+          cellElements[r][c] = null;
+        }
       }
     }
   }
@@ -241,27 +249,47 @@ class TableElement extends Element {
       return;
     }
 
-    final headerSb = StringBuffer();
-    for (var i = 0; i < table.headers.length; i++) {
-      headerSb.write(padOrTruncate(table.headers[i], resolvedColumnWidths[i]));
-      if (i < table.headers.length - 1) headerSb.write(' ');
-    }
-    final String headerStr;
-    if (totalContentWidth <= w) {
-      headerSb.write(' ' * (w - totalContentWidth));
-      headerStr = headerSb.toString();
-    } else {
-      headerStr = padOrTruncate(headerSb.toString(), w);
-    }
-    buffer.writeString(offset.dx, offset.dy, headerStr, table.headerStyle);
+    _paintHeader(buffer, offset, table, w);
     buffer.writeString(offset.dx, offset.dy + 1, '─' * w, table.borderStyle);
 
     final usableHeight = h - 2;
-    for (var r = 0; r < usableHeight; r++) {
+    final visibleRows = min(
+      usableHeight,
+      table.rows.length - table.scrollOffset,
+    );
+    for (var r = 0; r < visibleRows; r++) {
       final rowIdx = table.scrollOffset + r;
-      if (rowIdx >= table.rows.length) break;
-      _paintRow(buffer, offset, table, rowIdx, offset.dy + 2 + r, w);
+      final currentStyle = rowIdx == table.selectedRowIndex
+          ? table.selectedRowStyle
+          : table.rowStyle;
+      _paintRow(
+        buffer,
+        offset,
+        table,
+        rowIdx,
+        offset.dy + 2 + r,
+        w,
+        currentStyle,
+      );
     }
+  }
+
+  void _paintHeader(Buffer buffer, Offset offset, Table table, int width) {
+    final headerSb = StringBuffer();
+    for (var i = 0; i < table.headers.length; i++) {
+      final colWidth = resolvedColumnWidths[i];
+      final text = _sanitizeSingleLine(table.headers[i]);
+      headerSb.write(padOrTruncate(text, colWidth));
+      if (i < table.headers.length - 1) headerSb.write(' ');
+    }
+
+    if (totalContentWidth < width) {
+      headerSb.write(' ' * (width - totalContentWidth));
+    }
+    final headerStr = totalContentWidth <= width
+        ? headerSb.toString()
+        : padOrTruncate(headerSb.toString(), width);
+    buffer.writeString(offset.dx, offset.dy, headerStr, table.headerStyle);
   }
 
   void _paintRow(
@@ -269,55 +297,63 @@ class TableElement extends Element {
     Offset offset,
     Table table,
     int rowIdx,
-    int targetY,
+    int rowY,
     int width,
+    Style currentStyle,
   ) {
     final rowData = table.rows[rowIdx];
-    final currentStyle = rowIdx == table.selectedRowIndex
-        ? table.selectedRowStyle
-        : table.rowStyle;
+    final lastCol = table.headers.length - 1;
 
-    var startX = 0;
-    for (var c = 0; c < table.headers.length; c++) {
-      final colWidth = resolvedColumnWidths[c];
-      final cellData = c < rowData.length ? rowData[c] : '';
+    for (var c = 0; c <= lastCol; c++) {
       final cellStartX = columnXOffsets[c];
-      final vp = Viewport(
-        buffer,
-        Rect(offset.dx + cellStartX, targetY, colWidth, 1),
-      );
+      if (cellStartX >= width) break;
 
-      if (cellData is Widget) {
-        vp.fillAttributes(
-          char: ' ',
-          fg: currentStyle.foreground?.argb ?? 0,
-          bg: currentStyle.background?.argb ?? 0,
-          modifiers: currentStyle.modifiers,
-        );
+      final colWidth = resolvedColumnWidths[c];
+      final visibleWidth = min(colWidth, width - cellStartX);
+      final cellData = c < rowData.length ? rowData[c] : '';
+      final cellX = offset.dx + cellStartX;
+
+      if (visibleWidth > 0 && cellData is Widget) {
+        final cellRect = Rect(cellX, rowY, visibleWidth, 1);
+        final vp = Viewport(buffer, cellRect)
+          ..fillAttributes(
+            char: ' ',
+            fg: currentStyle.foreground?.argb ?? 0,
+            bg: currentStyle.background?.argb ?? 0,
+            modifiers: currentStyle.modifiers,
+          );
         cellElements[rowIdx][c]?.paint(vp, Offset.zero);
-      } else {
-        vp.writeString(
-          0,
-          0,
-          padOrTruncate('$cellData', colWidth),
+      } else if (visibleWidth > 0) {
+        final cellText = _sanitizeSingleLine('$cellData');
+        buffer.writeString(
+          cellX,
+          rowY,
+          padOrTruncate(cellText, visibleWidth),
           currentStyle,
         );
       }
 
       final sepX = cellStartX + colWidth;
-      if (c < table.headers.length - 1 && sepX < width) {
-        buffer.writeString(offset.dx + sepX, targetY, ' ', currentStyle);
+      if (c < lastCol && sepX < width) {
+        buffer.writeString(offset.dx + sepX, rowY, ' ', currentStyle);
       }
-      startX += colWidth + 1;
     }
 
-    if (startX < width) {
+    if (totalContentWidth < width) {
       buffer.writeString(
-        offset.dx + startX,
-        targetY,
-        ' ' * (width - startX),
+        offset.dx + totalContentWidth,
+        rowY,
+        ' ' * (width - totalContentWidth),
         currentStyle,
       );
     }
+  }
+
+  static String _sanitizeSingleLine(String text) {
+    if (!text.contains('\n') && !text.contains('\r')) return text;
+    return text
+        .replaceAll('\r\n', ' ')
+        .replaceAll('\r', ' ')
+        .replaceAll('\n', ' ');
   }
 }

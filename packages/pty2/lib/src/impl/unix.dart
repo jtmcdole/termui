@@ -71,11 +71,6 @@ external Pointer<Void> _pty2AllocMainState(
 @Native<Void Function(Pointer<Void>)>(symbol: 'pty2_dispose_main_state')
 external void _pty2DisposeMainState(Pointer<Void> ptr);
 
-@Native<Pointer<Uint8> Function(Pointer<Void>)>(
-  symbol: 'pty2_main_state_write_buffer',
-)
-external Pointer<Uint8> _pty2MainStateWriteBuffer(Pointer<Void> ptr);
-
 @Native<Int32 Function(Pointer<Void>)>(symbol: 'pty2_get_ptm', isLeaf: true)
 external int _pty2GetPtm(Pointer<Void> ptr);
 
@@ -272,7 +267,7 @@ final class PtyCoreUnix implements PtyCore, Finalizable {
     required int statusFd,
   }) {
     final nativeMem = _pty2AllocMainState(
-      _bufferSize,
+      0,
       mainPtm,
       statusFd,
       shimPid,
@@ -292,7 +287,6 @@ final class PtyCoreUnix implements PtyCore, Finalizable {
       throw PtyException('alloc failed');
     }
     _nativeMem = nativeMem;
-    _writeBuffer = _pty2MainStateWriteBuffer(nativeMem);
     _worker = PtyCoreUnixWorker(
       ptm: workerPtm,
       mainStateAddress: nativeMem.address,
@@ -301,10 +295,8 @@ final class PtyCoreUnix implements PtyCore, Finalizable {
     _finalizer.attach(this, _nativeMem, detach: this);
   }
 
-  static const _bufferSize = 81920;
-
   late final Pointer<Void> _nativeMem;
-  late final Pointer<Uint8> _writeBuffer;
+  bool _writerTaken = false;
   static final _finalizer = NativeFinalizer(
     Native.addressOf<NativeFunction<Void Function(Pointer<Void>)>>(
       _pty2DisposeMainState,
@@ -315,6 +307,26 @@ final class PtyCoreUnix implements PtyCore, Finalizable {
 
   @override
   PtyCoreUnixWorker get worker => _worker;
+
+  @override
+  PtyCoreWriter takeWriter() {
+    if (_writerTaken) {
+      throw StateError('PTY writer ownership has already been transferred.');
+    }
+    _writerTaken = true;
+    final ptm = _pty2GetPtm(_nativeMem);
+    if (ptm < 0 || _pty2IsStopped(_nativeMem) != 0) {
+      return const ClosedPtyCoreWriter();
+    }
+    final writerPtm = _pty2DupCloexec(ptm);
+    if (writerPtm < 0) {
+      return const ClosedPtyCoreWriter();
+    }
+    return _PtyCoreUnixWriter(
+      ptm: writerPtm,
+      mainStateAddress: _nativeMem.address,
+    );
+  }
 
   @override
   Uint8List? read() => _worker.read();
@@ -381,36 +393,113 @@ final class PtyCoreUnix implements PtyCore, Finalizable {
 
   @override
   void write(List<int> data) {
-    if (_pty2GetPtm(_nativeMem) < 0) return;
-    var offset = 0;
-    while (offset < data.length) {
-      final remaining = data.length - offset;
-      final chunkLen = remaining > _bufferSize ? _bufferSize : remaining;
-      _writeBuffer.asTypedList(chunkLen).setRange(0, chunkLen, data, offset);
-      if (!_writeChunk(chunkLen)) return;
-      offset += chunkLen;
+    if (_writerTaken) {
+      throw StateError(
+        'PTY writer ownership has already been transferred via takeWriter().',
+      );
+    }
+    if (data.isEmpty || _pty2IsStopped(_nativeMem) != 0) return;
+    final ptm = _pty2GetPtm(_nativeMem);
+    if (ptm < 0) return;
+    final bytes = data is Uint8List ? data : Uint8List.fromList(data);
+    using((arena) {
+      final buf = arena<Uint8>(_PtyCoreUnixWriter._bufferSize);
+      final pfd = arena<pollfd>();
+      _PtyCoreUnixWriter._writeBytes(
+        ptm: ptm,
+        mainState: _nativeMem,
+        buf: buf,
+        pfd: pfd,
+        data: bytes,
+      );
+    });
+  }
+}
+
+final class _PtyCoreUnixWriter implements PtyCoreWriter {
+  static const _bufferSize = 81920;
+
+  final int _ptm;
+  final int _mainStateAddress;
+
+  bool _ptmClosed = false;
+  Pointer<Uint8>? _writeBuffer;
+  Pointer<pollfd>? _pPollFd;
+
+  _PtyCoreUnixWriter({required int ptm, required int mainStateAddress})
+    : _ptm = ptm,
+      _mainStateAddress = mainStateAddress;
+
+  Pointer<Void> get _mainState => Pointer<Void>.fromAddress(_mainStateAddress);
+
+  bool get _isStopped =>
+      _mainStateAddress == 0 || _pty2IsStopped(_mainState) != 0;
+
+  void _closePtm() {
+    if (!_ptmClosed && _ptm >= 0) {
+      _ptmClosed = true;
+      unix.close(_ptm);
     }
   }
 
-  bool _writeChunk(int chunkLen) {
+  @override
+  PtyWriteStatus write(Uint8List data) {
+    if (_ptmClosed || _ptm < 0 || _isStopped) return PtyWriteStatus.closed;
+    if (data.isEmpty) return PtyWriteStatus.written;
+    final buf = _writeBuffer ??= calloc<Uint8>(_bufferSize);
+    final pfd = _pPollFd ??= calloc<pollfd>();
+    return _writeBytes(
+      ptm: _ptm,
+      mainState: _mainState,
+      buf: buf,
+      pfd: pfd,
+      data: data,
+    );
+  }
+
+  static PtyWriteStatus _writeBytes({
+    required int ptm,
+    required Pointer<Void> mainState,
+    required Pointer<Uint8> buf,
+    required Pointer<pollfd> pfd,
+    required Uint8List data,
+  }) {
+    var offset = 0;
+    while (offset < data.length) {
+      if (_pty2IsStopped(mainState) != 0) return PtyWriteStatus.closed;
+      final remaining = data.length - offset;
+      final chunkLen = remaining > _bufferSize ? _bufferSize : remaining;
+      buf.asTypedList(chunkLen).setRange(0, chunkLen, data, offset);
+      if (!_writeChunk(ptm, mainState, buf, pfd, chunkLen)) {
+        return PtyWriteStatus.closed;
+      }
+      offset += chunkLen;
+    }
+    return PtyWriteStatus.written;
+  }
+
+  static bool _writeChunk(
+    int ptm,
+    Pointer<Void> mainState,
+    Pointer<Uint8> buf,
+    Pointer<pollfd> pfd,
+    int chunkLen,
+  ) {
     var chunkOffset = 0;
     while (chunkOffset < chunkLen) {
-      final ptm = _pty2GetPtm(_nativeMem);
-      if (ptm < 0) return false;
+      if (_pty2IsStopped(mainState) != 0) return false;
       final written = _pty2Write(
         ptm,
-        (_writeBuffer + chunkOffset).cast(),
+        (buf + chunkOffset).cast(),
         chunkLen - chunkOffset,
       );
       if (written > 0) {
         chunkOffset += written;
         continue;
       }
-      if (written == -consts.EINTR) {
-        continue;
-      }
+      if (written == -consts.EINTR) continue;
       if (written == -consts.EAGAIN) {
-        _pollWritable(ptm);
+        if (!_waitForWritable(ptm, mainState, pfd)) return false;
         continue;
       }
       return false;
@@ -418,15 +507,38 @@ final class PtyCoreUnix implements PtyCore, Finalizable {
     return true;
   }
 
-  void _pollWritable(int ptm) {
-    using((arena) {
-      final pfd = arena<pollfd>();
+  static bool _waitForWritable(
+    int ptm,
+    Pointer<Void> mainState,
+    Pointer<pollfd> pfd,
+  ) {
+    final hangupMask = consts.POLLHUP | consts.POLLERR | consts.POLLNVAL;
+    while (_pty2IsStopped(mainState) == 0) {
       pfd.ref
         ..fd = ptm
         ..events = consts.POLLOUT
         ..revents = 0;
-      _pty2Poll(pfd.cast(), 1, 100);
-    });
+      final ret = _pty2Poll(pfd.cast(), 1, 50);
+      if (ret == -consts.EINTR || ret == 0) continue;
+      if (ret < 0) return false;
+      final revents = pfd.ref.revents;
+      if ((revents & hangupMask) != 0) return false;
+      if ((revents & consts.POLLOUT) != 0) return true;
+    }
+    return false;
+  }
+
+  @override
+  void free() {
+    _closePtm();
+    if (_writeBuffer != null && _writeBuffer != nullptr) {
+      calloc.free(_writeBuffer!);
+      _writeBuffer = null;
+    }
+    if (_pPollFd != null && _pPollFd != nullptr) {
+      calloc.free(_pPollFd!);
+      _pPollFd = null;
+    }
   }
 }
 
@@ -461,11 +573,19 @@ final class PtyCoreUnixWorker implements PtyCoreWorker {
     if (_ptmClosed || ptm < 0 || _isStopped) return null;
     final buf = _buffer ??= calloc<Int8>(_bufferSize + 1);
     final pfd = _pPollFd ??= calloc<pollfd>();
-    if (!_waitForReadable(pfd)) return null;
+    while (!_ptmClosed && ptm >= 0 && !_isStopped) {
+      if (!_waitForReadable(pfd)) return null;
 
-    final readlen = _pty2Read(ptm, buf.cast(), _bufferSize);
-    if (readlen <= 0) return null;
-    return Uint8List.fromList(buf.cast<Uint8>().asTypedList(readlen));
+      final readlen = _pty2Read(ptm, buf.cast(), _bufferSize);
+      if (readlen > 0) {
+        return Uint8List.fromList(buf.cast<Uint8>().asTypedList(readlen));
+      }
+      if (readlen == -consts.EAGAIN) {
+        continue;
+      }
+      return null;
+    }
+    return null;
   }
 
   bool _hasTrailingInput(Pointer<pollfd> pfd) {

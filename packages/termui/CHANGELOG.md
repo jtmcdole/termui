@@ -1,3 +1,32 @@
+## 0.22.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(core): address PR #501 review findings for OSC 66 overlay uncover, clearImages, and loading animation resume.
+ - **FEAT**(core): serialize Buffer OSC 66 text sizing in ANSI Renderer.
+ - **FEAT**(core): add KittyTextSizing, Buffer._textSizing, and Viewport scoping.
+ - **FEAT**(core): add KittyPlacement, animation state, and KittyImageRegistry lifecycle.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(core): expand MousePointer to all 35 CSS/W3C shapes.
+
+## 0.21.2
+
+ - **REFACTOR**(termui): reduce cognitive complexity in Window and ModalOverlay (#435).
+ - **FIX**(termui): address PR #473 review findings for TextField and syntax highlighting.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(termui): default TextEditingController undo coalescing to disabled.
+ - **FIX**(termui): prevent FormState.reset() from re-triggering validation and clear edit history (#445).
+ - **FEAT**(termui): add reusable syntax TextSpan highlighter library.
+ - **FEAT**(termui): add GLSL TextMate grammar with fterm directives.
+ - **FEAT**(termui): add multi-line text selection and block deletion to TextField.
+ - **FEAT**(termui): add TextField spanBuilder hook for TextSpan styling.
+ - **FEAT**(termui): add TextField scroll persistence, insertText, and editing shortcuts.
+ - **DOCS**(termui): document TextField selection, spanBuilder, and syntax library.
+
+## 0.21.1
+
+ - **REFACTOR**(termui): deduplicate shared internal helpers (#428).
+
 ## 0.21.0
 
 > Note: This release has breaking changes.

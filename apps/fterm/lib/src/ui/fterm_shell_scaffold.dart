@@ -24,9 +24,12 @@ import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_flutter/termui_flutter.dart';
 
+import '../automation/automation_models.dart';
 import '../file_drop_bridge.dart';
 import '../font_loader.dart';
 import '../settings_storage.dart';
+import '../shader_editor/shader_editor_controller.dart';
+import '../shader_editor/shader_editor_pane.dart';
 import '../workspace/cli_shader_state.dart';
 import '../workspace/fterm_pane_controller.dart';
 import '../workspace/fterm_workspace_controller.dart';
@@ -72,16 +75,32 @@ final class FtermShellScaffold extends StatefulWidget {
   State<FtermShellScaffold> createState() => _FtermShellScaffoldState();
 }
 
+enum _TabContextAction {
+  saveShader,
+  saveShaderAs,
+  previewSolo,
+  previewBlend,
+  previewOff,
+  renameTab,
+  closeTab,
+}
+
 final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     with WidgetsBindingObserver {
   static const double tabBarHeight = 28.0;
   static const double leftRailWidth = 172.0;
   static const double macOsTrafficLightInset = 72.0;
   static const MethodChannel _windowChannel = MethodChannel('fterm/window');
+  static const Duration _windowBoundsMetricsDebounce = Duration(
+    milliseconds: 350,
+  );
 
   GlyphAtlasController? _atlasController;
+  Timer? _windowBoundsDebounceTimer;
+  bool _inNativeSizeMove = false;
   late FtermShortcutDispatcher _shortcutDispatcher;
   late final TerminalService _terminalService;
+  late final AutomationPointerDispatcher _automationPointerDispatcher;
   final Map<String, FocusNode> _paneFocusNodes = {};
   final Map<String, GlobalKey<State<TerminalSurface>>> _paneSurfaceKeys = {};
   final Map<String, GlobalKey> _paneBoundaryKeys = {};
@@ -93,6 +112,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   Object? _lastLayoutSignature;
   bool _hadBakedAtlas = false;
   bool _atlasInitRequested = false;
+  bool _passedThroughEarlyF12 = false;
   DateTime? _lastTabTapAt;
   String? _lastTabTapId;
 
@@ -143,6 +163,13 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       isWebOverride: widget.isWebOverride,
     );
     _terminalService = _FtermTerminalService(onOpenUrl: widget.onOpenUrl);
+    _automationPointerDispatcher = _ScaffoldAutomationPointerDispatcher(
+      surfaceKeys: _paneSurfaceKeys,
+      isMounted: () => mounted,
+    );
+    widget.workspace.attachAutomationPointerDispatcher(
+      _automationPointerDispatcher,
+    );
     widget.workspace.chromeNotifier.addListener(_onWorkspaceChromeChanged);
     _lastLayoutSignature = _computeLayoutSignature(
       resolvedFontSize: initialFontSize,
@@ -177,11 +204,34 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   Future<Object?> _handleWindowChannelCall(MethodCall call) async {
     if (call.method == 'windowSizeMoveChanged' && mounted) {
-      widget.workspace.shaderController.setAmbientTicksPaused(
-        call.arguments == true,
-      );
+      final inSizeMove = call.arguments == true;
+      _inNativeSizeMove = inSizeMove;
+      widget.workspace.shaderController.setAmbientTicksPaused(inSizeMove);
+      if (inSizeMove) {
+        _windowBoundsDebounceTimer?.cancel();
+        _windowBoundsDebounceTimer = null;
+      } else if (!_isWeb) {
+        _windowBoundsDebounceTimer?.cancel();
+        _windowBoundsDebounceTimer = null;
+        unawaited(widget.workspace.captureAndPersistWindowGeometry());
+      }
     }
     return null;
+  }
+
+  void _scheduleWindowBoundsCapture() {
+    if (_isWeb ||
+        _inNativeSizeMove ||
+        !widget.workspace.supportsWindowGeometryBridge ||
+        widget.workspace.windowStartupPolicy != .rememberLast) {
+      return;
+    }
+    _windowBoundsDebounceTimer?.cancel();
+    _windowBoundsDebounceTimer = Timer(_windowBoundsMetricsDebounce, () {
+      _windowBoundsDebounceTimer = null;
+      if (!mounted || _inNativeSizeMove) return;
+      unawaited(widget.workspace.captureAndPersistWindowGeometry());
+    });
   }
 
   @override
@@ -206,6 +256,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   @override
   void didChangeMetrics() {
     _syncAtlasConfig();
+    _scheduleWindowBoundsCapture();
     if (_isWeb && mounted) {
       setState(() {});
     }
@@ -248,8 +299,12 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       );
     }
     if (!identical(oldWidget.workspace, widget.workspace)) {
+      oldWidget.workspace.attachAutomationPointerDispatcher(null);
       oldWidget.workspace.chromeNotifier.removeListener(
         _onWorkspaceChromeChanged,
+      );
+      widget.workspace.attachAutomationPointerDispatcher(
+        _automationPointerDispatcher,
       );
       widget.workspace.chromeNotifier.addListener(_onWorkspaceChromeChanged);
       _lastRequestedFocusedPaneId = null;
@@ -269,6 +324,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ws.workspaceSettings.themeSettings.faintOpacity,
       ws.backgroundOpacity,
       ws.activeShaderConfig,
+      ws.shadersEmergencyStopped,
+      ws.shaderEmergencyStopReason,
       ws.shaderController.backendKind,
       ws.localCliShaderPolicy,
       ws.remoteCliShaderPolicy,
@@ -278,8 +335,13 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ws.showPerfHud,
       ws.maxShaderFps,
       ws.preferences.macosOptionAsAlt,
+      ws.preferences.metaKeyMode,
+      Object.hashAll(ws.preferences.passthroughShortcuts),
       ws.preferences.fontSize,
       ws.updateViewModel.status,
+      ws.automationDriver.isRunning,
+      ws.automationDriver.allowPty,
+      ws.automationDriver.port,
       resolvedFontSize ?? _resolvedFontSize(context),
       for (final tab in ws.tabs) ...[
         tab.tabId,
@@ -332,7 +394,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       _lastRequestedFocusedPaneId = null;
       return;
     }
-    final targetId = widget.workspace.focusedPane?.paneId;
+    final targetId = widget.workspace.focusedPaneId;
     if (targetId == null || targetId == _lastRequestedFocusedPaneId) return;
     _lastRequestedFocusedPaneId = targetId;
     WidgetsBinding.instance.addPostFrameCallback(
@@ -382,7 +444,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   );
 
   Future<ui.Image?> _captureFocusedPaneScreenshot() async {
-    final paneId = widget.workspace.focusedPane?.paneId;
+    final paneId = widget.workspace.focusedPaneId;
     if (paneId == null) return null;
     final boundary =
         _paneBoundaryKeys[paneId]?.currentContext?.findRenderObject()
@@ -401,6 +463,23 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     };
   }
 
+  bool _shouldPassThroughEarlyF12(KeyEvent event, Set<ev.Modifier> mods) {
+    final matches = _shortcutDispatcher.isPassthroughShortcut(
+      event.logicalKey,
+      mods,
+    );
+    if (event is KeyDownEvent) {
+      _passedThroughEarlyF12 = matches;
+      return matches;
+    }
+    if (event is KeyUpEvent) {
+      final wasPassedThrough = _passedThroughEarlyF12;
+      _passedThroughEarlyF12 = false;
+      return matches || wasPassedThrough;
+    }
+    return matches || _passedThroughEarlyF12;
+  }
+
   KeyEventResult _handleEarlyF12Event(KeyEvent event) {
     if (widget.workspace.activeOverlay != FtermOverlay.none) {
       return KeyEventResult.ignored;
@@ -409,6 +488,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       return KeyEventResult.ignored;
     }
     final mods = _collectHardwareModifiers();
+    if (_shouldPassThroughEarlyF12(event, mods)) {
+      return KeyEventResult.ignored;
+    }
     if (widget.workspace.f12ShortcutsEnabled &&
         mods.difference(const <ev.Modifier>{.shift}).isEmpty) {
       return KeyEventResult.ignored;
@@ -442,10 +524,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   KeyEventResult _handleRootKeyEvent(KeyEvent event) {
     final mods = _collectHardwareModifiers();
-    if (_shortcutDispatcher.handleHostShortcut(event, mods)) {
-      return KeyEventResult.handled;
-    }
-    return KeyEventResult.ignored;
+    return switch (_shortcutDispatcher.handleHostShortcut(event, mods)) {
+      .handled => .handled,
+      .passThrough || .unhandled => .ignored,
+    };
   }
 
   Future<void> _pasteClipboardToPane(FtermPaneController pane) async {
@@ -496,11 +578,14 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   @override
   void dispose() {
+    _windowBoundsDebounceTimer?.cancel();
+    _windowBoundsDebounceTimer = null;
     _windowChannel.setMethodCallHandler(null);
     widget.workspace.shaderController.setAmbientTicksPaused(false);
     WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeEarlyKeyEventHandler(_handleEarlyF12Event);
     _atlasController?.removeListener(_onAtlasChanged);
+    widget.workspace.attachAutomationPointerDispatcher(null);
     widget.workspace.chromeNotifier.removeListener(_onWorkspaceChromeChanged);
     for (final node in _paneFocusNodes.values) {
       node.dispose();
@@ -579,12 +664,24 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                   topOffset: (showBar && dock == DockPosition.top) ? 36 : 12,
                 ),
               ),
+              if (widget.workspace.shadersEmergencyStopped)
+                _ShaderEmergencyStopPill(workspace: widget.workspace),
+              if (!showBar && widget.workspace.automationDriver.isRunning)
+                _AutomationCornerPill(
+                  driver: widget.workspace.automationDriver,
+                  theme: theme,
+                  topOffset: widget.workspace.showPerfHud ? 68.0 : 8.0,
+                  onTap: () => widget.workspace.openSettingsOverlay(
+                    initialSection: .automation,
+                  ),
+                ),
               ListenableBuilder(
                 listenable: widget.workspace.chromeNotifier,
                 builder: (_, _) => FtermOverlayHost(
                   workspace: widget.workspace,
                   onOpenUrl: widget.onOpenUrl,
                   isWeb: _isWeb,
+                  platformOverride: widget.platformOverride,
                   onCaptureScreenshot: _captureFocusedPaneScreenshot,
                 ),
               ),
@@ -603,12 +700,11 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final tree = tab.splitTree;
     if (tree.isZoomed) {
       final zoomedId = tree.zoomedPaneId;
-      final zoomedPane = zoomedId == null
-          ? null
-          : widget.workspace.paneById(zoomedId);
-      if (zoomedPane != null) {
-        return _buildPaneLeaf(
-          pane: zoomedPane,
+      if (zoomedId != null &&
+          (widget.workspace.shaderEditorPaneById(zoomedId) != null ||
+              widget.workspace.paneById(zoomedId) != null)) {
+        return _buildLeafWidget(
+          paneId: zoomedId,
           tab: tab,
           showFocusBorder: false,
           theme: theme,
@@ -622,19 +718,279 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       tab: tab,
       workspace: widget.workspace,
       theme: theme,
-      buildLeaf: (paneId) {
-        final pane = widget.workspace.paneById(paneId);
-        if (pane == null) {
-          return ColoredBox(color: Color(theme.background.argb));
-        }
-        return _buildPaneLeaf(
-          pane: pane,
-          tab: tab,
-          showFocusBorder: tree.paneCount > 1,
-          theme: theme,
-          fontSize: fontSize,
-        );
-      },
+      buildLeaf: (paneId) => _buildLeafWidget(
+        paneId: paneId,
+        tab: tab,
+        showFocusBorder: tree.paneCount > 1,
+        theme: theme,
+        fontSize: fontSize,
+      ),
+    );
+  }
+
+  Widget _buildLeafWidget({
+    required String paneId,
+    required FtermTabState tab,
+    required bool showFocusBorder,
+    required tui.TerminalColorTheme theme,
+    required double fontSize,
+  }) {
+    final editorPane = widget.workspace.shaderEditorPaneById(paneId);
+    if (editorPane != null) {
+      return _buildEditorPaneLeaf(
+        editorPane: editorPane,
+        tab: tab,
+        showFocusBorder: showFocusBorder,
+        theme: theme,
+        fontSize: fontSize,
+      );
+    }
+    final pane = widget.workspace.paneById(paneId);
+    if (pane == null) {
+      return ColoredBox(color: Color(theme.background.argb));
+    }
+    return _buildPaneLeaf(
+      pane: pane,
+      tab: tab,
+      showFocusBorder: showFocusBorder,
+      theme: theme,
+      fontSize: fontSize,
+    );
+  }
+
+  Widget _buildEditorPaneLeaf({
+    required ShaderEditorPane editorPane,
+    required FtermTabState tab,
+    required bool showFocusBorder,
+    required tui.TerminalColorTheme theme,
+    required double fontSize,
+  }) {
+    final isFocused = editorPane.paneId == tab.splitTree.focusedPaneId;
+    final defaultBg = Color(theme.background.argb);
+    final fgColor = Color(theme.foreground.argb);
+    final borderColor = isFocused
+        ? Color(theme.cursorColor.argb)
+        : fgColor.withValues(alpha: 0.16);
+    final isZoomed = tab.splitTree.zoomedPaneId == editorPane.paneId;
+
+    final surface = Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => widget.workspace.focusPane(editorPane.paneId),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          RepaintBoundary(
+            key: _boundaryKeyForPane(editorPane.paneId),
+            child: ListenableBuilder(
+              listenable: editorPane.previewConfigListenable,
+              builder: (_, _) {
+                final bgOverride = editorPane.previewBackgroundColorOverride;
+                final surfaceBg = bgOverride != null
+                    ? Color(bgOverride.argb)
+                    : defaultBg;
+                return TerminalSurface(
+                  key: _surfaceKeyForPane(editorPane.paneId),
+                  atlasController: _atlasController,
+                  focusNode: _focusNodeForPane(editorPane.paneId),
+                  autofocus:
+                      isFocused &&
+                      widget.workspace.activeOverlay == FtermOverlay.none,
+                  bufferProvider: editorPane.readDisplayBuffer,
+                  bufferListenable: editorPane.bufferListenable,
+                  cursorPositionProvider: editorPane.readCursorPosition,
+                  cursorVisibleProvider: editorPane.readCursorVisible,
+                  mouseTracking: true,
+                  macosOptionAsAlt:
+                      widget.workspace.preferences.macosOptionAsAlt,
+                  metaKeyPolicy: _shortcutDispatcher.resolveMetaKeyPolicy(),
+                  fontSize: fontSize,
+                  fontFamily: castPrimaryFontFamily,
+                  fontFamilyFallback: castFallbackFontFamilies,
+                  backgroundColor: surfaceBg,
+                  foregroundColor: fgColor,
+                  backgroundOpacity: editorPane.previewBackgroundOpacity,
+                  shaderController: widget.workspace.shaderController,
+                  shaderConfig: editorPane.resolvePreviewShaderConfig(
+                    widget.workspace.activeShaderConfig,
+                  ),
+                  maxAmbientFps: widget.workspace.maxShaderFps?.toDouble(),
+                  gpuFrameWatchdog: editorPane.gpuFrameWatchdog,
+                  faintOpacity: widget
+                      .workspace
+                      .workspaceSettings
+                      .themeSettings
+                      .faintOpacity,
+                  palette: theme,
+                  service: _terminalService,
+                  enableHostShortcuts: true,
+                  alignment: Alignment.topLeft,
+                  onViewportSizeChanged: editorPane.updateViewportSize,
+                  onInputEvent: editorPane.handleInputEvent,
+                  onTextInput: editorPane.handleCommittedText,
+                  onHostShortcut: _shortcutDispatcher.handleHostShortcut,
+                  onFocusChanged: (hasFocus) {
+                    editorPane.setFocused(hasFocus);
+                    if (hasFocus) {
+                      widget.workspace.focusPane(editorPane.paneId);
+                    }
+                  },
+                );
+              },
+            ),
+          ),
+          ListenableBuilder(
+            listenable: editorPane.controller,
+            builder: (_, _) => _buildOpaqueFgPreviewPill(editorPane),
+          ),
+          if (isZoomed)
+            Positioned(
+              top: 6,
+              right: 8,
+              child: IgnorePointer(
+                child: Container(
+                  key: ValueKey('pane-pill-${editorPane.paneId}'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Color.lerp(
+                      defaultBg,
+                      fgColor,
+                      0.14,
+                    )!.withValues(alpha: 0.88),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: fgColor.withValues(alpha: 0.2)),
+                  ),
+                  child: Text(
+                    'ZOOM',
+                    style: TextStyle(
+                      color: fgColor,
+                      fontSize: 10,
+                      fontFamily: castPrimaryFontFamily,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (!showFocusBorder) {
+      return SizedBox.expand(
+        key: ValueKey('pane-leaf-${editorPane.paneId}'),
+        child: surface,
+      );
+    }
+    return Container(
+      key: ValueKey('pane-leaf-${editorPane.paneId}'),
+      decoration: BoxDecoration(
+        border: Border.all(color: borderColor, width: 1.0),
+      ),
+      child: surface,
+    );
+  }
+
+  Widget _buildOpaqueFgPreviewPill(ShaderEditorPane editorPane) {
+    final ctrl = editorPane.controller;
+    final samplesChannel0 =
+        ctrl.lastAnalysis?.samplesChannel0 ??
+        widget.workspace.shaderController
+            .analysisForPass(editorPane.previewPassId)
+            ?.samplesChannel0 ??
+        true;
+    final hidesEditor =
+        !widget.workspace.shadersEmergencyStopped &&
+        ctrl.previewMode == ShaderEditorPreviewMode.foreground &&
+        !samplesChannel0;
+    if (!hidesEditor) return const SizedBox.shrink();
+
+    const pillBg = Color(0xE6261717);
+    const pillBorder = Color(0xFFFF6B6B);
+    const pillFg = Color(0xFFFFFFFF);
+    const actionBg = Color(0xFF3A2323);
+
+    return Positioned(
+      top: 8,
+      right: 12,
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          key: ValueKey('editor-fg-opaque-pill-${editorPane.paneId}'),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: pillBg,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: pillBorder, width: 1.25),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'FG hides editor (no iChannel0)',
+                style: TextStyle(
+                  color: pillFg,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  fontFamily: castPrimaryFontFamily,
+                ),
+              ),
+              const SizedBox(width: 8),
+              InkWell(
+                key: ValueKey('editor-fg-switch-bg-${editorPane.paneId}'),
+                onTap: () =>
+                    ctrl.setPreviewMode(ShaderEditorPreviewMode.background),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: actionBg,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: pillBorder),
+                  ),
+                  child: const Text(
+                    'Switch to BG',
+                    style: TextStyle(
+                      color: pillFg,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: castPrimaryFontFamily,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              InkWell(
+                key: ValueKey('editor-fg-off-${editorPane.paneId}'),
+                onTap: () => ctrl.setPreviewMode(ShaderEditorPreviewMode.off),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: actionBg,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: pillBorder),
+                  ),
+                  child: const Text(
+                    'Off',
+                    style: TextStyle(
+                      color: pillFg,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      fontFamily: castPrimaryFontFamily,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -720,8 +1076,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               reportKeyReleaseEventsProvider: pane.readReportKeyReleaseEvents,
               reportPixelMouseEventsProvider: pane.readReportPixelMouseEvents,
               mouseTrackingProvider: pane.readMouseTracking,
+              mouseCursorNameProvider: pane.readMouseCursorShape,
               copyOnSelectProvider: _readCopyOnSelect,
               macosOptionAsAlt: widget.workspace.preferences.macosOptionAsAlt,
+              metaKeyPolicy: _shortcutDispatcher.resolveMetaKeyPolicy(),
               fontSize: fontSize,
               fontFamily: castPrimaryFontFamily,
               fontFamilyFallback: castFallbackFontFamilies,
@@ -750,6 +1108,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               hoveredLinkStyler: _styleHoveredRainbowLink,
               hoveredLinkAnimationInterval:
                   WorkspaceBufferCompositor.rainbowHoverTickInterval,
+              searchHighlightsProvider: pane.readSearchHighlights,
+              searchHighlightsListenable: pane.searchHighlightsListenable,
+              searchMatchColor: Color(theme.resolveAnsi256(4).argb),
+              activeSearchMatchColor: Color(theme.resolveAnsi256(3).argb),
               enableHostShortcuts: true,
               alignment: Alignment.topLeft,
               onViewportSizeChanged: pane.updateViewportSize,
@@ -907,6 +1269,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       final border = fg.withValues(alpha: 0.14);
       final isMacOsDesktop = !_isWeb && _platform == TargetPlatform.macOS;
       final panes = widget.workspace.panes;
+      final editorPanes = widget.workspace.editorPanes;
 
       return Container(
         key: const ValueKey('fterm-tab-bar-top'),
@@ -950,6 +1313,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                                       index: i,
                                       tab: widget.workspace.tabs[i],
                                       panes: panes,
+                                      editorPanes: editorPanes,
                                       theme: theme,
                                     ),
                                 ],
@@ -988,6 +1352,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       final border = fg.withValues(alpha: 0.14);
       final isMacOsDesktop = !_isWeb && _platform == TargetPlatform.macOS;
       final panes = widget.workspace.panes;
+      final editorPanes = widget.workspace.editorPanes;
 
       return Container(
         key: const ValueKey('fterm-tab-bar-left'),
@@ -1010,6 +1375,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                   index: i,
                   tab: widget.workspace.tabs[i],
                   panes: panes,
+                  editorPanes: editorPanes,
                   theme: theme,
                 ),
               ),
@@ -1032,9 +1398,24 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   List<Widget> _buildTabStatusBadges(
     tui.TerminalColorTheme theme, {
+    required String tabId,
     required bool shared,
     required bool exited,
+    required bool dirtyEditor,
   }) => [
+    if (dirtyEditor)
+      Padding(
+        padding: const EdgeInsets.only(right: 5),
+        child: Container(
+          key: ValueKey('fterm-tab-dirty-dot-$tabId'),
+          width: 6,
+          height: 6,
+          decoration: BoxDecoration(
+            color: Color(theme.resolveAnsi256(3).argb),
+            shape: BoxShape.circle,
+          ),
+        ),
+      ),
     if (shared)
       Padding(
         padding: const EdgeInsets.only(right: 4),
@@ -1051,46 +1432,83 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ),
   ];
 
+  Color _resolveTabBackground(
+    tui.TerminalColorTheme theme, {
+    required bool selected,
+    required bool dirtyEditor,
+  }) {
+    final activeBg = Color(theme.background.argb);
+    if (!dirtyEditor) {
+      return selected ? activeBg : Colors.transparent;
+    }
+    final warning = Color(theme.resolveAnsi256(3).argb);
+    return selected
+        ? Color.lerp(activeBg, warning, 0.16)!
+        : warning.withValues(alpha: 0.14);
+  }
+
   Widget _buildHorizontalTabChip({
     required int index,
     required FtermTabState tab,
     required Map<String, FtermPaneController> panes,
+    required Map<String, ShaderEditorPane> editorPanes,
     required tui.TerminalColorTheme theme,
   }) {
     final selected = index == widget.workspace.activeTabIndex;
     final fg = Color(theme.foreground.argb);
-    final activeBg = Color(theme.background.argb);
-    final title = tab.resolveTitle(panes);
-    final exited = tab.isExited(panes);
+    final warning = Color(theme.resolveAnsi256(3).argb);
+    final title = tab.resolveTitle(panes, editorPanes: editorPanes);
+    final exited = tab.isExited(panes, editorPanes: editorPanes);
     final shared = tab.isShared(panes);
+    final dirtyEditor = widget.workspace.tabHasDirtyShaderEditor(tab);
+    final chipBg = _resolveTabBackground(
+      theme,
+      selected: selected,
+      dirtyEditor: dirtyEditor,
+    );
 
     return GestureDetector(
       key: ValueKey('fterm-tab-${tab.tabId}'),
       behavior: HitTestBehavior.opaque,
       onTap: () => _handleTabTap(index, tab.tabId),
+      onSecondaryTapDown: (details) =>
+          unawaited(_showTabContextMenu(details.globalPosition, index, tab)),
       child: Container(
         height: tabBarHeight,
         constraints: const BoxConstraints(minWidth: 72, maxWidth: 180),
         padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
-          color: selected ? activeBg : Colors.transparent,
+          color: chipBg,
           border: Border(
             right: BorderSide(color: fg.withValues(alpha: 0.12), width: 1),
+            bottom: dirtyEditor
+                ? BorderSide(color: warning, width: 2)
+                : BorderSide.none,
           ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ..._buildTabStatusBadges(theme, shared: shared, exited: exited),
+            ..._buildTabStatusBadges(
+              theme,
+              tabId: tab.tabId,
+              shared: shared,
+              exited: exited,
+              dirtyEditor: dirtyEditor,
+            ),
             Flexible(
               child: Text(
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: selected ? fg : fg.withValues(alpha: 0.68),
+                  color: dirtyEditor
+                      ? warning
+                      : (selected ? fg : fg.withValues(alpha: 0.68)),
                   fontSize: 11,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                  fontWeight: (selected || dirtyEditor)
+                      ? FontWeight.w600
+                      : FontWeight.normal,
                   fontFamily: castPrimaryFontFamily,
                 ),
               ),
@@ -1133,67 +1551,258 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     required int index,
     required FtermTabState tab,
     required Map<String, FtermPaneController> panes,
+    required Map<String, ShaderEditorPane> editorPanes,
     required tui.TerminalColorTheme theme,
   }) {
     final selected = index == widget.workspace.activeTabIndex;
     final fg = Color(theme.foreground.argb);
-    final title = tab.resolveTitle(panes);
-    final exited = tab.isExited(panes);
+    final warning = Color(theme.resolveAnsi256(3).argb);
+    final title = tab.resolveTitle(panes, editorPanes: editorPanes);
+    final exited = tab.isExited(panes, editorPanes: editorPanes);
     final shared = tab.isShared(panes);
-    return InkWell(
-      key: ValueKey('fterm-tab-${tab.tabId}'),
-      onTap: () => _handleTabTap(index, tab.tabId),
-      child: Container(
-        height: tabBarHeight,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        color: selected ? Color(theme.background.argb) : Colors.transparent,
-        child: Row(
-          children: [
-            ..._buildTabStatusBadges(theme, shared: shared, exited: exited),
-            Expanded(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: selected ? fg : fg.withValues(alpha: 0.7),
-                  fontSize: 11,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                  fontFamily: castPrimaryFontFamily,
-                ),
+    final dirtyEditor = widget.workspace.tabHasDirtyShaderEditor(tab);
+    final tileBg = _resolveTabBackground(
+      theme,
+      selected: selected,
+      dirtyEditor: dirtyEditor,
+    );
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onSecondaryTapDown: (details) =>
+          unawaited(_showTabContextMenu(details.globalPosition, index, tab)),
+      child: InkWell(
+        key: ValueKey('fterm-tab-${tab.tabId}'),
+        onTap: () => _handleTabTap(index, tab.tabId),
+        child: Container(
+          height: tabBarHeight,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: tileBg,
+            border: dirtyEditor
+                ? Border(left: BorderSide(color: warning, width: 2.5))
+                : null,
+          ),
+          child: Row(
+            children: [
+              ..._buildTabStatusBadges(
+                theme,
+                tabId: tab.tabId,
+                shared: shared,
+                exited: exited,
+                dirtyEditor: dirtyEditor,
               ),
-            ),
-            if (tab.unreadBellCount > 0)
-              Container(
-                key: ValueKey('fterm-tab-bell-${tab.tabId}'),
-                margin: const EdgeInsets.only(right: 4),
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                decoration: BoxDecoration(
-                  color: Color(theme.resolveAnsi256(3).argb),
-                  borderRadius: BorderRadius.circular(8),
-                ),
+              Expanded(
                 child: Text(
-                  '${tab.unreadBellCount}',
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: Color(theme.background.argb),
-                    fontSize: 9,
-                    fontWeight: FontWeight.bold,
+                    color: dirtyEditor
+                        ? warning
+                        : (selected ? fg : fg.withValues(alpha: 0.7)),
+                    fontSize: 11,
+                    fontWeight: (selected || dirtyEditor)
+                        ? FontWeight.w600
+                        : FontWeight.normal,
+                    fontFamily: castPrimaryFontFamily,
                   ),
                 ),
               ),
-            InkWell(
-              key: ValueKey('fterm-tab-close-${tab.tabId}'),
-              onTap: () => unawaited(widget.workspace.closeTab(index)),
-              child: Icon(
-                Icons.close,
-                size: 12,
-                color: fg.withValues(alpha: 0.55),
+              if (tab.unreadBellCount > 0)
+                Container(
+                  key: ValueKey('fterm-tab-bell-${tab.tabId}'),
+                  margin: const EdgeInsets.only(right: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Color(theme.resolveAnsi256(3).argb),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '${tab.unreadBellCount}',
+                    style: TextStyle(
+                      color: Color(theme.background.argb),
+                      fontSize: 9,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              InkWell(
+                key: ValueKey('fterm-tab-close-${tab.tabId}'),
+                onTap: () => unawaited(widget.workspace.closeTab(index)),
+                child: Icon(
+                  Icons.close,
+                  size: 12,
+                  color: fg.withValues(alpha: 0.55),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  ShaderEditorPane? _findTabEditorPane(FtermTabState tab) {
+    final focusedEditor = widget.workspace.shaderEditorPaneById(
+      tab.splitTree.focusedPaneId,
+    );
+    if (focusedEditor != null) return focusedEditor;
+    for (final paneId in tab.splitTree.paneIds) {
+      final editor = widget.workspace.shaderEditorPaneById(paneId);
+      if (editor != null) return editor;
+    }
+    return null;
+  }
+
+  Future<void> _showTabContextMenu(
+    Offset globalPosition,
+    int index,
+    FtermTabState tab,
+  ) async {
+    final overlayObj = Overlay.maybeOf(context)?.context.findRenderObject();
+    if (overlayObj is! RenderBox) return;
+    final tabId = tab.tabId;
+    final editorPane = _findTabEditorPane(tab);
+    final editorPaneId = editorPane?.paneId;
+    final action = await showMenu<_TabContextAction>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
+        Offset.zero & overlayObj.size,
+      ),
+      items: _buildTabContextMenuItems(editorPane),
+    );
+    if (!mounted || action == null) return;
+    final liveIndex = widget.workspace.tabs.indexWhere((t) => t.tabId == tabId);
+    if (liveIndex < 0) return;
+    final liveEditor = editorPaneId == null
+        ? null
+        : widget.workspace.shaderEditorPaneById(editorPaneId);
+    _applyTabContextAction(action, index: liveIndex, editorPane: liveEditor);
+  }
+
+  List<PopupMenuEntry<_TabContextAction>> _buildTabContextMenuItems(
+    ShaderEditorPane? editorPane,
+  ) {
+    final items = <PopupMenuEntry<_TabContextAction>>[];
+    if (editorPane != null) {
+      final isMacOs =
+          (widget.platformOverride ?? defaultTargetPlatform) ==
+          TargetPlatform.macOS;
+      final saveShortcut = isMacOs ? 'Cmd+S' : 'Alt+S';
+      final saveAsShortcut = isMacOs ? 'Cmd+Shift+S' : 'Alt+Shift+S';
+      final ctrl = editorPane.controller;
+      final previewActive = ctrl.previewMode != ShaderEditorPreviewMode.off;
+      final isSolo =
+          previewActive &&
+          ctrl.chainComposition == ShaderEditorChainComposition.solo;
+      final isBlend =
+          previewActive &&
+          ctrl.chainComposition ==
+              ShaderEditorChainComposition.blendWithWorkspace;
+      items.addAll(<PopupMenuEntry<_TabContextAction>>[
+        PopupMenuItem<_TabContextAction>(
+          key: const ValueKey('tab-menu-save-shader'),
+          value: _TabContextAction.saveShader,
+          child: Text('Save Shader ($saveShortcut)'),
+        ),
+        PopupMenuItem<_TabContextAction>(
+          key: const ValueKey('tab-menu-save-shader-as'),
+          value: _TabContextAction.saveShaderAs,
+          child: Text('Save Shader As... ($saveAsShortcut)'),
+        ),
+        const PopupMenuDivider(),
+        CheckedPopupMenuItem<_TabContextAction>(
+          key: const ValueKey('tab-menu-preview-solo'),
+          value: _TabContextAction.previewSolo,
+          checked: isSolo,
+          child: const Text('Preview: Solo'),
+        ),
+        CheckedPopupMenuItem<_TabContextAction>(
+          key: const ValueKey('tab-menu-preview-blend'),
+          value: _TabContextAction.previewBlend,
+          checked: isBlend,
+          child: const Text('Preview: Blend with Workspace'),
+        ),
+        CheckedPopupMenuItem<_TabContextAction>(
+          key: const ValueKey('tab-menu-preview-off'),
+          value: _TabContextAction.previewOff,
+          checked: !previewActive,
+          child: const Text('Preview: Off'),
+        ),
+        const PopupMenuDivider(),
+      ]);
+    }
+    items.addAll(const <PopupMenuEntry<_TabContextAction>>[
+      PopupMenuItem<_TabContextAction>(
+        key: ValueKey('tab-menu-rename'),
+        value: _TabContextAction.renameTab,
+        child: Text('Rename Tab'),
+      ),
+      PopupMenuItem<_TabContextAction>(
+        key: ValueKey('tab-menu-close'),
+        value: _TabContextAction.closeTab,
+        child: Text('Close Tab'),
+      ),
+    ]);
+    return items;
+  }
+
+  void _applyTabContextAction(
+    _TabContextAction action, {
+    required int index,
+    required ShaderEditorPane? editorPane,
+  }) {
+    switch (action) {
+      case _TabContextAction.saveShader:
+        if (editorPane != null) {
+          unawaited(widget.workspace.saveShaderEditorPane(editorPane.paneId));
+        }
+      case _TabContextAction.saveShaderAs:
+        if (editorPane != null) {
+          widget.workspace.selectTab(index);
+          widget.workspace.focusPane(editorPane.paneId);
+          editorPane.controller.beginSaveAs();
+        }
+      case _TabContextAction.previewSolo:
+        if (editorPane != null) {
+          _activateEditorPreviewComposition(
+            editorPane,
+            ShaderEditorChainComposition.solo,
+          );
+        }
+      case _TabContextAction.previewBlend:
+        if (editorPane != null) {
+          _activateEditorPreviewComposition(
+            editorPane,
+            ShaderEditorChainComposition.blendWithWorkspace,
+          );
+        }
+      case _TabContextAction.previewOff:
+        editorPane?.controller.setPreviewMode(ShaderEditorPreviewMode.off);
+      case _TabContextAction.renameTab:
+        widget.workspace.selectTab(index);
+        widget.workspace.setOverlay(FtermOverlay.rename);
+      case _TabContextAction.closeTab:
+        unawaited(widget.workspace.closeTab(index));
+    }
+  }
+
+  void _activateEditorPreviewComposition(
+    ShaderEditorPane editorPane,
+    ShaderEditorChainComposition composition,
+  ) {
+    final ctrl = editorPane.controller;
+    ctrl.setChainComposition(composition);
+    if (ctrl.previewMode == ShaderEditorPreviewMode.off) {
+      final targetMode = ctrl.detectedStageHint == ShaderStageHint.foreground
+          ? ShaderEditorPreviewMode.foreground
+          : ShaderEditorPreviewMode.background;
+      ctrl.setPreviewMode(targetMode);
+    }
   }
 
   void _handleTabTap(int index, String tabId) {
@@ -1221,6 +1830,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
     return [
       if (widget.workspace.isLeaderArmed) _buildLeaderBadge(theme),
+      if (widget.workspace.automationDriver.isRunning)
+        _buildAutomationActiveIndicator(theme),
       if (widget.workspace.shouldShowWhatsNewPill)
         _buildWhatsNewPill(theme, compact: compactWhatsNew),
       _buildConnectActionButton(theme),
@@ -1244,6 +1855,17 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         onTap: () => widget.workspace.updatePreferences(
           widget.workspace.preferences.copyWith(audioMuted: !muted),
         ),
+      ),
+      _chromeIconButton(
+        key: const ValueKey('fterm-command-palette-button'),
+        tooltip: _isWeb
+            ? r'Command Palette (Ctrl+\ Shift+P)'
+            : (_platform == TargetPlatform.macOS
+                  ? 'Command Palette (Cmd+Shift+P)'
+                  : 'Command Palette (Ctrl+Shift+P)'),
+        icon: Icons.manage_search,
+        color: fg.withValues(alpha: 0.72),
+        onTap: () => widget.workspace.openCommandPalette(initialInput: '>'),
       ),
       _buildSettingsActionButton(theme),
       _chromeIconButton(
@@ -1269,6 +1891,15 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ),
     ];
   }
+
+  Widget _buildAutomationActiveIndicator(tui.TerminalColorTheme theme) =>
+      _AutomationActiveIndicator(
+        driver: widget.workspace.automationDriver,
+        theme: theme,
+        height: tabBarHeight,
+        onTap: () =>
+            widget.workspace.openSettingsOverlay(initialSection: .automation),
+      );
 
   Widget _buildWhatsNewPill(
     tui.TerminalColorTheme theme, {
@@ -2208,6 +2839,269 @@ final class _CliFullPaneConflictBanner extends StatelessWidget {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _ShaderEmergencyStopPill extends StatelessWidget {
+  final FtermWorkspaceController workspace;
+
+  const _ShaderEmergencyStopPill({required this.workspace});
+
+  @override
+  Widget build(BuildContext context) {
+    final reason = workspace.shaderEmergencyStopReason;
+    final tooltip = reason == null
+        ? 'All GPU shaders bypassed via Emergency Stop.'
+        : 'Emergency Stop: $reason';
+    return Positioned(
+      bottom: 14,
+      right: 14,
+      child: Material(
+        color: Colors.transparent,
+        elevation: 12,
+        borderRadius: BorderRadius.circular(20),
+        child: Tooltip(
+          message: tooltip,
+          child: Container(
+            key: const ValueKey('fterm-shader-estop-pill'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xFFB42318),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: const Color(0xFFFFE4E6), width: 1.5),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0xAA000000),
+                  blurRadius: 14,
+                  offset: Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.warning_amber_rounded,
+                  size: 16,
+                  color: Color(0xFFFFFFFF),
+                ),
+                const SizedBox(width: 6),
+                const Text(
+                  'Shaders Stopped (Ctrl+Shift+F6)',
+                  style: TextStyle(
+                    color: Color(0xFFFFFFFF),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    fontFamily: castPrimaryFontFamily,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                InkWell(
+                  key: const ValueKey('fterm-shader-estop-resume'),
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () =>
+                      unawaited(workspace.resumeShadersFromEmergencyStop()),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFFFF),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Text(
+                      'Resume',
+                      style: TextStyle(
+                        color: Color(0xFF912018),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: castPrimaryFontFamily,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _ScaffoldAutomationPointerDispatcher
+    implements AutomationPointerDispatcher {
+  final Map<String, GlobalKey<State<TerminalSurface>>> _surfaceKeys;
+  final bool Function() _isMounted;
+
+  const _ScaffoldAutomationPointerDispatcher({
+    required this._surfaceKeys,
+    required this._isMounted,
+  });
+
+  TerminalSurfaceState? _resolveSurface(String paneId) {
+    if (!_isMounted()) return null;
+    final state = _surfaceKeys[paneId]?.currentState;
+    return state is TerminalSurfaceState ? state : null;
+  }
+
+  @override
+  bool injectPointer({
+    required String paneId,
+    required double x,
+    required double y,
+    bool pressed = false,
+  }) {
+    final surface = _resolveSurface(paneId);
+    if (surface == null) return false;
+    surface.injectShaderPointerNormalized(x: x, y: y, pressed: pressed);
+    return true;
+  }
+
+  @override
+  bool clearPointer({required String paneId}) {
+    final surface = _resolveSurface(paneId);
+    if (surface == null) return false;
+    surface.clearInjectedShaderPointer();
+    return true;
+  }
+}
+
+String _formatAutomationIndicatorTooltip(AutomationDriverViewModel driver) {
+  final scope = driver.allowPty ? 'Base + PTY' : 'Base only';
+  return 'Automation driver listening on 127.0.0.1:${driver.port} ($scope) '
+      '— Open Automation settings';
+}
+
+Color _automationIndicatorDotColor(
+  tui.TerminalColorTheme theme, {
+  required bool allowPty,
+}) => allowPty
+    ? Color(theme.resolveAnsi256(3).argb)
+    : Color(theme.resolveAnsi256(4).argb);
+
+final class _AutomationActiveIndicator extends StatelessWidget {
+  final AutomationDriverViewModel driver;
+  final tui.TerminalColorTheme theme;
+  final double height;
+  final VoidCallback onTap;
+
+  const _AutomationActiveIndicator({
+    required this.driver,
+    required this.theme,
+    required this.height,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = Color(theme.foreground.argb);
+    final dotColor = _automationIndicatorDotColor(
+      theme,
+      allowPty: driver.allowPty,
+    );
+    return Tooltip(
+      message: _formatAutomationIndicatorTooltip(driver),
+      child: InkWell(
+        key: const ValueKey('fterm-automation-indicator'),
+        onTap: onTap,
+        child: SizedBox(
+          width: 24,
+          height: height,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Icon(
+                Icons.api_outlined,
+                size: 14,
+                color: fg.withValues(alpha: 0.72),
+              ),
+              Positioned(
+                right: 3,
+                top: 5,
+                child: Container(
+                  key: const ValueKey('fterm-automation-indicator-dot'),
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _AutomationCornerPill extends StatelessWidget {
+  final AutomationDriverViewModel driver;
+  final tui.TerminalColorTheme theme;
+  final double topOffset;
+  final VoidCallback onTap;
+
+  const _AutomationCornerPill({
+    required this.driver,
+    required this.theme,
+    required this.topOffset,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = Color(theme.foreground.argb);
+    final bg = Color(theme.background.argb);
+    final dotColor = _automationIndicatorDotColor(
+      theme,
+      allowPty: driver.allowPty,
+    );
+    return Positioned(
+      top: topOffset,
+      right: 8,
+      child: Material(
+        color: Colors.transparent,
+        child: Tooltip(
+          message: _formatAutomationIndicatorTooltip(driver),
+          child: InkWell(
+            key: const ValueKey('fterm-automation-corner-pill'),
+            borderRadius: BorderRadius.circular(4),
+            onTap: onTap,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              decoration: BoxDecoration(
+                color: Color.lerp(bg, fg, 0.14)!.withValues(alpha: 0.88),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: fg.withValues(alpha: 0.2)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.api_outlined,
+                    size: 12,
+                    color: fg.withValues(alpha: 0.78),
+                  ),
+                  const SizedBox(width: 4),
+                  Container(
+                    key: const ValueKey('fterm-automation-corner-pill-dot'),
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: dotColor,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );

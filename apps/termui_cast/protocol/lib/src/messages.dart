@@ -17,8 +17,15 @@ final class AuthFrame extends CastMessage {
   /// Bearer token secret (empty when connecting to unauthenticated loopback).
   final String token;
 
+  /// Whether the connecting peer supports capability-negotiated `0x1C` [ShaderFrame] messages.
+  final bool shaderFrames;
+
   /// Creates an authentication handshake frame.
-  const AuthFrame({required this.role, required this.token});
+  const AuthFrame({
+    required this.role,
+    required this.token,
+    this.shaderFrames = false,
+  });
 }
 
 /// Server acknowledgment confirming successful peer authentication.

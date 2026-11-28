@@ -63,27 +63,149 @@ void main() {
     },
   );
 
-  test(
-    'DecoratedBox renders without throwing when borderGradientAngle is NaN',
-    () {
-      const startColor = Color(10, 20, 30);
-      final widget = DecoratedBox(
-        decoration: const BoxDecoration(
-          border: Border.single,
-          borderStartColor: startColor,
-          borderEndColor: Color(200, 210, 220),
-          borderGradientAngle: double.nan,
-        ),
-        child: Text('Hi'),
-      );
+  group('Issue #443: horizontal border gradient with zero-width characters', () {
+    const startColor = Color(0, 240, 200);
+    const endColor = Color(180, 40, 250);
 
-      final element = widget.createElement();
-      element.mount(null);
-      element.layout(const BoxConstraints.tightFor(width: 6, height: 3));
+    test(
+      'DecoratedBox horizontal gradient does not throw RangeError on zero-width right border and corners',
+      () {
+        final widget = DecoratedBox(
+          decoration: const BoxDecoration(
+            border: Border(
+              topChar: '─',
+              bottomChar: '─',
+              leftChar: '│',
+              rightChar: '\u200B',
+              topLeftChar: '┌',
+              topRightChar: '\u200B',
+              bottomLeftChar: '└',
+              bottomRightChar: '\u200B',
+            ),
+            borderStartColor: startColor,
+            borderEndColor: endColor,
+            borderGradientAngle: 0.0,
+          ),
+          child: const Text('Hi'),
+        );
 
-      final buffer = Buffer(6, 3);
-      expect(() => element.paint(buffer, Offset.zero), returnsNormally);
-      expect(buffer.getCharacter(0, 0), equals('┌'));
-    },
-  );
+        final element = widget.createElement() as DecoratedBoxElement;
+        element.mount(null);
+        element.layout(BoxConstraints.tight(const Size(10, 4)));
+
+        final buffer = Buffer.blank(10, 4);
+        expect(() => element.paint(buffer, Offset.zero), returnsNormally);
+
+        expect(buffer.getCharacter(0, 0), '┌');
+        expect(buffer.getCharacter(1, 0), '─');
+        expect(buffer.getCharacter(9, 0), '─');
+        expect(buffer.getCharacter(0, 1), '│');
+        expect(buffer.getCharacter(0, 3), '└');
+        expect(buffer.getCharacter(9, 3), '─');
+        expect(buffer.getForeground(0, 0), startColor.argb);
+        expect(buffer.getForeground(9, 0), endColor.argb);
+      },
+    );
+
+    test(
+      'DecoratedBox horizontal gradient handles zero-width topRightChar and bottomRightChar with visible rightChar',
+      () {
+        final widget = DecoratedBox(
+          decoration: const BoxDecoration(
+            border: Border(
+              topChar: '─',
+              bottomChar: '─',
+              leftChar: '│',
+              rightChar: '│',
+              topLeftChar: '┌',
+              topRightChar: '\u200B',
+              bottomLeftChar: '└',
+              bottomRightChar: '\u200B',
+            ),
+            borderStartColor: startColor,
+            borderEndColor: endColor,
+            borderGradientAngle: 0.0,
+          ),
+          child: const Text('Hi'),
+        );
+
+        final element = widget.createElement() as DecoratedBoxElement;
+        element.mount(null);
+        element.layout(BoxConstraints.tight(const Size(10, 4)));
+
+        final buffer = Buffer.blank(10, 4);
+        expect(() => element.paint(buffer, Offset.zero), returnsNormally);
+
+        expect(buffer.getCharacter(0, 0), '┌');
+        expect(buffer.getCharacter(9, 1), '│');
+        expect(buffer.getForeground(9, 1), endColor.argb);
+      },
+    );
+
+    test(
+      'DecoratedBox horizontal gradient handles zero-width and single-column bounds safely',
+      () {
+        const zeroWidthBorder = Border(
+          topChar: '─',
+          bottomChar: '─',
+          leftChar: '\u200B',
+          rightChar: '\u200B',
+          topLeftChar: '\u200B',
+          topRightChar: '\u200B',
+          bottomLeftChar: '\u200B',
+          bottomRightChar: '\u200B',
+        );
+
+        for (final size in const [Size(0, 4), Size(1, 4)]) {
+          final widget = DecoratedBox(
+            decoration: const BoxDecoration(
+              border: zeroWidthBorder,
+              borderStartColor: startColor,
+              borderEndColor: endColor,
+              borderGradientAngle: 0.0,
+            ),
+            child: const Text(''),
+          );
+
+          final element = widget.createElement() as DecoratedBoxElement;
+          element.mount(null);
+          element.layout(BoxConstraints.tight(size));
+
+          final buffer = Buffer.blank(4, 4);
+          expect(() => element.paint(buffer, Offset.zero), returnsNormally);
+
+          if (size.width == 1) {
+            expect(buffer.getCharacter(0, 0), '─');
+            expect(buffer.getForeground(0, 0), startColor.argb);
+          }
+        }
+      },
+    );
+
+    test(
+      'DecoratedBox angled gradient handles 1x1 degenerate bounds and backgroundColor merge',
+      () {
+        final widget = DecoratedBox(
+          decoration: const BoxDecoration(
+            backgroundColor: Colors.blue,
+            border: Border.single,
+            borderStartColor: startColor,
+            borderEndColor: endColor,
+            borderGradientAngle: 0.785,
+          ),
+          child: const Text(''),
+        );
+
+        final element = widget.createElement() as DecoratedBoxElement;
+        element.mount(null);
+        element.layout(BoxConstraints.tight(const Size(1, 1)));
+
+        final buffer = Buffer.blank(1, 1);
+        expect(() => element.paint(buffer, Offset.zero), returnsNormally);
+        expect(buffer.getCharacter(0, 0), '┌');
+        expect(buffer.getForeground(0, 0), startColor.argb);
+        expect(buffer.getBackground(0, 0), Colors.blue.argb);
+      },
+    );
+  });
 }

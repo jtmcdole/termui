@@ -1,6 +1,6 @@
 name: fterm
 description: Flutter web and native desktop monospace terminal client and mux for TermUI PTY casting.
-version: 0.6.0
+version: 0.9.0
 publish_to: none
 resolution: workspace
 
@@ -17,21 +17,22 @@ dependencies:
     sdk: flutter
   material_ui: ^1.3.0
   path: ^1.9.1
+  source_span: ^1.10.0
   stream_channel: ^2.1.4
-  termui: ^0.21.0
+  termui: ^0.22.0
   termui_audio_flutter: ^0.5.1
-  termui_cast_client_core: ^0.5.0
-  termui_cast_protocol: ^0.4.0
-  termui_caster_cli: ^0.4.0
-  termui_flutter: ^0.16.0
-  termui_pty: ^0.16.0
+  termui_cast_client_core: ^0.5.2
+  termui_cast_protocol: ^0.5.0
+  termui_caster_cli: ^0.5.0
+  termui_flutter: ^0.18.0
+  termui_pty: ^0.17.0
   web: ^1.1.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  termui_cast_server: ^0.4.0
-  termui_test: ^0.4.12
+  termui_cast_server: ^0.4.3
+  termui_test: ^0.4.15
 
 flutter:
   uses-material-design: true
@@ -41,6 +42,7 @@ flutter:
     - fonts/LICENSE-SymbolsNerdFont.txt
     - fonts/OFL-CascadiaMonoPL.txt
     - fonts/OFL-NotoColorEmoji.txt
+    - assets/thanks/
     - web/favicon.svg
   fonts:
     - family: Cascadia Mono

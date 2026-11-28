@@ -2,6 +2,7 @@
 
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -231,6 +232,76 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     });
   }
 
+  static const _pipeBufferSize = 65536;
+  static final int _isolatePipeNonce = Random.secure().nextInt(0x7fffffff);
+  static int _pipeSequence = 0;
+
+  static void _signalWriteStop(Pointer<IntPtr> pStopEvent) {
+    if (pStopEvent.address == 0) return;
+    final handle = pStopEvent.value;
+    if (handle != 0) {
+      win32.SetEvent(win32.HANDLE(Pointer.fromAddress(handle)));
+    }
+  }
+
+  static void _closeInputWriteOnce(
+    Pointer<IntPtr> pLock,
+    Pointer<IntPtr> pInputWriteSide,
+  ) {
+    if (pInputWriteSide.address == 0) return;
+    _withLock(pLock, () {
+      final handle = pInputWriteSide.value;
+      if (handle != 0) {
+        pInputWriteSide.value = 0;
+        win32.CloseHandle(win32.HANDLE(Pointer.fromAddress(handle)));
+      }
+    });
+  }
+
+  /// Creates an input pipe whose write end supports overlapped I/O (allowing
+  /// race-free stop-event cancellation via `WaitForMultipleObjects`) while the
+  /// read end remains synchronous as required by ConPTY and legacy child stdin.
+  static ({int readHandle, int writeHandle})? _createOverlappedInputPipe(
+    Arena arena, {
+    Pointer<win32.SECURITY_ATTRIBUTES>? readSecurityAttributes,
+  }) {
+    final seq = ++_pipeSequence;
+    final name =
+        r'\\.\pipe\pty2_in_'
+        '${pid}_${_isolatePipeNonce}_$seq';
+    final lpName = name.toPcwstr(allocator: arena);
+    final hWrite = win32.CreateNamedPipe(
+      lpName,
+      win32.FILE_FLAGS_AND_ATTRIBUTES(
+        win32.PIPE_ACCESS_OUTBOUND |
+            win32.FILE_FLAG_OVERLAPPED |
+            win32.FILE_FLAG_FIRST_PIPE_INSTANCE,
+      ),
+      win32.NAMED_PIPE_MODE(win32.PIPE_TYPE_BYTE | win32.PIPE_WAIT),
+      1,
+      _pipeBufferSize,
+      _pipeBufferSize,
+      0,
+      null,
+    );
+    if (!hWrite.isValid) return null;
+
+    final hReadResult = win32.CreateFile(
+      lpName,
+      win32.GENERIC_READ,
+      win32.FILE_SHARE_MODE(0),
+      readSecurityAttributes,
+      win32.FILE_CREATION_DISPOSITION(win32.OPEN_EXISTING),
+      win32.FILE_FLAGS_AND_ATTRIBUTES(win32.FILE_ATTRIBUTE_NORMAL),
+      null,
+    );
+    if (!hReadResult.value.isValid) {
+      win32.CloseHandle(hWrite);
+      return null;
+    }
+    return (readHandle: hReadResult.value.address, writeHandle: hWrite.address);
+  }
+
   static void _closeRawHandle(int address) {
     if (address != 0) {
       win32.CloseHandle(win32.HANDLE(Pointer.fromAddress(address)));
@@ -319,14 +390,10 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     win32.PCWSTR? pwstrCurrentDirectory,
     Pointer<Utf16>? pEnvironment,
   ) {
-    final hInputReadPipe = arena<IntPtr>();
-    final hInputWritePipe = arena<IntPtr>();
-    final pipe1 = win32.CreatePipe(
-      hInputReadPipe.cast<win32.HANDLE>(),
-      hInputWritePipe.cast<win32.HANDLE>(),
-      nullptr,
-      0,
-    );
+    final inputPipe = _createOverlappedInputPipe(arena);
+    if (inputPipe == null) return null;
+    final hInputReadPipe = inputPipe.readHandle;
+    final hInputWritePipe = inputPipe.writeHandle;
 
     final hOutReadPipe = arena<IntPtr>();
     final hOutWritePipe = arena<IntPtr>();
@@ -334,25 +401,24 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       hOutReadPipe.cast<win32.HANDLE>(),
       hOutWritePipe.cast<win32.HANDLE>(),
       nullptr,
-      0,
+      _pipeBufferSize,
     );
 
     void closeConPtyPipes() {
-      _closeRawHandle(hInputReadPipe.value);
-      _closeRawHandle(hInputWritePipe.value);
+      _closeRawHandle(hInputReadPipe);
+      _closeRawHandle(hInputWritePipe);
       _closeRawHandle(hOutReadPipe.value);
       _closeRawHandle(hOutWritePipe.value);
     }
 
-    if (pipe1.error != win32.ERROR_SUCCESS ||
-        pipe2.error != win32.ERROR_SUCCESS) {
+    if (!pipe2.value) {
       closeConPtyPipes();
       return null;
     }
 
     final created = _createConPtyHandle(
       arena,
-      hInputReadPipe.value,
+      hInputReadPipe,
       hOutWritePipe.value,
     );
     if (created == null) {
@@ -400,11 +466,11 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
 
     final hProcess = win32.HANDLE(Pointer.fromAddress(pi.ref.hProcess.address));
     win32.CloseHandle(pi.ref.hThread);
-    _closeRawHandle(hInputReadPipe.value);
+    _closeRawHandle(hInputReadPipe);
     _closeRawHandle(hOutWritePipe.value);
 
     return PtyCoreWindows._(
-      win32.HANDLE(Pointer.fromAddress(hInputWritePipe.value)),
+      win32.HANDLE(Pointer.fromAddress(hInputWritePipe)),
       win32.HANDLE(Pointer.fromAddress(hOutReadPipe.value)),
       win32.HANDLE(nullptr),
       win32.HANDLE(nullptr),
@@ -426,30 +492,31 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       ..lpSecurityDescriptor = nullptr
       ..bInheritHandle = true;
 
-    final hInputReadPipe = arena<IntPtr>();
-    final hInputWritePipe = arena<IntPtr>();
-    win32.CreatePipe(
-      hInputReadPipe.cast<win32.HANDLE>(),
-      hInputWritePipe.cast<win32.HANDLE>(),
-      saLegacy,
-      0,
+    final inputPipe = _createOverlappedInputPipe(
+      arena,
+      readSecurityAttributes: saLegacy,
     );
+    if (inputPipe == null) {
+      return PtyCoreWindows._failed();
+    }
+    final hInputReadPipe = inputPipe.readHandle;
+    final hInputWritePipe = inputPipe.writeHandle;
 
     final hOutReadPipe = arena<IntPtr>();
     final hOutWritePipe = arena<IntPtr>();
-    win32.CreatePipe(
+    final outPipeOk = win32.CreatePipe(
       hOutReadPipe.cast<win32.HANDLE>(),
       hOutWritePipe.cast<win32.HANDLE>(),
       saLegacy,
-      0,
+      _pipeBufferSize,
     );
+    if (!outPipeOk.value) {
+      _closeRawHandle(hInputReadPipe);
+      _closeRawHandle(hInputWritePipe);
+      return PtyCoreWindows._failed();
+    }
 
     const handleFlagInherit = 1;
-    win32.SetHandleInformation(
-      win32.HANDLE(Pointer.fromAddress(hInputWritePipe.value)),
-      handleFlagInherit,
-      win32.HANDLE_FLAGS(0),
-    );
     win32.SetHandleInformation(
       win32.HANDLE(Pointer.fromAddress(hOutReadPipe.value)),
       handleFlagInherit,
@@ -460,7 +527,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     siLegacy.ref
       ..cb = sizeOf<win32.STARTUPINFO>()
       ..dwFlags = win32.STARTF_USESTDHANDLES
-      ..hStdInput = win32.HANDLE(Pointer.fromAddress(hInputReadPipe.value))
+      ..hStdInput = win32.HANDLE(Pointer.fromAddress(hInputReadPipe))
       ..hStdOutput = win32.HANDLE(Pointer.fromAddress(hOutWritePipe.value))
       ..hStdError = win32.HANDLE(Pointer.fromAddress(hOutWritePipe.value));
 
@@ -479,8 +546,8 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     );
 
     if (!piLegacyRet.value) {
-      _closeRawHandle(hInputReadPipe.value);
-      _closeRawHandle(hInputWritePipe.value);
+      _closeRawHandle(hInputReadPipe);
+      _closeRawHandle(hInputWritePipe);
       _closeRawHandle(hOutReadPipe.value);
       _closeRawHandle(hOutWritePipe.value);
       return PtyCoreWindows._failed();
@@ -488,11 +555,11 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
 
     final hProcess = win32.HANDLE(Pointer.fromAddress(pi.ref.hProcess.address));
     win32.CloseHandle(pi.ref.hThread);
-    _closeRawHandle(hInputReadPipe.value);
+    _closeRawHandle(hInputReadPipe);
     _closeRawHandle(hOutWritePipe.value);
 
     return PtyCoreWindows._(
-      win32.HANDLE(Pointer.fromAddress(hInputWritePipe.value)),
+      win32.HANDLE(Pointer.fromAddress(hInputWritePipe)),
       win32.HANDLE(Pointer.fromAddress(hOutReadPipe.value)),
       win32.HANDLE(nullptr),
       win32.HANDLE(nullptr),
@@ -538,7 +605,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
   }
 
   PtyCoreWindows._(
-    this._inputWriteSide,
+    win32.HANDLE inputWriteSide,
     win32.HANDLE outputReadSide,
     this._inputReadSide,
     this._outputWriteSide,
@@ -547,19 +614,22 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     _PseudoConsoleBindings? conPtyBindings,
   }) : _conPtyBindings = conPtyBindings,
        _failed = false {
-    _writeBuffer = calloc<Uint8>(_bufferSize + 1);
-    _pWritten = calloc<Uint32>();
-
     final readBuffer = calloc<Uint8>(_bufferSize + 1);
     final pReadlen = calloc<Uint32>();
 
     final pLock = calloc<IntPtr>();
     final pHPty = calloc<IntPtr>()..value = hPty ?? 0;
     final pOutputReadSide = calloc<IntPtr>()..value = outputReadSide.address;
+    final pInputWriteSide = calloc<IntPtr>()..value = inputWriteSide.address;
+    final hStopEvent = win32.CreateEvent(null, true, false, null).value;
+    final pStopEvent = calloc<IntPtr>()
+      ..value = hStopEvent.isValid ? hStopEvent.address : 0;
     final pHProcess = calloc<IntPtr>()..value = hProcess.address;
     _pLock = pLock;
     _pHPty = pHPty;
     _pOutputReadSide = pOutputReadSide;
+    _pInputWriteSide = pInputWriteSide;
+    _pStopEvent = pStopEvent;
     _pHProcess = pHProcess;
 
     _worker = PtyCoreWindowsWorker(
@@ -567,6 +637,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       pOutputReadSide: pOutputReadSide,
       pHProcess: pHProcess,
       pHPty: pHPty,
+      pStopEvent: pStopEvent,
       closePtyPtr: conPtyBindings?.closePtr,
       buffer: readBuffer,
       pReadlen: pReadlen,
@@ -574,45 +645,48 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       failed: false,
     );
 
-    _finalizer.attach(this, _writeBuffer.cast(), detach: _writeDetachToken);
-    _finalizer.attach(this, _pWritten.cast(), detach: _writeDetachToken);
     _finalizer.attach(this, _pLock.cast(), detach: this);
     _finalizer.attach(this, _pHPty.cast(), detach: this);
     _finalizer.attach(this, _pOutputReadSide.cast(), detach: this);
+    _finalizer.attach(this, _pInputWriteSide.cast(), detach: this);
+    _finalizer.attach(this, _pStopEvent.cast(), detach: this);
     _finalizer.attach(this, _pHProcess.cast(), detach: this);
 
-    _attachHandleFinalizer(_inputWriteSide);
+    _attachHandleFinalizer(inputWriteSide, detach: _inputWriteDetachToken);
+    if (hStopEvent.isValid) {
+      _attachHandleFinalizer(hStopEvent, detach: _stopEventDetachToken);
+    }
     _attachHandleFinalizer(_inputReadSide);
     _attachHandleFinalizer(_outputWriteSide);
   }
 
-  void _attachHandleFinalizer(win32.HANDLE handle) {
+  void _attachHandleFinalizer(win32.HANDLE handle, {Object? detach}) {
     if (handle.address != 0) {
       _closeHandleFinalizer.attach(
         this,
         Pointer.fromAddress(handle.address),
-        detach: this,
+        detach: detach ?? this,
       );
     }
   }
 
   PtyCoreWindows._failed()
-    : _inputWriteSide = win32.HANDLE(nullptr),
-      _inputReadSide = win32.HANDLE(nullptr),
+    : _inputReadSide = win32.HANDLE(nullptr),
       _outputWriteSide = win32.HANDLE(nullptr),
       _conPtyBindings = null,
       _failed = true {
-    _writeBuffer = nullptr;
-    _pWritten = nullptr;
     _pLock = nullptr;
     _pHPty = nullptr;
     _pOutputReadSide = nullptr;
+    _pInputWriteSide = nullptr;
+    _pStopEvent = nullptr;
     _pHProcess = nullptr;
     _worker = PtyCoreWindowsWorker(
       pLock: nullptr,
       pOutputReadSide: null,
       pHProcess: null,
       pHPty: null,
+      pStopEvent: null,
       closePtyPtr: null,
       buffer: nullptr,
       pReadlen: nullptr,
@@ -621,26 +695,45 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     );
   }
 
-  win32.HANDLE _inputWriteSide;
   win32.HANDLE _inputReadSide;
   win32.HANDLE _outputWriteSide;
   final _PseudoConsoleBindings? _conPtyBindings;
   final bool _failed;
-  final Object _writeDetachToken = Object();
+  final Object _inputWriteDetachToken = Object();
+  final Object _stopEventDetachToken = Object();
+  bool _writerTaken = false;
 
   late final Pointer<IntPtr> _pLock;
   late final Pointer<IntPtr> _pHPty;
   late final Pointer<IntPtr> _pOutputReadSide;
+  late final Pointer<IntPtr> _pInputWriteSide;
+  late final Pointer<IntPtr> _pStopEvent;
   late final Pointer<IntPtr> _pHProcess;
 
   static const _bufferSize = 4096;
-  late Pointer<Uint8> _writeBuffer;
-  late Pointer<Uint32> _pWritten;
 
   late final PtyCoreWindowsWorker _worker;
 
   @override
   PtyCoreWindowsWorker get worker => _worker;
+
+  @override
+  PtyCoreWriter takeWriter() {
+    if (_writerTaken) {
+      throw StateError('PTY writer ownership has already been transferred.');
+    }
+    _writerTaken = true;
+    _closeHandleFinalizer.detach(_inputWriteDetachToken);
+    if (_failed || _killed) {
+      _closeInputWriteOnce(_pLock, _pInputWriteSide);
+      return const ClosedPtyCoreWriter();
+    }
+    return _PtyCoreWindowsWriter(
+      pLock: _pLock,
+      pInputWriteSide: _pInputWriteSide,
+      pStopEvent: _pStopEvent,
+    );
+  }
 
   static final _finalizer = NativeFinalizer(calloc.nativeFree);
 
@@ -668,7 +761,11 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
   Uint8List? read() => _worker.read();
 
   @override
-  void onReaderClosed() {}
+  void onReaderClosed() {
+    if (!_failed) {
+      _signalWriteStop(_pStopEvent);
+    }
+  }
 
   @override
   int? exitCodeNonBlocking() {
@@ -705,16 +802,8 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     if (_failed || _killed) return true;
     _killed = true;
 
-    if (_writeBuffer != nullptr) {
-      calloc.free(_writeBuffer);
-      _writeBuffer = nullptr;
-    }
-    if (_pWritten != nullptr) {
-      calloc.free(_pWritten);
-      _pWritten = nullptr;
-    }
-    _finalizer.detach(_writeDetachToken);
     _closeHandleFinalizer.detach(this);
+    _signalWriteStop(_pStopEvent);
 
     final ret = _withLock(_pLock, () {
       final hProcAddress = _pHProcess.address != 0 ? _pHProcess.value : 0;
@@ -725,13 +814,15 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
           ).value;
     });
     _closePseudoConsoleOnce(_pLock, _pHPty, _conPtyBindings?.closePtr);
+    if (!_writerTaken) {
+      _closeHandleFinalizer.detach(_inputWriteDetachToken);
+      _closeInputWriteOnce(_pLock, _pInputWriteSide);
+    }
 
     _closeRawHandle(_inputReadSide.address);
     _inputReadSide = win32.HANDLE(nullptr);
     _closeRawHandle(_outputWriteSide.address);
     _outputWriteSide = win32.HANDLE(nullptr);
-    _closeRawHandle(_inputWriteSide.address);
-    _inputWriteSide = win32.HANDLE(nullptr);
     _closeReadSideOnce(_pLock, _pOutputReadSide);
     return ret;
   }
@@ -767,21 +858,230 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
 
   @override
   void write(List<int> data) {
-    if (_failed || _killed || _writeBuffer == nullptr) return;
-    var offset = 0;
-    while (offset < data.length) {
-      final remaining = data.length - offset;
-      final chunkLen = remaining > _bufferSize ? _bufferSize : remaining;
-      _writeBuffer.asTypedList(chunkLen).setRange(0, chunkLen, data, offset);
-      win32.WriteFile(
-        _inputWriteSide,
-        _writeBuffer,
-        chunkLen,
-        _pWritten,
-        nullptr,
+    if (_writerTaken) {
+      throw StateError(
+        'PTY writer ownership has already been transferred via takeWriter().',
       );
-      offset += chunkLen;
     }
+    if (_failed || _killed || data.isEmpty) return;
+    final bytes = data is Uint8List ? data : Uint8List.fromList(data);
+    final handleAddress = _withLock(_pLock, () => _pInputWriteSide.value);
+    final stopEventAddress = _pStopEvent.address != 0 ? _pStopEvent.value : 0;
+    if (handleAddress == 0 || stopEventAddress == 0) return;
+
+    final ioEvent = win32.CreateEvent(null, true, false, null).value;
+    if (!ioEvent.isValid) return;
+    try {
+      using((arena) {
+        final buf = arena<Uint8>(_PtyCoreWindowsWriter._writeChunkSize);
+        final pWritten = arena<Uint32>();
+        final pOverlapped = arena<win32.OVERLAPPED>();
+        final pWaitHandles = arena<Pointer>(2);
+        pWaitHandles[0] = Pointer.fromAddress(stopEventAddress);
+        pWaitHandles[1] = Pointer.fromAddress(ioEvent.address);
+        _PtyCoreWindowsWriter._writeOverlappedLoop(
+          bytes: bytes,
+          handle: win32.HANDLE(Pointer.fromAddress(handleAddress)),
+          stopEvent: win32.HANDLE(Pointer.fromAddress(stopEventAddress)),
+          ioEvent: ioEvent,
+          buf: buf,
+          pWritten: pWritten,
+          pOverlapped: pOverlapped,
+          pWaitHandles: pWaitHandles,
+        );
+      });
+    } finally {
+      win32.CloseHandle(ioEvent);
+    }
+  }
+}
+
+final class _PtyCoreWindowsWriter implements PtyCoreWriter {
+  static const _writeChunkSize = 16384;
+  static const _infinite = 0xFFFFFFFF;
+
+  final Pointer<IntPtr> _pLock;
+  final Pointer<IntPtr> _pInputWriteSide;
+  final Pointer<IntPtr> _pStopEvent;
+
+  bool _freed = false;
+  Pointer<Uint8>? _writeBuffer;
+  Pointer<Uint32>? _pWritten;
+  Pointer<win32.OVERLAPPED>? _pOverlapped;
+  Pointer<Pointer>? _pWaitHandles;
+  int _ioEventAddress = 0;
+
+  _PtyCoreWindowsWriter({
+    required Pointer<IntPtr> pLock,
+    required Pointer<IntPtr> pInputWriteSide,
+    required Pointer<IntPtr> pStopEvent,
+  }) : _pLock = pLock,
+       _pInputWriteSide = pInputWriteSide,
+       _pStopEvent = pStopEvent;
+
+  int _resolveStopEventAddress() =>
+      _pStopEvent.address != 0 ? _pStopEvent.value : 0;
+
+  bool _isStopSignaled(int stopEventAddress) {
+    if (stopEventAddress == 0) return true;
+    final wait = win32.WaitForSingleObject(
+      win32.HANDLE(Pointer.fromAddress(stopEventAddress)),
+      0,
+    );
+    return wait.value == win32.WAIT_OBJECT_0;
+  }
+
+  int _resolveActiveHandle() {
+    if (_freed || _pInputWriteSide.address == 0) return 0;
+    final stopEventAddress = _resolveStopEventAddress();
+    if (_isStopSignaled(stopEventAddress)) return 0;
+    return PtyCoreWindows._withLock(_pLock, () => _pInputWriteSide.value);
+  }
+
+  static int _writeSingleChunkOverlapped({
+    required win32.HANDLE handle,
+    required win32.HANDLE ioEvent,
+    required Pointer<Uint8> buf,
+    required int chunkLen,
+    required Pointer<Uint32> pWritten,
+    required Pointer<win32.OVERLAPPED> pOverlapped,
+    required Pointer<Pointer> pWaitHandles,
+  }) {
+    win32.ResetEvent(ioEvent);
+    pOverlapped.ref
+      ..Internal = 0
+      ..InternalHigh = 0
+      ..Offset = 0
+      ..OffsetHigh = 0
+      ..hEvent = ioEvent;
+    pWritten.value = 0;
+
+    final ret = win32.WriteFile(handle, buf, chunkLen, pWritten, pOverlapped);
+    if (ret.value) return pWritten.value;
+    if (ret.error != win32.ERROR_IO_PENDING) return 0;
+
+    final wait = win32.WaitForMultipleObjects(
+      2,
+      pWaitHandles,
+      false,
+      _infinite,
+    );
+    if (wait.value == win32.WAIT_EVENT(win32.WAIT_OBJECT_0 + 1)) {
+      final done = win32.GetOverlappedResult(
+        handle,
+        pOverlapped,
+        pWritten,
+        false,
+      );
+      return done.value ? pWritten.value : 0;
+    }
+
+    // Stop event signaled (WAIT_OBJECT_0) or wait failed: cancel the pending
+    // IRP and wait for kernel completion before reusing or freeing buffers.
+    win32.CancelIoEx(handle, pOverlapped);
+    win32.GetOverlappedResult(handle, pOverlapped, pWritten, true);
+    return 0;
+  }
+
+  static PtyWriteStatus _writeOverlappedLoop({
+    required Uint8List bytes,
+    required win32.HANDLE handle,
+    required win32.HANDLE stopEvent,
+    required win32.HANDLE ioEvent,
+    required Pointer<Uint8> buf,
+    required Pointer<Uint32> pWritten,
+    required Pointer<win32.OVERLAPPED> pOverlapped,
+    required Pointer<Pointer> pWaitHandles,
+  }) {
+    var offset = 0;
+    while (offset < bytes.length) {
+      if (win32.WaitForSingleObject(stopEvent, 0).value ==
+          win32.WAIT_OBJECT_0) {
+        return PtyWriteStatus.closed;
+      }
+      final remaining = bytes.length - offset;
+      final chunkLen = remaining > _writeChunkSize
+          ? _writeChunkSize
+          : remaining;
+      buf.asTypedList(chunkLen).setRange(0, chunkLen, bytes, offset);
+
+      final written = _writeSingleChunkOverlapped(
+        handle: handle,
+        ioEvent: ioEvent,
+        buf: buf,
+        chunkLen: chunkLen,
+        pWritten: pWritten,
+        pOverlapped: pOverlapped,
+        pWaitHandles: pWaitHandles,
+      );
+      if (written == 0) return PtyWriteStatus.closed;
+      offset += written;
+    }
+    return PtyWriteStatus.written;
+  }
+
+  bool _ensureBuffersAllocated(int stopEventAddress) {
+    if (_ioEventAddress == 0) {
+      final ev = win32.CreateEvent(null, true, false, null).value;
+      if (!ev.isValid) return false;
+      _ioEventAddress = ev.address;
+    }
+    _writeBuffer ??= calloc<Uint8>(_writeChunkSize);
+    _pWritten ??= calloc<Uint32>();
+    _pOverlapped ??= calloc<win32.OVERLAPPED>();
+    final handles = _pWaitHandles ??= calloc<Pointer>(2);
+    handles[0] = Pointer.fromAddress(stopEventAddress);
+    handles[1] = Pointer.fromAddress(_ioEventAddress);
+    return true;
+  }
+
+  @override
+  PtyWriteStatus write(Uint8List data) {
+    final handleAddress = _resolveActiveHandle();
+    if (handleAddress == 0) return PtyWriteStatus.closed;
+    if (data.isEmpty) return PtyWriteStatus.written;
+
+    final stopEventAddress = _resolveStopEventAddress();
+    if (!_ensureBuffersAllocated(stopEventAddress)) {
+      return PtyWriteStatus.closed;
+    }
+    return _writeOverlappedLoop(
+      bytes: data,
+      handle: win32.HANDLE(Pointer.fromAddress(handleAddress)),
+      stopEvent: win32.HANDLE(Pointer.fromAddress(stopEventAddress)),
+      ioEvent: win32.HANDLE(Pointer.fromAddress(_ioEventAddress)),
+      buf: _writeBuffer!,
+      pWritten: _pWritten!,
+      pOverlapped: _pOverlapped!,
+      pWaitHandles: _pWaitHandles!,
+    );
+  }
+
+  @override
+  void free() {
+    if (_freed) return;
+    _freed = true;
+    if (_writeBuffer != null && _writeBuffer != nullptr) {
+      calloc.free(_writeBuffer!);
+      _writeBuffer = null;
+    }
+    if (_pWritten != null && _pWritten != nullptr) {
+      calloc.free(_pWritten!);
+      _pWritten = null;
+    }
+    if (_pOverlapped != null && _pOverlapped != nullptr) {
+      calloc.free(_pOverlapped!);
+      _pOverlapped = null;
+    }
+    if (_pWaitHandles != null && _pWaitHandles != nullptr) {
+      calloc.free(_pWaitHandles!);
+      _pWaitHandles = null;
+    }
+    if (_ioEventAddress != 0) {
+      win32.CloseHandle(win32.HANDLE(Pointer.fromAddress(_ioEventAddress)));
+      _ioEventAddress = 0;
+    }
+    PtyCoreWindows._closeInputWriteOnce(_pLock, _pInputWriteSide);
   }
 }
 
@@ -790,6 +1090,7 @@ final class PtyCoreWindowsWorker implements PtyCoreWorker {
   final Pointer<IntPtr>? pHProcess;
   final Pointer<IntPtr>? pOutputReadSide;
   final Pointer<IntPtr>? pHPty;
+  final Pointer<IntPtr>? pStopEvent;
   final Pointer<NativeFunction<Void Function(IntPtr)>>? closePtyPtr;
   final Pointer<Uint8> buffer;
   final Pointer<Uint32> pReadlen;
@@ -801,6 +1102,7 @@ final class PtyCoreWindowsWorker implements PtyCoreWorker {
     required this.pOutputReadSide,
     required this.pHProcess,
     required this.pHPty,
+    required this.pStopEvent,
     required this.closePtyPtr,
     required this.buffer,
     required this.pReadlen,
@@ -863,6 +1165,13 @@ final class PtyCoreWindowsWorker implements PtyCoreWorker {
     final pHPtyPtr = pHPty;
     if (pHPtyPtr != null) {
       PtyCoreWindows._closePseudoConsoleOnce(pLock, pHPtyPtr, closePtyPtr);
+    }
+
+    // Signal the stop event so any blocked overlapped writer wakes up even
+    // when a legacy-pipe grandchild still holds the stdin read end open.
+    final pStop = pStopEvent;
+    if (pStop != null) {
+      PtyCoreWindows._signalWriteStop(pStop);
     }
 
     return exitCode;

@@ -6,6 +6,8 @@ import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_flutter/termui_flutter.dart'
     show ShaderAnimationMode, ShaderBackendKind;
 
+import 'automation/automation_models.dart';
+import 'input/key_chord.dart';
 import 'settings_storage_stub.dart'
     if (dart.library.js_interop) 'settings_storage_web.dart'
     if (dart.library.io) 'settings_storage_io.dart'
@@ -26,6 +28,11 @@ const String ftermRelayCredentialsStorageKey = 'fterm.relay_credentials.v1';
 /// `window.sessionStorage` across same-tab reloads (ignored on desktop).
 const String ftermWebWorkspaceResumeStorageKey =
     'fterm.web_workspace_resume.v1';
+
+/// Storage key used to persist desktop-only HTTP automation driver settings
+/// (`port` and generated `password`) in private desktop storage (`0600` on
+/// POSIX, user-only ACLs on Windows; ignored on Web).
+const String ftermAutomationConfigStorageKey = 'fterm.automation.v1';
 
 /// Key-value storage seam for persisting `fterm` settings, relay credentials,
 /// and Web workspace resume state.
@@ -158,6 +165,260 @@ enum GpuDriverPreference {
   };
 }
 
+/// Policy governing how unhandled `Meta`/`Cmd` key chords are dispatched
+/// relative to the host browser or operating system.
+enum FtermMetaKeyMode {
+  /// Pass through on Web and macOS; claim on Linux/Windows desktop when Kitty
+  /// keyboard protocol is active.
+  auto('auto'),
+
+  /// Always pass unhandled `Meta`/`Cmd` chords through to the host OS/browser.
+  passThrough('passThrough'),
+
+  /// Claim unhandled `Meta`/`Cmd` chords whenever Kitty keyboard protocol is
+  /// active (still passing through in legacy mode).
+  kitty('kitty');
+
+  /// Canonical JSON wire identifier.
+  final String wireName;
+
+  const FtermMetaKeyMode(this.wireName);
+
+  /// Parses [raw] from its [wireName] (or snake_case alias), falling back to
+  /// [auto].
+  static FtermMetaKeyMode fromWireName(Object? raw) => switch (raw) {
+    'passThrough' || 'pass_through' => .passThrough,
+    'kitty' => .kitty,
+    _ => .auto,
+  };
+}
+
+/// Startup window size and placement restoration policy on native desktops.
+enum WindowStartupPolicy {
+  /// Restore the last remembered desktop window bounds and maximized state.
+  rememberLast('rememberLast'),
+
+  /// Restore the user-configured custom default size and optional placement.
+  customDefault('customDefault'),
+
+  /// Let the operating system window manager choose default size and placement.
+  systemDefault('systemDefault');
+
+  /// Canonical JSON wire identifier stored in `fterm.preferences.v1`.
+  final String wireName;
+
+  const WindowStartupPolicy(this.wireName);
+
+  /// Parses [raw] from its [wireName] (or snake_case alias), falling back to
+  /// [rememberLast].
+  static WindowStartupPolicy fromWireName(Object? raw) => switch (raw) {
+    'customDefault' || 'custom_default' => .customDefault,
+    'systemDefault' || 'system_default' => .systemDefault,
+    _ => .rememberLast,
+  };
+}
+
+/// Validated logical desktop window size, optional position, and maximize state
+/// persisted inside `fterm.preferences.v1`.
+final class WindowGeometry {
+  /// Minimum allowed persisted window width in logical pixels.
+  static const double minWidth = 320.0;
+
+  /// Minimum allowed persisted window height in logical pixels.
+  static const double minHeight = 200.0;
+
+  /// Standard fallback width in logical pixels when configuring custom defaults.
+  static const double defaultWidth = 1280.0;
+
+  /// Standard fallback height in logical pixels when configuring custom defaults.
+  static const double defaultHeight = 720.0;
+
+  /// Optional left edge in logical pixels (omitted for OS/centered placement).
+  final double? x;
+
+  /// Optional top edge in logical pixels (omitted for OS/centered placement).
+  final double? y;
+
+  /// Window width in logical pixels (`>= minWidth`).
+  final double width;
+
+  /// Window height in logical pixels (`>= minHeight`).
+  final double height;
+
+  /// Whether the window should launch maximized / zoomed.
+  final bool maximized;
+
+  /// Optional positive device pixel ratio observed when capturing this geometry.
+  final double? dpr;
+
+  /// Creates an immutable [WindowGeometry].
+  const WindowGeometry({
+    this.x,
+    this.y,
+    required this.width,
+    required this.height,
+    this.maximized = false,
+    this.dpr,
+  });
+
+  /// Validates and constructs a [WindowGeometry], returning `null` when any
+  /// numeric field is non-finite, below `[minWidth] x [minHeight]`, or [dpr] is
+  /// non-positive.
+  static WindowGeometry? tryCreate({
+    double? x,
+    double? y,
+    required double width,
+    required double height,
+    bool maximized = false,
+    double? dpr,
+  }) {
+    final candidate = WindowGeometry(
+      x: x,
+      y: y,
+      width: width,
+      height: height,
+      maximized: maximized,
+      dpr: dpr,
+    );
+    return candidate.isValid ? candidate : null;
+  }
+
+  /// Whether all dimensions and optional coordinates are finite and meet the
+  /// minimum `[minWidth] x [minHeight]` contract.
+  bool get isValid =>
+      width.isFinite &&
+      height.isFinite &&
+      width >= minWidth &&
+      height >= minHeight &&
+      (x == null || x!.isFinite) &&
+      (y == null || y!.isFinite) &&
+      (dpr == null || (dpr!.isFinite && dpr! > 0));
+
+  /// Whether both [x] and [y] screen coordinates are specified.
+  bool get hasPosition => x != null && y != null;
+
+  /// Decodes a [WindowGeometry] from JSON map [raw], returning `null` when
+  /// missing, malformed, non-finite, or smaller than `[minWidth] x [minHeight]`.
+  static WindowGeometry? tryFromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final width = _tryFiniteNum(raw['width']);
+    final height = _tryFiniteNum(raw['height']);
+    if (width == null || height == null) return null;
+    final rawX = raw['x'];
+    final rawY = raw['y'];
+    final x = rawX == null ? null : _tryFiniteNum(rawX);
+    final y = rawY == null ? null : _tryFiniteNum(rawY);
+    if ((rawX != null && x == null) || (rawY != null && y == null)) {
+      return null;
+    }
+    final rawDpr = _tryFiniteNum(raw['dpr']);
+    final dpr = (rawDpr != null && rawDpr > 0) ? rawDpr : null;
+    return tryCreate(
+      x: x,
+      y: y,
+      width: width,
+      height: height,
+      maximized: raw['maximized'] == true,
+      dpr: dpr,
+    );
+  }
+
+  /// Converts a native [WindowBoundsSnapshot] into logical [WindowGeometry],
+  /// returning `null` when unsupported, minimized/iconic, or below minimum size.
+  static WindowGeometry? tryFromSnapshot(WindowBoundsSnapshot snapshot) {
+    if (!snapshot.supported || snapshot.minimized) return null;
+    final dpr = (snapshot.dpr.isFinite && snapshot.dpr > 0)
+        ? snapshot.dpr
+        : 1.0;
+    final logical =
+        snapshot.logical ??
+        switch (snapshot.physical) {
+          final phys? => WindowBoundsRect(
+            x: phys.x / dpr,
+            y: phys.y / dpr,
+            width: phys.width / dpr,
+            height: phys.height / dpr,
+          ),
+          null => null,
+        };
+    if (logical == null) return null;
+    return tryCreate(
+      x: logical.x,
+      y: logical.y,
+      width: logical.width,
+      height: logical.height,
+      maximized: snapshot.maximized,
+      dpr: dpr,
+    );
+  }
+
+  /// Converts this geometry into a logical-unit [WindowBoundsRequest] clamped
+  /// to the nearest monitor work area.
+  WindowBoundsRequest toBoundsRequest() => WindowBoundsRequest(
+    x: x,
+    y: y,
+    width: width,
+    height: height,
+    units: .logical,
+    maximized: maximized,
+    clampToWorkArea: true,
+  );
+
+  /// Returns a copy with selectively overridden fields.
+  WindowGeometry copyWith({
+    double? x,
+    bool clearX = false,
+    double? y,
+    bool clearY = false,
+    double? width,
+    double? height,
+    bool? maximized,
+    double? dpr,
+    bool clearDpr = false,
+  }) => WindowGeometry(
+    x: clearX ? null : (x ?? this.x),
+    y: clearY ? null : (y ?? this.y),
+    width: width ?? this.width,
+    height: height ?? this.height,
+    maximized: maximized ?? this.maximized,
+    dpr: clearDpr ? null : (dpr ?? this.dpr),
+  );
+
+  /// Serializes this geometry as a JSON object.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'x': ?x,
+    'y': ?y,
+    'width': width,
+    'height': height,
+    'maximized': maximized,
+    'dpr': ?dpr,
+  };
+
+  static double? _tryFiniteNum(Object? raw) => switch (raw) {
+    final num value when value.isFinite => value.toDouble(),
+    _ => null,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WindowGeometry &&
+          other.x == x &&
+          other.y == y &&
+          other.width == width &&
+          other.height == height &&
+          other.maximized == maximized &&
+          other.dpr == dpr;
+
+  @override
+  int get hashCode => Object.hash(x, y, width, height, maximized, dpr);
+
+  @override
+  String toString() =>
+      'WindowGeometry(x: $x, y: $y, width: $width, height: $height, '
+      'maximized: $maximized, dpr: $dpr)';
+}
+
 /// App-level `fterm` audio, font-size, shell, tab-bar, and auto-update
 /// preferences stored alongside [CastWorkspaceSettings].
 final class FtermPreferences {
@@ -268,6 +529,43 @@ final class FtermPreferences {
   /// Persisted lowercase SHA-256 hex digests of user-trusted custom CLI GLSL sources.
   final Set<String> trustedCliShaderHashes;
 
+  /// Policy controlling unhandled `Meta`/`Cmd` shortcut passthrough vs. Kitty
+  /// forwarding.
+  final FtermMetaKeyMode metaKeyMode;
+
+  /// User-configured key chords always passed through to the host OS or browser
+  /// ahead of `fterm` shortcuts and terminal input.
+  final List<KeyChord> passthroughShortcuts;
+
+  /// Whether local desktop shells allow Kitty Graphics Protocol temp-file
+  /// transfers (`APC t=t`).
+  final bool kittyTempFileMedium;
+
+  /// Whether local desktop shells allow Kitty Graphics Protocol regular-file
+  /// transfers (`APC t=f`, non-unlinking).
+  final bool kittyFileMedium;
+
+  /// Whether local POSIX desktop shells allow Kitty Graphics Protocol
+  /// shared-memory transfers (`APC t=s`).
+  final bool kittySharedMemoryMedium;
+
+  /// Whether focused local desktop shells may write to the system clipboard
+  /// via `OSC 52` or `OSC 5522`.
+  final bool localClipboardWrite;
+
+  /// Whether focused local desktop shells may read plain text from the system
+  /// clipboard via `OSC 52 ; ?` or `OSC 5522 ; type=read`.
+  final bool localClipboardRead;
+
+  /// Startup window size and placement policy on native desktop hosts.
+  final WindowStartupPolicy windowStartupPolicy;
+
+  /// Last remembered desktop window bounds in logical pixels, if captured.
+  final WindowGeometry? lastWindowGeometry;
+
+  /// User-configured custom default desktop window bounds in logical pixels.
+  final WindowGeometry? customWindowGeometry;
+
   /// Creates immutable [FtermPreferences].
   const FtermPreferences({
     this.audioMuted = false,
@@ -298,12 +596,31 @@ final class FtermPreferences {
     this.remoteCliShaderPolicy = CliShaderPolicy.disabled,
     this.cliFullPaneShaderMode = CliFullPaneShaderMode.cliBeforeUser,
     this.trustedCliShaderHashes = const <String>{},
+    this.metaKeyMode = .auto,
+    this.passthroughShortcuts = const [],
+    this.kittyTempFileMedium = true,
+    this.kittyFileMedium = true,
+    this.kittySharedMemoryMedium = true,
+    this.localClipboardWrite = true,
+    this.localClipboardRead = false,
+    this.windowStartupPolicy = .rememberLast,
+    this.lastWindowGeometry,
+    this.customWindowGeometry,
   });
 
   /// Returns [fontSize] (or [fallback] when unset), clamped to
   /// `[minFontSize, maxFontSize]`.
   double effectiveFontSize([double fallback = defaultFontSize]) =>
       (fontSize ?? fallback).clamp(minFontSize, maxFontSize).toDouble();
+
+  /// Resolves the logical [WindowGeometry] to apply at desktop startup under
+  /// [windowStartupPolicy], or `null` when OS defaults should be kept.
+  WindowGeometry? resolveStartupWindowGeometry() =>
+      switch (windowStartupPolicy) {
+        .rememberLast => lastWindowGeometry,
+        .customDefault => customWindowGeometry,
+        .systemDefault => null,
+      };
 
   /// Returns a copy with overridden preference fields.
   FtermPreferences copyWith({
@@ -345,6 +662,18 @@ final class FtermPreferences {
     CliShaderPolicy? remoteCliShaderPolicy,
     CliFullPaneShaderMode? cliFullPaneShaderMode,
     Set<String>? trustedCliShaderHashes,
+    FtermMetaKeyMode? metaKeyMode,
+    List<KeyChord>? passthroughShortcuts,
+    bool? kittyTempFileMedium,
+    bool? kittyFileMedium,
+    bool? kittySharedMemoryMedium,
+    bool? localClipboardWrite,
+    bool? localClipboardRead,
+    WindowStartupPolicy? windowStartupPolicy,
+    WindowGeometry? lastWindowGeometry,
+    bool clearLastWindowGeometry = false,
+    WindowGeometry? customWindowGeometry,
+    bool clearCustomWindowGeometry = false,
   }) => FtermPreferences(
     audioMuted: audioMuted ?? this.audioMuted,
     audioVolume: (audioVolume ?? this.audioVolume).clamp(0.0, 1.0).toDouble(),
@@ -421,6 +750,27 @@ final class FtermPreferences {
     cliFullPaneShaderMode: cliFullPaneShaderMode ?? this.cliFullPaneShaderMode,
     trustedCliShaderHashes: _normalizeHashes(
       trustedCliShaderHashes ?? this.trustedCliShaderHashes,
+    ),
+    metaKeyMode: metaKeyMode ?? this.metaKeyMode,
+    passthroughShortcuts: _normalizePassthroughShortcuts(
+      passthroughShortcuts ?? this.passthroughShortcuts,
+    ),
+    kittyTempFileMedium: kittyTempFileMedium ?? this.kittyTempFileMedium,
+    kittyFileMedium: kittyFileMedium ?? this.kittyFileMedium,
+    kittySharedMemoryMedium:
+        kittySharedMemoryMedium ?? this.kittySharedMemoryMedium,
+    localClipboardWrite: localClipboardWrite ?? this.localClipboardWrite,
+    localClipboardRead: localClipboardRead ?? this.localClipboardRead,
+    windowStartupPolicy: windowStartupPolicy ?? this.windowStartupPolicy,
+    lastWindowGeometry: _resolveOptionalField<WindowGeometry>(
+      clear: clearLastWindowGeometry,
+      next: lastWindowGeometry ?? this.lastWindowGeometry,
+      normalize: _normalizeWindowGeometry,
+    ),
+    customWindowGeometry: _resolveOptionalField<WindowGeometry>(
+      clear: clearCustomWindowGeometry,
+      next: customWindowGeometry ?? this.customWindowGeometry,
+      normalize: _normalizeWindowGeometry,
     ),
   );
 
@@ -502,7 +852,40 @@ final class FtermPreferences {
       fallback: CliFullPaneShaderMode.cliBeforeUser,
     ),
     trustedCliShaderHashes: _parseHashSet(decoded['trustedCliShaderHashes']),
+    metaKeyMode: FtermMetaKeyMode.fromWireName(decoded['metaKeyMode']),
+    passthroughShortcuts: _parsePassthroughShortcuts(
+      decoded['passthroughShortcuts'],
+    ),
+    kittyTempFileMedium: _parseBool(
+      decoded['kittyTempFileMedium'],
+      fallback: true,
+    ),
+    kittyFileMedium: _parseBool(decoded['kittyFileMedium'], fallback: true),
+    kittySharedMemoryMedium: _parseBool(
+      decoded['kittySharedMemoryMedium'],
+      fallback: true,
+    ),
+    localClipboardWrite: _parseBool(
+      decoded['localClipboardWrite'],
+      fallback: true,
+    ),
+    localClipboardRead: _parseBool(
+      decoded['localClipboardRead'],
+      fallback: false,
+    ),
+    windowStartupPolicy: WindowStartupPolicy.fromWireName(
+      decoded['windowStartupPolicy'],
+    ),
+    lastWindowGeometry: WindowGeometry.tryFromJson(
+      decoded['lastWindowGeometry'],
+    ),
+    customWindowGeometry: WindowGeometry.tryFromJson(
+      decoded['customWindowGeometry'],
+    ),
   );
+
+  static WindowGeometry? _normalizeWindowGeometry(WindowGeometry? value) =>
+      value != null && value.isValid ? value : null;
 
   static double _parseAudioVolume(Object? raw) => switch (raw) {
     final num value when value.isFinite =>
@@ -600,6 +983,22 @@ final class FtermPreferences {
         : Set<String>.unmodifiable(normalized);
   }
 
+  static List<KeyChord> _parsePassthroughShortcuts(Object? raw) {
+    if (raw is! List<Object?>) return const [];
+    final chords = KeyChord.parseAll(_extractStrings(raw)).chords;
+    return chords.isEmpty ? const [] : List<KeyChord>.unmodifiable(chords);
+  }
+
+  static List<KeyChord> _normalizePassthroughShortcuts(List<KeyChord> chords) {
+    if (chords.isEmpty) return const [];
+    final seen = <KeyChord>{};
+    final unique = <KeyChord>[
+      for (final chord in chords)
+        if (seen.add(chord)) chord,
+    ];
+    return List<KeyChord>.unmodifiable(unique);
+  }
+
   static bool _parseBool(Object? raw, {required bool fallback}) =>
       switch (raw) {
         final bool value => value,
@@ -644,6 +1043,21 @@ final class FtermPreferences {
     'cliFullPaneShaderMode': cliFullPaneShaderMode.wireName,
     if (trustedCliShaderHashes.isNotEmpty)
       'trustedCliShaderHashes': [...trustedCliShaderHashes]..sort(),
+    'metaKeyMode': metaKeyMode.wireName,
+    'passthroughShortcuts': [
+      for (final chord in passthroughShortcuts) chord.toCanonicalString(),
+    ],
+    'kittyTempFileMedium': kittyTempFileMedium,
+    'kittyFileMedium': kittyFileMedium,
+    'kittySharedMemoryMedium': kittySharedMemoryMedium,
+    'localClipboardWrite': localClipboardWrite,
+    'localClipboardRead': localClipboardRead,
+    if (windowStartupPolicy != WindowStartupPolicy.rememberLast)
+      'windowStartupPolicy': windowStartupPolicy.wireName,
+    if (lastWindowGeometry case final geom?)
+      'lastWindowGeometry': geom.toJson(),
+    if (customWindowGeometry case final geom?)
+      'customWindowGeometry': geom.toJson(),
   });
 
   @override
@@ -677,7 +1091,17 @@ final class FtermPreferences {
           other.localCliShaderPolicy == localCliShaderPolicy &&
           other.remoteCliShaderPolicy == remoteCliShaderPolicy &&
           other.cliFullPaneShaderMode == cliFullPaneShaderMode &&
-          setEquals(other.trustedCliShaderHashes, trustedCliShaderHashes);
+          setEquals(other.trustedCliShaderHashes, trustedCliShaderHashes) &&
+          other.metaKeyMode == metaKeyMode &&
+          listEquals(other.passthroughShortcuts, passthroughShortcuts) &&
+          other.kittyTempFileMedium == kittyTempFileMedium &&
+          other.kittyFileMedium == kittyFileMedium &&
+          other.kittySharedMemoryMedium == kittySharedMemoryMedium &&
+          other.localClipboardWrite == localClipboardWrite &&
+          other.localClipboardRead == localClipboardRead &&
+          other.windowStartupPolicy == windowStartupPolicy &&
+          other.lastWindowGeometry == lastWindowGeometry &&
+          other.customWindowGeometry == customWindowGeometry;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -709,6 +1133,16 @@ final class FtermPreferences {
     remoteCliShaderPolicy,
     cliFullPaneShaderMode,
     Object.hashAllUnordered(trustedCliShaderHashes),
+    metaKeyMode,
+    Object.hashAll(passthroughShortcuts),
+    kittyTempFileMedium,
+    kittyFileMedium,
+    kittySharedMemoryMedium,
+    localClipboardWrite,
+    localClipboardRead,
+    windowStartupPolicy,
+    lastWindowGeometry,
+    customWindowGeometry,
   ]);
 }
 

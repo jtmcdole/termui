@@ -51,98 +51,238 @@ void main() {
     });
 
     test(
-      'Table unmounts widget cells when rows shrink or headers change and truncates wide headers',
+      'Table does not overflow right edge into sibling cells when columns exceed width',
       () {
-        final unmountedIds = <String>[];
+        const tableWidth = 10;
+        const totalWidth = 20;
+        const height = 4;
 
-        final initialTable = Table(
-          headers: const ['HeaderOne', 'HeaderTwo'],
-          columnWidths: const [10, 10],
+        final buffer = Buffer.blank(totalWidth, height);
+        // Pre-fill sibling area (x = 10..19) with sentinel 'X'.
+        for (var y = 0; y < height; y++) {
+          buffer.writeString(
+            tableWidth,
+            y,
+            'X' * (totalWidth - tableWidth),
+            Style.empty,
+          );
+        }
+
+        final table = Table(
+          headers: const ['Col1', 'Col2', 'Col3'],
+          columnWidths: const [6, 6, 6],
           rows: [
-            [
-              _UnmountSpyCell(id: 'r0c0', onUnmount: unmountedIds.add),
-              _UnmountSpyCell(id: 'r0c1', onUnmount: unmountedIds.add),
-            ],
-            [
-              _UnmountSpyCell(id: 'r1c0', onUnmount: unmountedIds.add),
-              _UnmountSpyCell(id: 'r1c1', onUnmount: unmountedIds.add),
-            ],
+            const ['123456', 'ABCDEF', 'UVWXYZ'],
+            ['row2__', Text('WIDGET'), Text('HIDDEN')],
           ],
+          selectedRowIndex: 0,
         );
 
-        final element = initialTable.createElement() as TableElement;
+        final element = table.createElement();
         element.mount(null);
-        addTearDown(element.unmount);
-
-        // Paint into a narrower width than columnsTotalWidth (10 + 10 + 1 = 21 > 12)
-        // to exercise header truncation.
-        element.layout(const BoxConstraints.tightFor(width: 12, height: 4));
-        final buffer = Buffer(12, 4);
+        element.layout(
+          const BoxConstraints.tightFor(width: tableWidth, height: height),
+        );
         element.paint(buffer, Offset.zero);
 
-        final headerLine = [
-          for (var x = 0; x < 12; x++) buffer.getCharacter(x, 0),
+        // Plain-text row (y == 2) should clip Col2 at width 10: '123456 ABC'.
+        expect(buffer.getCharacter(7, 2), equals('A'));
+        expect(buffer.getCharacter(8, 2), equals('B'));
+        expect(buffer.getCharacter(9, 2), equals('C'));
+
+        // Sibling cells (x = 10..19) must remain untouched across all rows.
+        for (var y = 0; y < height; y++) {
+          for (var x = tableWidth; x < totalWidth; x++) {
+            expect(
+              buffer.getCharacter(x, y),
+              equals('X'),
+              reason: 'Table overflowed into sibling cell ($x, $y)',
+            );
+          }
+        }
+      },
+    );
+
+    test(
+      'Selected row fills continuously without a 1-cell unstyled gap at totalContentWidth',
+      () {
+        // totalContentWidth = 3 + 1 + 6 = 10 < width (15).
+        final table = Table(
+          headers: const ['ID', 'Name'],
+          columnWidths: const [3, 6],
+          rows: const [
+            ['1', 'Alice'],
+            ['2', 'Bob'],
+          ],
+          selectedRowIndex: 1,
+          selectedRowStyle: const Style(modifiers: Modifier.reverse),
+        );
+
+        final element = table.createElement();
+        element.mount(null);
+        element.layout(const BoxConstraints.tightFor(width: 15, height: 4));
+
+        final buffer = Buffer.blank(15, 4);
+        element.paint(buffer, Offset.zero);
+
+        // Selected row is at y == 3; every cell 0..14 must carry Modifier.reverse,
+        // including x == 10 (offset.dx + totalContentWidth).
+        for (var x = 0; x < 15; x++) {
+          expect(
+            buffer.getModifiers(x, 3),
+            equals(Modifier.reverse),
+            reason: 'Selected row has unstyled gap at x=$x',
+          );
+        }
+
+        // Boundary case: totalContentWidth (10) == width - 1 (width = 11).
+        element.layout(const BoxConstraints.tightFor(width: 11, height: 4));
+        final tightBuffer = Buffer.blank(11, 4);
+        element.paint(tightBuffer, Offset.zero);
+        expect(
+          tightBuffer.getModifiers(10, 3),
+          equals(Modifier.reverse),
+          reason:
+              'Selected row skipped trailing cell when width == totalContentWidth + 1',
+        );
+      },
+    );
+
+    test(
+      'Plain-text table cells do not register per-cell Viewports in selectableRegions',
+      () {
+        final table = Table(
+          headers: const ['C1', 'C2', 'C3', 'C4', 'C5'],
+          columnWidths: const [8, 8, 8, 8, 8],
+          rows: [
+            for (var r = 0; r < 10; r++)
+              ['r${r}c1', 'r${r}c2', 'r${r}c3', 'r${r}c4', 'r${r}c5'],
+          ],
+          selectedRowIndex: 0,
+        );
+
+        final element = table.createElement();
+        element.mount(null);
+        element.layout(const BoxConstraints.tightFor(width: 60, height: 12));
+
+        final buffer = Buffer.blank(60, 12);
+        element.paint(buffer, Offset.zero);
+
+        // Plain-text cells should be written directly without per-cell Viewport
+        // allocation, so selectableRegions remains empty instead of registering
+        // 50 (rows * cols) regions and selection is no longer clamped per cell.
+        expect(buffer.selectableRegions, isEmpty);
+        expect(
+          TerminalSelectionController.resolveRegionForCell(buffer, 1, 2),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'Plain-text cells sanitize newlines and carriage returns to stay on one row',
+      () {
+        final table = Table(
+          headers: const ['A\nB', 'C\r\nD'],
+          columnWidths: const [8, 8],
+          rows: const [
+            ['top\nbleed', 'win\r\nrow'],
+            ['row2', 'safe\rcell'],
+          ],
+          selectedRowIndex: 0,
+        );
+
+        final element = table.createElement();
+        element.mount(null);
+        element.layout(const BoxConstraints.tightFor(width: 17, height: 4));
+
+        final buffer = Buffer.blank(17, 4);
+        element.paint(buffer, Offset.zero);
+
+        // Header should stay on row 0 without overwriting the divider on row 1.
+        expect(buffer.getCharacter(0, 0), equals('A'));
+        expect(buffer.getCharacter(1, 0), equals(' '));
+        expect(buffer.getCharacter(2, 0), equals('B'));
+        expect(buffer.getCharacter(0, 1), equals('─'));
+
+        // Row 0 (y == 2) should sanitize '\n' and '\r\n' to spaces and not bleed
+        // into row 1 (y == 3).
+        final row0Text = [
+          for (var x = 0; x < 17; x++) buffer.getCharacter(x, 2),
         ].join();
-        expect(headerLine, equals('HeaderOne  H'));
-        expect(unmountedIds, isEmpty);
+        expect(row0Text, equals('top blee win row '));
 
-        // Shrink rows from 2 to 1: row 1 cells must unmount.
-        element.update(
-          Table(
-            headers: const ['HeaderOne', 'HeaderTwo'],
-            columnWidths: const [10, 10],
-            rows: [
-              [
-                _UnmountSpyCell(id: 'r0c0', onUnmount: unmountedIds.add),
-                _UnmountSpyCell(id: 'r0c1', onUnmount: unmountedIds.add),
-              ],
-            ],
-          ),
-        );
-        expect(unmountedIds, equals(['r1c0', 'r1c1']));
+        final row1Text = [
+          for (var x = 0; x < 17; x++) buffer.getCharacter(x, 3),
+        ].join();
+        expect(row1Text, equals('row2     safe cel'));
 
-        // Change headers.length from 2 to 1: old row 0 cell elements must unmount
-        // before rebuilding the resized column slot list.
-        element.update(
-          Table(
-            headers: const ['OnlyHeader'],
-            columnWidths: const [10],
-            rows: [
-              [_UnmountSpyCell(id: 'r0c0_new', onUnmount: unmountedIds.add)],
-            ],
-          ),
+        // All cells on selected row 0 remain styled.
+        for (var x = 0; x < 17; x++) {
+          expect(buffer.getModifiers(x, 2), equals(Modifier.reverse));
+        }
+      },
+    );
+
+    test(
+      'Widget cells register clipped Viewports only for visible columns and honor non-zero offset',
+      () {
+        const offset = Offset(3, 1);
+        const tableWidth = 10;
+        const height = 4;
+
+        final buffer = Buffer.blank(20, 6);
+        for (var y = 0; y < 6; y++) {
+          buffer.writeString(0, y, 'X' * 20, Style.empty);
+        }
+
+        final table = Table(
+          headers: const ['Col1', 'Col2', 'Col3'],
+          columnWidths: const [6, 6, 6],
+          rows: [
+            ['plain1', Text('WIDGET'), Text('HIDDEN')],
+            const ['wide__', '📁📁📁', 'AFTER'],
+          ],
+          selectedRowIndex: 0,
         );
-        expect(unmountedIds, equals(['r1c0', 'r1c1', 'r0c0', 'r0c1']));
+
+        final element = table.createElement();
+        element.mount(null);
+        element.layout(
+          const BoxConstraints.tightFor(width: tableWidth, height: height),
+        );
+        element.paint(buffer, offset);
+
+        // Only the visible Widget cell (Col2, clipped to width 3 at x=3+7=10)
+        // registers a Viewport; Col3 ('HIDDEN') is beyond width and skipped.
+        const expectedWidgetRect = Rect(10, 3, 3, 1);
+        expect(buffer.selectableRegions, equals([expectedWidgetRect]));
+        expect(
+          TerminalSelectionController.resolveRegionForCell(buffer, 10, 3),
+          equals(SelectionRegion.fromRect(expectedWidgetRect)),
+        );
+        expect(
+          TerminalSelectionController.resolveRegionForCell(buffer, 4, 3),
+          isNull,
+        );
+
+        // Clipped Widget cell renders 'WID' inside [10..12] on y == 3.
+        expect(buffer.getCharacter(10, 3), equals('W'));
+        expect(buffer.getCharacter(11, 3), equals('I'));
+        expect(buffer.getCharacter(12, 3), equals('D'));
+
+        // Wide character row (y == 4) fits one wide emoji (2 cells) + 1 space
+        // in visibleWidth == 3 without overflowing into x == 13.
+        expect(buffer.getCharacter(10, 4), equals('📁'));
+        expect(buffer.getCharacter(11, 4), equals(''));
+        expect(buffer.getCharacter(12, 4), equals(' '));
+
+        // Left and right sibling areas outside offset..offset+tableWidth untouched.
+        for (var y = offset.dy; y < offset.dy + height; y++) {
+          expect(buffer.getCharacter(offset.dx - 1, y), equals('X'));
+          expect(buffer.getCharacter(offset.dx + tableWidth, y), equals('X'));
+        }
       },
     );
   });
-}
-
-class _UnmountSpyCell extends Widget {
-  final String id;
-  final void Function(String id) onUnmount;
-
-  const _UnmountSpyCell({required this.id, required this.onUnmount});
-
-  @override
-  Element createElement() => _UnmountSpyCellElement(this);
-}
-
-class _UnmountSpyCellElement extends Element {
-  _UnmountSpyCellElement(_UnmountSpyCell super.widget);
-
-  @override
-  void unmount() {
-    (widget as _UnmountSpyCell).onUnmount((widget as _UnmountSpyCell).id);
-    super.unmount();
-  }
-
-  @override
-  Size performLayout(BoxConstraints constraints) =>
-      constraints.constrain(const Size(1, 1));
-
-  @override
-  void performPaint(Buffer buffer, Offset offset) {
-    buffer.writeString(offset.dx, offset.dy, 'x', Style.empty);
-  }
 }

@@ -3,6 +3,406 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-11-28
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`fterm` - `v0.9.0`](#fterm---v090)
+ - [`termui_cast_protocol` - `v0.5.0`](#termui_cast_protocol---v050)
+ - [`termui_caster_cli` - `v0.5.0`](#termui_caster_cli---v050)
+
+Packages with other changes:
+
+ - [`termui_cast_server` - `v0.4.3`](#termui_cast_server---v043)
+ - [`termui_cast_client_core` - `v0.5.2`](#termui_cast_client_core---v052)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_cast_server` - `v0.4.3`
+ - `termui_cast_client_core` - `v0.5.2`
+
+---
+
+#### `fterm` - `v0.9.0`
+
+ - **FIX**(review): serialize async clipboard replies, guard TOCTOU, sanitize OSC 52 selection, and re-check chunked Kitty t=f.
+ - **FEAT**(fterm): add Thanks & Contributors overlay.
+ - **FEAT**(fterm): update What's New highlights for v0.9.0.
+ - **FEAT**(fterm): enable opt-in local Kitty t=f uploads and sync scrollback offsets.
+ - **FEAT**(termui_pty,fterm): add System settings for Kitty local media (t=t, t=s).
+ - **FEAT**(flutter,fterm): wire live OSC 22 pointer shapes to TerminalSurface.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(fterm): add local clipboard and Kitty file medium settings.
+
+#### `termui_cast_protocol` - `v0.5.0`
+
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+
+#### `termui_caster_cli` - `v0.5.0`
+
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+
+
+## 2026-11-28
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`termui` - `v0.22.0`](#termui---v0220)
+ - [`termui_flutter` - `v0.18.0`](#termui_flutter---v0180)
+ - [`termui_pty` - `v0.17.0`](#termui_pty---v0170)
+
+Packages with other changes:
+
+ - [`pty2` - `v0.10.3`](#pty2---v0103)
+ - [`termui_recorder` - `v0.10.15`](#termui_recorder---v01015)
+ - [`termui_test` - `v0.4.15`](#termui_test---v0415)
+ - [`termui_hotreload` - `v0.6.41`](#termui_hotreload---v0641)
+ - [`termui_tinpot` - `v0.5.13`](#termui_tinpot---v0513)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_recorder` - `v0.10.15`
+ - `termui_test` - `v0.4.15`
+ - `termui_hotreload` - `v0.6.41`
+ - `termui_tinpot` - `v0.5.13`
+
+---
+
+#### `termui` - `v0.22.0`
+
+ - **FIX**(core): address PR #501 review findings for OSC 66 overlay uncover, clearImages, and loading animation resume.
+ - **FEAT**(core): serialize Buffer OSC 66 text sizing in ANSI Renderer.
+ - **FEAT**(core): add KittyTextSizing, Buffer._textSizing, and Viewport scoping.
+ - **FEAT**(core): add KittyPlacement, animation state, and KittyImageRegistry lifecycle.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(core): expand MousePointer to all 35 CSS/W3C shapes.
+
+#### `termui_flutter` - `v0.18.0`
+
+ - **REFACTOR**(api): apply API review mitigations.
+ - **REFACTOR**(termui_flutter): extract KittyTextureUploadCache and expand test coverage.
+ - **FIX**(flutter): address PR #503 review findings for HiDPI Kitty cell offsets and OSC 66 decorations.
+ - **FIX**(termui_flutter): decode Kitty PNGs on CPU and defer GPU direct priming.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(termui_flutter): upload RGBA Kitty images directly and evict replaced IDs.
+ - **FEAT**(flutter): drive lifecycle-safe Kitty animation timer and pre-decode in TerminalSurface.
+ - **FEAT**(flutter): wire 3-pass Kitty quad rendering across Impeller GPU, WebGL2, and ShaderHost.
+ - **FEAT**(flutter): render 3-pass Kitty layering and OSC 66 text sizing in TuiAtlasPainter.
+ - **FEAT**(flutter): add 3-pass Kitty quads, per-frame cacheSlot, and OSC 66 fallback to GpuAtlasBatch.
+ - **FEAT**(flutter): add layered Kitty placement resolver, crop/offset UVs, and OSC 66 row fingerprinting.
+ - **FEAT**(flutter,fterm): wire live OSC 22 pointer shapes to TerminalSurface.
+ - **FEAT**(fterm): add VS Code-style Command Palette with scrollback jump and search (#486).
+ - **FEAT**(termui_flutter): export TerminalSurfaceState and add external iMouse pointer injection (#480).
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align GlyphAtlasController physical cell metrics and notify listeners on combined resize.
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align physical cell metrics, TIOCSWINSZ ordering, and DECSET 2048 resize handling.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(termui_flutter,termui_pty): report physical cell pixels and support DECSET 2048 resize notifications.
+
+#### `termui_pty` - `v0.17.0`
+
+ - **FIX**(review): serialize async clipboard replies, guard TOCTOU, sanitize OSC 52 selection, and re-check chunked Kitty t=f.
+ - **FIX**(pty): address PR #502 review findings for transparent OSC 66, pending-wrap anchor, and a=f budget/unlink.
+ - **FIX**(termui_pty): continue explicit-ID Kitty chunked uploads when a= is repeated.
+ - **FEAT**(pty): add live clipboard write/read policies and mutable Kitty t=f.
+ - **FEAT**(pty): add safe non-unlinking Kitty t=f regular-file reader.
+ - **FEAT**(pty): implement XTGETTCAP, DECRQSS, OSC 66, color stack, and OSC 5522.
+ - **FEAT**(pty): retain OSC 66 text sizing in ScrollbackBuffer and TerminalView.
+ - **FEAT**(termui_pty,fterm): add System settings for Kitty local media (t=t, t=s).
+ - **DOCS**: update termui_pty and termui_shared_examples READMEs for clipboard policies and expanded ktty_probe.
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align GlyphAtlasController physical cell metrics and notify listeners on combined resize.
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align physical cell metrics, TIOCSWINSZ ordering, and DECSET 2048 resize handling.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(pty): implement Kitty crop, layering, relative placements, deletes, and animations.
+ - **BREAKING** **FEAT**(pty): add TerminalHandler.dcs hook and 96 KiB large-OSC buffer.
+ - **BREAKING** **FEAT**(termui_flutter,termui_pty): report physical cell pixels and support DECSET 2048 resize notifications.
+ - **BREAKING** **FEAT**(pty): handle OSC 22 pointer shapes and OSC 99 p=? queries.
+
+#### `pty2` - `v0.10.3`
+
+ - **REFACTOR**(api): apply API review mitigations for pty2 writer ownership and contracts.
+ - **FIX**(review): add per-isolate CSPRNG nonce to Windows named pipe path - pass 2.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(pty2): offload PTY writes to writer isolate to prevent ConPTY pipe deadlock.
+ - **FEAT**(fterm): wire HTTP automation v1 router, OpenAPI spec, ConPTY fix, and sizzle director (#483).
+ - **DOCS**(pty2): sync README and architecture guide for async writer isolate.
+
+
+## 2026-11-27
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`fterm` - `v0.8.1`](#fterm---v081)
+
+---
+
+#### `fterm` - `v0.8.1`
+
+ - **FEAT**(fterm): refresh What's New cards and add minor-release reminder.
+
+
+## 2026-11-27
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`fterm` - `v0.8.0`](#fterm---v080)
+
+Packages with other changes:
+
+ - [`termui_cast_protocol` - `v0.4.1`](#termui_cast_protocol---v041)
+ - [`termui_cast_server` - `v0.4.2`](#termui_cast_server---v042)
+ - [`termui_caster_cli` - `v0.4.1`](#termui_caster_cli---v041)
+ - [`termui_cast_client_core` - `v0.5.1`](#termui_cast_client_core---v051)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_cast_server` - `v0.4.2`
+ - `termui_caster_cli` - `v0.4.1`
+ - `termui_cast_client_core` - `v0.5.1`
+
+---
+
+#### `fterm` - `v0.8.0`
+
+ - **FEAT**(fterm): add VS Code-style Command Palette with scrollback jump and search (#486).
+ - **FEAT**(fterm): overhaul Settings modal with Blender-style sidebar, panels, and search (#485).
+ - **FEAT**(fterm): wire HTTP automation v1 router, OpenAPI spec, ConPTY fix, and sizzle director (#483).
+ - **FEAT**(fterm): add loopback HTTP automation server, screen search, and Settings tab (#482).
+ - **FEAT**(fterm): add automation driver contracts, CLI flags, and Win32 window bounds (#481).
+ - **BREAKING** **REFACTOR**(fterm): unify command, setting, and shortcut descriptors (#487).
+
+#### `termui_cast_protocol` - `v0.4.1`
+
+ - **FIX**(cast_protocol): prevent premature sub.cancel() from leaking Dart 5s WebSocket close timer (#479).
+
+
+## 2026-11-27
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`pty2` - `v0.10.2`](#pty2---v0102)
+ - [`termui_flutter` - `v0.17.1`](#termui_flutter---v0171)
+ - [`termui_pty` - `v0.16.3`](#termui_pty---v0163)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_pty` - `v0.16.3`
+
+---
+
+#### `pty2` - `v0.10.2`
+
+ - **FEAT**(fterm): wire HTTP automation v1 router, OpenAPI spec, ConPTY fix, and sizzle director (#483).
+
+#### `termui_flutter` - `v0.17.1`
+
+ - **FEAT**(fterm): add VS Code-style Command Palette with scrollback jump and search (#486).
+ - **FEAT**(termui_flutter): export TerminalSurfaceState and add external iMouse pointer injection (#480).
+
+
+## 2026-11-25
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`fterm` - `v0.7.0`](#fterm---v070)
+
+Packages with other changes:
+
+ - [`termui_cast_server` - `v0.4.1`](#termui_cast_server---v041)
+
+---
+
+#### `fterm` - `v0.7.0`
+
+ - **REFACTOR**(api): apply API review mitigations.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(fterm): opt into 500ms undo burst coalescing in ShaderEditorController.
+ - **FIX**(fterm): use default cell background in shader editor so BG preview shows.
+ - **FIX**(fterm): surface runtime GPU link errors in open shader editors.
+ - **FIX**(fterm): pass through unhandled Meta/Cmd chords by default on Web and macOS (#465).
+ - **FEAT**(fterm): add Save As workflow and selection highlight to shader editor.
+ - **FEAT**(fterm): enable GpuFrameWatchdog warmup for CLI and editor shaders.
+ - **FEAT**(fterm): add escape pill above opaque FG previews lacking iChannel0.
+ - **FEAT**(fterm): add dirty shader tab highlight and right-click context menu.
+ - **FEAT**(fterm): render shader editor pane leaves and E-Stop recovery pill.
+ - **FEAT**(fterm): add shader editor shortcut and settings overlay entry points.
+ - **FEAT**(fterm): track ShaderEditorPane lifecycle in workspace controller.
+ - **FEAT**(fterm): add in-process ShaderEditorPane host.
+ - **FEAT**(fterm): add pure termui ShaderEditorView widget.
+ - **FEAT**(fterm): add shader editor controller with debounced compile.
+ - **FEAT**(fterm): bind Ctrl+Shift+F6 and Ctrl+\ 0 hotkeys to shader E-Stop.
+ - **FEAT**(fterm): add shader emergency stop state and watchdog escalation.
+ - **FEAT**(fterm): add chord recorder, platform presets, and collision hints to Keyboard Settings (#471).
+ - **FEAT**(fterm): add Ignored Chords list and validated text input to Keyboard Settings tab (#470).
+ - **FEAT**(fterm): add General and Keyboard Settings tabs with Meta key policy and toggles (#469).
+ - **FEAT**(fterm): dispatch configured passthroughShortcuts through host and early-F12 handlers (#468).
+ - **FEAT**(fterm): add compact KeyChord codec and persist passthroughShortcuts in FtermPreferences (#467).
+ - **FEAT**(fterm): add configurable FtermMetaKeyMode preference for Meta/Cmd key policy (#466).
+ - **FEAT**(cast-server,release): bundle gzip-only fterm WASM viewer with termui_cast_server (#423).
+ - **DOCS**(fterm): document GLSL shader editor and Emergency Stop controls.
+ - **BREAKING** **FIX**(fterm): address all 22 PR #475 shader editor review findings.
+ - **BREAKING** **FEAT**(termui_flutter): add HostShortcutResult and TerminalMetaKeyPolicy to TerminalImeClient (#464).
+
+#### `termui_cast_server` - `v0.4.1`
+
+ - **REFACTOR**(api): apply API review mitigations.
+ - **REFACTOR**(api): apply API review mitigations.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(termui_cast_server): log bound address and clickable HTTP URL on startup.
+ - **FEAT**(cast-server,release): bundle gzip-only fterm WASM viewer with termui_cast_server (#423).
+
+
+## 2026-11-25
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`termui_flutter` - `v0.17.0`](#termui_flutter---v0170)
+
+Packages with other changes:
+
+ - [`termui` - `v0.21.2`](#termui---v0212)
+ - [`termui_recorder` - `v0.10.14`](#termui_recorder---v01014)
+ - [`termui_test` - `v0.4.14`](#termui_test---v0414)
+ - [`termui_hotreload` - `v0.6.40`](#termui_hotreload---v0640)
+ - [`termui_pty` - `v0.16.2`](#termui_pty---v0162)
+ - [`termui_tinpot` - `v0.5.12`](#termui_tinpot---v0512)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_recorder` - `v0.10.14`
+ - `termui_test` - `v0.4.14`
+ - `termui_hotreload` - `v0.6.40`
+ - `termui_pty` - `v0.16.2`
+ - `termui_tinpot` - `v0.5.12`
+
+---
+
+#### `termui_flutter` - `v0.17.0`
+
+ - **REFACTOR**(termui_flutter): extract _handleDirectSyncOutcome from _renderDirectForPaintImpl.
+ - **FIX**(termui_flutter): address all 18 PR #474 review findings (H1-H7, M1-M7, L1-L4).
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(termui_flutter): load fresh ShaderLibrary on reload instead of in-place reinit.
+ - **FIX**(termui_flutter): skip failed shader pipelines and stop black priming loops.
+ - **FIX**(termui_flutter): target GLSL ES 3.00 in impellerc and bump cache schema.
+ - **FEAT**(termui_flutter): add per-shader warmup window to GpuFrameWatchdog.
+ - **FEAT**(termui_flutter): track and skip quarantined custom shaders in host.
+ - **FEAT**(termui_flutter): wire multi-span diagnostics into impellerc and WebGL2.
+ - **FEAT**(termui_flutter): add pure-Dart GLSL diagnostic log parser.
+ - **FEAT**(termui_flutter): add static GLSL linter for stage and GPU hazards.
+ - **FEAT**(termui_flutter): attach source spans to GLSL shim errors.
+ - **FEAT**(termui_flutter): track per-pass shader compile errors.
+ - **FEAT**(termui_flutter): add span-annotated shader diagnostics.
+ - **FEAT**(termui_flutter): scope watchdog custom shaders by source.
+ - **BREAKING** **FEAT**(termui_flutter): add HostShortcutResult and TerminalMetaKeyPolicy to TerminalImeClient (#464).
+
+#### `termui` - `v0.21.2`
+
+ - **REFACTOR**(termui): reduce cognitive complexity in Window and ModalOverlay (#435).
+ - **FIX**(termui): address PR #473 review findings for TextField and syntax highlighting.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(termui): default TextEditingController undo coalescing to disabled.
+ - **FIX**(termui): prevent FormState.reset() from re-triggering validation and clear edit history (#445).
+ - **FEAT**(termui): add reusable syntax TextSpan highlighter library.
+ - **FEAT**(termui): add GLSL TextMate grammar with fterm directives.
+ - **FEAT**(termui): add multi-line text selection and block deletion to TextField.
+ - **FEAT**(termui): add TextField spanBuilder hook for TextSpan styling.
+ - **FEAT**(termui): add TextField scroll persistence, insertText, and editing shortcuts.
+ - **DOCS**(termui): document TextField selection, spanBuilder, and syntax library.
+
+
+## 2026-11-24
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`pty2` - `v0.10.1`](#pty2---v0101)
+ - [`termui` - `v0.21.1`](#termui---v0211)
+ - [`termui_hotreload` - `v0.6.39`](#termui_hotreload---v0639)
+ - [`termui_pty` - `v0.16.1`](#termui_pty---v0161)
+ - [`termui_flutter` - `v0.16.1`](#termui_flutter---v0161)
+ - [`termui_recorder` - `v0.10.13`](#termui_recorder---v01013)
+ - [`termui_test` - `v0.4.13`](#termui_test---v0413)
+ - [`termui_tinpot` - `v0.5.11`](#termui_tinpot---v0511)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_pty` - `v0.16.1`
+ - `termui_flutter` - `v0.16.1`
+ - `termui_recorder` - `v0.10.13`
+ - `termui_test` - `v0.4.13`
+ - `termui_tinpot` - `v0.5.11`
+
+---
+
+#### `pty2` - `v0.10.1`
+
+ - **FIX**(pty2): short-circuit process-group kill to avoid reaper race (#433).
+
+#### `termui` - `v0.21.1`
+
+ - **REFACTOR**(termui): deduplicate shared internal helpers (#428).
+
+#### `termui_hotreload` - `v0.6.39`
+
+ - **REFACTOR**: remove dead declarations found by undead.
+
+
 ## 2026-11-24
 
 ### Changes

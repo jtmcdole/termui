@@ -123,96 +123,64 @@ class _StackEntry {
   _StackEntry(this.event, this.depth);
 }
 
-/// Reconstructs TraceSpans from raw TraceEvents.
+/// Reconstructs [TraceSpan] intervals from raw [TraceEvent] records.
+///
+/// Events are stably sorted by [TraceEvent.timestamp]. Complete (`'X'`) event
+/// durations clamp negative values to `0` and default `null` durations to `1`.
+/// Unclosed begin (`'B'`) events extend to the latest event timestamp or
+/// clamped `'X'` end timestamp in [events].
 List<TraceSpan> computeSpans(List<TraceEvent> events) {
-  final indexedEvents = List.generate(
-    events.length,
-    (i) => MapEntry(i, events[i]),
-  );
+  if (events.isEmpty) return [];
+
+  final indexedEvents = List.generate(events.length, (i) => (i, events[i]));
   indexedEvents.sort((a, b) {
-    int cmp = a.value.timestamp.compareTo(b.value.timestamp);
-    if (cmp != 0) return cmp;
-    return a.key.compareTo(b.key);
+    final cmp = a.$2.timestamp.compareTo(b.$2.timestamp);
+    return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
   });
-  final sorted = [for (var e in indexedEvents) e.value];
 
-  final absoluteMaxTimestamp = sorted.isEmpty ? 0 : sorted.last.timestamp;
+  var absoluteMaxTimestamp = indexedEvents.first.$2.timestamp;
+  final spans = <TraceSpan>[];
+  final activeStacksByTid = <int, List<_StackEntry>>{};
 
-  final List<TraceSpan> spans = [];
-  final Map<int, List<_StackEntry>> activeStacksByTid = {};
+  for (final (_, event) in indexedEvents) {
+    absoluteMaxTimestamp = max(absoluteMaxTimestamp, event.timestamp);
+    final stack = activeStacksByTid.putIfAbsent(event.tid, () => []);
 
-  for (final event in sorted) {
-    final tid = event.tid;
-    activeStacksByTid.putIfAbsent(tid, () => []);
-    final stack = activeStacksByTid[tid]!;
-
-    if (event.phase == 'B') {
-      stack.add(_StackEntry(event, stack.length));
-    } else if (event.phase == 'E') {
-      int matchIdx = -1;
-      for (int i = stack.length - 1; i >= 0; i--) {
-        if (stack[i].event.name == event.name) {
-          matchIdx = i;
-          break;
-        }
-      }
-      if (matchIdx != -1) {
-        // Pop orphaned children above the matched parent
-        while (stack.length > matchIdx + 1) {
-          final orphanEntry = stack.removeLast();
-          final orphanEvent = orphanEntry.event;
-          spans.add(
-            TraceSpan(
-              name: orphanEvent.name,
-              category: orphanEvent.category,
-              startUs: orphanEvent.timestamp,
-              endUs: event.timestamp, // Auto-closed at parent's end
-              depth: orphanEntry.depth,
-              args: orphanEvent.args,
-            ),
-          );
-        }
-
-        // Pop the actual matched parent
-        final beginEntry = stack.removeLast();
-        final begin = beginEntry.event;
+    switch (event.phase) {
+      case 'B':
+        stack.add(_StackEntry(event, stack.length));
+      case 'E':
+        _closeMatchingBegin(stack, event, spans);
+      case 'i':
         spans.add(
           TraceSpan(
-            name: begin.name,
-            category: begin.category,
-            startUs: begin.timestamp,
-            endUs: event.timestamp,
-            depth: beginEntry.depth,
-            args: begin.args,
+            name: event.name,
+            category: event.category,
+            startUs: event.timestamp,
+            endUs: event.timestamp + 1,
+            depth: stack.length,
+            args: event.args,
           ),
         );
-      }
-    } else if (event.phase == 'i') {
-      spans.add(
-        TraceSpan(
-          name: event.name,
-          category: event.category,
-          startUs: event.timestamp,
-          endUs: event.timestamp + 1,
-          depth: stack.length,
-          args: event.args,
-        ),
-      );
-    } else if (event.phase == 'X') {
-      spans.add(
-        TraceSpan(
-          name: event.name,
-          category: event.category,
-          startUs: event.timestamp,
-          endUs: event.timestamp + (event.dur ?? 1),
-          depth: stack.length,
-          args: event.args,
-        ),
-      );
+      case 'X':
+        final duration = max(0, event.dur ?? 1);
+        final endUs = event.timestamp + duration;
+        absoluteMaxTimestamp = max(absoluteMaxTimestamp, endUs);
+        spans.add(
+          TraceSpan(
+            name: event.name,
+            category: event.category,
+            startUs: event.timestamp,
+            endUs: endUs,
+            depth: stack.length,
+            args: event.args,
+          ),
+        );
     }
   }
-  for (final tid in activeStacksByTid.keys) {
-    for (final entry in activeStacksByTid[tid]!) {
+
+  for (final stack in activeStacksByTid.values) {
+    for (final entry in stack) {
       final begin = entry.event;
       spans.add(
         TraceSpan(
@@ -228,6 +196,31 @@ List<TraceSpan> computeSpans(List<TraceEvent> events) {
     }
   }
   return spans;
+}
+
+void _closeMatchingBegin(
+  List<_StackEntry> stack,
+  TraceEvent endEvent,
+  List<TraceSpan> spans,
+) {
+  final matchIdx = stack.lastIndexWhere((e) => e.event.name == endEvent.name);
+  if (matchIdx == -1) return;
+
+  // Pop orphaned children above the matched parent, then the parent itself.
+  while (stack.length > matchIdx) {
+    final entry = stack.removeLast();
+    final begin = entry.event;
+    spans.add(
+      TraceSpan(
+        name: begin.name,
+        category: begin.category,
+        startUs: begin.timestamp,
+        endUs: endEvent.timestamp,
+        depth: entry.depth,
+        args: begin.args,
+      ),
+    );
+  }
 }
 
 Future<Map<String, Object>?> parseTraceFile(

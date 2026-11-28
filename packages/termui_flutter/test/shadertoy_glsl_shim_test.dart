@@ -1,11 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:source_span/source_span.dart';
 import 'package:termui_flutter/src/rendering/builtin_shaders.dart';
+import 'package:termui_flutter/src/rendering/gpu_frame_watchdog.dart';
 import 'package:termui_flutter/src/rendering/shader_backend.dart';
+import 'package:termui_flutter/src/rendering/shader_controller.dart';
+import 'package:termui_flutter/src/rendering/shader_diagnostic_parser.dart';
 import 'package:termui_flutter/src/rendering/shader_region_painter.dart';
 import 'package:termui_flutter/src/rendering/shader_spec.dart';
 import 'package:termui_flutter/src/rendering/shadertoy_glsl_shim.dart';
@@ -919,4 +924,702 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           : false,
     );
   });
+
+  group('ShaderDiagnostic, shim span errors, lint rules, and per-pass errors', () {
+    test(
+      'ShaderDiagnostic.toSourceSpan resolves and clamps coordinates safely',
+      () {
+        final sourceFile = SourceFile.fromString(
+          'line one\n  vec4 foo = bar;\n',
+          url: Uri.parse('shader.glsl'),
+        );
+
+        const exact = ShaderDiagnostic(
+          severity: ShaderDiagnosticSeverity.error,
+          origin: ShaderDiagnosticOrigin.compiler,
+          message: 'undeclared identifier',
+          line: 2,
+          column: 14,
+          length: 3,
+        );
+        final exactSpan = exact.toSourceSpan(sourceFile);
+        expect(exactSpan, isNotNull);
+        expect(exactSpan!.text, equals('bar'));
+        expect(exactSpan.start.line, equals(1));
+        expect(exactSpan.start.column, equals(13));
+        expect(exact.toString(), contains('(2:14)'));
+
+        // Null line returns null.
+        const noLine = ShaderDiagnostic(
+          severity: ShaderDiagnosticSeverity.info,
+          origin: ShaderDiagnosticOrigin.linter,
+          message: 'general note',
+        );
+        expect(noLine.toSourceSpan(sourceFile), isNull);
+
+        // Null column highlights the entire line content without trailing newline.
+        const fullLine = ShaderDiagnostic(
+          severity: ShaderDiagnosticSeverity.warning,
+          origin: ShaderDiagnosticOrigin.linter,
+          message: 'line warning',
+          line: 1,
+        );
+        final fullLineSpan = fullLine.toSourceSpan(sourceFile);
+        expect(fullLineSpan!.text, equals('line one'));
+
+        // Out-of-range lines/columns/lengths clamp cleanly without throwing.
+        const outOfRange = ShaderDiagnostic(
+          severity: ShaderDiagnosticSeverity.error,
+          origin: ShaderDiagnosticOrigin.compiler,
+          message: 'oob',
+          line: 99,
+          column: 99,
+          length: 50,
+        );
+        expect(outOfRange.toSourceSpan(sourceFile), isNotNull);
+
+        const negativeCoords = ShaderDiagnostic(
+          severity: ShaderDiagnosticSeverity.error,
+          origin: ShaderDiagnosticOrigin.compiler,
+          message: 'neg',
+          line: -3,
+          column: 0,
+          length: 0,
+        );
+        final negSpan = negativeCoords.toSourceSpan(sourceFile);
+        expect(negSpan!.text, equals('l'));
+
+        // Empty source file never throws.
+        final emptyFile = SourceFile.fromString('');
+        expect(exact.toSourceSpan(emptyFile)!.text, equals(''));
+
+        // Value equality & hashCode.
+        const duplicate = ShaderDiagnostic(
+          severity: ShaderDiagnosticSeverity.error,
+          origin: ShaderDiagnosticOrigin.compiler,
+          message: 'undeclared identifier',
+          line: 2,
+          column: 14,
+          length: 3,
+        );
+        expect(exact, equals(duplicate));
+        expect(exact.hashCode, equals(duplicate.hashCode));
+      },
+    );
+
+    test(
+      'ShadertoyGlslShim.analyze attaches exact line/column ShaderDiagnostics',
+      () {
+        const indentedInclude = '''
+// Header comment
+  #include "foo.glsl"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+        try {
+          ShadertoyGlslShim.analyze(indentedInclude, shaderId: 'inc.glsl');
+          fail('Expected ShaderCompileException');
+        } on ShaderCompileException catch (e) {
+          expect(e.lineNumber, equals(2));
+          expect(e.diagnostics, hasLength(1));
+          final diag = e.diagnostics.single;
+          expect(diag.severity, ShaderDiagnosticSeverity.error);
+          expect(diag.origin, ShaderDiagnosticOrigin.shim);
+          expect(diag.line, equals(2));
+          expect(diag.column, equals(3));
+          final span = diag.toSourceSpan(
+            SourceFile.fromString(indentedInclude),
+          );
+          expect(span!.text, equals('#include'));
+        }
+
+        const commentedThenRealVersion = '''
+// #version 300 es
+/* #version 450 */
+   #version 460 core
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+        try {
+          ShadertoyGlslShim.analyze(
+            commentedThenRealVersion,
+            shaderId: 'ver.glsl',
+          );
+          fail('Expected ShaderCompileException');
+        } on ShaderCompileException catch (e) {
+          expect(e.lineNumber, equals(3));
+          expect(e.diagnostics, hasLength(1));
+          final diag = e.diagnostics.single;
+          expect(diag.line, equals(3));
+          expect(diag.column, equals(4));
+          final span = diag.toSourceSpan(
+            SourceFile.fromString(commentedThenRealVersion),
+          );
+          expect(span!.text, equals('#version'));
+        }
+
+        try {
+          ShadertoyGlslShim.analyze('vec4 x() { return vec4(1.0); }');
+          fail('Expected ShaderCompileException');
+        } on ShaderCompileException catch (e) {
+          expect(e.lineNumber, equals(1));
+          expect(e.diagnostics, hasLength(1));
+          expect(e.diagnostics.single.line, equals(1));
+          expect(e.diagnostics.single.column, equals(1));
+          expect(e.diagnostics.single.hint, isNotNull);
+        }
+      },
+    );
+
+    test('ShadertoyGlslShim.lint detects all warning and info rules with exact spans', () {
+      // 1. FG shader ignoring iChannel0 + discard; + / 0.0 + missing @fterm-stage
+      const fgHazards = '''
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  // discard; and 1.0 / 0.0 in comments must be ignored
+  float safe = 1.0 / 0.5 + 1.0 / 0.05 + 1.0 / 10.0;
+  float bad = safe / 0.0;
+  if (bad > 1.0) discard;
+  fragColor = vec4(1.0);
+}
+''';
+      final fgSourceFile = SourceFile.fromString(fgHazards);
+      final fgDiags = ShadertoyGlslShim.lint(
+        fgHazards,
+        stage: TerminalShaderStage.foreground,
+      );
+
+      final infoDiag = fgDiags.where(
+        (d) => d.severity == ShaderDiagnosticSeverity.info,
+      );
+      expect(infoDiag, hasLength(1));
+      expect(infoDiag.single.hint, equals('// @fterm-stage: bg'));
+
+      final warnings = fgDiags
+          .where((d) => d.severity == ShaderDiagnosticSeverity.warning)
+          .toList();
+      expect(warnings, hasLength(3));
+
+      final missingChannel0 = warnings.firstWhere(
+        (d) => d.message.contains('iChannel0'),
+      );
+      expect(
+        missingChannel0.toSourceSpan(fgSourceFile)!.text,
+        equals('mainImage'),
+      );
+
+      final divZero = warnings.firstWhere((d) => d.message.contains('zero'));
+      expect(divZero.line, equals(4));
+      expect(divZero.toSourceSpan(fgSourceFile)!.text, equals('/ 0.0'));
+
+      final discardWarn = warnings.firstWhere(
+        (d) => d.message.contains('discard;'),
+      );
+      expect(discardWarn.line, equals(5));
+      expect(discardWarn.toSourceSpan(fgSourceFile)!.text, equals('discard;'));
+
+      // 2. BG first pass reading iChannel0 with explicit @fterm-stage (no info diagnostic).
+      const bgReadsChannel0 = '''
+// @fterm-stage: bg
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = texture(iChannel0, fragCoord / max(iResolution.xy, vec2(1.0)));
+}
+''';
+      final bgDiags = ShadertoyGlslShim.lint(
+        bgReadsChannel0,
+        stage: TerminalShaderStage.background,
+      );
+      expect(bgDiags, hasLength(1));
+      expect(bgDiags.single.severity, ShaderDiagnosticSeverity.warning);
+      expect(bgDiags.single.line, equals(3));
+      expect(
+        bgDiags.single
+            .toSourceSpan(SourceFile.fromString(bgReadsChannel0))!
+            .text,
+        equals('iChannel0'),
+      );
+
+      // 3. Clean annotated FG shader emits zero diagnostics.
+      const cleanFg = '''
+// @fterm-stage: fg
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = texture(iChannel0, fragCoord / max(iResolution.xy, vec2(1.0)));
+}
+''';
+      expect(
+        ShadertoyGlslShim.lint(cleanFg, stage: TerminalShaderStage.foreground),
+        isEmpty,
+      );
+    });
+
+    test(
+      'TerminalShaderController tracks and prunes per-pass compile errors',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final backend = _StubCompileBackend();
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+
+        const goodGlsl = '''
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+        final config = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'bg:ok',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: goodGlsl,
+            ),
+            ShaderPassSpec(
+              id: 'bg:bad',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: '#version 460 core\n$goodGlsl',
+            ),
+          ],
+        );
+        await controller.syncConfig(config);
+
+        expect(controller.compileErrorForPass('bg:ok'), isNull);
+        final badErr = controller.compileErrorForPass('bg:bad');
+        expect(badErr, isNotNull);
+        expect(badErr!.diagnostics, hasLength(1));
+        expect(controller.passCompileErrors.keys, equals(<String>['bg:bad']));
+        expect(controller.lastCompileError, same(badErr));
+
+        // Removing the failing pass prunes its error cleanly.
+        await controller.syncConfig(
+          TerminalShaderConfig(
+            backgroundPasses: <ShaderPassSpec>[
+              ShaderPassSpec(
+                id: 'bg:ok',
+                stage: TerminalShaderStage.background,
+                inlineGlsl: goodGlsl,
+              ),
+            ],
+          ),
+        );
+        expect(controller.compileErrorForPass('bg:bad'), isNull);
+        expect(controller.passCompileErrors, isEmpty);
+        expect(controller.lastCompileError, isNull);
+
+        // L4: reportRuntimeError populates & deduplicates passCompileErrors,
+        // and clearLastCompileError clears passCompileErrors and notifies.
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+        const runtimeErr = ShaderCompileException(
+          shaderId: 'bg:ok',
+          message: 'GPU link failed',
+        );
+        controller.reportRuntimeError(runtimeErr);
+        expect(controller.compileErrorForPass('bg:ok'), same(runtimeErr));
+        expect(notifications, equals(1));
+        controller.reportRuntimeError(
+          const ShaderCompileException(
+            shaderId: 'bg:ok',
+            message: 'GPU link failed',
+          ),
+        );
+        expect(notifications, equals(1));
+
+        controller.clearLastCompileError();
+        expect(controller.passCompileErrors, isEmpty);
+        expect(controller.lastCompileError, isNull);
+        expect(notifications, equals(2));
+      },
+    );
+
+    test('hardens diagnostic spans for commented #include, clamped epilogue lines, identifier boundaries, and leading WARNING prefixes', () {
+      // L1: Commented #include before real #include points to real directive.
+      const commentedInclude = '''
+// Do not use #include here
+#include "evil.glsl"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      expect(
+        () => ShadertoyGlslShim.analyze(commentedInclude),
+        throwsA(
+          isA<ShaderCompileException>()
+              .having((e) => e.lineNumber, 'lineNumber', equals(2))
+              .having((e) => e.diagnostics.first.column, 'column', equals(1)),
+        ),
+      );
+
+      // M2: Clamped preamble/epilogue lines omit misleading column/token spans.
+      const shortUser = 'void mainImage(out vec4 fragColor) {\n}';
+      final epilogueDiags = parseWebGlDiagnostics(
+        "0:120(12): error: 'mainImage' : no matching overloaded function",
+        userSource: shortUser,
+        prefixLineOffset: 50,
+      );
+      expect(epilogueDiags, hasLength(1));
+      expect(epilogueDiags.first.line, equals(2));
+      expect(epilogueDiags.first.column, isNull);
+
+      // M3: Identifier token does not match mid-word substring.
+      expect(
+        resolveQuotedTokenSpan(
+          'float mixVal = 1.0;',
+          "ERROR: 'x' : undeclared identifier",
+        ),
+        isNull,
+      );
+
+      // L2: Leading WARNING prefix on named .glsl line parses as warning.
+      final warnDiags = parseImpellercDiagnostics(
+        'WARNING: fragment.glsl:51: implicit truncation of vector',
+        userSource: 'void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0); }',
+        shimPrefixLineCount: 50,
+      );
+      expect(warnDiags, hasLength(1));
+      expect(
+        warnDiags.first.severity,
+        equals(ShaderDiagnosticSeverity.warning),
+      );
+    });
+
+    test('avoids quadratic backtracking in _includeSpanPattern and scales linearly in lint()', () {
+      // H3: Unclosed #/* sequences before a line-continued #include stay fast.
+      final adversarialInclude = '${'#/* ' * 8000}\n#\\\ninclude "evil.glsl"\n';
+      final swInc = Stopwatch()..start();
+      expect(
+        () => ShadertoyGlslShim.analyze(adversarialInclude),
+        throwsA(isA<ShaderCompileException>()),
+      );
+      swInc.stop();
+      expect(swInc.elapsedMilliseconds, lessThan(200));
+
+      // M1: 64 KiB shader with 8,000 lint matches computes spans in O(N log L).
+      final largeLintSource =
+          '// @fterm-stage: bg\nvoid mainImage(out vec4 c, in vec2 p) {\n'
+          '${'a/=0.0;\n' * 8000}}\n';
+      final swLint = Stopwatch()..start();
+      final diags = ShadertoyGlslShim.lint(
+        largeLintSource,
+        stage: TerminalShaderStage.background,
+      );
+      swLint.stop();
+      expect(diags, hasLength(8000));
+      expect(diags.first.line, equals(3));
+      expect(diags.last.line, equals(8002));
+      expect(swLint.elapsedMilliseconds, lessThan(250));
+      // M2: lint() returns an unmodifiable list.
+      expect(() => diags.clear(), throwsUnsupportedError);
+    });
+
+    test('honors line continuations in // comments, #version spans, leading-dot zero literals, and deferred masking', () {
+      // M6: Line-continued // comment masks the following line for lint() too.
+      const lfContinuedComment =
+          '// commented out:\\\n'
+          'vec4 c = texture(iChannel0, uv);\n'
+          'void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n'
+          '  fragColor = vec4(1.0);\n'
+          '}\n';
+      expect(
+        ShadertoyGlslShim.analyze(lfContinuedComment).samplesChannel0,
+        isFalse,
+      );
+      final lfLint = ShadertoyGlslShim.lint(
+        lfContinuedComment,
+        stage: TerminalShaderStage.foreground,
+      );
+      expect(
+        lfLint.any(
+          (d) =>
+              d.severity == ShaderDiagnosticSeverity.warning &&
+              d.message.contains('iChannel0'),
+        ),
+        isTrue,
+      );
+
+      const crlfContinuedComment =
+          '// commented out:\\\r\n'
+          'vec4 c = texture(iChannel0, uv);\r\n'
+          'void mainImage(out vec4 fragColor, in vec2 fragCoord) {\r\n'
+          '  fragColor = vec4(1.0);\r\n'
+          '}\r\n';
+      expect(
+        ShadertoyGlslShim.analyze(crlfContinuedComment).samplesChannel0,
+        isFalse,
+      );
+      final crlfLint = ShadertoyGlslShim.lint(
+        crlfContinuedComment,
+        stage: TerminalShaderStage.foreground,
+      );
+      expect(
+        crlfLint.any(
+          (d) =>
+              d.severity == ShaderDiagnosticSeverity.warning &&
+              d.message.contains('iChannel0'),
+        ),
+        isTrue,
+      );
+
+      // M7: Line-continued #version after commented #version points to line 4.
+      const continuedVersion =
+          '/*\n#version 300 es\n*/\n#\\\nversion 460 core\n'
+          'void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n'
+          '  fragColor = vec4(1.0);\n'
+          '}\n';
+      expect(
+        () => ShadertoyGlslShim.analyze(continuedVersion),
+        throwsA(
+          isA<ShaderCompileException>().having(
+            (e) => e.lineNumber,
+            'lineNumber',
+            equals(4),
+          ),
+        ),
+      );
+
+      // L2: Leading-dot zero float literals (.0, .0f) trigger division-by-zero
+      // lint without false positives on .05, 0.1, or 0x10.
+      const dotZeroSource =
+          '// @fterm-stage: bg\n'
+          'void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n'
+          '  float ok = 1.0 / .05 + 1.0 / 0.1 + float(1 / 0x10);\n'
+          '  float a = 1.0 / .0;\n'
+          '  a /= .0f;\n'
+          '  fragColor = vec4(ok + a);\n'
+          '}\n';
+      final dotZeroDiags = ShadertoyGlslShim.lint(
+        dotZeroSource,
+        stage: TerminalShaderStage.background,
+      );
+      final zeroWarnings = dotZeroDiags
+          .where((d) => d.message.contains('zero'))
+          .toList();
+      expect(zeroWarnings, hasLength(2));
+      expect(zeroWarnings[0].line, equals(4));
+      expect(zeroWarnings[1].line, equals(5));
+
+      // L3: Valid large shaders analyze cleanly without eager comment masking.
+      final validLarge =
+          'void mainImage(out vec4 c, in vec2 p) {\n'
+          '${'// comment line\nfloat x = 1.0;\n' * 1200}'
+          '  c = vec4(1.0);\n}\n';
+      final analysis = ShadertoyGlslShim.analyze(validLarge);
+      expect(analysis.samplesChannel0, isFalse);
+      expect(
+        analysis.sourceByteLength,
+        lessThan(ShadertoyGlslShim.maxSourceBytes),
+      );
+    });
+
+    test('freezes ShaderCompileException.diagnostics, preserves runtime errors across syncConfig, updates dedup spans, and guards post-dispose writes', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const goodGlsl =
+          'void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n'
+          '  fragColor = vec4(1.0);\n'
+          '}\n';
+
+      // M2: ShaderCompileException.diagnostics is unmodifiable even when
+      // constructed from a mutable list.
+      final mutableList = <ShaderDiagnostic>[
+        const ShaderDiagnostic(
+          severity: ShaderDiagnosticSeverity.error,
+          origin: ShaderDiagnosticOrigin.compiler,
+          message: 'err',
+          line: 1,
+          column: 1,
+        ),
+      ];
+      final exc = ShaderCompileException(
+        shaderId: 'bg:bad',
+        message: 'err',
+        diagnostics: mutableList,
+      );
+      expect(() => exc.diagnostics.clear(), throwsUnsupportedError);
+      expect(
+        () => const ShaderCompileException(
+          shaderId: 'bg:empty',
+          message: 'empty',
+        ).diagnostics.clear(),
+        throwsUnsupportedError,
+      );
+
+      // H7 + M4: syncConfig preserves runtime error on unchanged pass, and
+      // reportRuntimeError updates changed lineNumber/diagnostics.
+      final backend = _StubCompileBackend();
+      final controller = TerminalShaderController(backend: backend);
+      addTearDown(controller.dispose);
+
+      final configV1 = TerminalShaderConfig(
+        backgroundPasses: <ShaderPassSpec>[
+          ShaderPassSpec(
+            id: 'bg:ok',
+            stage: TerminalShaderStage.background,
+            inlineGlsl: goodGlsl,
+          ),
+          ShaderPassSpec(
+            id: 'bg:fail',
+            stage: TerminalShaderStage.background,
+            inlineGlsl: goodGlsl,
+          ),
+        ],
+      );
+      await controller.syncConfig(configV1);
+
+      const firstErr = ShaderCompileException(
+        shaderId: 'bg:fail',
+        message: 'GPU link failed',
+        lineNumber: 2,
+        diagnostics: <ShaderDiagnostic>[
+          ShaderDiagnostic(
+            severity: ShaderDiagnosticSeverity.error,
+            origin: ShaderDiagnosticOrigin.compiler,
+            message: 'GPU link failed',
+            line: 2,
+            column: 3,
+          ),
+        ],
+      );
+      const updatedErr = ShaderCompileException(
+        shaderId: 'bg:fail',
+        message: 'GPU link failed',
+        lineNumber: 7,
+        diagnostics: <ShaderDiagnostic>[
+          ShaderDiagnostic(
+            severity: ShaderDiagnosticSeverity.error,
+            origin: ShaderDiagnosticOrigin.compiler,
+            message: 'GPU link failed',
+            line: 7,
+            column: 9,
+          ),
+        ],
+      );
+      controller.reportRuntimeError(firstErr);
+      controller.reportRuntimeError(updatedErr);
+      expect(controller.compileErrorForPass('bg:fail')?.lineNumber, equals(7));
+      expect(
+        controller.compileErrorForPass('bg:fail')?.diagnostics,
+        equals(updatedErr.diagnostics),
+      );
+      expect(
+        () => controller.compileErrorForPass('bg:fail')!.diagnostics.clear(),
+        throwsUnsupportedError,
+      );
+
+      // Updating bg:ok must NOT erase the active runtime error on bg:fail.
+      final configV2 = configV1.copyWith(
+        backgroundPasses: <ShaderPassSpec>[
+          ShaderPassSpec(
+            id: 'bg:ok',
+            stage: TerminalShaderStage.background,
+            inlineGlsl: '$goodGlsl\n// updated ok',
+          ),
+          configV1.backgroundPasses[1],
+        ],
+      );
+      await controller.syncConfig(configV2);
+      expect(controller.compileErrorForPass('bg:fail'), same(updatedErr));
+      expect(controller.lastCompileError, same(updatedErr));
+
+      // Reloading bg:fail clears its runtime error once compilation succeeds.
+      await controller.reloadCustomShaders();
+      expect(controller.compileErrorForPass('bg:fail'), isNull);
+      expect(controller.lastCompileError, isNull);
+      expect(controller.passGenerationFor('bg:fail'), equals(2));
+
+      // M3: Disposing controller while syncConfig awaits a failing pass keeps
+      // passCompileErrors empty.
+      final pendingCompile = Completer<CompiledShaderHandle>();
+      final slowBackend = _StubCompileBackend(pendingCompile: pendingCompile);
+      final doomedController = TerminalShaderController(backend: slowBackend);
+      final syncFuture = doomedController.syncConfig(
+        TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'bg:slow',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: goodGlsl,
+            ),
+          ],
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      doomedController.dispose();
+      pendingCompile.completeError(
+        const ShaderCompileException(
+          shaderId: 'bg:slow',
+          message: 'Backend disposed mid-compile',
+        ),
+      );
+      await syncFuture;
+      expect(doomedController.passCompileErrors, isEmpty);
+      expect(doomedController.compileErrorForPass('bg:slow'), isNull);
+      expect(doomedController.passGenerationFor('bg:slow'), equals(0));
+    });
+  });
+}
+
+final class _StubHandle implements CompiledShaderHandle {
+  @override
+  final String id;
+
+  @override
+  final bool usesPrevFrame;
+
+  _StubHandle(this.id, this.usesPrevFrame);
+
+  @override
+  void dispose() {}
+}
+
+final class _StubCompileBackend implements TerminalShaderBackend {
+  final Completer<CompiledShaderHandle>? pendingCompile;
+
+  _StubCompileBackend({this.pendingCompile});
+
+  @override
+  ShaderBackendKind get kind => ShaderBackendKind.flutterGpu;
+
+  @override
+  bool get supportsCustomGlsl => true;
+
+  @override
+  bool get supportsSyncBackground => true;
+
+  @override
+  Future<CompiledShaderHandle> compile(
+    String id,
+    String shadertoyGlsl, {
+    bool usesPrevFrame = false,
+  }) async {
+    final pending = pendingCompile;
+    if (pending != null) {
+      return pending.future;
+    }
+    return _StubHandle(id, usesPrevFrame);
+  }
+
+  @override
+  Future<void> reload(
+    CompiledShaderHandle handle,
+    String shadertoyGlsl,
+  ) async {}
+
+  @override
+  ui.Image? renderBackgroundSync({
+    required List<ShaderPassInvocation> passes,
+    required ui.Size physicalSize,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) => null;
+
+  @override
+  Future<ui.Image?> renderPassesAsync({
+    required List<ShaderPassInvocation> passes,
+    required ui.Size physicalSize,
+    ui.Image? inputImage,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) async => null;
+
+  @override
+  void dispose() {}
 }

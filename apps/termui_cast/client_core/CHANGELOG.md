@@ -1,3 +1,11 @@
+## 0.5.2
+
+ - Update a dependency to the latest release.
+
+## 0.5.1
+
+ - Update a dependency to the latest release.
+
 ## 0.5.0
 
 > Note: This release has breaking changes.

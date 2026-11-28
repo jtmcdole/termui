@@ -240,7 +240,10 @@ final class PaneCliShaderState {
        _trustedHashes = Set<String>.of(trustedHashes),
        watchdog =
            watchdog ??
-           GpuFrameWatchdog(isBuiltinPreset: ShaderRegionPresets.isPreset),
+           GpuFrameWatchdog(
+             warmupFrameCount: GpuFrameWatchdog.recommendedWarmupFrameCount,
+             isBuiltinPreset: ShaderRegionPresets.isPreset,
+           ),
        registry =
            registry ?? CliShaderRegistry(backend: backend, watchdog: watchdog) {
     this.registry.attachWatchdog(this.watchdog);
@@ -938,6 +941,13 @@ final class PaneCliShaderState {
     onVisualStateChanged();
     onPolicyUiChanged();
   }
+
+  /// Whether [shaderId] has been defined as a custom CLI shader on this pane
+  /// (either approved in this pane or compiled in [registry]).
+  bool hasCustomShader(String shaderId) =>
+      _approvedDefs.containsKey(shaderId) ||
+      registry.isCustomShader(shaderId) ||
+      registry.compiledShaderIds.contains(shaderId);
 
   bool _isShaderIdAllowed(String shaderId) {
     if (ShaderRegionPresets.isPreset(shaderId)) return true;

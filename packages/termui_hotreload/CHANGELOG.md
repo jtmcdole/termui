@@ -1,3 +1,15 @@
+## 0.6.41
+
+ - Update a dependency to the latest release.
+
+## 0.6.40
+
+ - Update a dependency to the latest release.
+
+## 0.6.39
+
+ - **REFACTOR**: remove dead declarations found by undead.
+
 ## 0.6.38
 
  - Update a dependency to the latest release.

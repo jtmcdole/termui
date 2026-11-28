@@ -5,14 +5,395 @@
 #include <gdk/gdkx.h>
 #endif
 
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <string>
+
 #include "flutter/generated_plugin_registrant.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  GtkWindow* window;
+  FlMethodChannel* window_channel;
+  guint configure_debounce_id;
+  guint programmatic_guard_id;
+  gboolean is_maximized;
+  gboolean is_minimized;
+  gboolean always_on_top;
+  gboolean applying_programmatic_bounds;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+namespace {
+
+constexpr gint kMinLogicalWidth = 320;
+constexpr gint kMinLogicalHeight = 200;
+constexpr guint kConfigureDebounceMs = 250;
+constexpr guint kProgrammaticGuardMs = 400;
+
+struct BoundsMutation {
+  std::optional<double> x;
+  std::optional<double> y;
+  std::optional<double> width;
+  std::optional<double> height;
+  bool is_logical = false;
+  std::optional<bool> always_on_top;
+  bool focus = false;
+  std::optional<bool> maximized;
+  bool clamp_to_work_area = false;
+
+  bool has_move() const { return x.has_value() || y.has_value(); }
+  bool has_size() const { return width.has_value() || height.has_value(); }
+};
+
+struct WindowRect {
+  gint x;
+  gint y;
+  gint width;
+  gint height;
+};
+
+std::optional<double> TryGetDouble(FlValue* map, const char* key) {
+  FlValue* val = fl_value_lookup_string(map, key);
+  if (val == nullptr) {
+    return std::nullopt;
+  }
+  const FlValueType type = fl_value_get_type(val);
+  if (type == FL_VALUE_TYPE_FLOAT) {
+    const double d = fl_value_get_float(val);
+    return std::isfinite(d) ? std::optional<double>(d) : std::nullopt;
+  }
+  if (type == FL_VALUE_TYPE_INT) {
+    return static_cast<double>(fl_value_get_int(val));
+  }
+  return std::nullopt;
+}
+
+std::optional<bool> TryGetBool(FlValue* map, const char* key) {
+  FlValue* val = fl_value_lookup_string(map, key);
+  if (val == nullptr || fl_value_get_type(val) != FL_VALUE_TYPE_BOOL) {
+    return std::nullopt;
+  }
+  return fl_value_get_bool(val) != FALSE;
+}
+
+std::optional<std::string> TryGetString(FlValue* map, const char* key) {
+  FlValue* val = fl_value_lookup_string(map, key);
+  if (val == nullptr || fl_value_get_type(val) != FL_VALUE_TYPE_STRING) {
+    return std::nullopt;
+  }
+  const gchar* str = fl_value_get_string(val);
+  return str != nullptr ? std::optional<std::string>(str) : std::nullopt;
+}
+
+std::optional<double> TryGetPositiveDouble(FlValue* map, const char* key) {
+  const auto value = TryGetDouble(map, key);
+  return (value.has_value() && *value > 0.0) ? value : std::nullopt;
+}
+
+BoundsMutation ParseBoundsMutation(FlValue* args) {
+  BoundsMutation mutation;
+  mutation.x = TryGetDouble(args, "x");
+  mutation.y = TryGetDouble(args, "y");
+  mutation.width = TryGetPositiveDouble(args, "width");
+  mutation.height = TryGetPositiveDouble(args, "height");
+  const auto units = TryGetString(args, "units");
+  mutation.is_logical = units.has_value() && *units == "logical";
+  mutation.always_on_top = TryGetBool(args, "alwaysOnTop");
+  mutation.focus = TryGetBool(args, "focus").value_or(false);
+  mutation.maximized = TryGetBool(args, "maximized");
+  mutation.clamp_to_work_area =
+      TryGetBool(args, "clampToWorkArea").value_or(false);
+  return mutation;
+}
+
+FlValue* MakeRectValue(double x, double y, double width, double height) {
+  FlValue* rect = fl_value_new_map();
+  fl_value_set_string_take(rect, "x", fl_value_new_float(x));
+  fl_value_set_string_take(rect, "y", fl_value_new_float(y));
+  fl_value_set_string_take(rect, "width",
+                           fl_value_new_float(std::max(0.0, width)));
+  fl_value_set_string_take(rect, "height",
+                           fl_value_new_float(std::max(0.0, height)));
+  return rect;
+}
+
+FlValue* MakeUnsupportedBounds() {
+  FlValue* map = fl_value_new_map();
+  fl_value_set_string_take(map, "supported", fl_value_new_bool(FALSE));
+  return map;
+}
+
+double QueryWindowScale(GtkWindow* window) {
+  const gint scale = gtk_widget_get_scale_factor(GTK_WIDGET(window));
+  return scale > 0 ? static_cast<double>(scale) : 1.0;
+}
+
+FlValue* QueryWindowBounds(MyApplication* self) {
+  if (self->window == nullptr) {
+    return MakeUnsupportedBounds();
+  }
+  gint x = 0;
+  gint y = 0;
+  gint width = 0;
+  gint height = 0;
+  gtk_window_get_position(self->window, &x, &y);
+  gtk_window_get_size(self->window, &width, &height);
+  const double dpr = QueryWindowScale(self->window);
+  const double lx = static_cast<double>(x);
+  const double ly = static_cast<double>(y);
+  const double lw = static_cast<double>(std::max<gint>(0, width));
+  const double lh = static_cast<double>(std::max<gint>(0, height));
+
+  FlValue* result = fl_value_new_map();
+  fl_value_set_string_take(result, "supported", fl_value_new_bool(TRUE));
+  fl_value_set_string_take(
+      result, "physical",
+      MakeRectValue(lx * dpr, ly * dpr, lw * dpr, lh * dpr));
+  fl_value_set_string_take(result, "logical", MakeRectValue(lx, ly, lw, lh));
+  fl_value_set_string_take(result, "dpr", fl_value_new_float(dpr));
+  fl_value_set_string_take(result, "alwaysOnTop",
+                           fl_value_new_bool(self->always_on_top));
+  fl_value_set_string_take(result, "squareCorners", fl_value_new_bool(FALSE));
+  fl_value_set_string_take(result, "maximized",
+                           fl_value_new_bool(self->is_maximized));
+  fl_value_set_string_take(result, "minimized",
+                           fl_value_new_bool(self->is_minimized));
+  return result;
+}
+
+GdkMonitor* ResolveTargetMonitor(GtkWindow* window, const WindowRect& rect) {
+  GdkDisplay* display = gtk_widget_get_display(GTK_WIDGET(window));
+  if (display == nullptr) {
+    return nullptr;
+  }
+  const gint cx = rect.x + std::max<gint>(1, rect.width) / 2;
+  const gint cy = rect.y + std::max<gint>(1, rect.height) / 2;
+  GdkMonitor* monitor = gdk_display_get_monitor_at_point(display, cx, cy);
+  if (monitor != nullptr) {
+    return monitor;
+  }
+  monitor = gdk_display_get_primary_monitor(display);
+  if (monitor != nullptr) {
+    return monitor;
+  }
+  return gdk_display_get_n_monitors(display) > 0
+             ? gdk_display_get_monitor(display, 0)
+             : nullptr;
+}
+
+WindowRect ClampToMonitorWorkarea(GtkWindow* window, WindowRect rect) {
+  GdkMonitor* monitor = ResolveTargetMonitor(window, rect);
+  if (monitor == nullptr) {
+    rect.width = std::max(rect.width, kMinLogicalWidth);
+    rect.height = std::max(rect.height, kMinLogicalHeight);
+    return rect;
+  }
+  GdkRectangle work{};
+  gdk_monitor_get_workarea(monitor, &work);
+  if (work.width <= 0 || work.height <= 0) {
+    return rect;
+  }
+  const gint min_w = std::min(kMinLogicalWidth, work.width);
+  const gint min_h = std::min(kMinLogicalHeight, work.height);
+  rect.width = std::clamp(rect.width, min_w, work.width);
+  rect.height = std::clamp(rect.height, min_h, work.height);
+  rect.x = std::clamp(rect.x, work.x, work.x + work.width - rect.width);
+  rect.y = std::clamp(rect.y, work.y, work.y + work.height - rect.height);
+  return rect;
+}
+
+gint ResolveLogicalCoord(const std::optional<double>& value, gint fallback,
+                         double scale) {
+  return value.has_value() ? static_cast<gint>(std::llround(*value / scale))
+                           : fallback;
+}
+
+WindowRect ResolveTargetGeometry(GtkWindow* window,
+                                 const BoundsMutation& mutation, double scale) {
+  WindowRect current{0, 0, 1280, 720};
+  gtk_window_get_position(window, &current.x, &current.y);
+  gtk_window_get_size(window, &current.width, &current.height);
+  WindowRect target{
+      ResolveLogicalCoord(mutation.x, current.x, scale),
+      ResolveLogicalCoord(mutation.y, current.y, scale),
+      std::max<gint>(1, ResolveLogicalCoord(mutation.width, current.width, scale)),
+      std::max<gint>(1, ResolveLogicalCoord(mutation.height, current.height, scale)),
+  };
+  return mutation.clamp_to_work_area ? ClampToMonitorWorkarea(window, target)
+                                     : target;
+}
+
+gboolean ClearProgrammaticGuardTimeout(gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->programmatic_guard_id = 0;
+  self->applying_programmatic_bounds = FALSE;
+  return G_SOURCE_REMOVE;
+}
+
+void BeginProgrammaticBoundsGuard(MyApplication* self) {
+  self->applying_programmatic_bounds = TRUE;
+  if (self->configure_debounce_id != 0) {
+    g_source_remove(self->configure_debounce_id);
+    self->configure_debounce_id = 0;
+  }
+  if (self->programmatic_guard_id != 0) {
+    g_source_remove(self->programmatic_guard_id);
+  }
+  self->programmatic_guard_id = g_timeout_add(
+      kProgrammaticGuardMs, ClearProgrammaticGuardTimeout, self);
+}
+
+void PrepareWindowForMutation(MyApplication* self,
+                              const BoundsMutation& mutation) {
+  if (mutation.always_on_top.has_value()) {
+    self->always_on_top = *mutation.always_on_top ? TRUE : FALSE;
+    gtk_window_set_keep_above(self->window, self->always_on_top);
+  }
+  const bool needs_unminimize = mutation.has_move() || mutation.has_size() ||
+                                mutation.focus ||
+                                mutation.maximized.has_value();
+  if (self->is_minimized && needs_unminimize) {
+    gtk_window_deiconify(self->window);
+  }
+  const bool unmaximize_requested =
+      mutation.maximized.has_value() && !*mutation.maximized;
+  if (self->is_maximized &&
+      (mutation.has_move() || mutation.has_size() || unmaximize_requested)) {
+    gtk_window_unmaximize(self->window);
+    self->is_maximized = FALSE;
+  }
+}
+
+void ApplyMoveResize(GtkWindow* window, const BoundsMutation& mutation,
+                     double scale) {
+  if (!mutation.has_move() && !mutation.has_size()) {
+    return;
+  }
+  const WindowRect target = ResolveTargetGeometry(window, mutation, scale);
+  if (mutation.has_size()) {
+    gtk_window_set_default_size(window, target.width, target.height);
+    gtk_window_resize(window, target.width, target.height);
+  }
+  if (mutation.has_move()) {
+    gtk_window_move(window, target.x, target.y);
+  }
+}
+
+void ApplyMaximizeState(MyApplication* self, const BoundsMutation& mutation) {
+  if (!mutation.maximized.has_value()) {
+    return;
+  }
+  if (*mutation.maximized) {
+    gtk_window_maximize(self->window);
+    self->is_maximized = TRUE;
+  } else if (self->is_maximized) {
+    gtk_window_unmaximize(self->window);
+    self->is_maximized = FALSE;
+  }
+}
+
+FlValue* ApplyWindowBounds(MyApplication* self, FlValue* args) {
+  if (self->window == nullptr) {
+    return MakeUnsupportedBounds();
+  }
+  BeginProgrammaticBoundsGuard(self);
+  const BoundsMutation mutation = ParseBoundsMutation(args);
+  const double scale =
+      mutation.is_logical ? 1.0 : QueryWindowScale(self->window);
+
+  PrepareWindowForMutation(self, mutation);
+  ApplyMoveResize(self->window, mutation, scale);
+  ApplyMaximizeState(self, mutation);
+  if (mutation.focus) {
+    gtk_window_present(self->window);
+  }
+  return QueryWindowBounds(self);
+}
+
+gboolean OnConfigureDebounceTimeout(gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  self->configure_debounce_id = 0;
+  if (self->window_channel != nullptr && !self->applying_programmatic_bounds &&
+      !self->is_minimized) {
+    g_autoptr(FlValue) arg = fl_value_new_bool(FALSE);
+    fl_method_channel_invoke_method(self->window_channel,
+                                    "windowSizeMoveChanged", arg, nullptr,
+                                    nullptr, nullptr);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+void ScheduleWindowBoundsNotification(MyApplication* self) {
+  if (self->applying_programmatic_bounds || self->is_minimized ||
+      self->window_channel == nullptr) {
+    return;
+  }
+  if (self->configure_debounce_id != 0) {
+    g_source_remove(self->configure_debounce_id);
+  }
+  self->configure_debounce_id = g_timeout_add(
+      kConfigureDebounceMs, OnConfigureDebounceTimeout, self);
+}
+
+gboolean OnWindowConfigureEvent(GtkWidget* /*widget*/,
+                                GdkEventConfigure* /*event*/,
+                                gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  ScheduleWindowBoundsNotification(self);
+  return FALSE;
+}
+
+gboolean OnWindowStateEvent(GtkWidget* /*widget*/, GdkEventWindowState* event,
+                            gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  const gboolean next_maximized =
+      (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
+  const gboolean next_minimized =
+      (event->new_window_state & GDK_WINDOW_STATE_ICONIFIED) != 0;
+  const bool max_changed = (next_maximized != self->is_maximized);
+  self->is_maximized = next_maximized;
+  self->is_minimized = next_minimized;
+  if (max_changed && !next_minimized) {
+    ScheduleWindowBoundsNotification(self);
+  }
+  return FALSE;
+}
+
+void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
+                        gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  const gchar* method = fl_method_call_get_name(method_call);
+  g_autoptr(FlMethodResponse) response = nullptr;
+
+  if (g_strcmp0(method, "getBounds") == 0) {
+    g_autoptr(FlValue) bounds = QueryWindowBounds(self);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(bounds));
+  } else if (g_strcmp0(method, "setBounds") == 0) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "INVALID_ARGUMENTS",
+          "setBounds expects a map of window bounds options.", nullptr));
+    } else {
+      g_autoptr(FlValue) bounds = ApplyWindowBounds(self, args);
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(bounds));
+    }
+  } else {
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  }
+
+  g_autoptr(GError) error = nullptr;
+  if (!fl_method_call_respond(method_call, response, &error)) {
+    g_warning("Failed to respond to fterm/window.%s: %s", method,
+              error ? error->message : "unknown error");
+  }
+}
+
+}  // namespace
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
@@ -24,6 +405,7 @@ static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  self->window = window;
 
   // Use a header bar when running in GNOME as this is the common style used
   // by applications and is the setup most users will be using (e.g. Ubuntu
@@ -76,6 +458,19 @@ static void my_application_activate(GApplication* application) {
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  FlEngine* engine = fl_view_get_engine(view);
+  self->window_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(engine), "fterm/window",
+      FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(self->window_channel,
+                                            OnWindowMethodCall, self, nullptr);
+
+  g_signal_connect(window, "configure-event",
+                   G_CALLBACK(OnWindowConfigureEvent), self);
+  g_signal_connect(window, "window-state-event",
+                   G_CALLBACK(OnWindowStateEvent), self);
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
@@ -121,6 +516,21 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  if (self->configure_debounce_id != 0) {
+    g_source_remove(self->configure_debounce_id);
+    self->configure_debounce_id = 0;
+  }
+  if (self->programmatic_guard_id != 0) {
+    g_source_remove(self->programmatic_guard_id);
+    self->programmatic_guard_id = 0;
+  }
+  self->applying_programmatic_bounds = FALSE;
+  if (self->window_channel != nullptr) {
+    fl_method_channel_set_method_call_handler(self->window_channel, nullptr,
+                                              nullptr, nullptr);
+    g_clear_object(&self->window_channel);
+  }
+  self->window = nullptr;
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
