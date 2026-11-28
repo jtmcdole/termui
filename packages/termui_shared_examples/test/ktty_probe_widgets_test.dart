@@ -537,6 +537,89 @@ void main() {
         expect(observed, equals(['pointer', 'grab', null]));
       },
     );
+
+    test(
+      'Capability Matrix renders scrollbar and range indicator when overflowing, clamps offset, and pins mux warning',
+      () {
+        final report = KttyProbeReport()
+          ..resetForNewProbe()
+          ..multiplexerDiagnostics = const KttyMultiplexerDiagnostics(
+            multiplexer: 'tmux',
+            allowPassthrough: 'off',
+            hasTrueColor: false,
+            hints: ['set -gp allow-passthrough on'],
+          );
+        final totalEntries = report.entries.length;
+        expect(totalEntries, greaterThan(30));
+
+        // 100x24 Overview: body height=21, minus border(2)=19, minus title(1)+banner(1)=17 visible rows.
+        final topBuf = _renderDashboard(
+          KttyProbeViewState(
+            report: report,
+            activeTab: .overview,
+            requestedKeyboardFlags: 11,
+            sgrPixelsEnabled: true,
+            showOcclusion: false,
+            keyLog: const [],
+            lastActionMessage: 'Ready',
+          ),
+          width: 100,
+          height: 24,
+        );
+        final topText = _bufferToText(topBuf);
+        expect(topText, contains('1-17/$totalEntries'));
+        expect(topText, contains('[WARN] tmux:'));
+        expect(topText, contains('Kitty Graphics Query'));
+        expect(topText, isNot(contains('Primary DA Sentinel')));
+        expect(topText, contains('█'));
+        expect(topText, contains('░'));
+
+        // Oversized scrollOffset clamps cleanly to the bottom while keeping tmux banner pinned.
+        final bottomBuf = _renderDashboard(
+          KttyProbeViewState(
+            report: report,
+            activeTab: .overview,
+            requestedKeyboardFlags: 11,
+            sgrPixelsEnabled: true,
+            showOcclusion: false,
+            keyLog: const [],
+            lastActionMessage: 'Ready',
+            matrixScrollOffset: 999,
+          ),
+          width: 100,
+          height: 24,
+        );
+        final bottomText = _bufferToText(bottomBuf);
+        final expectedStart = totalEntries - 17 + 1;
+        expect(
+          bottomText,
+          contains('$expectedStart-$totalEntries/$totalEntries'),
+        );
+        expect(bottomText, contains('[WARN] tmux:'));
+        expect(bottomText, contains('Primary DA Sentinel'));
+        expect(bottomText, isNot(contains('Kitty Graphics Query')));
+
+        // Tall viewport (height=50) fits all rows without scrollbar or range indicator.
+        final tallBuf = _renderDashboard(
+          KttyProbeViewState(
+            report: report,
+            activeTab: .overview,
+            requestedKeyboardFlags: 11,
+            sgrPixelsEnabled: true,
+            showOcclusion: false,
+            keyLog: const [],
+            lastActionMessage: 'Ready',
+          ),
+          width: 100,
+          height: 50,
+        );
+        final tallText = _bufferToText(tallBuf);
+        expect(tallText, contains('Kitty Graphics Query'));
+        expect(tallText, contains('Primary DA Sentinel'));
+        expect(tallText, isNot(contains('/$totalEntries')));
+        expect(tallText, isNot(contains('░')));
+      },
+    );
   });
 
   group('KttyProbeStatefulRoot wire interactions', () {
@@ -884,6 +967,129 @@ void main() {
         await runFuture.timeout(const Duration(seconds: 3));
         backend.dispose();
         await wireInput.close();
+        vt.dispose();
+      },
+    );
+
+    test(
+      'scrolls left Capability Matrix pane via keyboard, mouse wheel, and scrollbar click/drag',
+      () async {
+        final replies = StreamController<List<int>>.broadcast();
+        final vt = VirtualTerminal(
+          width: 100,
+          height: 24,
+          onReply: (reply) {
+            final bytes = utf8.encode(reply);
+            scheduleMicrotask(() {
+              if (!replies.isClosed) replies.add(bytes);
+            });
+          },
+        );
+        final report = KttyProbeReport();
+        final backend = KttyWireTerminalBackend(
+          wireInput: replies.stream,
+          onWriteWire: vt.writeString,
+          report: report,
+          initialSize: const Point<int>(100, 24),
+        );
+        final stopHandle = KttyProbeStopHandle();
+
+        final runFuture = runKttyProbeOnWire(
+          backend,
+          probeTimeout: const Duration(milliseconds: 500),
+          stopHandle: stopHandle,
+        );
+
+        await _pumpEventQueue(20);
+        // Disable ?1016 pixels so SGR cell coordinates map 1:1 in test assertions.
+        replies.add(utf8.encode('m'));
+        await _pumpEventQueue(12);
+
+        final totalEntries = report.entries.length;
+        // 100x24 Overview: left pane width = floor((100 - 1) * 46 / 100) = 45,
+        // body rows = 21, border = 2, title = 1 -> 18 visible matrix rows (rows 5..22 1-based).
+        final initialText = _bufferToText(vt.buffer);
+        expect(initialText, contains('1-18/$totalEntries'));
+        expect(initialText, contains('Kitty Graphics Query'));
+        expect(initialText, isNot(contains('Primary DA Sentinel')));
+
+        // 1. Arrow Down scrolls by 1 row; Arrow Up scrolls back.
+        replies.add(ascii.encode('\x1b[B'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('2-19/$totalEntries'));
+
+        replies.add(ascii.encode('\x1b[A'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('1-18/$totalEntries'));
+
+        // 2. PageDown, End, PageUp, Home navigate cleanly.
+        replies.add(ascii.encode('\x1b[6~'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('18-35/$totalEntries'));
+
+        replies.add(ascii.encode('\x1b[F'));
+        await _pumpEventQueue(10);
+        final endText = _bufferToText(vt.buffer);
+        expect(
+          endText,
+          contains('${totalEntries - 18 + 1}-$totalEntries/$totalEntries'),
+        );
+        expect(endText, contains('Primary DA Sentinel'));
+
+        replies.add(ascii.encode('\x1b[5~'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('4-21/$totalEntries'));
+
+        replies.add(ascii.encode('\x1b[H'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('1-18/$totalEntries'));
+
+        // 3. Mouse wheel down/up over left pane scrolls by 3 rows per notch.
+        replies.add(ascii.encode('\x1b[<65;10;10M'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('4-21/$totalEntries'));
+
+        replies.add(ascii.encode('\x1b[<64;10;10M'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('1-18/$totalEntries'));
+
+        // 4. Hovering/moving mouse over the scrollbar does NOT scroll.
+        //    Left pane cols 0..44 -> inner cols 2..42 -> scrollbar at 0-based x=42 (1-based col 43).
+        //    Track rows: 0-based y=4..21 (1-based rows 5..22).
+        replies.add(ascii.encode('\x1b[<35;43;22M'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('1-18/$totalEntries'));
+
+        // 5. Left-click at bottom of scrollbar jumps to bottom; drag to top returns to top; release ends drag.
+        replies.add(ascii.encode('\x1b[<0;43;22M'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('Primary DA Sentinel'));
+
+        replies.add(ascii.encode('\x1b[<32;43;5M'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('1-18/$totalEntries'));
+
+        replies.add(ascii.encode('\x1b[<0;43;5m'));
+        await _pumpEventQueue(10);
+
+        // 6. Tab 3 hides the matrix, so Down arrow does not scroll the hidden matrix.
+        replies.add(utf8.encode('3'));
+        await _pumpEventQueue(10);
+        replies.add(ascii.encode('\x1b[B\x1b[B'));
+        await _pumpEventQueue(10);
+        replies.add(utf8.encode('2'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('1-18/$totalEntries'));
+
+        // 7. On Tab 2 (Matrix), Down arrow scrolls the full-width matrix.
+        replies.add(ascii.encode('\x1b[B'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('2-19/$totalEntries'));
+
+        stopHandle.stop();
+        await runFuture.timeout(const Duration(seconds: 3));
+        backend.dispose();
+        await replies.close();
         vt.dispose();
       },
     );
