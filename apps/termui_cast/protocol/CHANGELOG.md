@@ -1,3 +1,9 @@
+## 0.5.0
+
+> Note: This release has breaking changes.
+
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+
 ## 0.4.1
 
  - **FIX**(cast_protocol): prevent premature sub.cancel() from leaking Dart 5s WebSocket close timer (#479).
