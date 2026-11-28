@@ -1,8 +1,7 @@
 import 'package:termui/termui.dart';
 import 'package:test/test.dart';
 
-String _rowText(Buffer buffer, int y) =>
-    [for (var x = 0; x < buffer.width; x++) buffer.getCharacter(x, y)].join();
+import '../../helpers/buffer_helpers.dart';
 
 void main() {
   setUp(() {
@@ -95,11 +94,13 @@ void main() {
         truncatedEl.layout(BoxConstraints.tight(const Size(20, 8)));
         truncatedEl.paint(truncatedBuffer, Offset.zero);
 
-        final truncatedRow = _rowText(truncatedBuffer, 1).substring(2, 14);
+        final truncatedRow = bufferRowText(truncatedBuffer, 1).substring(2, 14);
         expect(truncatedRow, '┌ Very ... ┐');
         expect(truncatedModal.isPositionOnTitle(3, 1), isTrue);
         expect(truncatedModal.isPositionOnTitle(12, 1), isTrue);
         expect(truncatedModal.isPositionOnTitle(2, 1), isFalse);
+        expect(truncatedModal.isPositionOnTitle(13, 1), isFalse);
+        expect(truncatedModal.isPositionOnTitle(5, 2), isFalse);
 
         final suppressedBuffer = Buffer.blank(20, 8);
         final suppressedModal = ModalOverlay(
@@ -114,9 +115,54 @@ void main() {
         suppressedEl.layout(BoxConstraints.tight(const Size(20, 8)));
         suppressedEl.paint(suppressedBuffer, Offset.zero);
 
-        final suppressedRow = _rowText(suppressedBuffer, 1).substring(2, 9);
+        final suppressedRow = bufferRowText(
+          suppressedBuffer,
+          1,
+        ).substring(2, 9);
         expect(suppressedRow, '┌─────┐');
         expect(suppressedModal.isPositionOnTitle(4, 1), isFalse);
+
+        final compactModal = ModalOverlay(
+          title: 'X',
+          width: 20,
+          height: 8,
+          dialogBounds: const Rect(2, 1, 1, 5),
+          modalFocusNodes: const [],
+          child: const SizedBox.shrink(),
+        );
+        expect(compactModal.isPositionOnTitle(2, 1), isFalse);
+      },
+    );
+
+    test(
+      'performPaint at non-zero Offset dims all four sides adjacent to dialogBounds',
+      () {
+        final buffer = Buffer.blank(24, 12);
+        final modal = ModalOverlay(
+          title: 'Offset',
+          width: 18,
+          height: 9,
+          dialogBounds: const Rect(3, 2, 10, 5),
+          modalFocusNodes: const [],
+          child: const SizedBox.shrink(),
+        );
+        final el = modal.createElement()..mount(null);
+        el.layout(BoxConstraints.tight(const Size(18, 9)));
+        // Paint modal at Offset(2, 1): dialog occupies buffer x=5..14, y=3..7.
+        el.paint(buffer, const Offset(2, 1));
+
+        // Directly adjacent cells on all four sides are dimmed.
+        expect(buffer.getModifiers(4, 5) & Modifier.dim, isNonZero); // left
+        expect(buffer.getModifiers(15, 5) & Modifier.dim, isNonZero); // right
+        expect(buffer.getModifiers(9, 2) & Modifier.dim, isNonZero); // top
+        expect(buffer.getModifiers(9, 8) & Modifier.dim, isNonZero); // bottom
+
+        // Dialog corners and interior are not dimmed.
+        expect(buffer.getModifiers(5, 3) & Modifier.dim, 0);
+        expect(buffer.getModifiers(14, 7) & Modifier.dim, 0);
+        expect(buffer.getModifiers(9, 5) & Modifier.dim, 0);
+        expect(buffer.getCharacter(5, 3), '┌');
+        expect(buffer.getCharacter(14, 7), '┘');
       },
     );
 

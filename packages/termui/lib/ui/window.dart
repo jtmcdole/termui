@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:characters/characters.dart';
+import 'package:termui/src/window_frame.dart';
 import 'package:termui/src/window_title.dart';
 import 'package:termui/termui.dart';
 import 'event.dart' as ev;
@@ -399,12 +399,10 @@ class Window extends Widget {
 
   /// Returns true if the local coordinates [localX] and [localY] lie on the title text.
   bool isPositionOnTitle(int localX, int localY) {
-    if (localY != 0 || width < 2) return false;
-    final displayedTitle = formatWindowTitle(title, width);
-    if (displayedTitle.isEmpty) return false;
-    final dispLen = displayedTitle.characters.length;
-    final titleX = max(1, min(width - 2, ((width - dispLen) / 2).floor()));
-    return localX >= titleX && localX < titleX + dispLen;
+    if (localY != 0) return false;
+    final layout = layoutWindowTitle(title, width);
+    if (layout == null) return false;
+    return localX >= layout.offsetX && localX < layout.offsetX + layout.width;
   }
 }
 
@@ -481,11 +479,39 @@ class WindowElement extends Element implements MouseEventHandler {
     final h = win.height;
 
     if (w < 2 || h < 2) {
-      _paintCompactWindow(buffer, offset, w, h, win.borderStyle);
+      final fg = win.borderStyle.foreground?.argb;
+      final bg = win.borderStyle.background?.argb;
+      final modifiers = win.borderStyle.modifiers;
+      for (var y = 0; y < h; y++) {
+        final targetY = offset.dy + y;
+        for (var x = 0; x < w; x++) {
+          final targetX = offset.dx + x;
+          if (buffer.getCharacter(targetX, targetY) == '') continue;
+          buffer.setAttributes(
+            targetX,
+            targetY,
+            char: ' ',
+            fg: fg,
+            bg: bg,
+            modifiers: modifiers,
+          );
+        }
+      }
       return;
     }
 
-    _paintWindowFrame(buffer, offset, w, h, win);
+    paintWindowFrame(
+      buffer,
+      x: offset.dx,
+      y: offset.dy,
+      width: w,
+      height: h,
+      borderChars: win.borderChars,
+      borderStyle: win.borderStyle,
+      title: win.title,
+      titleStyle: win.titleStyle,
+      showCloseButton: win.showCloseButton,
+    );
 
     final contentArea = Rect(offset.dx + 1, offset.dy + 1, w - 2, h - 2);
     final contentViewport = Viewport(buffer, contentArea);
@@ -497,87 +523,6 @@ class WindowElement extends Element implements MouseEventHandler {
     );
 
     childElement?.paint(contentViewport, Offset.zero);
-  }
-
-  static void _paintCompactWindow(
-    Buffer buffer,
-    Offset offset,
-    int w,
-    int h,
-    Style borderStyle,
-  ) {
-    final fg = borderStyle.foreground?.argb;
-    final bg = borderStyle.background?.argb;
-    final modifiers = borderStyle.modifiers;
-    for (var y = 0; y < h; y++) {
-      final targetY = offset.dy + y;
-      for (var x = 0; x < w; x++) {
-        final targetX = offset.dx + x;
-        if (buffer.getCharacter(targetX, targetY) == '') continue;
-        buffer.setAttributes(
-          targetX,
-          targetY,
-          char: ' ',
-          fg: fg,
-          bg: bg,
-          modifiers: modifiers,
-        );
-      }
-    }
-  }
-
-  static void _paintWindowFrame(
-    Buffer buffer,
-    Offset offset,
-    int w,
-    int h,
-    Window win,
-  ) {
-    final topBorder =
-        win.borderChars[0] + win.borderChars[1] * (w - 2) + win.borderChars[2];
-    buffer.writeString(offset.dx, offset.dy, topBorder, win.borderStyle);
-
-    if (win.showCloseButton && w >= 6) {
-      buffer.writeString(offset.dx + w - 4, offset.dy, '[x]', win.borderStyle);
-    }
-
-    final displayedTitle = formatWindowTitle(win.title, w);
-    if (displayedTitle.isNotEmpty) {
-      final titleX = max(
-        1,
-        min(w - 2, ((w - displayedTitle.characters.length) / 2).floor()),
-      );
-      buffer.writeString(
-        offset.dx + titleX,
-        offset.dy,
-        displayedTitle,
-        win.titleStyle,
-      );
-    }
-
-    for (var y = 1; y < h - 1; y++) {
-      buffer.writeString(
-        offset.dx,
-        offset.dy + y,
-        win.borderChars[3],
-        win.borderStyle,
-      );
-      buffer.writeString(
-        offset.dx + w - 1,
-        offset.dy + y,
-        win.borderChars[5],
-        win.borderStyle,
-      );
-    }
-
-    final bottomBorder =
-        win.borderChars[6] + win.borderChars[7] * (w - 2) + win.borderChars[8];
-    buffer.writeString(
-      offset.dx,
-      offset.dy + h - 1,
-      bottomBorder,
-      win.borderStyle,
-    );
   }
 
   @override
@@ -601,17 +546,13 @@ class WindowElement extends Element implements MouseEventHandler {
 
         if (isNearBottomLeft) {
           _resizeStartedOnBottomLeft = true;
-          _lastX = event.globalX ?? event.x;
-          _lastY = event.globalY ?? event.y;
         } else if (isNearBottomRight) {
           _resizeStartedOnBottomRight = true;
-          _lastX = event.globalX ?? event.x;
-          _lastY = event.globalY ?? event.y;
         } else if (win.isPositionOnTitle(localX, localY)) {
           _dragStartedOnTitle = true;
-          _lastX = event.globalX ?? event.x;
-          _lastY = event.globalY ?? event.y;
         }
+        _lastX = event.globalX ?? event.x;
+        _lastY = event.globalY ?? event.y;
       case .drag:
         final mouseX = event.globalX ?? event.x;
         final mouseY = event.globalY ?? event.y;
