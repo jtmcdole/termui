@@ -265,14 +265,45 @@ class TextEditingController {
   /// Gets the current editing value.
   TextEditingValue get value => _value;
 
-  /// Sets the editing value.
+  /// Sets the editing value, clamping out-of-bounds selection fields to the
+  /// valid bounds of [newValue].
   set value(TextEditingValue newValue) {
-    if (_value != newValue) {
-      _value = newValue;
+    if (_value == newValue) return;
+    final normalized = _normalizeValue(newValue);
+    if (_value != normalized) {
+      _value = normalized;
       _manualScroll = false;
       _manualHorizontalScroll = false;
       _notify();
     }
+  }
+
+  static TextEditingValue _normalizeValue(TextEditingValue value) {
+    final sel = value.selection;
+    final lines = value.lines;
+    final clampedLine = sel.cursorLine.clamp(0, lines.length - 1);
+    final clampedCol = sel.cursorColumn.clamp(
+      0,
+      _lineGraphemeCount(lines, clampedLine),
+    );
+    final totalChars = value.text.characters.length;
+    final clampedBase = sel.baseOffset.clamp(0, totalChars);
+    final clampedExtent = sel.extentOffset.clamp(0, totalChars);
+    if (clampedLine == sel.cursorLine &&
+        clampedCol == sel.cursorColumn &&
+        clampedBase == sel.baseOffset &&
+        clampedExtent == sel.extentOffset) {
+      return value;
+    }
+    return TextEditingValue(
+      text: value.text,
+      selection: TextSelection(
+        baseOffset: clampedBase,
+        extentOffset: clampedExtent,
+        cursorLine: clampedLine,
+        cursorColumn: clampedCol,
+      ),
+    );
   }
 
   /// Gets the current vertical scroll offset (0-based top visible line).
