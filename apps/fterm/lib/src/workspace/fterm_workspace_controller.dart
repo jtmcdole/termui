@@ -89,6 +89,9 @@ enum FtermOverlay {
   /// Deduplicated open-source and bundled font license viewer.
   licenses,
 
+  /// Contributors and helpers recognized on the Thanks page.
+  thanks,
+
   /// Guided GitHub feedback and bug-report submission modal.
   feedback,
 

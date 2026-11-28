@@ -42,6 +42,7 @@ flutter:
     - fonts/LICENSE-SymbolsNerdFont.txt
     - fonts/OFL-CascadiaMonoPL.txt
     - fonts/OFL-NotoColorEmoji.txt
+    - assets/thanks/
     - web/favicon.svg
   fonts:
     - family: Cascadia Mono
