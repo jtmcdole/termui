@@ -1135,6 +1135,58 @@ void main() {
         await _pumpEventQueue(10);
         expect(_bufferToText(vt.buffer), contains('2-19/$totalEntries'));
 
+        // 8. Modified navigation keys (Shift+Down, Alt+Up) do NOT scroll the matrix.
+        replies.add(ascii.encode('\x1b[1;2B\x1b[1;3A'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('2-19/$totalEntries'));
+
+        // 9. Missed release during scrollbar drag recovers cleanly on move/wheel.
+        //    Switch back to Tab 1 (Overview), start drag at bottom (col 43, row 22),
+        //    send a move event without release, then wheel up -> must still scroll!
+        replies.add(utf8.encode('1'));
+        await _pumpEventQueue(10);
+        replies.add(ascii.encode('\x1b[<0;43;22M'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('Primary DA Sentinel'));
+        replies.add(ascii.encode('\x1b[<35;10;10M'));
+        await _pumpEventQueue(8);
+        replies.add(ascii.encode('\x1b[<64;10;10M'));
+        await _pumpEventQueue(10);
+        expect(
+          _bufferToText(vt.buffer),
+          isNot(contains('Primary DA Sentinel')),
+        );
+
+        // 10. Switching tabs mid-drag does not scroll the unmounted matrix on subsequent drag events.
+        replies.add(ascii.encode('\x1b[H'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('1-18/$totalEntries'));
+        replies.add(
+          ascii.encode('\x1b[<0;43;5M'),
+        ); // press at top of scrollbar (offset stays 0)
+        await _pumpEventQueue(8);
+        replies.add(utf8.encode('3')); // unmount matrix mid-drag
+        await _pumpEventQueue(10);
+        replies.add(
+          ascii.encode('\x1b[<32;43;22M\x1b[<0;43;22m'),
+        ); // drag to bottom & release
+        await _pumpEventQueue(10);
+        replies.add(utf8.encode('1'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('1-18/$totalEntries'));
+
+        // 11. Growing viewport tall enough to fit all entries clamps offset so shrinking back stays at 0.
+        replies.add(ascii.encode('\x1b[F'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('Primary DA Sentinel'));
+        vt.resize(100, 50);
+        backend.updateSize(100, 50);
+        await _pumpEventQueue(12);
+        vt.resize(100, 24);
+        backend.updateSize(100, 24);
+        await _pumpEventQueue(12);
+        expect(_bufferToText(vt.buffer), contains('1-18/$totalEntries'));
+
         stopHandle.stop();
         await runFuture.timeout(const Duration(seconds: 3));
         backend.dispose();
