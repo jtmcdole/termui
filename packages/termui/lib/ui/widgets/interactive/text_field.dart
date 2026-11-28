@@ -273,12 +273,11 @@ class TextEditingController {
   set value(TextEditingValue newValue) {
     if (_value == newValue) return;
     final normalized = _normalizeValue(newValue);
-    if (_value != normalized) {
-      _value = normalized;
-      _manualScroll = false;
-      _manualHorizontalScroll = false;
-      _notify();
-    }
+    if (_value == normalized) return;
+    _value = normalized;
+    _manualScroll = false;
+    _manualHorizontalScroll = false;
+    _notify();
   }
 
   static TextEditingValue _normalizeValue(TextEditingValue value) {
