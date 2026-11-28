@@ -1136,7 +1136,10 @@ void main() {
         expect(_bufferToText(vt.buffer), contains('2-19/$totalEntries'));
 
         // 8. Modified navigation keys (Shift+Down, Alt+Up) do NOT scroll the matrix.
-        replies.add(ascii.encode('\x1b[1;2B\x1b[1;3A'));
+        replies.add(ascii.encode('\x1b[1;2B'));
+        await _pumpEventQueue(10);
+        expect(_bufferToText(vt.buffer), contains('2-19/$totalEntries'));
+        replies.add(ascii.encode('\x1b[1;3A'));
         await _pumpEventQueue(10);
         expect(_bufferToText(vt.buffer), contains('2-19/$totalEntries'));
 
