@@ -24,7 +24,11 @@ void paintWindowFrame(
     buffer.writeString(x + width - 4, y, '[x]', borderStyle);
   }
 
-  final titleLayout = layoutWindowTitle(title, width);
+  final titleLayout = layoutWindowTitle(
+    title,
+    width,
+    showCloseButton: showCloseButton,
+  );
   if (titleLayout != null) {
     buffer.writeString(
       x + titleLayout.offsetX,

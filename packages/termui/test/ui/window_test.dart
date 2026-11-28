@@ -390,6 +390,174 @@ void main() {
     );
 
     test(
+      'long title with showCloseButton preserves [x] and excludes [x] from title hit-test',
+      () {
+        final buffer = Buffer.blank(12, 6);
+        final win = Window(
+          title: 'Settings',
+          width: 12,
+          height: 6,
+          showCloseButton: true,
+          child: const SizedBox.shrink(),
+        );
+        final el = win.createElement()..mount(null);
+        el.layout(BoxConstraints.tight(const Size(12, 6)));
+        el.paint(buffer, Offset.zero);
+
+        expect(bufferRowText(buffer, 0), '┌ Sett… [x]┐');
+        expect(win.isPositionOnTitle(1, 0), isTrue);
+        expect(win.isPositionOnTitle(7, 0), isTrue);
+        expect(win.isPositionOnTitle(8, 0), isFalse);
+        expect(win.isPositionOnTitle(9, 0), isFalse);
+        expect(win.isPositionOnTitle(10, 0), isFalse);
+
+        // Narrow window with showCloseButton suppresses title once effectiveWidth <= 5.
+        final narrowBuffer = Buffer.blank(8, 5);
+        final narrowWin = Window(
+          title: 'Very Long Title',
+          width: 8,
+          height: 5,
+          showCloseButton: true,
+          child: const SizedBox.shrink(),
+        );
+        final narrowEl = narrowWin.createElement()..mount(null);
+        narrowEl.layout(BoxConstraints.tight(const Size(8, 5)));
+        narrowEl.paint(narrowBuffer, Offset.zero);
+
+        expect(bufferRowText(narrowBuffer, 0), '┌───[x]┐');
+        expect(narrowWin.isPositionOnTitle(4, 0), isFalse);
+      },
+    );
+
+    test(
+      'wide CJK and emoji titles with showCloseButton preserve [x] and right border',
+      () {
+        final cjkBuffer = Buffer.blank(16, 6);
+        final cjkWin = Window(
+          title: '漢字測試題',
+          width: 13,
+          height: 6,
+          showCloseButton: true,
+          child: const SizedBox.shrink(),
+        );
+        final cjkEl = cjkWin.createElement()..mount(null);
+        cjkEl.layout(BoxConstraints.tight(const Size(13, 6)));
+        cjkEl.paint(cjkBuffer, Offset.zero);
+
+        final cjkTopRow = [
+          for (var x = 0; x < 13; x++) cjkBuffer.getCharacter(x, 0),
+        ].join();
+        expect(cjkTopRow, '┌ 漢字… ─[x]┐');
+        expect(cjkBuffer.getCharacter(9, 0), '[');
+        expect(cjkBuffer.getCharacter(10, 0), 'x');
+        expect(cjkBuffer.getCharacter(11, 0), ']');
+        expect(cjkBuffer.getCharacter(12, 0), '┐');
+        expect(cjkBuffer.getCharacter(13, 0), ' ');
+        expect(cjkWin.isPositionOnTitle(7, 0), isTrue);
+        expect(cjkWin.isPositionOnTitle(8, 0), isFalse);
+        expect(cjkWin.isPositionOnTitle(9, 0), isFalse);
+
+        final emojiBuffer = Buffer.blank(16, 6);
+        final emojiWin = Window(
+          title: '🚀🔥🌟🎉🎯',
+          width: 13,
+          height: 6,
+          showCloseButton: true,
+          child: const SizedBox.shrink(),
+        );
+        final emojiEl = emojiWin.createElement()..mount(null);
+        emojiEl.layout(BoxConstraints.tight(const Size(13, 6)));
+        emojiEl.paint(emojiBuffer, Offset.zero);
+
+        final emojiTopRow = [
+          for (var x = 0; x < 13; x++) emojiBuffer.getCharacter(x, 0),
+        ].join();
+        expect(emojiTopRow, '┌ 🚀🔥… ─[x]┐');
+        expect(emojiBuffer.getCharacter(12, 0), '┐');
+        expect(emojiWin.isPositionOnTitle(9, 0), isFalse);
+      },
+    );
+
+    test(
+      'showCloseButton hybrid centering uses effectiveWidth when slack <= 8 and full width when slack > 8',
+      () {
+        // ' App ' has displayWidth = 5.
+        // slack = (width - 5) - 5 = width - 10.
+
+        // width = 16 -> slack = 6 <= 8 -> Option A: offsetX = (13 - 5) ~/ 2 = 4.
+        final w16Buf = Buffer.blank(16, 5);
+        final w16 = Window(
+          title: 'App',
+          width: 16,
+          height: 5,
+          showCloseButton: true,
+          child: const SizedBox.shrink(),
+        );
+        final w16El = w16.createElement()..mount(null);
+        w16El.layout(BoxConstraints.tight(const Size(16, 5)));
+        w16El.paint(w16Buf, Offset.zero);
+        expect(bufferRowText(w16Buf, 0), '┌─── App ───[x]┐');
+        expect(w16.isPositionOnTitle(4, 0), isTrue);
+        expect(w16.isPositionOnTitle(8, 0), isTrue);
+        expect(w16.isPositionOnTitle(9, 0), isFalse);
+
+        // width = 18 -> slack = 8 <= 8 (exact threshold) -> Option A: offsetX = (15 - 5) ~/ 2 = 5.
+        final w18Buf = Buffer.blank(18, 5);
+        final w18 = Window(
+          title: 'App',
+          width: 18,
+          height: 5,
+          showCloseButton: true,
+          child: const SizedBox.shrink(),
+        );
+        final w18El = w18.createElement()..mount(null);
+        w18El.layout(BoxConstraints.tight(const Size(18, 5)));
+        w18El.paint(w18Buf, Offset.zero);
+        expect(bufferRowText(w18Buf, 0), '┌──── App ────[x]┐');
+        expect(w18.isPositionOnTitle(4, 0), isFalse);
+        expect(w18.isPositionOnTitle(5, 0), isTrue);
+        expect(w18.isPositionOnTitle(9, 0), isTrue);
+        expect(w18.isPositionOnTitle(10, 0), isFalse);
+
+        // width = 19 -> slack = 9 > 8 (just above threshold) -> Option B: offsetX = (19 - 5) ~/ 2 = 7.
+        final w19Buf = Buffer.blank(19, 5);
+        final w19 = Window(
+          title: 'App',
+          width: 19,
+          height: 5,
+          showCloseButton: true,
+          child: const SizedBox.shrink(),
+        );
+        final w19El = w19.createElement()..mount(null);
+        w19El.layout(BoxConstraints.tight(const Size(19, 5)));
+        w19El.paint(w19Buf, Offset.zero);
+        expect(bufferRowText(w19Buf, 0), '┌────── App ───[x]┐');
+        expect(w19.isPositionOnTitle(6, 0), isFalse);
+        expect(w19.isPositionOnTitle(7, 0), isTrue);
+        expect(w19.isPositionOnTitle(11, 0), isTrue);
+        expect(w19.isPositionOnTitle(12, 0), isFalse);
+
+        // width = 20 -> slack = 10 > 8 -> Option B: offsetX = (20 - 5) ~/ 2 = 7.
+        final w20Buf = Buffer.blank(20, 5);
+        final w20 = Window(
+          title: 'App',
+          width: 20,
+          height: 5,
+          showCloseButton: true,
+          child: const SizedBox.shrink(),
+        );
+        final w20El = w20.createElement()..mount(null);
+        w20El.layout(BoxConstraints.tight(const Size(20, 5)));
+        w20El.paint(w20Buf, Offset.zero);
+        expect(bufferRowText(w20Buf, 0), '┌────── App ────[x]┐');
+
+        // width = 40 -> slack = 30 > 8 -> Option B: offsetX = (40 - 5) ~/ 2 = 17.
+        final w40Layout = layoutWindowTitle('App', 40, showCloseButton: true);
+        expect(w40Layout, (text: ' App ', offsetX: 17, width: 5));
+      },
+    );
+
+    test(
       'wheel press on title bar or bottom corners does not latch drag or resize',
       () {
         final panEvents = <(int, int)>[];
