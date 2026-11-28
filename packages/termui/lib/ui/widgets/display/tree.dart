@@ -215,54 +215,56 @@ class TreeWidgetState<T> extends State<TreeWidget<T>>
     final nodes = flatNodes;
     if (nodes.isEmpty) return false;
 
-    bool handled = false;
+    final maxIndex = nodes.length - 1;
+    selectedIndex = selectedIndex.clamp(0, maxIndex);
 
-    if (event.type == KeyType.up) {
-      selectedIndex = selectedIndex - 1;
-      handled = true;
-    } else if (event.type == KeyType.down) {
+    switch (event.type) {
+      case KeyType.up:
+        selectedIndex = (selectedIndex - 1).clamp(0, maxIndex);
+      case KeyType.down:
+        selectedIndex = (selectedIndex + 1).clamp(0, maxIndex);
+      case KeyType.right:
+        _expandOrStepInto(nodes);
+      case KeyType.left:
+        _collapseOrMoveToParent(nodes);
+      case KeyType.enter:
+        widget.onSelect?.call(nodes[selectedIndex].node);
+      case _ when event.key == ' ':
+        widget.onSelect?.call(nodes[selectedIndex].node);
+      case _:
+        return false;
+    }
+
+    setState(() {});
+    return true;
+  }
+
+  void _expandOrStepInto(List<FlatNode<T>> nodes) {
+    final node = nodes[selectedIndex].node;
+    if (node.isLeaf) return;
+    if (!node.isExpanded) {
+      node.isExpanded = true;
+      updateFlatNodes();
+      return;
+    }
+    if (selectedIndex < nodes.length - 1) {
       selectedIndex = selectedIndex + 1;
-      handled = true;
-    } else if (event.type == KeyType.right) {
-      final flat = nodes[selectedIndex];
-      if (!flat.node.isLeaf) {
-        if (!flat.node.isExpanded) {
-          flat.node.isExpanded = true;
-          updateFlatNodes();
-        } else {
-          if (selectedIndex < nodes.length - 1) {
-            selectedIndex = selectedIndex + 1;
-          }
-        }
-      }
-      handled = true;
-    } else if (event.type == KeyType.left) {
-      final flat = nodes[selectedIndex];
-      if (!flat.node.isLeaf && flat.node.isExpanded) {
-        flat.node.isExpanded = false;
-        updateFlatNodes();
-      } else {
-        // Move to parent
-        final parent = flat.node.parent;
-        if (parent != null) {
-          final parentIdx = nodes.indexWhere((f) => f.node == parent);
-          if (parentIdx != -1) {
-            selectedIndex = parentIdx;
-          }
-        }
-      }
-      handled = true;
-    } else if (event.key == ' ' || event.type == KeyType.enter) {
-      if (widget.onSelect != null) {
-        widget.onSelect!(nodes[selectedIndex].node);
-      }
-      handled = true;
     }
+  }
 
-    if (handled) {
-      setState(() {});
+  void _collapseOrMoveToParent(List<FlatNode<T>> nodes) {
+    final node = nodes[selectedIndex].node;
+    if (!node.isLeaf && node.isExpanded) {
+      node.isExpanded = false;
+      updateFlatNodes();
+      return;
     }
-    return handled;
+    final parent = node.parent;
+    if (parent == null) return;
+    final parentIdx = nodes.indexWhere((f) => f.node == parent);
+    if (parentIdx != -1) {
+      selectedIndex = parentIdx;
+    }
   }
 
   @override
