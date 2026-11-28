@@ -265,8 +265,11 @@ class TextEditingController {
   /// Gets the current editing value.
   TextEditingValue get value => _value;
 
-  /// Sets the editing value, clamping out-of-bounds selection fields to the
-  /// valid bounds of [newValue].
+  /// Sets the editing value, clamping out-of-bounds [TextSelection] fields to
+  /// the valid bounds of [newValue].
+  ///
+  /// Listeners are notified and manual-scroll locks are cleared only when the
+  /// clamped value differs from the current [value].
   set value(TextEditingValue newValue) {
     if (_value == newValue) return;
     final normalized = _normalizeValue(newValue);
