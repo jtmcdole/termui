@@ -545,6 +545,7 @@ class Viewport implements Buffer {
         currentY++;
         continue;
       }
+      if (isZeroWidthGrapheme(char)) continue;
       if (_isInBounds(currentX, currentY)) {
         currentX += _writeCharInBounds(currentX, currentY, char, style);
       } else {
