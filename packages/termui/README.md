@@ -236,7 +236,7 @@ Manages text input state, cursor selection coordinates, persisted scroll offsets
 * **Constructor**:
   * `TextEditingController({String? text, Duration undoCoalesceWindow = Duration.zero})`: Initializes text and cursor at EOF; set `undoCoalesceWindow` to opt into clock-driven burst coalescing for consecutive single-grapheme edits.
 * **Public APIs**:
-  * `TextEditingValue get value` / `set value(TextEditingValue newValue)`: The current text and selection state; updating `value` clears manual-scroll locks so layout resumes cursor tracking.
+  * `TextEditingValue get value` / `set value(TextEditingValue newValue)`: The current text and selection state. Assigning `value` clamps out-of-bounds selection coordinates to the bounds of `newValue.text`, and clears manual-scroll locks and notifies listeners only when the clamped value changes.
   * `String get text` / `set text(String newText)`: Text helper that breaks any active undo burst and moves the cursor to the end of the text.
   * `int get scrollOffset` / `set scrollOffset(int newOffset)`: Vertical top visible line persisted across rebuilds; assigning a different offset locks manual scroll until `value` changes.
   * `int get horizontalScrollOffset` / `set horizontalScrollOffset(int newOffset)`: Horizontal leftmost visible column persisted across rebuilds; assigning a different offset locks manual horizontal scroll until `value` changes.
