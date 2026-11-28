@@ -76,6 +76,13 @@ final class KttyProbeActions {
   /// Invoked when mouse hover enters or leaves an `OSC 22` cursor swatch chip.
   final void Function(String? shape)? onHoverCursorShape;
 
+  /// Updates the vertical scroll offset of the Capability Matrix.
+  final void Function(int offset)? onMatrixScrollChanged;
+
+  /// Passively reports the Capability Matrix viewport height and row count.
+  final void Function(int viewportRows, int totalRows)?
+  onMatrixViewportMeasured;
+
   /// Exits the KTTY Probe program cleanly.
   final void Function() onQuit;
 
@@ -94,6 +101,8 @@ final class KttyProbeActions {
     this.onExportReport,
     this.onCopyReport,
     this.onHoverCursorShape,
+    this.onMatrixScrollChanged,
+    this.onMatrixViewportMeasured,
     required this.onQuit,
   });
 }
@@ -127,6 +136,9 @@ final class KttyProbeViewState {
   /// Currently hovered `OSC 22` cursor swatch shape, or `null` when idle.
   final String? hoveredCursorShape;
 
+  /// Top visible row index of the Capability Matrix viewport.
+  final int matrixScrollOffset;
+
   /// Creates a [KttyProbeViewState].
   const KttyProbeViewState({
     required this.report,
@@ -138,6 +150,7 @@ final class KttyProbeViewState {
     required this.lastActionMessage,
     this.deleteModeLabel,
     this.hoveredCursorShape,
+    this.matrixScrollOffset = 0,
   });
 }
 
@@ -996,29 +1009,27 @@ final class KttyProbeDashboard extends StatelessWidget {
   Widget _buildMatrixPanel() {
     final entries = state.report.entries;
     final mux = state.report.multiplexerDiagnostics;
-    final hasMuxWarning = mux != null && mux.hints.isNotEmpty;
-    return _borderedPanel(
-      title:
-          'Capability Matrix (Run #${state.report.probeRunCount}${state.report.isComplete ? " - DA1 Complete" : " - Waiting"})',
-      borderColor: CharmColors.charple,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final bannerRows = hasMuxWarning && constraints.maxHeight >= 1
-              ? 1
-              : 0;
-          final visible = entries.take(
-            math.max(0, constraints.maxHeight - bannerRows),
-          );
-          return Column([
-            if (bannerRows == 1) _buildMultiplexerBanner(mux!),
-            for (final entry in visible) _buildCapabilityRow(entry),
-          ]);
-        },
+    final title =
+        'Capability Matrix (Run #${state.report.probeRunCount}${state.report.isComplete ? " - DA1 Complete" : " - Waiting"})';
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border.all(const Style(foreground: CharmColors.charple)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 1),
+        child: _KttyMatrixScrollPanel(
+          title: title,
+          entries: entries,
+          multiplexerDiagnostics: mux,
+          scrollOffset: state.matrixScrollOffset,
+          onScrollChanged: actions.onMatrixScrollChanged,
+          onViewportMeasured: actions.onMatrixViewportMeasured,
+        ),
       ),
     );
   }
 
-  Widget _buildMultiplexerBanner(KttyMultiplexerDiagnostics mux) {
+  static Widget _buildMultiplexerBanner(KttyMultiplexerDiagnostics mux) {
     final summary = mux.hints.join(' | ');
     return SizedBox(
       height: 1,
@@ -1047,7 +1058,7 @@ final class KttyProbeDashboard extends StatelessWidget {
     );
   }
 
-  Widget _buildCapabilityRow(KttyCapabilityEntry entry) {
+  static Widget _buildCapabilityRow(KttyCapabilityEntry entry) {
     final (badge, color) = switch (entry.status) {
       .supported => ('PASS', CharmColors.julep),
       .unsupported => ('MISS', CharmColors.salmon),
@@ -1495,7 +1506,7 @@ final class KttyProbeDashboard extends StatelessWidget {
     return const SizedBox(
       height: 1,
       child: Text(
-        ' Keys: [1-4] Tabs │ [R] Re-Probe │ [K] Kb │ [M] ?1016 │ [O] Occlude │ [D] DelMode │ [N] OSC99 │ [C] OSC52 │ [T] Title │ [S] OSC133 │ [E] Export │ [P] Copy │ [Q] Quit',
+        ' Keys: [1-4] Tabs │ [↑↓/PgUp/Dn] Scroll │ [R] Re-Probe │ [K] Kb │ [M] ?1016 │ [O] Occlude │ [D] DelMode │ [N] OSC99 │ [C] OSC52 │ [T] Title │ [S] OSC133 │ [E] Export │ [P] Copy │ [Q] Quit',
         style: Style(foreground: CharmColors.smoke, modifiers: Modifier.dim),
       ),
     );
@@ -1530,5 +1541,319 @@ final class KttyProbeDashboard extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+final class _KttyMatrixScrollPanel extends StatefulWidget {
+  final String title;
+  final List<KttyCapabilityEntry> entries;
+  final KttyMultiplexerDiagnostics? multiplexerDiagnostics;
+  final int scrollOffset;
+  final void Function(int offset)? onScrollChanged;
+  final void Function(int viewportRows, int totalRows)? onViewportMeasured;
+
+  const _KttyMatrixScrollPanel({
+    required this.title,
+    required this.entries,
+    required this.multiplexerDiagnostics,
+    required this.scrollOffset,
+    this.onScrollChanged,
+    this.onViewportMeasured,
+  });
+
+  @override
+  State<_KttyMatrixScrollPanel> createState() => _KttyMatrixScrollPanelState();
+}
+
+final class _KttyMatrixScrollPanelState extends State<_KttyMatrixScrollPanel>
+    implements MouseEventConsumer {
+  static const int _wheelScrollStep = 3;
+
+  int _lastWidth = 0;
+  int _lastHeight = 0;
+  int _lastRowsTopY = 1;
+  int _lastViewportRows = 0;
+  int _lastTotalRows = 0;
+  int _lastEffectiveOffset = 0;
+  int? _reportedViewportRows;
+  int? _reportedTotalRows;
+  int? _localFallbackOffset;
+  bool _draggingScrollbar = false;
+
+  int get _maxScrollOffset => math.max(0, _lastTotalRows - _lastViewportRows);
+
+  @override
+  void didUpdateWidget(_KttyMatrixScrollPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.scrollOffset != widget.scrollOffset) {
+      _localFallbackOffset = null;
+    }
+  }
+
+  void _reportMetricsIfChanged(int viewportRows, int totalRows) {
+    if (_reportedViewportRows == viewportRows &&
+        _reportedTotalRows == totalRows) {
+      return;
+    }
+    _reportedViewportRows = viewportRows;
+    _reportedTotalRows = totalRows;
+    widget.onViewportMeasured?.call(viewportRows, totalRows);
+  }
+
+  void _applyScrollOffset(int nextOffset) {
+    final clamped = nextOffset.clamp(0, _maxScrollOffset);
+    if (clamped == _lastEffectiveOffset) return;
+    final callback = widget.onScrollChanged;
+    if (callback != null) {
+      callback(clamped);
+    } else if (mounted) {
+      setState(() {
+        _localFallbackOffset = clamped;
+      });
+    }
+  }
+
+  int _offsetForTrackY(int trackY) {
+    if (_lastViewportRows <= 1 || _maxScrollOffset <= 0) return 0;
+    final clampedY = trackY.clamp(0, _lastViewportRows - 1);
+    final ratio = clampedY / (_lastViewportRows - 1);
+    return (ratio * _maxScrollOffset).round().clamp(0, _maxScrollOffset);
+  }
+
+  @override
+  bool handleMouseEvent(MouseEvent event, int localX, int localY) {
+    if (_draggingScrollbar) {
+      return _handleActiveScrollbarDrag(event, localY);
+    }
+    if (event.type != MouseEventType.press || _maxScrollOffset <= 0) {
+      return false;
+    }
+    final inside =
+        localX >= 0 &&
+        localX < _lastWidth &&
+        localY >= 0 &&
+        localY < _lastHeight;
+    if (!inside) return false;
+
+    if (event.button == MouseButton.wheelUp) {
+      _applyScrollOffset(_lastEffectiveOffset - _wheelScrollStep);
+      return true;
+    }
+    if (event.button == MouseButton.wheelDown) {
+      _applyScrollOffset(_lastEffectiveOffset + _wheelScrollStep);
+      return true;
+    }
+    return _tryBeginScrollbarDrag(event, localX, localY);
+  }
+
+  bool _handleActiveScrollbarDrag(MouseEvent event, int localY) {
+    if (event.type == MouseEventType.release) {
+      _draggingScrollbar = false;
+      return true;
+    }
+    if (event.type == MouseEventType.drag) {
+      _applyScrollOffset(_offsetForTrackY(localY - _lastRowsTopY));
+      return true;
+    }
+    return false;
+  }
+
+  bool _tryBeginScrollbarDrag(MouseEvent event, int localX, int localY) {
+    if (event.button != MouseButton.left || _lastWidth < 2) return false;
+    final trackY = localY - _lastRowsTopY;
+    if (localX != _lastWidth - 1 || trackY < 0 || trackY >= _lastViewportRows) {
+      return false;
+    }
+    _draggingScrollbar = true;
+    _applyScrollOffset(_offsetForTrackY(trackY));
+    return true;
+  }
+
+  Widget _buildTitleRow({
+    required int maxWidth,
+    required bool isScrollable,
+    required int effectiveOffset,
+    required int visibleCount,
+    required int totalCount,
+  }) {
+    final titleText = Text(
+      widget.title,
+      style: const Style(
+        foreground: CharmColors.charple,
+        modifiers: Modifier.bold,
+      ),
+    );
+    if (!isScrollable || visibleCount <= 0) {
+      return SizedBox(height: 1, child: titleText);
+    }
+    final startRow = effectiveOffset + 1;
+    final endRow = effectiveOffset + visibleCount;
+    final rangeLabel = ' $startRow-$endRow/$totalCount';
+    if (maxWidth <= rangeLabel.length) {
+      return SizedBox(height: 1, child: titleText);
+    }
+    return SizedBox(
+      height: 1,
+      child: Row([
+        Expanded(child: titleText),
+        SizedBox(
+          width: rangeLabel.length,
+          height: 1,
+          child: Text(
+            rangeLabel,
+            style: const Style(
+              foreground: CharmColors.malibu,
+              modifiers: Modifier.bold,
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = widget.entries;
+    final mux = widget.multiplexerDiagnostics;
+    final hasMuxWarning = mux != null && mux.hints.isNotEmpty;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final h = constraints.maxHeight;
+        final titleRows = h >= 1 ? 1 : 0;
+        final bannerRows = hasMuxWarning && h >= 2 ? 1 : 0;
+        final rowsTopY = titleRows + bannerRows;
+        final viewportRows = math.max(0, h - rowsTopY);
+        final maxOffset = math.max(0, entries.length - viewportRows);
+        final rawOffset = _localFallbackOffset ?? widget.scrollOffset;
+        final effectiveOffset = rawOffset.clamp(0, maxOffset);
+        final isScrollable = entries.length > viewportRows && viewportRows > 0;
+        final showScrollbar = isScrollable && w >= 2;
+        final visible = entries.skip(effectiveOffset).take(viewportRows);
+
+        _lastWidth = w;
+        _lastHeight = h;
+        _lastRowsTopY = rowsTopY;
+        _lastViewportRows = viewportRows;
+        _lastTotalRows = entries.length;
+        _lastEffectiveOffset = effectiveOffset;
+        _reportMetricsIfChanged(viewportRows, entries.length);
+
+        final rowsColumn = Column([
+          for (final entry in visible)
+            KttyProbeDashboard._buildCapabilityRow(entry),
+        ]);
+
+        return Column([
+          if (titleRows == 1)
+            _buildTitleRow(
+              maxWidth: w,
+              isScrollable: isScrollable,
+              effectiveOffset: effectiveOffset,
+              visibleCount: math.min(
+                viewportRows,
+                entries.length - effectiveOffset,
+              ),
+              totalCount: entries.length,
+            ),
+          if (bannerRows == 1) KttyProbeDashboard._buildMultiplexerBanner(mux!),
+          if (viewportRows > 0)
+            Expanded(
+              child: showScrollbar
+                  ? Row([
+                      Expanded(child: rowsColumn),
+                      SizedBox(
+                        width: 1,
+                        child: _KttyVerticalScrollBar(
+                          totalItems: entries.length,
+                          viewportRows: viewportRows,
+                          scrollOffset: effectiveOffset,
+                        ),
+                      ),
+                    ])
+                  : rowsColumn,
+            ),
+        ]);
+      },
+    );
+  }
+}
+
+final class _KttyVerticalScrollBar extends Widget {
+  final int totalItems;
+  final int viewportRows;
+  final int scrollOffset;
+
+  const _KttyVerticalScrollBar({
+    required this.totalItems,
+    required this.viewportRows,
+    required this.scrollOffset,
+  });
+
+  static (int thumbPos, int thumbHeight) computeThumb({
+    required int totalItems,
+    required int viewportRows,
+    required int scrollOffset,
+  }) {
+    if (viewportRows <= 0 || totalItems <= viewportRows) return (0, 0);
+    if (viewportRows == 1) return (0, 1);
+    final rawHeight = ((viewportRows * viewportRows) / totalItems).round();
+    final thumbHeight = rawHeight.clamp(1, viewportRows - 1);
+    final maxOffset = totalItems - viewportRows;
+    final clamped = scrollOffset.clamp(0, maxOffset);
+    final trackSpan = viewportRows - thumbHeight;
+    final thumbPos = ((clamped / maxOffset) * trackSpan).round().clamp(
+      0,
+      trackSpan,
+    );
+    return (thumbPos, thumbHeight);
+  }
+
+  @override
+  Element createElement() => _KttyVerticalScrollBarElement(this);
+}
+
+final class _KttyVerticalScrollBarElement extends LeafElement {
+  static const Style _thumbStyle = Style(foreground: CharmColors.charple);
+  static const Style _trackStyle = Style(
+    foreground: CharmColors.squid,
+    modifiers: Modifier.dim,
+  );
+
+  _KttyVerticalScrollBarElement(_KttyVerticalScrollBar super.widget);
+
+  @override
+  Size performLayout(BoxConstraints constraints) {
+    final w = constraints.hasBoundedWidth
+        ? math.min(1, constraints.maxWidth)
+        : 1;
+    final h = constraints.hasBoundedHeight ? constraints.maxHeight : 1;
+    return constraints.constrain(Size(w, h));
+  }
+
+  @override
+  void performPaint(Buffer buffer, Offset offset) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final bar = widget as _KttyVerticalScrollBar;
+    final trackHeight = size.height;
+    final (thumbPos, thumbHeight) = _KttyVerticalScrollBar.computeThumb(
+      totalItems: bar.totalItems,
+      viewportRows: trackHeight,
+      scrollOffset: bar.scrollOffset,
+    );
+    if (thumbHeight <= 0) return;
+    for (var y = 0; y < trackHeight; y++) {
+      final isThumb = y >= thumbPos && y < thumbPos + thumbHeight;
+      final style = isThumb ? _thumbStyle : _trackStyle;
+      buffer.setAttributes(
+        offset.dx,
+        offset.dy + y,
+        char: isThumb ? '█' : '░',
+        fg: style.foreground?.argb ?? 0,
+        bg: style.background?.argb ?? 0,
+        modifiers: style.modifiers,
+      );
+    }
   }
 }

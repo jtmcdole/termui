@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:termui/termui.dart';
 import 'package:termui/terminal/terminal.dart' as term;
@@ -341,6 +342,9 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
   bool _deleteFreeDataNext = false;
   String? _deleteModeLabel;
   String? _hoveredCursorShape;
+  int _matrixScrollOffset = 0;
+  int _matrixViewportRows = 16;
+  int _matrixTotalRows = 0;
   int _notifySeq = 0;
   int _clipboardSeq = 0;
   int _titleSeq = 0;
@@ -351,9 +355,55 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
 
   int get _requestedKbFlags => _kbFlagCycle[_kbCycleIndex];
 
+  bool get _isMatrixVisible => _activeTab == .overview || _activeTab == .matrix;
+
+  int get _maxMatrixScrollOffset =>
+      math.max(0, _matrixTotalRows - _matrixViewportRows);
+
+  void _handleMatrixViewportMeasured(int viewportRows, int totalRows) {
+    _matrixViewportRows = viewportRows;
+    _matrixTotalRows = totalRows;
+  }
+
+  void _setMatrixScrollOffset(int nextOffset) {
+    final clamped = nextOffset.clamp(0, _maxMatrixScrollOffset);
+    if (clamped == _matrixScrollOffset) return;
+    setState(() {
+      _matrixScrollOffset = clamped;
+    });
+  }
+
+  void _scrollMatrixBy(int delta) {
+    final current = _matrixScrollOffset.clamp(0, _maxMatrixScrollOffset);
+    _setMatrixScrollOffset(current + delta);
+  }
+
+  bool _dispatchMatrixScrollKey(term.KeyEvent event) {
+    if (!_isMatrixVisible) return false;
+    final pageStep = math.max(1, _matrixViewportRows - 1);
+    switch (event.type) {
+      case term.KeyType.up:
+        _scrollMatrixBy(-1);
+      case term.KeyType.down:
+        _scrollMatrixBy(1);
+      case term.KeyType.pageUp:
+        _scrollMatrixBy(-pageStep);
+      case term.KeyType.pageDown:
+        _scrollMatrixBy(pageStep);
+      case term.KeyType.home:
+        _setMatrixScrollOffset(0);
+      case term.KeyType.end:
+        _setMatrixScrollOffset(_maxMatrixScrollOffset);
+      default:
+        return false;
+    }
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
+    _matrixTotalRows = widget.backend.report.entries.length;
     widget.backend.report.addListener(_onReportUpdated);
     _triggerProbe();
   }
@@ -605,6 +655,7 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
 
   bool _dispatchShortcut(term.KeyEvent event) {
     if (event.modifiers.contains(term.Modifier.control)) return false;
+    if (_dispatchMatrixScrollKey(event)) return true;
     switch (event.key) {
       case '1':
         _selectTab(.overview);
@@ -656,6 +707,7 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
       lastActionMessage: _lastActionMessage,
       deleteModeLabel: _deleteModeLabel,
       hoveredCursorShape: _hoveredCursorShape,
+      matrixScrollOffset: _matrixScrollOffset,
     );
     final actions = KttyProbeActions(
       onSelectTab: _selectTab,
@@ -671,6 +723,8 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
       onExportReport: _exportReport,
       onCopyReport: _copyReportToClipboard,
       onHoverCursorShape: _handleHoverCursorShape,
+      onMatrixScrollChanged: _setMatrixScrollOffset,
+      onMatrixViewportMeasured: _handleMatrixViewportMeasured,
       onQuit: widget.onQuit,
     );
     return Focus(
