@@ -363,6 +363,9 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
     _matrixViewportRows = viewportRows;
     if (viewportRows > 0 && _matrixScrollOffset > _maxMatrixScrollOffset) {
       _matrixScrollOffset = _maxMatrixScrollOffset;
+      scheduleMicrotask(() {
+        if (mounted) setState(() {});
+      });
     }
   }
 
