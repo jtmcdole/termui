@@ -109,4 +109,89 @@ void main() {
       expect(multiLineCrlf.getIntrinsicWidth(10), equals(5));
     });
   });
+
+  group('Issue #456 - Text zero-width graphemes in wrapping and truncation', () {
+    test(
+      'oversized-word wrapping treats zero-width spaces (U+200B) as width 0',
+      () {
+        const widget = Text('a\u200Bb\u200Bc\u200Bd\u200Be\u200Bf', wrap: true);
+
+        expect(widget.getIntrinsicHeight(4), equals(2));
+
+        final rows = _renderTextRows(widget, maxWidth: 4, maxHeight: 4);
+        expect(rows.sublist(0, 3), equals(['abcd', 'ef', '']));
+      },
+    );
+
+    test(
+      'oversized-word wrapping treats format controls (U+200E, U+00AD) as width 0',
+      () {
+        const widget = Text('a\u200Eb\u00ADc\u200Ed\u00ADe', wrap: true);
+
+        expect(widget.getIntrinsicHeight(4), equals(2));
+
+        final rows = _renderTextRows(widget, maxWidth: 4, maxHeight: 4);
+        expect(rows.sublist(0, 2), equals(['abcd', 'e']));
+      },
+    );
+
+    test(
+      'oversized-word wrapping after leading word preserves order and zero-width width',
+      () {
+        const widget = Text(
+          'hi a\u200Bb\u200Bc\u200Bd\u200Be\u200Bf',
+          wrap: true,
+        );
+
+        expect(widget.getIntrinsicHeight(4), equals(3));
+
+        final rows = _renderTextRows(widget, maxWidth: 4, maxHeight: 5);
+        expect(rows.sublist(0, 3), equals(['hi', 'abcd', 'ef']));
+      },
+    );
+
+    test(
+      'wrapping zero-width graphemes adjacent to wide chars at maxWidth 1 avoids phantom lines',
+      () {
+        const leadingZeroWidth = Text('\u200B漢', wrap: true);
+        const trailingZeroWidth = Text('漢\u200B', wrap: true);
+        const betweenWide = Text('漢\u200B漢', wrap: true);
+
+        expect(leadingZeroWidth.getIntrinsicHeight(1), equals(1));
+        expect(trailingZeroWidth.getIntrinsicHeight(1), equals(1));
+        expect(betweenWide.getIntrinsicHeight(1), equals(2));
+      },
+    );
+
+    test('handles standalone zero-width words and maxWidth 0 truncation', () {
+      const zeroWidthOnly = Text('\u200B\u200B', wrap: true);
+      expect(zeroWidthOnly.getIntrinsicHeight(4), equals(1));
+
+      const nonWrapping = Text('a\u200Bb', wrap: false);
+      final element = nonWrapping.createElement()..mount(null);
+      final size = element.layout(
+        const BoxConstraints(maxWidth: 0, maxHeight: 1),
+      );
+      expect(size, equals(const Size(0, 1)));
+    });
+
+    test('non-wrapping truncation treats zero-width graphemes as width 0', () {
+      const widget = Text('a\u200Bb\u200Bc\u200Bd\u200Be', wrap: false);
+
+      final rows = _renderTextRows(widget, maxWidth: 4, maxHeight: 1);
+
+      expect(rows, equals(['abcd']));
+    });
+
+    test(
+      'non-wrapping truncation with zero-width graphemes fits following wide char',
+      () {
+        const widget = Text('a\u200B\u200Bb漢x', wrap: false);
+
+        final rows = _renderTextRows(widget, maxWidth: 4, maxHeight: 1);
+
+        expect(rows, equals(['ab漢']));
+      },
+    );
+  });
 }
