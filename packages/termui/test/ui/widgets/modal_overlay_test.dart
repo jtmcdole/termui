@@ -77,7 +77,7 @@ void main() {
     );
 
     test(
-      'long title truncates with ... at dw = 12 and is suppressed at dw = 7',
+      'long title truncates with … at dw = 12 and is suppressed at dw = 5',
       () {
         const longTitle = 'Very Long Dialog Title';
 
@@ -95,7 +95,7 @@ void main() {
         truncatedEl.paint(truncatedBuffer, Offset.zero);
 
         final truncatedRow = bufferRowText(truncatedBuffer, 1).substring(2, 14);
-        expect(truncatedRow, '┌ Very ... ┐');
+        expect(truncatedRow, '┌ Very Lo… ┐');
         expect(truncatedModal.isPositionOnTitle(3, 1), isTrue);
         expect(truncatedModal.isPositionOnTitle(12, 1), isTrue);
         expect(truncatedModal.isPositionOnTitle(2, 1), isFalse);
@@ -107,7 +107,7 @@ void main() {
           title: longTitle,
           width: 20,
           height: 8,
-          dialogBounds: const Rect(2, 1, 7, 5),
+          dialogBounds: const Rect(2, 1, 5, 5),
           modalFocusNodes: const [],
           child: const SizedBox.shrink(),
         );
@@ -118,8 +118,8 @@ void main() {
         final suppressedRow = bufferRowText(
           suppressedBuffer,
           1,
-        ).substring(2, 9);
-        expect(suppressedRow, '┌─────┐');
+        ).substring(2, 7);
+        expect(suppressedRow, '┌───┐');
         expect(suppressedModal.isPositionOnTitle(4, 1), isFalse);
 
         final compactModal = ModalOverlay(
@@ -131,6 +131,58 @@ void main() {
           child: const SizedBox.shrink(),
         );
         expect(compactModal.isPositionOnTitle(2, 1), isFalse);
+      },
+    );
+
+    test(
+      'wide CJK and emoji titles truncate and center by cell width without overrunning dialog border',
+      () {
+        final cjkBuffer = Buffer.blank(20, 8);
+        final cjkModal = ModalOverlay(
+          title: '漢字測試題',
+          width: 20,
+          height: 8,
+          dialogBounds: const Rect(2, 1, 10, 5),
+          modalFocusNodes: const [],
+          child: const SizedBox.shrink(),
+        );
+        final cjkEl = cjkModal.createElement()..mount(null);
+        cjkEl.layout(BoxConstraints.tight(const Size(20, 8)));
+        cjkEl.paint(cjkBuffer, Offset.zero);
+
+        final cjkTopRow = [
+          for (var x = 2; x < 12; x++) cjkBuffer.getCharacter(x, 1),
+        ].join();
+        expect(cjkTopRow, '┌ 漢字… ─┐');
+        expect(cjkBuffer.getCharacter(11, 1), '┐');
+        expect(cjkBuffer.getCharacter(12, 1), ' ');
+        expect(cjkModal.isPositionOnTitle(2, 1), isFalse);
+        expect(cjkModal.isPositionOnTitle(3, 1), isTrue);
+        expect(cjkModal.isPositionOnTitle(9, 1), isTrue);
+        expect(cjkModal.isPositionOnTitle(10, 1), isFalse);
+        expect(cjkModal.isPositionOnTitle(11, 1), isFalse);
+
+        final fitBuffer = Buffer.blank(20, 8);
+        final fitModal = ModalOverlay(
+          title: '漢字',
+          width: 20,
+          height: 8,
+          dialogBounds: const Rect(2, 1, 10, 5),
+          modalFocusNodes: const [],
+          child: const SizedBox.shrink(),
+        );
+        final fitEl = fitModal.createElement()..mount(null);
+        fitEl.layout(BoxConstraints.tight(const Size(20, 8)));
+        fitEl.paint(fitBuffer, Offset.zero);
+
+        final fitTopRow = [
+          for (var x = 2; x < 12; x++) fitBuffer.getCharacter(x, 1),
+        ].join();
+        expect(fitTopRow, '┌─ 漢字 ─┐');
+        expect(fitModal.isPositionOnTitle(3, 1), isFalse);
+        expect(fitModal.isPositionOnTitle(4, 1), isTrue);
+        expect(fitModal.isPositionOnTitle(9, 1), isTrue);
+        expect(fitModal.isPositionOnTitle(10, 1), isFalse);
       },
     );
 
