@@ -11,6 +11,52 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - [`fterm` - `v0.9.0`](#fterm---v090)
+ - [`termui_cast_protocol` - `v0.5.0`](#termui_cast_protocol---v050)
+ - [`termui_caster_cli` - `v0.5.0`](#termui_caster_cli---v050)
+
+Packages with other changes:
+
+ - [`termui_cast_server` - `v0.4.3`](#termui_cast_server---v043)
+ - [`termui_cast_client_core` - `v0.5.2`](#termui_cast_client_core---v052)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_cast_server` - `v0.4.3`
+ - `termui_cast_client_core` - `v0.5.2`
+
+---
+
+#### `fterm` - `v0.9.0`
+
+ - **FIX**(review): serialize async clipboard replies, guard TOCTOU, sanitize OSC 52 selection, and re-check chunked Kitty t=f.
+ - **FEAT**(fterm): add Thanks & Contributors overlay.
+ - **FEAT**(fterm): update What's New highlights for v0.9.0.
+ - **FEAT**(fterm): enable opt-in local Kitty t=f uploads and sync scrollback offsets.
+ - **FEAT**(termui_pty,fterm): add System settings for Kitty local media (t=t, t=s).
+ - **FEAT**(flutter,fterm): wire live OSC 22 pointer shapes to TerminalSurface.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(fterm): add local clipboard and Kitty file medium settings.
+
+#### `termui_cast_protocol` - `v0.5.0`
+
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+
+#### `termui_caster_cli` - `v0.5.0`
+
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+
+
+## 2026-11-28
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - [`termui` - `v0.22.0`](#termui---v0220)
  - [`termui_flutter` - `v0.18.0`](#termui_flutter---v0180)
  - [`termui_pty` - `v0.17.0`](#termui_pty---v0170)

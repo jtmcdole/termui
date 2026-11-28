@@ -1,3 +1,16 @@
+## 0.9.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(review): serialize async clipboard replies, guard TOCTOU, sanitize OSC 52 selection, and re-check chunked Kitty t=f.
+ - **FEAT**(fterm): add Thanks & Contributors overlay.
+ - **FEAT**(fterm): update What's New highlights for v0.9.0.
+ - **FEAT**(fterm): enable opt-in local Kitty t=f uploads and sync scrollback offsets.
+ - **FEAT**(termui_pty,fterm): add System settings for Kitty local media (t=t, t=s).
+ - **FEAT**(flutter,fterm): wire live OSC 22 pointer shapes to TerminalSurface.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(fterm): add local clipboard and Kitty file medium settings.
+
 ## 0.8.1
 
  - **FEAT**(fterm): refresh What's New cards and add minor-release reminder.
