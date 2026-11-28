@@ -15,6 +15,7 @@ import '../workspace/fterm_workspace_controller.dart';
 import '../workspace/split_tree_model.dart';
 import 'fterm_about_overlay.dart';
 import 'fterm_feedback_overlay.dart';
+import 'fterm_thanks_overlay.dart';
 import 'palette/fterm_command_palette_overlay.dart';
 import 'settings/fterm_settings_overlay.dart';
 import 'whats_new_catalog.dart';
@@ -60,6 +61,7 @@ final class FtermOverlayHost extends StatelessWidget {
       FtermOverlay.settings => (820.0, 620.0),
       FtermOverlay.licenses => (680.0, 560.0),
       FtermOverlay.about => (540.0, 560.0),
+      FtermOverlay.thanks => (540.0, 520.0),
       FtermOverlay.feedback => (560.0, 620.0),
       FtermOverlay.whatsNew => (580.0, 580.0),
       FtermOverlay.help => (560.0, 620.0),
@@ -69,6 +71,7 @@ final class FtermOverlayHost extends StatelessWidget {
     final isCommandPalette = overlay == FtermOverlay.commandPalette;
     final dismissOnScrimTap =
         overlay == FtermOverlay.about ||
+        overlay == FtermOverlay.thanks ||
         overlay == FtermOverlay.whatsNew ||
         isCommandPalette;
     final scrimColor = switch (overlay) {
@@ -155,6 +158,11 @@ final class FtermOverlayHost extends StatelessWidget {
                       FtermOverlay.licenses => FtermLicensesOverlay(
                         workspace: workspace,
                         palette: palette,
+                      ),
+                      FtermOverlay.thanks => FtermThanksOverlay(
+                        workspace: workspace,
+                        palette: palette,
+                        onOpenUrl: onOpenUrl,
                       ),
                       FtermOverlay.feedback => FtermFeedbackOverlay(
                         workspace: workspace,

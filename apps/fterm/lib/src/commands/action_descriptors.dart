@@ -329,6 +329,14 @@ final List<FtermActionDescriptor> systemAndOverlayActionDescriptors =
         icon: Icons.info_outline,
         execute: (ws) => ws.setOverlay(.about),
       ),
+      FtermActionDescriptor(
+        id: 'overlay.thanks',
+        category: 'Help',
+        title: 'Thanks & Contributors',
+        keywords: 'thanks credits contributors acknowledgments shoutout github',
+        icon: Icons.favorite_outline,
+        execute: (ws) => ws.setOverlay(.thanks),
+      ),
     ]);
 
 /// Complete immutable catalog of all static `fterm` action descriptors across

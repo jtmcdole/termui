@@ -309,6 +309,7 @@ final class AutomationRouter {
     'settings' => FtermOverlay.settings,
     'help' => FtermOverlay.help,
     'about' => FtermOverlay.about,
+    'thanks' => FtermOverlay.thanks,
     'whatsNew' => FtermOverlay.whatsNew,
     'commandPalette' => FtermOverlay.commandPalette,
     _ => null,

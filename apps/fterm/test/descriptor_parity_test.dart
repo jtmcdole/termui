@@ -457,6 +457,7 @@ void main() {
           .rename => 'tab.rename',
           .help => 'overlay.help',
           .about => 'overlay.about',
+          .thanks => 'overlay.thanks',
           .whatsNew => 'overlay.whats_new',
         };
         if (expectedCommandId != null) {

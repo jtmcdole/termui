@@ -559,6 +559,7 @@ void main() {
           'overlay.help',
           'overlay.whats_new',
           'overlay.about',
+          'overlay.thanks',
         ]),
       );
     });
@@ -817,6 +818,8 @@ void main() {
         expect(ws.activeOverlay, equals(FtermOverlay.whatsNew));
         await _requireAction('overlay.about').execute(ws);
         expect(ws.activeOverlay, equals(FtermOverlay.about));
+        await _requireAction('overlay.thanks').execute(ws);
+        expect(ws.activeOverlay, equals(FtermOverlay.thanks));
       },
     );
   });
