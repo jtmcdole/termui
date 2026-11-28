@@ -15,6 +15,17 @@ base class ProtocolFormatException extends FormatException {
   const ProtocolFormatException(super.message);
 }
 
+/// Exception thrown when a binary wire frame carries an unsupported protocol version byte.
+final class UnsupportedProtocolVersionException
+    extends ProtocolFormatException {
+  /// Wire protocol version byte encountered in the frame or requested by the caller.
+  final int version;
+
+  /// Creates an unsupported wire version exception for [version].
+  const UnsupportedProtocolVersionException(this.version)
+    : super('Unsupported wire version: $version');
+}
+
 /// Exception thrown when a `0x09`, `0x0A`, or `0x11` frame header and [sessionId]
 /// are valid, but its variable tail or compressed body fails to inflate or decode.
 final class CorruptSessionFrameException extends ProtocolFormatException {
@@ -224,7 +235,31 @@ SessionTitleValidation validateSessionTitle(String input) {
 /// Binary wire codec for [CastMessage] frames and 1D [Buffer] delta application.
 abstract final class BufferFrameCodec {
   /// Current binary wire protocol version byte.
-  static const int protocolVersion = 8;
+  static const int protocolVersion = 9;
+
+  /// Legacy binary wire protocol version byte supported for backwards-compatible peers.
+  static const int legacyProtocolVersion = 8;
+
+  /// Returns `true` when [version] is either [protocolVersion] or [legacyProtocolVersion].
+  static bool isSupportedProtocolVersion(int version) =>
+      version == protocolVersion || version == legacyProtocolVersion;
+
+  /// Returns [frame] with its leading wire-version byte set to [protocolVersion],
+  /// returning [frame] directly without copying when it already matches.
+  static Uint8List adaptWireVersion(
+    Uint8List frame, {
+    required int protocolVersion,
+  }) {
+    if (!isSupportedProtocolVersion(protocolVersion)) {
+      throw UnsupportedProtocolVersionException(protocolVersion);
+    }
+    if (frame.isEmpty || frame[0] == protocolVersion) {
+      return frame;
+    }
+    final copy = Uint8List.fromList(frame);
+    copy[0] = protocolVersion;
+    return copy;
+  }
 
   /// Maximum uncompressed/compressed audio clip payload size (`2 MiB`).
   static const int maxAudioPayloadBytes = CastAudioPayload.maxClipBytes;
@@ -310,44 +345,37 @@ abstract final class BufferFrameCodec {
   /// Maximum allowed scrollback rows per [ScrollbackChunkFrame].
   static const int maxScrollbackChunkRows = ScrollbackChunkFrame.maxChunkRows;
 
-  /// Encodes [message] into a discrete binary WebSocket frame.
-  static Uint8List encode(CastMessage message) =>
-      _traceCodecSpan(_traceEncodeId, () => _encodeImpl(message));
+  /// Encodes [message] into a discrete binary WebSocket frame using [protocolVersion].
+  ///
+  /// Defaults to [BufferFrameCodec.protocolVersion] (`9`). Pass
+  /// [legacyProtocolVersion] (`8`) when targeting legacy v8 peers.
+  static Uint8List encode(
+    CastMessage message, {
+    int protocolVersion = BufferFrameCodec.protocolVersion,
+  }) => _traceCodecSpan(
+    _traceEncodeId,
+    () => _encodeImpl(message, protocolVersion: protocolVersion),
+  );
 
-  static Uint8List _encodeImpl(CastMessage message) {
+  static Uint8List _encodeImpl(
+    CastMessage message, {
+    required int protocolVersion,
+  }) {
+    if (!isSupportedProtocolVersion(protocolVersion)) {
+      throw UnsupportedProtocolVersionException(protocolVersion);
+    }
     final writer = _FrameWriter()..writeUint8(protocolVersion);
     switch (message) {
-      case AuthFrame(:final role, :final token):
-        writer
-          ..writeUint8(_tagAuth)
-          ..writeUint8(_encodeRole(role))
-          ..writeString16(token, maxBytes: _maxTokenOrErrorBytes);
-      case AuthAcceptedFrame(:final role, :final shaderFrames):
-        writer
-          ..writeUint8(_tagAuthAccepted)
-          ..writeUint8(_encodeRole(role));
-        if (shaderFrames) {
-          writer.writeUint8(_capFlagShaderFrames);
-        }
+      case AuthFrame frame:
+        _encodeAuth(writer, frame, protocolVersion: protocolVersion);
+      case AuthAcceptedFrame frame:
+        _encodeAuthAccepted(writer, frame, protocolVersion: protocolVersion);
       case RegisterSessionFrame frame:
-        _encodeRegister(writer, frame);
+        _encodeRegister(writer, frame, protocolVersion: protocolVersion);
       case SessionDirectoryFrame(:final sessions):
-        _encodeDirectory(writer, sessions);
-      case SubscribeSessionFrame(
-        :final sessionId,
-        :final cols,
-        :final rows,
-        :final shaderFrames,
-      ):
-        if (cols != 0 || rows != 0) _checkGridDims(cols, rows);
-        writer
-          ..writeUint8(_tagSubscribeSession)
-          ..writeSessionId(sessionId)
-          ..writeUint16(cols)
-          ..writeUint16(rows);
-        if (shaderFrames) {
-          writer.writeUint8(_capFlagShaderFrames);
-        }
+        _encodeDirectory(writer, sessions, protocolVersion: protocolVersion);
+      case SubscribeSessionFrame frame:
+        _encodeSubscribe(writer, frame, protocolVersion: protocolVersion);
       case UnsubscribeSessionFrame(:final sessionId):
         writer
           ..writeUint8(_tagUnsubscribeSession)
@@ -366,15 +394,7 @@ abstract final class BufferFrameCodec {
       case BufferDeltaFrame(:final delta):
         _encodeDelta(writer, delta);
       case InputFrame(:final sessionId, :final data):
-        if (data.length > maxInputBytes) {
-          throw ProtocolFormatException(
-            'InputFrame payload exceeds $maxInputBytes bytes: ${data.length}',
-          );
-        }
-        writer
-          ..writeUint8(_tagInput)
-          ..writeSessionId(sessionId)
-          ..writeBytes32(data);
+        _encodeInput(writer, sessionId, data);
       case ResizeFrame(:final sessionId, :final cols, :final rows):
         _checkGridDims(cols, rows);
         writer
@@ -426,8 +446,10 @@ abstract final class BufferFrameCodec {
       case KittyImageChunkFrame frame:
         _encodeKittyImageChunk(writer, frame);
       case ShaderFrame frame:
+        _requireV9Frame(protocolVersion, 'ShaderFrame');
         _encodeShaderFrame(writer, frame);
       case SpawnSessionFrame(:final sessionId):
+        _requireV9Frame(protocolVersion, 'SpawnSessionFrame');
         writer
           ..writeUint8(_tagSpawnSession)
           ..writeSessionId(sessionId);
@@ -447,10 +469,36 @@ abstract final class BufferFrameCodec {
   }
 
   /// Decodes a binary WebSocket [frame] into a typed [CastMessage].
-  static CastMessage decode(Uint8List frame) =>
-      _traceCodecSpan(_traceDecodeId, () => _decodeImpl(frame));
+  ///
+  /// When [expectedProtocolVersion] is provided, rejects frames whose leading
+  /// wire-version byte does not match it. Otherwise accepts both
+  /// [protocolVersion] (`9`) and [legacyProtocolVersion] (`8`).
+  static CastMessage decode(Uint8List frame, {int? expectedProtocolVersion}) =>
+      _traceCodecSpan(
+        _traceDecodeId,
+        () => _decodeWithVersionImpl(
+          frame,
+          expectedProtocolVersion: expectedProtocolVersion,
+        ).message,
+      );
 
-  static CastMessage _decodeImpl(Uint8List frame) {
+  /// Decodes a binary WebSocket [frame] and returns both its wire
+  /// `protocolVersion` byte and typed `message`.
+  static ({int protocolVersion, CastMessage message}) decodeWithVersion(
+    Uint8List frame, {
+    int? expectedProtocolVersion,
+  }) => _traceCodecSpan(
+    _traceDecodeId,
+    () => _decodeWithVersionImpl(
+      frame,
+      expectedProtocolVersion: expectedProtocolVersion,
+    ),
+  );
+
+  static ({int protocolVersion, CastMessage message}) _decodeWithVersionImpl(
+    Uint8List frame, {
+    int? expectedProtocolVersion,
+  }) {
     if (frame.length > maxFrameBytes) {
       throw ProtocolFormatException(
         'Incoming frame exceeds $maxFrameBytes bytes: ${frame.length}',
@@ -458,15 +506,26 @@ abstract final class BufferFrameCodec {
     }
     final reader = _FrameReader(frame);
     final version = reader.readUint8();
-    if (version != protocolVersion) {
-      throw ProtocolFormatException('Unsupported wire version: $version');
+    if (!_matchesExpectedVersion(version, expectedProtocolVersion)) {
+      throw UnsupportedProtocolVersionException(version);
     }
     final tag = reader.readUint8();
-    final message = _decodeByTag(reader, tag);
+    final message = _decodeByTag(reader, tag, protocolVersion: version);
     if (!reader.isAtEnd) {
       throw const ProtocolFormatException('Trailing bytes after frame body');
     }
-    return message;
+    return (protocolVersion: version, message: message);
+  }
+
+  static bool _matchesExpectedVersion(
+    int version,
+    int? expectedProtocolVersion,
+  ) {
+    if (expectedProtocolVersion != null) {
+      return version == expectedProtocolVersion &&
+          isSupportedProtocolVersion(version);
+    }
+    return isSupportedProtocolVersion(version);
   }
 
   /// Inspects whether [frame] is a valid snapshot or delta for [expectedSession]
@@ -474,8 +533,12 @@ abstract final class BufferFrameCodec {
   static RelayBufferFrameInfo? inspectRelayBufferFrame(
     Uint8List frame, {
     required SessionId expectedSession,
+    int? expectedProtocolVersion,
   }) {
-    if (frame.length < 2 || frame[0] != protocolVersion) return null;
+    if (frame.length < 2 ||
+        !_matchesExpectedVersion(frame[0], expectedProtocolVersion)) {
+      return null;
+    }
     final tag = frame[1];
     if (tag != _tagBufferSnapshot && tag != _tagBufferDelta) return null;
     if (frame.length > maxFrameBytes) {
@@ -511,7 +574,12 @@ abstract final class BufferFrameCodec {
   static ({int requestId, int requestIdOffset})? inspectRelayScrollbackChunk(
     Uint8List frame, {
     required SessionId expectedSession,
-  }) => _inspectScrollbackChunkHeader(frame, expectedSession: expectedSession);
+    int? expectedProtocolVersion,
+  }) => _inspectScrollbackChunkHeader(
+    frame,
+    expectedSession: expectedSession,
+    expectedProtocolVersion: expectedProtocolVersion,
+  );
 
   /// Rewrites `requestId` at [requestIdOffset] in a validated `0x11`
   /// [ScrollbackChunkFrame], mutating [frame] directly when [inPlace] is
@@ -520,10 +588,18 @@ abstract final class BufferFrameCodec {
     Uint8List frame, {
     required int requestIdOffset,
     required int newRequestId,
+    int? targetProtocolVersion,
     bool inPlace = false,
   }) {
     _checkUint32(newRequestId, 'newRequestId');
+    if (targetProtocolVersion != null &&
+        !isSupportedProtocolVersion(targetProtocolVersion)) {
+      throw UnsupportedProtocolVersionException(targetProtocolVersion);
+    }
     final target = inPlace ? frame : Uint8List.fromList(frame);
+    if (targetProtocolVersion != null && target.isNotEmpty) {
+      target[0] = targetProtocolVersion;
+    }
     ByteData.sublistView(target).setUint32(requestIdOffset, newRequestId, .big);
     return target;
   }
@@ -534,9 +610,11 @@ abstract final class BufferFrameCodec {
   static int? inspectRelayScrollbackChunkRequestId(
     Uint8List frame, {
     required SessionId expectedSession,
+    int? expectedProtocolVersion,
   }) => inspectRelayScrollbackChunk(
     frame,
     expectedSession: expectedSession,
+    expectedProtocolVersion: expectedProtocolVersion,
   )?.requestId;
 
   /// Validates a raw `0x11` [ScrollbackChunkFrame] for [expectedSession] and
@@ -547,17 +625,21 @@ abstract final class BufferFrameCodec {
     Uint8List frame, {
     required SessionId expectedSession,
     required int newRequestId,
+    int? expectedProtocolVersion,
+    int? targetProtocolVersion,
   }) {
     _checkUint32(newRequestId, 'newRequestId');
     final info = _inspectScrollbackChunkHeader(
       frame,
       expectedSession: expectedSession,
+      expectedProtocolVersion: expectedProtocolVersion,
     );
     if (info == null) return null;
     return patchScrollbackChunkRequestId(
       frame,
       requestIdOffset: info.requestIdOffset,
       newRequestId: newRequestId,
+      targetProtocolVersion: targetProtocolVersion,
     );
   }
 
@@ -566,9 +648,10 @@ abstract final class BufferFrameCodec {
   static bool inspectRelayBellFrame(
     Uint8List frame, {
     required SessionId expectedSession,
+    int? expectedProtocolVersion,
   }) {
     if (frame.length < 2 ||
-        frame[0] != protocolVersion ||
+        !_matchesExpectedVersion(frame[0], expectedProtocolVersion) ||
         frame[1] != _tagBell) {
       return false;
     }
@@ -590,9 +673,10 @@ abstract final class BufferFrameCodec {
   static bool inspectRelayAudioFrame(
     Uint8List frame, {
     required SessionId expectedSession,
+    int? expectedProtocolVersion,
   }) {
     if (frame.length < 2 ||
-        frame[0] != protocolVersion ||
+        !_matchesExpectedVersion(frame[0], expectedProtocolVersion) ||
         frame[1] != _tagAudio) {
       return false;
     }
@@ -619,9 +703,10 @@ abstract final class BufferFrameCodec {
   static bool inspectRelayKittyChunkFrame(
     Uint8List frame, {
     required SessionId expectedSession,
+    int? expectedProtocolVersion,
   }) {
     if (frame.length < 2 ||
-        frame[0] != protocolVersion ||
+        !_matchesExpectedVersion(frame[0], expectedProtocolVersion) ||
         frame[1] != _tagKittyImageChunk) {
       return false;
     }
@@ -777,16 +862,23 @@ void _validateSpanUriRuns(int cellCount, List<UriRun> uriRuns) {
   }
 }
 
-CastMessage _decodeByTag(_FrameReader reader, int tag) {
+CastMessage _decodeByTag(
+  _FrameReader reader,
+  int tag, {
+  required int protocolVersion,
+}) {
   return switch (tag) {
-    _tagAuth => AuthFrame(
-      role: _decodeRole(reader.readUint8()),
-      token: reader.readString16(maxBytes: _maxTokenOrErrorBytes),
+    _tagAuth => _decodeAuth(reader, protocolVersion: protocolVersion),
+    _tagAuthAccepted => _decodeAuthAccepted(
+      reader,
+      protocolVersion: protocolVersion,
     ),
-    _tagAuthAccepted => _decodeAuthAccepted(reader),
     _tagRegisterSession => _decodeRegister(reader),
     _tagSessionDirectory => _decodeDirectory(reader),
-    _tagSubscribeSession => _decodeSubscribe(reader),
+    _tagSubscribeSession => _decodeSubscribe(
+      reader,
+      protocolVersion: protocolVersion,
+    ),
     _tagUnsubscribeSession => UnsubscribeSessionFrame(
       sessionId: reader.readSessionId(),
     ),
@@ -828,8 +920,8 @@ CastMessage _decodeByTag(_FrameReader reader, int tag) {
     _tagFileUploadAck => _decodeFileUploadAck(reader),
     _tagAudioWaveformReply => _decodeAudioWaveformReply(reader),
     _tagKittyImageChunk => _decodeKittyImageChunk(reader),
-    _tagShader => _decodeShaderFrame(reader),
-    _tagSpawnSession => SpawnSessionFrame(sessionId: reader.readSessionId()),
+    _tagShader => _decodeShaderFrameForVersion(reader, protocolVersion),
+    _tagSpawnSession => _decodeSpawnSessionForVersion(reader, protocolVersion),
     _ => throw ProtocolFormatException('Unknown frame tag: $tag'),
   };
 }
@@ -2292,7 +2384,108 @@ void _checkGridDims(int cols, int rows) {
   }
 }
 
-void _encodeRegister(_FrameWriter writer, RegisterSessionFrame frame) {
+void _requireV9Frame(int protocolVersion, String frameName) {
+  if (protocolVersion < BufferFrameCodec.protocolVersion) {
+    throw ProtocolFormatException(
+      '$frameName requires protocol v${BufferFrameCodec.protocolVersion}, got v$protocolVersion',
+    );
+  }
+}
+
+void _encodeAuth(
+  _FrameWriter writer,
+  AuthFrame frame, {
+  required int protocolVersion,
+}) {
+  writer
+    ..writeUint8(_tagAuth)
+    ..writeUint8(_encodeRole(frame.role))
+    ..writeString16(frame.token, maxBytes: _maxTokenOrErrorBytes);
+  if (protocolVersion >= BufferFrameCodec.protocolVersion &&
+      frame.shaderFrames) {
+    writer.writeUint8(_capFlagShaderFrames);
+  }
+}
+
+AuthFrame _decodeAuth(_FrameReader reader, {required int protocolVersion}) {
+  final role = _decodeRole(reader.readUint8());
+  final token = reader.readString16(maxBytes: _maxTokenOrErrorBytes);
+  final capFlags = protocolVersion >= BufferFrameCodec.protocolVersion
+      ? _readOptionalCapFlags(reader, 'AuthFrame')
+      : 0;
+  return AuthFrame(
+    role: role,
+    token: token,
+    shaderFrames: (capFlags & _capFlagShaderFrames) != 0,
+  );
+}
+
+void _encodeAuthAccepted(
+  _FrameWriter writer,
+  AuthAcceptedFrame frame, {
+  required int protocolVersion,
+}) {
+  writer
+    ..writeUint8(_tagAuthAccepted)
+    ..writeUint8(_encodeRole(frame.role));
+  if (protocolVersion >= BufferFrameCodec.protocolVersion &&
+      frame.shaderFrames) {
+    writer.writeUint8(_capFlagShaderFrames);
+  }
+}
+
+void _encodeSubscribe(
+  _FrameWriter writer,
+  SubscribeSessionFrame frame, {
+  required int protocolVersion,
+}) {
+  if (frame.cols != 0 || frame.rows != 0) {
+    _checkGridDims(frame.cols, frame.rows);
+  }
+  writer
+    ..writeUint8(_tagSubscribeSession)
+    ..writeSessionId(frame.sessionId)
+    ..writeUint16(frame.cols)
+    ..writeUint16(frame.rows);
+  if (protocolVersion >= BufferFrameCodec.protocolVersion &&
+      frame.shaderFrames) {
+    writer.writeUint8(_capFlagShaderFrames);
+  }
+}
+
+void _encodeInput(_FrameWriter writer, SessionId sessionId, Uint8List data) {
+  if (data.length > BufferFrameCodec.maxInputBytes) {
+    throw ProtocolFormatException(
+      'InputFrame payload exceeds ${BufferFrameCodec.maxInputBytes} bytes: ${data.length}',
+    );
+  }
+  writer
+    ..writeUint8(_tagInput)
+    ..writeSessionId(sessionId)
+    ..writeBytes32(data);
+}
+
+ShaderFrame _decodeShaderFrameForVersion(
+  _FrameReader reader,
+  int protocolVersion,
+) {
+  _requireV9Frame(protocolVersion, 'ShaderFrame');
+  return _decodeShaderFrame(reader);
+}
+
+SpawnSessionFrame _decodeSpawnSessionForVersion(
+  _FrameReader reader,
+  int protocolVersion,
+) {
+  _requireV9Frame(protocolVersion, 'SpawnSessionFrame');
+  return SpawnSessionFrame(sessionId: reader.readSessionId());
+}
+
+void _encodeRegister(
+  _FrameWriter writer,
+  RegisterSessionFrame frame, {
+  required int protocolVersion,
+}) {
   _checkGridDims(frame.cols, frame.rows);
   writer
     ..writeUint8(_tagRegisterSession)
@@ -2305,7 +2498,7 @@ void _encodeRegister(_FrameWriter writer, RegisterSessionFrame frame) {
       expectedLength: RegisterSessionFrame.resumeTokenByteLength,
       label: 'resumeToken',
     );
-  if (frame.allowSpawn) {
+  if (protocolVersion >= BufferFrameCodec.protocolVersion && frame.allowSpawn) {
     writer.writeUint8(_registerFlagAllowSpawn);
   }
 }
@@ -2341,21 +2534,31 @@ int _readOptionalRegisterFlags(_FrameReader reader) {
   return flags;
 }
 
-AuthAcceptedFrame _decodeAuthAccepted(_FrameReader reader) {
+AuthAcceptedFrame _decodeAuthAccepted(
+  _FrameReader reader, {
+  required int protocolVersion,
+}) {
   final role = _decodeRole(reader.readUint8());
-  final capFlags = _readOptionalCapFlags(reader, 'AuthAcceptedFrame');
+  final capFlags = protocolVersion >= BufferFrameCodec.protocolVersion
+      ? _readOptionalCapFlags(reader, 'AuthAcceptedFrame')
+      : 0;
   return AuthAcceptedFrame(
     role: role,
     shaderFrames: (capFlags & _capFlagShaderFrames) != 0,
   );
 }
 
-SubscribeSessionFrame _decodeSubscribe(_FrameReader reader) {
+SubscribeSessionFrame _decodeSubscribe(
+  _FrameReader reader, {
+  required int protocolVersion,
+}) {
   final sessionId = reader.readSessionId();
   final cols = reader.readUint16();
   final rows = reader.readUint16();
   if (cols != 0 || rows != 0) _checkGridDims(cols, rows);
-  final capFlags = _readOptionalCapFlags(reader, 'SubscribeSessionFrame');
+  final capFlags = protocolVersion >= BufferFrameCodec.protocolVersion
+      ? _readOptionalCapFlags(reader, 'SubscribeSessionFrame')
+      : 0;
   return SubscribeSessionFrame(
     sessionId: sessionId,
     cols: cols,
@@ -2801,10 +3004,15 @@ ClipboardFrame _decodeClipboard(_FrameReader reader) {
   );
 }
 
-void _encodeDirectory(_FrameWriter writer, List<SessionSummary> sessions) {
+void _encodeDirectory(
+  _FrameWriter writer,
+  List<SessionSummary> sessions, {
+  required int protocolVersion,
+}) {
   if (sessions.length > 4096) {
     throw ProtocolFormatException('Too many sessions: ${sessions.length}');
   }
+  final includeAllowSpawn = protocolVersion >= BufferFrameCodec.protocolVersion;
   writer
     ..writeUint8(_tagSessionDirectory)
     ..writeUint16(sessions.length);
@@ -2812,7 +3020,7 @@ void _encodeDirectory(_FrameWriter writer, List<SessionSummary> sessions) {
     _checkGridDims(session.cols, session.rows);
     final flags =
         (session.isUserPinned ? _summaryFlagUserPinned : 0) |
-        (session.allowSpawn ? _summaryFlagAllowSpawn : 0);
+        (includeAllowSpawn && session.allowSpawn ? _summaryFlagAllowSpawn : 0);
     writer
       ..writeSessionId(session.id)
       ..writeTitle(session.title)
@@ -2983,9 +3191,13 @@ typedef _ScrollbackHeaderInfo = ({int requestId, int requestIdOffset});
 _ScrollbackHeaderInfo? _inspectScrollbackChunkHeader(
   Uint8List frame, {
   required SessionId expectedSession,
+  int? expectedProtocolVersion,
 }) {
   if (frame.length < 2 ||
-      frame[0] != BufferFrameCodec.protocolVersion ||
+      !BufferFrameCodec._matchesExpectedVersion(
+        frame[0],
+        expectedProtocolVersion,
+      ) ||
       frame[1] != _tagScrollbackChunk) {
     return null;
   }
