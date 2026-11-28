@@ -511,7 +511,7 @@ ESC _ S a=reset[,target=<all|regions|xforms|pane>] ST
 
 ## 4. Chunked File Transfer (`termui_cast` Binary Frames `0x12`–`0x15`)
 
-Chunked drag-and-drop file uploads run out-of-band over the `termui_cast` binary WebSocket protocol (protocol version `8`) rather than inside the TTY byte stream. Keeping file transfer out-of-band prevents untrusted terminal output from initiating or spoofing uploads.
+Chunked drag-and-drop file uploads run out-of-band over the `termui_cast` binary WebSocket protocol (protocol version `9`, with legacy v8 compatibility on the relay) rather than inside the TTY byte stream. Keeping file transfer out-of-band prevents untrusted terminal output from initiating or spoofing uploads.
 
 Reference implementations:
 - Codec: `apps/termui_cast/protocol/lib/src/buffer_frame_codec.dart`
@@ -520,7 +520,7 @@ Reference implementations:
 
 ### Binary Envelope and Primitive Types
 
-Every `termui_cast` frame starts with `[uint8 version = 8][uint8 tag]`, followed by tag-specific fields in big-endian byte order:
+Every `termui_cast` frame starts with `[uint8 version = 9][uint8 tag]` (the relay also accepts legacy `version = 8` peers), followed by tag-specific fields in big-endian byte order:
 
 | Type | Encoding |
 | :--- | :------- |
