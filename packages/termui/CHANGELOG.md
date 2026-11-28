@@ -1,3 +1,14 @@
+## 0.22.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(core): address PR #501 review findings for OSC 66 overlay uncover, clearImages, and loading animation resume.
+ - **FEAT**(core): serialize Buffer OSC 66 text sizing in ANSI Renderer.
+ - **FEAT**(core): add KittyTextSizing, Buffer._textSizing, and Viewport scoping.
+ - **FEAT**(core): add KittyPlacement, animation state, and KittyImageRegistry lifecycle.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(core): expand MousePointer to all 35 CSS/W3C shapes.
+
 ## 0.21.2
 
  - **REFACTOR**(termui): reduce cognitive complexity in Window and ModalOverlay (#435).
