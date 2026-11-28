@@ -385,6 +385,15 @@ void main() {
 
         expect(env.workspace.activeOverlay, equals(FtermOverlay.whatsNew));
         expect(find.text("What's New in v0.3.0"), findsOneWidget);
+        expect(find.text('Expanded Kitty Protocol Support'), findsOneWidget);
+        expect(
+          find.text('Clipboard Policies & Kitty Local Media Settings'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Dynamic Mouse Pointer Shapes (OSC 22)'),
+          findsOneWidget,
+        );
         expect(find.text('VS Code-Style Command Palette'), findsOneWidget);
         expect(
           find.text('Blender-Style Settings Overhaul & Live Search'),
@@ -603,7 +612,7 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(960, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        final env = _WhatsNewHarness(currentVersion: FtermSemVer(0, 8, 1));
+        final env = _WhatsNewHarness(currentVersion: FtermSemVer(0, 9, 0));
         addTearDown(() => tester.runAsync(env.dispose));
         await tester.runAsync(env.workspace.start);
 
@@ -613,6 +622,10 @@ void main() {
         env.workspace.openWhatsNew();
         await tester.pump();
 
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('whats-new-try-command-palette')),
+        );
+        await tester.pump();
         await tester.tap(
           find.byKey(const ValueKey('whats-new-try-command-palette')),
         );
@@ -625,6 +638,10 @@ void main() {
         env.workspace.openWhatsNew();
         await tester.pump();
 
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('whats-new-try-settings')),
+        );
+        await tester.pump();
         await tester.tap(find.byKey(const ValueKey('whats-new-try-settings')));
         await tester.pump();
         expect(env.workspace.activeOverlay, equals(FtermOverlay.settings));
