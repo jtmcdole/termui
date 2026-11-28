@@ -6,7 +6,8 @@ import 'dart:typed_data';
 import 'dart:ui' as ui show AppExitType;
 
 import 'package:clock/clock.dart';
-import 'package:flutter/foundation.dart' show ChangeNotifier, listEquals;
+import 'package:flutter/foundation.dart'
+    show ChangeNotifier, VoidCallback, listEquals;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, ServicesBinding;
 import 'package:path/path.dart' as p;
@@ -18,14 +19,17 @@ import 'package:termui_flutter/termui_flutter.dart'
     show
         BuiltinShaders,
         DiagnosableShaderBackend,
+        GpuFrameWatchdog,
         ShaderAnimationMode,
         ShaderBackendDiagnostics,
         ShaderBackendKind,
         ShaderCompileException,
+        ShaderDiagnostic,
         ShaderPassSpec,
         ShaderStageHint,
         ShadertoyGlslAnalysis,
         ShadertoyGlslShim,
+        TerminalSearchHighlight,
         TerminalShaderConfig,
         TerminalShaderController,
         TerminalShaderPreset,
@@ -36,6 +40,9 @@ import '../about/about_repository.dart';
 import '../about/about_service.dart';
 import '../about/about_view_model.dart';
 import '../audio/fterm_audio_controller.dart';
+import '../automation/automation_driver_controller.dart';
+import '../automation/automation_models.dart';
+import '../automation/automation_router.dart';
 import '../desktop_launch_env.dart';
 import '../feedback/diagnostic_log.dart';
 import '../feedback/feedback_models.dart';
@@ -43,6 +50,8 @@ import '../launch_config.dart';
 import '../perf/fterm_trace_recorder.dart';
 import '../perf/trace_exporter.dart';
 import '../settings_storage.dart';
+import '../shader_editor/shader_editor_controller.dart';
+import '../shader_editor/shader_editor_pane.dart';
 import '../shader_profile_store.dart';
 import '../update/update_service.dart';
 import '../update/update_view_model.dart';
@@ -80,6 +89,9 @@ enum FtermOverlay {
   /// Deduplicated open-source and bundled font license viewer.
   licenses,
 
+  /// Contributors and helpers recognized on the Thanks page.
+  thanks,
+
   /// Guided GitHub feedback and bug-report submission modal.
   feedback,
 
@@ -88,6 +100,36 @@ enum FtermOverlay {
 
   /// Release highlights and interactive live shader preview showcase.
   whatsNew,
+
+  /// Top-anchored VS Code-style Command Palette (`>`, Quick Switcher, `:`, `%`).
+  commandPalette,
+}
+
+/// Sidebar section selected inside [FtermOverlay.settings].
+enum FtermSettingsSection {
+  /// Tab bar placement, auto-hide, clipboard, and selection behavior.
+  interface,
+
+  /// Appearance mode, color theme presets, typography, and background.
+  themes,
+
+  /// GPU fragment shader chains, parameters, frame pacing, and CLI shaders.
+  shaders,
+
+  /// Meta/Cmd key policy, ignored passthrough chords, and host keys.
+  keyboard,
+
+  /// Desktop-only default shell executable, arguments, and login flag.
+  shell,
+
+  /// Graphics adapter, performance HUD, and terminal sound controls.
+  system,
+
+  /// Desktop-only loopback HTTP automation driver controls.
+  automation,
+
+  /// Desktop-only release check and self-update controls.
+  updates,
 }
 
 typedef _WhatsNewPreviewSnapshot = ({
@@ -95,6 +137,13 @@ typedef _WhatsNewPreviewSnapshot = ({
   List<String> foregroundChain,
   double backgroundOpacity,
   bool showPerfHud,
+});
+
+typedef _CommandPalettePreviewSnapshot = ({
+  String? paneId,
+  int? scrollOffsetLines,
+  String? editorPaneId,
+  ({tui.TextSelection selection, int scrollOffset})? editorNavigation,
 });
 
 final class _PendingRemoteSpawn {
@@ -139,10 +188,17 @@ final class FtermTabState {
   /// Whether a user-pinned title currently overrides live shell titles.
   bool get isUserPinned => pinnedTitle != null && pinnedTitle!.isNotEmpty;
 
-  /// Resolves display title (`pinnedTitle` > live shell/remote title > fallback).
-  String resolveTitle(Map<String, FtermPaneController> panes) {
+  /// Resolves display title (`pinnedTitle` > editor/live shell title > fallback).
+  String resolveTitle(
+    Map<String, FtermPaneController> panes, {
+    Map<String, ShaderEditorPane>? editorPanes,
+  }) {
     final pinned = pinnedTitle;
     if (pinned != null && pinned.isNotEmpty) return pinned;
+    final editor = editorPanes?[splitTree.focusedPaneId];
+    if (editor != null) {
+      return editor.isDirty ? '${editor.shaderName}*' : editor.shaderName;
+    }
     final focused = panes[splitTree.focusedPaneId];
     if (focused == null) return 'fterm';
     final remote = focused.remotePort;
@@ -160,10 +216,14 @@ final class FtermTabState {
   }
 
   /// Whether all panes in this tab have exited.
-  bool isExited(Map<String, FtermPaneController> panes) {
+  bool isExited(
+    Map<String, FtermPaneController> panes, {
+    Map<String, ShaderEditorPane>? editorPanes,
+  }) {
     final ids = splitTree.paneIds;
     if (ids.isEmpty) return false;
     for (final id in ids) {
+      if (editorPanes?.containsKey(id) ?? false) return false;
       final pane = panes[id];
       if (pane != null && !pane.hasExited) return false;
     }
@@ -227,16 +287,27 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final void Function(tui.Buffer buffer)? _onFrameRedrawn;
   final DesktopIapProviderBuilder _iapProviderBuilder;
   final String? Function() _gcloudPathProber;
+  final Future<String?> Function() _clipboardReader;
   final Map<String, IapTokenProvider?> _iapProviderCache =
       <String, IapTokenProvider?>{};
 
   /// Fallback terminal font size (in logical pixels) when preferences omit it.
   final double defaultFontSize;
 
+  /// Unmodifiable set of runtime feature flag identifiers shared across
+  /// Settings UI, Settings search, Command Palette, and Shortcut Dispatch.
+  final Set<String> enabledFeatures;
+
   final List<FtermTabState> _tabs = [];
   final Map<String, FtermPaneController> _panes = {};
   late final Map<String, FtermPaneController> _panesView =
       UnmodifiableMapView<String, FtermPaneController>(_panes);
+  final Map<String, ShaderEditorPane> _editorPanes = {};
+  late final Map<String, ShaderEditorPane> _editorPanesView =
+      UnmodifiableMapView<String, ShaderEditorPane>(_editorPanes);
+  final Map<String, VoidCallback> _editorListeners = <String, VoidCallback>{};
+  final Set<String> _pendingEditorShaderNames = <String>{};
+  int _untitledShaderCounter = 0;
   final List<SessionSummary> _remoteDirectorySessions = [];
   final Set<SessionId> _ownedSharedSessionIds = {};
   final Set<SessionId> _dismissedRemoteSessions = {};
@@ -254,6 +325,20 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// About & open-source licenses ViewModel shared by modal overlays.
   late final AboutViewModel aboutViewModel;
+
+  /// Loopback HTTP automation driver lifecycle and configuration controller.
+  late final AutomationDriverController _automationDriver;
+  late final AutomationRouter _automationRouter;
+  final AutomationWindowBridge _windowBridge;
+  WindowGeometry? _lastRestoredWindowGeometry;
+  bool _applyingStartupGeometry = false;
+  AutomationPointerDispatcher? _automationPointerDispatcher;
+  FtermSettingsSection? _requestedSettingsSection;
+  FtermSettingsSection _lastSettingsSection = FtermSettingsSection.interface;
+  static const int _maxRecentCommands = 20;
+  final List<String> _recentCommandIds = <String>[];
+  String? _requestedCommandPaletteInput;
+  _CommandPalettePreviewSnapshot? _commandPalettePreviewSnapshot;
 
   /// Cross-platform performance trace recorder bound to this workspace.
   late final FtermTraceRecorder traceRecorder;
@@ -274,11 +359,14 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final Future<void> Function(String directoryPath)? _openDirectoryHandler;
   StreamSubscription<ShaderDirectoryChange>? _shaderWatchSubscription;
   TerminalShaderConfig _activeShaderConfig = TerminalShaderConfig.empty;
+  bool _shadersEmergencyStopped = false;
+  String? _shaderEmergencyStopReason;
   Map<String, List<double>> _shaderParamsByPass = <String, List<double>>{};
   List<String> _availableCustomShaders = const <String>[];
   final Map<String, ShadertoyGlslAnalysis> _customShaderAnalyses =
       <String, ShadertoyGlslAnalysis>{};
   String? _lastShaderAssetError;
+  String? _lastWallpaperError;
   String? _lastLoggedShareError;
   bool _lastUpdateWasError = false;
 
@@ -339,6 +427,12 @@ final class FtermWorkspaceController extends ChangeNotifier {
     DesktopIapProviderBuilder? iapProviderBuilder,
     String? Function()? gcloudPathProber,
     void Function(tui.Buffer buffer)? onFrameRedrawn,
+    AutomationWindowBridge? automationWindowBridge,
+    AutomationHttpServerBackend? automationServerBackend,
+    AutomationPointerDispatcher? automationPointerDispatcher,
+    Future<void> Function()? automationFrameSettle,
+    Future<String?> Function()? clipboardReader,
+    Set<String> enabledFeatures = const <String>{},
   }) => FtermWorkspaceController._(
     launchConfig: launchConfig,
     repository: repository,
@@ -346,6 +440,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     audioController: audioController,
     storage: storage,
     defaultFontSize: defaultFontSize,
+    enabledFeatures: enabledFeatures,
     initialSettings: loadStoredSettings(
       storage,
       defaultDockPosition: defaultDockPosition,
@@ -372,6 +467,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
     iapProviderBuilder: iapProviderBuilder,
     gcloudPathProber: gcloudPathProber,
     onFrameRedrawn: onFrameRedrawn,
+    automationWindowBridge: automationWindowBridge,
+    automationServerBackend: automationServerBackend,
+    automationPointerDispatcher: automationPointerDispatcher,
+    automationFrameSettle: automationFrameSettle,
+    clipboardReader: clipboardReader,
   );
 
   FtermWorkspaceController._({
@@ -381,6 +481,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     required this.audioController,
     required SettingsStorage storage,
     required this.defaultFontSize,
+    required Set<String> enabledFeatures,
     required CastWorkspaceSettings initialSettings,
     required FtermPreferences initialPreferences,
     required RelayCredentials initialCredentials,
@@ -402,7 +503,15 @@ final class FtermWorkspaceController extends ChangeNotifier {
     required DesktopIapProviderBuilder? iapProviderBuilder,
     required String? Function()? gcloudPathProber,
     required this._onFrameRedrawn,
-  }) : _storage = storage,
+    required AutomationWindowBridge? automationWindowBridge,
+    required AutomationHttpServerBackend? automationServerBackend,
+    required AutomationPointerDispatcher? automationPointerDispatcher,
+    required Future<void> Function()? automationFrameSettle,
+    required Future<String?> Function()? clipboardReader,
+  }) : enabledFeatures = enabledFeatures.isEmpty
+           ? const <String>{}
+           : Set<String>.unmodifiable(enabledFeatures),
+       _storage = storage,
        _settingsSaver = ThrottledSettingsSaver(storage),
        _clock = clock ?? const Clock(),
        _pendingWebResumeSnapshot = initialWebResumeSnapshot,
@@ -410,6 +519,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
            localHostDriver.isSupported || initialWebResumeSnapshot.isEmpty,
        _iapProviderBuilder = iapProviderBuilder ?? buildDesktopIapTokenProvider,
        _gcloudPathProber = gcloudPathProber ?? probeDesktopGcloudExecutable,
+       _clipboardReader = clipboardReader ?? _defaultReadHostClipboard,
        _ownsTraceRecorder = traceRecorder == null,
        _onRequestExit = onRequestExit ?? _defaultRequestExit,
        _onRelaunchApp = onRelaunchApp ?? _defaultRelaunchApp,
@@ -429,6 +539,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
        _platformBrightness = initialBrightness,
        _workspaceSettings = initialSettings,
        _preferences = initialPreferences,
+       _windowBridge =
+           automationWindowBridge ?? const UnsupportedAutomationWindowBridge(),
+       _lastRestoredWindowGeometry = initialPreferences.lastWindowGeometry
+           ?.copyWith(maximized: false),
        _relayCredentials = initialCredentials,
        _activeRelayUri = launchConfig.serverUri,
        _activeClientToken = launchConfig.token,
@@ -474,6 +588,21 @@ final class FtermWorkspaceController extends ChangeNotifier {
         service: aboutService ?? createDefaultAboutService(),
       ),
     );
+    _automationPointerDispatcher = automationPointerDispatcher;
+    _automationRouter = AutomationRouter(
+      workspace: this,
+      windowBridge: _windowBridge,
+      readPointerDispatcher: () => _automationPointerDispatcher,
+      awaitFrameSettle: automationFrameSettle,
+      resizeSettleDelay: _resizeDebounce == Duration.zero
+          ? Duration.zero
+          : _resizeDebounce + const Duration(milliseconds: 16),
+    );
+    _automationDriver = AutomationDriverController(
+      onRequest: _automationRouter.handleRequest,
+      storage: _storage,
+      backend: automationServerBackend,
+    )..addListener(_onAutomationDriverChanged);
     if (repository.transport.isConnected) {
       _connectionState = ClientConnectionState.connecting;
     }
@@ -566,6 +695,45 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Sub-listenable notified on tab/focus/overlay/theme/settings changes.
   ChangeNotifier get chromeNotifier => _chromeNotifier;
 
+  /// Loopback HTTP automation driver lifecycle and configuration controller.
+  AutomationDriverController get automationDriver => _automationDriver;
+
+  /// Attaches or detaches the [AutomationPointerDispatcher] backed by mounted
+  /// `TerminalSurfaceState` instances in `FtermShellScaffold`.
+  void attachAutomationPointerDispatcher(
+    AutomationPointerDispatcher? dispatcher,
+  ) {
+    _automationPointerDispatcher = dispatcher;
+  }
+
+  void _onAutomationDriverChanged() => _notifyChromeChanged();
+
+  /// Writes raw [bytes] directly to the backing PTY of [paneId] in 4096-byte
+  /// chunks, jumping back to the live bottom row when scrolled up.
+  AutomationPtyWriteResult sendRawPtyBytes(String paneId, Uint8List bytes) {
+    if (_disposed) return AutomationPtyWriteResult.notFound;
+    if (_editorPanes.containsKey(paneId)) {
+      return AutomationPtyWriteResult.editorPane;
+    }
+    final pane = _panes[paneId];
+    if (pane == null) return AutomationPtyWriteResult.notFound;
+    if (pane.hasExited) return AutomationPtyWriteResult.exited;
+    if (pane.scrollOffsetLines > 0) {
+      pane.jumpToBottom();
+    }
+    const maxChunkBytes = 4096;
+    if (bytes.isEmpty) return AutomationPtyWriteResult.ok;
+    if (bytes.length <= maxChunkBytes) {
+      pane.port.sendInput(bytes);
+      return AutomationPtyWriteResult.ok;
+    }
+    for (var offset = 0; offset < bytes.length; offset += maxChunkBytes) {
+      final end = math.min(bytes.length, offset + maxChunkBytes);
+      pane.port.sendInput(Uint8List.sublistView(bytes, offset, end));
+    }
+    return AutomationPtyWriteResult.ok;
+  }
+
   /// Ordered workspace tabs.
   List<FtermTabState> get tabs => List<FtermTabState>.unmodifiable(_tabs);
 
@@ -579,18 +747,45 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Active split tree in [activeTab], or `null` when empty.
   SplitTreeModel? get activeSplitTree => activeTab?.splitTree;
 
-  /// Focused pane controller in [activeTab], or `null` when empty.
+  /// Focused pane identifier in [activeTab], whether terminal or shader editor.
+  String? get focusedPaneId => activeTab?.splitTree.focusedPaneId;
+
+  /// Focused pane controller in [activeTab], or `null` when empty or focused on
+  /// a non-PTY pane such as a shader editor.
   FtermPaneController? get focusedPane {
-    final tab = activeTab;
-    if (tab == null) return null;
-    return _panes[tab.splitTree.focusedPaneId];
+    final id = focusedPaneId;
+    if (id == null) return null;
+    return _panes[id];
+  }
+
+  /// Focused shader editor pane in [activeTab], or `null` when not focused on
+  /// a shader editor.
+  ShaderEditorPane? get focusedEditorPane {
+    final id = focusedPaneId;
+    if (id == null) return null;
+    return _editorPanes[id];
   }
 
   /// Looks up a mounted pane controller by [paneId].
   FtermPaneController? paneById(String paneId) => _panes[paneId];
 
+  /// Looks up an open shader editor pane by [paneId].
+  ShaderEditorPane? shaderEditorPaneById(String paneId) => _editorPanes[paneId];
+
   /// Read-only view of all mounted pane controllers keyed by pane ID.
   Map<String, FtermPaneController> get panes => _panesView;
+
+  /// Read-only view of all open shader editor panes keyed by pane ID.
+  Map<String, ShaderEditorPane> get editorPanes => _editorPanesView;
+
+  /// Whether any shader editor pane inside [tab] holds unsaved changes.
+  bool tabHasDirtyShaderEditor(FtermTabState tab) {
+    for (final paneId in tab.splitTree.paneIds) {
+      final editor = _editorPanes[paneId];
+      if (editor != null && editor.isDirty) return true;
+    }
+    return false;
+  }
 
   /// Whether this host supports local interactive desktop shells.
   bool get isDesktopHost => localHostDriver.isSupported;
@@ -779,6 +974,62 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Active compiled shader pass chains, animation mode, opacity, and
   /// wallpaper configuration forwarded to every pane's `TerminalSurface`.
   TerminalShaderConfig get activeShaderConfig => _activeShaderConfig;
+
+  /// Whether GPU shaders are currently bypassed by an active Emergency Stop.
+  bool get shadersEmergencyStopped => _shadersEmergencyStopped;
+
+  /// Optional human-readable reason for the active shader Emergency Stop
+  /// (for example when triggered automatically by a GPU frame watchdog).
+  String? get shaderEmergencyStopReason => _shaderEmergencyStopReason;
+
+  /// Immediately bypasses all GPU shaders without mutating saved shader chains
+  /// or background opacity preferences.
+  void triggerShaderEmergencyStop({String? reason}) {
+    if (_disposed) return;
+    final trimmed = reason?.trim();
+    final nextReason = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    if (_shadersEmergencyStopped &&
+        (nextReason == null || _shaderEmergencyStopReason == nextReason)) {
+      return;
+    }
+    _shadersEmergencyStopped = true;
+    _shaderEmergencyStopReason = nextReason;
+    _statusBanner = nextReason == null
+        ? 'Shaders stopped (Ctrl+Shift+F6 to resume).'
+        : 'Shaders stopped: $nextReason';
+    _rebuildActiveShaderConfig();
+    _notifyChromeChanged();
+  }
+
+  /// Exits shader Emergency Stop, clears per-pane GPU watchdog quarantines,
+  /// and resynchronizes compiled shader passes with [shaderController].
+  Future<void> resumeShadersFromEmergencyStop() async {
+    if (_disposed || !_shadersEmergencyStopped) return;
+    _shadersEmergencyStopped = false;
+    _shaderEmergencyStopReason = null;
+    if (_statusBanner?.startsWith('Shaders stopped') ?? false) {
+      _statusBanner = null;
+    }
+    for (final pane in _panes.values) {
+      pane.gpuFrameWatchdog.clearQuarantine();
+    }
+    for (final editor in _editorPanes.values) {
+      editor.gpuFrameWatchdog.clearQuarantine();
+    }
+    _rebuildActiveShaderConfig();
+    _notifyChromeChanged();
+    await _syncActiveShaders();
+  }
+
+  /// Toggles shader Emergency Stop (`Ctrl+Shift+F6` or `Ctrl+\ 0`).
+  void toggleShaderEmergencyStop() {
+    if (_disposed) return;
+    if (_shadersEmergencyStopped) {
+      unawaited(resumeShadersFromEmergencyStop());
+    } else {
+      triggerShaderEmergencyStop();
+    }
+  }
 
   /// Default opacity applied automatically when enabling a wallpaper or
   /// background shader while [backgroundOpacity] is still `1.0` (`100%`), so
@@ -1037,6 +1288,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Most recent wallpaper or shader file I/O validation error, if any.
   String? get lastShaderAssetError => _lastShaderAssetError;
 
+  /// Latest wallpaper image load or upload error, or `null` when healthy.
+  String? get lastWallpaperError => _lastWallpaperError;
+
   /// Sorted custom `.glsl` / `.frag` paths discovered in [shaderProfileStore].
   List<String> get availableCustomShaders => _availableCustomShaders;
 
@@ -1179,10 +1433,23 @@ final class FtermWorkspaceController extends ChangeNotifier {
     _settingsSaver.flush();
     await _settingsSaver.flushAsync();
     final activePanes = [..._panes.values];
+    final activeEditors = [..._editorPanes.values];
     _panes.clear();
+    _editorPanes.clear();
+    _pendingEditorShaderNames.clear();
     _tabs.clear();
     _ownedSharedSessionIds.clear();
     _activeTabIndex = 0;
+    for (final editor in activeEditors) {
+      _disposeEditorPane(editor);
+    }
+    if (activeEditors.isNotEmpty) {
+      try {
+        await _syncActiveShaders().timeout(const Duration(seconds: 1));
+      } on TimeoutException {
+        // Best-effort GPU handle teardown before update swap.
+      }
+    }
     try {
       await Future.wait([
         for (final pane in activePanes) pane.dispose(disposePort: true),
@@ -1209,6 +1476,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
         _startInitialRelayConnection();
       }
       _maybeStartLaunchTrace();
+      await _maybeStartAutomationDriver();
       return;
     }
     if (launchConfig.promptForConnection && _activeClientToken.isEmpty) {
@@ -1218,6 +1486,23 @@ final class FtermWorkspaceController extends ChangeNotifier {
     }
     _syncAutoRemoteTabs();
     _maybeStartLaunchTrace();
+    await _maybeStartAutomationDriver();
+  }
+
+  Future<void> _maybeStartAutomationDriver() async {
+    if (_disposed) return;
+    if (!launchConfig.automationDriverEnabled &&
+        !launchConfig.automationAllowPty &&
+        launchConfig.automationPort == null &&
+        launchConfig.automationTokenOverride == null) {
+      return;
+    }
+    await _automationDriver.applyStartupFlags(
+      enabled: launchConfig.automationDriverEnabled,
+      allowPty: launchConfig.automationAllowPty,
+      portOverride: launchConfig.automationPort,
+      tokenOverride: launchConfig.automationTokenOverride,
+    );
   }
 
   void _maybeStartLaunchTrace() {
@@ -1402,7 +1687,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       persistCredentials: persistCredentials,
     );
     if (_activeOverlay == FtermOverlay.connect) {
-      _activeOverlay = FtermOverlay.none;
+      _applyOverlayTransition(FtermOverlay.none);
     }
     _notifyChromeChanged();
     await repository.reconnect(
@@ -1506,7 +1791,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
     _activeTabIndex = _tabs.length - 1;
     _syncFocusedPaneStates();
-    _activeOverlay = FtermOverlay.none;
+    _applyOverlayTransition(FtermOverlay.none);
     _notifyChromeChanged();
     return tabId;
   }
@@ -1518,7 +1803,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     final existingIdx = _findTabIndexForSession(sessionId);
     if (existingIdx >= 0) {
       selectTab(existingIdx);
-      _activeOverlay = FtermOverlay.none;
+      _applyOverlayTransition(FtermOverlay.none);
       _notifyChromeChanged();
       return _tabs[existingIdx].tabId;
     }
@@ -1536,10 +1821,329 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
     _activeTabIndex = _tabs.length - 1;
     _syncFocusedPaneStates();
-    _activeOverlay = FtermOverlay.none;
+    _applyOverlayTransition(FtermOverlay.none);
     _persistWebWorkspaceResumeSnapshot();
     _notifyChromeChanged();
     return tabId;
+  }
+
+  static const String _defaultStarterShaderGlsl = '''
+// @fterm-stage: bg
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  vec2 uv = fragCoord / max(iResolution.xy, vec2(1.0));
+  vec3 col = 0.5 + 0.5 * cos(iTime + uv.xyx + vec3(0.0, 2.0, 4.0));
+  fragColor = vec4(col * 0.35, 1.0);
+}
+''';
+
+  /// Opens an in-app GLSL shader editor tab for an existing custom shader
+  /// ([pathOrKey]), a cloned built-in preset ([clonePreset]), or a fresh
+  /// starter shader when both are omitted.
+  ///
+  /// When [pathOrKey] is already open in an editor pane, focuses that pane
+  /// instead of opening a duplicate tab.
+  Future<String?> openShaderEditorTab({
+    String? pathOrKey,
+    TerminalShaderPreset? clonePreset,
+  }) async {
+    if (_disposed) return null;
+    final trimmedPath = pathOrKey?.trim();
+    if (trimmedPath != null && trimmedPath.isNotEmpty) {
+      final existing = _findExistingEditorPane(trimmedPath);
+      if (existing != null) {
+        focusPane(existing.paneId);
+        _applyOverlayTransition(FtermOverlay.none);
+        _notifyChromeChanged();
+        return _tabs[existing.tabIndex].tabId;
+      }
+    }
+
+    final spec = await _resolveEditorTabSpec(
+      pathOrKey: trimmedPath,
+      clonePreset: clonePreset,
+    );
+    final reservedName = spec != null && spec.sourcePath == null
+        ? spec.shaderName
+        : null;
+    try {
+      if (_disposed || spec == null) return null;
+      if (trimmedPath != null && trimmedPath.isNotEmpty) {
+        final existing = _findExistingEditorPane(trimmedPath);
+        if (existing != null) {
+          focusPane(existing.paneId);
+          _applyOverlayTransition(FtermOverlay.none);
+          _notifyChromeChanged();
+          return _tabs[existing.tabIndex].tabId;
+        }
+      }
+
+      final paneId = _allocatePaneId();
+      final editor = _createShaderEditorPane(
+        paneId: paneId,
+        shaderName: spec.shaderName,
+        sourcePath: spec.sourcePath,
+        initialSource: spec.initialSource,
+      );
+      _editorPanes[paneId] = editor;
+      final tabId = _allocateTabId();
+      _tabs.add(
+        FtermTabState(tabId: tabId, splitTree: SplitTreeModel.single(paneId)),
+      );
+      _activeTabIndex = _tabs.length - 1;
+      _syncFocusedPaneStates();
+      _applyOverlayTransition(FtermOverlay.none);
+      _notifyChromeChanged();
+      return tabId;
+    } finally {
+      if (reservedName != null) {
+        _pendingEditorShaderNames.remove(reservedName);
+      }
+    }
+  }
+
+  /// Persists the open shader editor pane [paneId] via [shaderProfileStore]
+  /// and reloads custom shaders on success.
+  Future<bool> saveShaderEditorPane(String paneId) async {
+    if (_disposed) return false;
+    final editor = _editorPanes[paneId];
+    if (editor == null) return false;
+    return editor.controller.save();
+  }
+
+  static String? _canonicalShaderKey(String? raw, String? shadersDir) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    if (shadersDir != null && !p.isAbsolute(trimmed)) {
+      return p.normalize(p.join(shadersDir, trimmed));
+    }
+    return p.normalize(trimmed);
+  }
+
+  ({int tabIndex, String paneId})? _findExistingEditorPane(String pathOrKey) {
+    final shadersDir = _shaderProfileStore.shadersDirectoryPath;
+    final targetKey = _canonicalShaderKey(pathOrKey, shadersDir);
+    if (targetKey == null) return null;
+    for (final editor in _editorPanes.values) {
+      final existingKey = _canonicalShaderKey(editor.sourcePath, shadersDir);
+      if (existingKey == null || !p.equals(existingKey, targetKey)) continue;
+      final tabIndex = _findTabIndexContainingPane(editor.paneId);
+      if (tabIndex >= 0) {
+        return (tabIndex: tabIndex, paneId: editor.paneId);
+      }
+    }
+    return null;
+  }
+
+  Future<({String shaderName, String? sourcePath, String initialSource})?>
+  _resolveEditorTabSpec({
+    String? pathOrKey,
+    TerminalShaderPreset? clonePreset,
+  }) async {
+    if (pathOrKey != null && pathOrKey.isNotEmpty) {
+      try {
+        final loaded = await _shaderProfileStore.loadShaderSource(pathOrKey);
+        final base = p.basename(pathOrKey);
+        return (
+          shaderName: base.isNotEmpty ? base : pathOrKey,
+          sourcePath: pathOrKey,
+          initialSource: loaded,
+        );
+      } on Object catch (error) {
+        if (!_disposed) {
+          _lastShaderAssetError = '$error';
+          _setStatusBanner('Unable to open shader: $error');
+        }
+        return null;
+      }
+    }
+
+    if (clonePreset != null && clonePreset != TerminalShaderPreset.none) {
+      final source =
+          BuiltinShaders.sourceForPreset(clonePreset) ??
+          _defaultStarterShaderGlsl;
+      return (
+        shaderName: _allocateUniqueShaderName('${clonePreset.wireName}_custom'),
+        sourcePath: null,
+        initialSource: source,
+      );
+    }
+
+    return (
+      shaderName: _allocateUniqueShaderName('shader'),
+      sourcePath: null,
+      initialSource: _defaultStarterShaderGlsl,
+    );
+  }
+
+  String _allocateUniqueShaderName(String prefix) {
+    final usedNames = <String>{
+      for (final editor in _editorPanes.values) editor.shaderName,
+      for (final path in _availableCustomShaders) p.basename(path),
+      ..._pendingEditorShaderNames,
+    };
+    if (prefix != 'shader') {
+      final direct = '$prefix.glsl';
+      if (!usedNames.contains(direct)) {
+        _pendingEditorShaderNames.add(direct);
+        return direct;
+      }
+    }
+    while (true) {
+      final index = ++_untitledShaderCounter;
+      final candidate = '${prefix}_$index.glsl';
+      if (!usedNames.contains(candidate)) {
+        _pendingEditorShaderNames.add(candidate);
+        return candidate;
+      }
+    }
+  }
+
+  ShaderEditorPane _createShaderEditorPane({
+    required String paneId,
+    required String shaderName,
+    required String? sourcePath,
+    required String initialSource,
+  }) {
+    final controller = ShaderEditorController(
+      shaderName: shaderName,
+      sourcePath: sourcePath,
+      initialSource: initialSource,
+      onCompile: (source, mode) => _compileEditorDraft(paneId, source, mode),
+      onSave: _persistEditorShader,
+    );
+    final watchdog = GpuFrameWatchdog(
+      warmupFrameCount: GpuFrameWatchdog.recommendedWarmupFrameCount,
+      onShaderQuarantined: (shaderId, reason) {
+        if (_disposed) return;
+        triggerShaderEmergencyStop(
+          reason: 'Shader "$shaderId" quarantined: $reason',
+        );
+      },
+    );
+    final editor = ShaderEditorPane(
+      paneId: paneId,
+      controller: controller,
+      theme: _colorResolver.theme,
+      gpuFrameWatchdog: watchdog,
+      onCloseConfirmed: () =>
+          unawaited(_closePaneInternal(paneId, force: true)),
+    );
+    _attachEditorListeners(editor);
+    return editor;
+  }
+
+  void _attachEditorListeners(ShaderEditorPane editor) {
+    final controller = editor.controller;
+    var wasDirty = controller.isDirty;
+    var lastMode = controller.previewMode;
+    var lastName = controller.shaderName;
+    var hadPreviewPass = editor.activePreviewPassSpec != null;
+    void listener() {
+      if (_disposed) return;
+      final dirtyChanged = controller.isDirty != wasDirty;
+      final modeChanged = controller.previewMode != lastMode;
+      final nameChanged = controller.shaderName != lastName;
+      final hasPreviewPass = editor.activePreviewPassSpec != null;
+      final previewPassCleared = hadPreviewPass && !hasPreviewPass;
+      wasDirty = controller.isDirty;
+      lastMode = controller.previewMode;
+      lastName = controller.shaderName;
+      hadPreviewPass = hasPreviewPass;
+      if ((modeChanged &&
+              controller.previewMode == ShaderEditorPreviewMode.off) ||
+          previewPassCleared) {
+        unawaited(_syncActiveShaders());
+      }
+      if (dirtyChanged || nameChanged) {
+        _notifyChromeChanged();
+      }
+    }
+
+    _editorListeners[editor.paneId] = listener;
+    controller.addListener(listener);
+  }
+
+  void _disposeEditorPane(ShaderEditorPane editor) {
+    final listener = _editorListeners.remove(editor.paneId);
+    if (listener != null) {
+      editor.controller.removeListener(listener);
+    }
+    editor.dispose();
+    editor.gpuFrameWatchdog.dispose();
+    editor.controller.dispose();
+  }
+
+  Future<List<ShaderDiagnostic>> _compileEditorDraft(
+    String paneId,
+    String source,
+    ShaderEditorPreviewMode mode,
+  ) async {
+    if (_disposed) return const <ShaderDiagnostic>[];
+    final passId = 'editor:$paneId';
+    if (mode != ShaderEditorPreviewMode.off && !_shadersEmergencyStopped) {
+      await _syncActiveShaders();
+      final error = _shaderController.compileErrorForPass(passId);
+      if (error != null) throw error;
+      return const <ShaderDiagnostic>[];
+    }
+    if (!_shaderController.supportsCustomGlsl) {
+      return const <ShaderDiagnostic>[];
+    }
+    final handle = await _shaderController.backend.compile(passId, source);
+    handle.dispose();
+    return const <ShaderDiagnostic>[];
+  }
+
+  bool _isExternalShaderPath(String? sourcePath) {
+    final trimmed = sourcePath?.trim();
+    if (trimmed == null || trimmed.isEmpty) return false;
+    if (!p.isAbsolute(trimmed)) {
+      return trimmed.contains('/') || trimmed.contains(r'\');
+    }
+    final shadersDir = _shaderProfileStore.shadersDirectoryPath;
+    if (shadersDir == null) return true;
+    final resolvedFile = resolveCanonicalShaderPath(trimmed);
+    final resolvedDir = resolveCanonicalShaderPath(shadersDir);
+    return !p.equals(p.dirname(resolvedFile), resolvedDir);
+  }
+
+  Future<bool> _persistEditorShader(
+    String shaderName,
+    String? sourcePath,
+    String source,
+  ) async {
+    if (_disposed) return false;
+    if (_isExternalShaderPath(sourcePath)) {
+      _lastShaderAssetError =
+          'External shader "$sourcePath" is outside the managed shaders folder. Use Save As to copy it into fterm.';
+      _setStatusBanner(_lastShaderAssetError!);
+      return false;
+    }
+    final targetName = _resolveSaveShaderName(shaderName, sourcePath);
+    try {
+      await _shaderProfileStore.saveShaderSource(targetName, source);
+      if (_disposed) return false;
+      _lastShaderAssetError = null;
+      await reloadShaders();
+      return true;
+    } on Object catch (error) {
+      if (!_disposed) {
+        _lastShaderAssetError = '$error';
+        _setStatusBanner('Shader save failed: $error');
+      }
+      return false;
+    }
+  }
+
+  static String _resolveSaveShaderName(String shaderName, String? sourcePath) {
+    final raw = (sourcePath != null && sourcePath.trim().isNotEmpty)
+        ? sourcePath.trim()
+        : shaderName.trim();
+    final candidate = (raw.contains('/') || raw.contains(r'\'))
+        ? p.basename(raw)
+        : raw;
+    if (candidate.isEmpty) return 'shader.glsl';
+    return isSupportedShaderFilename(candidate) ? candidate : '$candidate.glsl';
   }
 
   /// Splits the currently focused pane along [axis].
@@ -1670,16 +2274,34 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// Closes [paneId] (or the currently focused pane), promoting its sibling or
   /// closing the containing tab when it is the final pane.
-  Future<void> closePane([String? paneId]) async {
+  ///
+  /// When [force] is `true`, closes dirty shader editor panes immediately
+  /// without opening the inline unsaved-changes confirmation prompt.
+  Future<void> closePane([String? paneId, bool force = false]) async {
     if (_disposed) return;
     final targetPaneId = paneId ?? activeTab?.splitTree.focusedPaneId;
     if (targetPaneId == null) return;
+    await _closePaneInternal(targetPaneId, force: force);
+  }
+
+  Future<void> _closePaneInternal(
+    String targetPaneId, {
+    required bool force,
+  }) async {
+    if (_disposed) return;
     final tabIdx = _findTabIndexContainingPane(targetPaneId);
     if (tabIdx < 0) return;
+
+    final editor = _editorPanes[targetPaneId];
+    if (!force && editor != null && !editor.controller.requestClose()) {
+      focusPane(targetPaneId);
+      return;
+    }
 
     final tab = _tabs[tabIdx];
     _cancelPendingSpawnsForPane(targetPaneId);
     final removedPane = _panes.remove(targetPaneId);
+    final removedEditor = _editorPanes.remove(targetPaneId);
     final nextTree = tab.splitTree.closePane(targetPaneId);
     if (nextTree == null) {
       _removeTabAt(_tabs.indexOf(tab));
@@ -1693,6 +2315,12 @@ final class FtermWorkspaceController extends ChangeNotifier {
     _syncFocusedPaneStates();
     _persistWebWorkspaceResumeSnapshot();
     _notifyChromeChanged();
+    if (removedEditor != null) {
+      _disposeEditorPane(removedEditor);
+      if (!_disposed) {
+        unawaited(_syncActiveShaders());
+      }
+    }
     if (removedPane != null) {
       await removedPane.dispose(disposePort: true);
     }
@@ -1745,11 +2373,24 @@ final class FtermWorkspaceController extends ChangeNotifier {
   }
 
   /// Closes an entire tab at [tabIndex] and disposes all of its panes.
-  Future<void> closeTab(int tabIndex) async {
+  ///
+  /// When [force] is `false` and the tab contains a dirty shader editor pane,
+  /// focuses that pane and opens its inline close confirmation prompt instead
+  /// of discarding unsaved changes.
+  Future<void> closeTab(int tabIndex, {bool force = false}) async {
     if (_disposed || tabIndex < 0 || tabIndex >= _tabs.length) return;
     final tab = _tabs[tabIndex];
+    if (!force) {
+      for (final paneId in tab.splitTree.paneIds) {
+        final editor = _editorPanes[paneId];
+        if (editor != null && !editor.controller.requestClose()) {
+          focusPane(paneId);
+          return;
+        }
+      }
+    }
     for (final paneId in [...tab.splitTree.paneIds]) {
-      await closePane(paneId);
+      await _closePaneInternal(paneId, force: true);
     }
   }
 
@@ -1867,7 +2508,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
           : (trimmed.isNotEmpty ? trimmed : remote.displayTitle);
       remote.rename(wireTitle, clearPin: clearPin || trimmed.isEmpty);
     }
-    _activeOverlay = FtermOverlay.none;
+    _applyOverlayTransition(FtermOverlay.none);
     _persistWebWorkspaceResumeSnapshot();
     _notifyChromeChanged();
   }
@@ -1960,7 +2601,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   String _resolveShareTitle(String paneId, FtermPaneController pane) {
     final tabIdx = _findTabIndexContainingPane(paneId);
     if (tabIdx >= 0) {
-      return _tabs[tabIdx].resolveTitle(_panes);
+      return _tabs[tabIdx].resolveTitle(_panes, editorPanes: _editorPanes);
     }
     return pane.shellTitle.isNotEmpty ? pane.shellTitle : 'fterm';
   }
@@ -1975,7 +2616,131 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Opens or dismisses a workspace modal overlay.
   void setOverlay(FtermOverlay overlay) => _setOverlay(overlay);
 
-  void _setOverlay(FtermOverlay overlay) {
+  /// Last sidebar section selected in [FtermOverlay.settings] during this
+  /// session (defaults to [FtermSettingsSection.interface]).
+  FtermSettingsSection get lastSettingsSection => _lastSettingsSection;
+
+  /// Records [section] as the last visited Settings sidebar section for this
+  /// session so reopening Settings restores the user's place.
+  void rememberSettingsSection(FtermSettingsSection section) {
+    _lastSettingsSection = section;
+  }
+
+  /// Opens [FtermOverlay.settings] focused on [initialSection], or switches
+  /// directly to [initialSection] when Settings is already visible.
+  void openSettingsOverlay({
+    FtermSettingsSection initialSection = FtermSettingsSection.interface,
+  }) {
+    if (_disposed) return;
+    _requestedSettingsSection = initialSection;
+    _lastSettingsSection = initialSection;
+    if (_activeOverlay != FtermOverlay.settings) {
+      _setOverlay(FtermOverlay.settings);
+      return;
+    }
+    _notifyChromeChanged();
+  }
+
+  /// Returns and clears the most recent section requested via
+  /// [openSettingsOverlay], or `null` if none is pending.
+  FtermSettingsSection? consumeRequestedSettingsSection() {
+    final requested = _requestedSettingsSection;
+    _requestedSettingsSection = null;
+    return requested;
+  }
+
+  /// Session-only recently executed Command Palette command IDs, newest first
+  /// (capped at 20 entries).
+  List<String> get recentCommandIds =>
+      List<String>.unmodifiable(_recentCommandIds);
+
+  /// Records [commandId] at the front of the session-only MRU list.
+  void recordRecentCommand(String commandId) {
+    if (_disposed || commandId.isEmpty) return;
+    _recentCommandIds
+      ..remove(commandId)
+      ..insert(0, commandId);
+    if (_recentCommandIds.length > _maxRecentCommands) {
+      _recentCommandIds.removeRange(
+        _maxRecentCommands,
+        _recentCommandIds.length,
+      );
+    }
+  }
+
+  /// Opens [FtermOverlay.commandPalette] pre-filled with [initialInput], or
+  /// updates the requested input when already visible.
+  void openCommandPalette({String initialInput = '>'}) {
+    if (_disposed) return;
+    _requestedCommandPaletteInput = initialInput;
+    if (_activeOverlay != FtermOverlay.commandPalette) {
+      _setOverlay(FtermOverlay.commandPalette);
+      return;
+    }
+    _notifyChromeChanged();
+  }
+
+  /// Returns and clears the most recent initial input requested via
+  /// [openCommandPalette], or `null` if none is pending.
+  String? consumeRequestedCommandPaletteInput() {
+    final requested = _requestedCommandPaletteInput;
+    _requestedCommandPaletteInput = null;
+    return requested;
+  }
+
+  /// Captures the focused pane scrollback offset or shader editor navigation
+  /// snapshot so uncommitted Command Palette previews can roll back cleanly.
+  void captureCommandPalettePreviewSnapshot() {
+    if (_disposed || _commandPalettePreviewSnapshot != null) return;
+    final pane = focusedPane;
+    final editor = focusedEditorPane;
+    _commandPalettePreviewSnapshot = (
+      paneId: pane?.paneId,
+      scrollOffsetLines: pane?.scrollOffsetLines,
+      editorPaneId: editor?.paneId,
+      editorNavigation: editor?.controller.captureNavigationSnapshot(),
+    );
+  }
+
+  /// Commits the current Command Palette preview by discarding the rollback
+  /// snapshot and clearing transient terminal search highlights.
+  void commitCommandPalettePreview() {
+    if (_disposed) return;
+    _commandPalettePreviewSnapshot = null;
+    _clearAllPaneSearchHighlights();
+  }
+
+  /// Rolls back any uncommitted Command Palette preview (scrollback offset or
+  /// shader editor navigation snapshot) and clears transient search highlights.
+  void rollbackCommandPalettePreview() {
+    if (_disposed) return;
+    _rollbackCommandPalettePreview();
+  }
+
+  void _clearAllPaneSearchHighlights() {
+    for (final pane in _panes.values) {
+      pane.setSearchHighlights(const <TerminalSearchHighlight>[]);
+    }
+  }
+
+  void _rollbackCommandPalettePreview() {
+    final snapshot = _commandPalettePreviewSnapshot;
+    _commandPalettePreviewSnapshot = null;
+    _clearAllPaneSearchHighlights();
+    if (snapshot == null) return;
+    if (snapshot.paneId case final paneId?) {
+      if (snapshot.scrollOffsetLines case final offset?) {
+        _panes[paneId]?.setScrollOffsetLines(offset);
+      }
+    }
+    if (snapshot.editorPaneId case final editorPaneId?) {
+      if (snapshot.editorNavigation case final nav?) {
+        _editorPanes[editorPaneId]?.controller.restoreNavigationSnapshot(nav);
+      }
+    }
+  }
+
+  void _applyOverlayTransition(FtermOverlay overlay) {
     if (_disposed || _activeOverlay == overlay) return;
     if (_activeOverlay == FtermOverlay.whatsNew &&
         overlay != FtermOverlay.whatsNew) {
@@ -1983,6 +2748,13 @@ final class FtermWorkspaceController extends ChangeNotifier {
     } else if (overlay == FtermOverlay.whatsNew &&
         _whatsNewPreviewSnapshot == null) {
       _whatsNewPreviewSnapshot = _captureWhatsNewPreviewSnapshot();
+    }
+    if (_activeOverlay == FtermOverlay.commandPalette &&
+        overlay != FtermOverlay.commandPalette) {
+      _rollbackCommandPalettePreview();
+    } else if (overlay == FtermOverlay.commandPalette &&
+        _commandPalettePreviewSnapshot == null) {
+      captureCommandPalettePreviewSnapshot();
     }
     _activeOverlay = overlay;
     _leaderArmed = false;
@@ -1995,6 +2767,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
       default:
         break;
     }
+  }
+
+  void _setOverlay(FtermOverlay overlay) {
+    if (_disposed || _activeOverlay == overlay) return;
+    _applyOverlayTransition(overlay);
     _notifyChromeChanged();
   }
 
@@ -2016,9 +2793,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return FtermWorkspaceDiagnosticSummary(
       tabCount: _tabs.length,
       paneCount: activeSplitTree?.paneCount ?? 0,
-      focusedPaneKind: focused == null
-          ? 'none'
-          : (focused.isLocal ? 'local shell' : 'remote session (via relay)'),
+      focusedPaneKind: focused != null
+          ? (focused.isLocal ? 'local shell' : 'remote session (via relay)')
+          : (focusedEditorPane != null ? 'shader editor' : 'none'),
       usesRelay: usesRelay,
       activePtySize: focused == null
           ? null
@@ -2043,16 +2820,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
     }
     _leaderArmed = false;
     if (_activeOverlay == FtermOverlay.licenses) {
-      _activeOverlay = FtermOverlay.about;
+      _applyOverlayTransition(FtermOverlay.about);
       _notifyChromeChanged();
       return;
     }
-    if (_activeOverlay == FtermOverlay.whatsNew) {
-      _whatsNewPreviewSnapshot = null;
-    }
-    if (_activeOverlay != FtermOverlay.none) {
-      _activeOverlay = FtermOverlay.none;
-    }
+    _applyOverlayTransition(FtermOverlay.none);
     _notifyChromeChanged();
   }
 
@@ -2063,7 +2835,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     _pendingUploadFiles = const [];
     _stagedUploadSessionId = null;
     if (_activeOverlay == FtermOverlay.fileUpload) {
-      _activeOverlay = FtermOverlay.none;
+      _applyOverlayTransition(FtermOverlay.none);
     }
     _notifyChromeChanged();
   }
@@ -2090,7 +2862,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     if (ok && !_disposed) {
       _stagedUploadSessionId = null;
       _pendingUploadFiles = const [];
-      _activeOverlay = FtermOverlay.none;
+      _applyOverlayTransition(FtermOverlay.none);
       _notifyChromeChanged();
     }
     return ok;
@@ -2533,6 +3305,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     final trimmed = path?.trim();
     if (trimmed == null || trimmed.isEmpty) {
       _lastShaderAssetError = null;
+      _lastWallpaperError = null;
       _preferences = _preferences.copyWith(clearBackgroundImagePath: true);
       _shaderController.clearWallpaperImage();
       _rebuildActiveShaderConfig();
@@ -2540,6 +3313,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       _notifyChromeChanged();
       return;
     }
+    _lastWallpaperError = null;
     _preferences = _preferences.copyWith(backgroundImagePath: trimmed);
     _maybeAutoLowerBackgroundOpacity();
     _rebuildActiveShaderConfig();
@@ -2557,6 +3331,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       await _shaderController.setWallpaperBytes(bytes);
       if (_disposed) return;
       _lastShaderAssetError = null;
+      _lastWallpaperError = null;
       _preferences = _preferences.copyWith(backgroundImagePath: key.trim());
       _maybeAutoLowerBackgroundOpacity();
       _rebuildActiveShaderConfig();
@@ -2564,7 +3339,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
       _notifyChromeChanged();
     } on Object catch (error) {
       if (_disposed) return;
-      _lastShaderAssetError = '$error';
+      final message = '$error';
+      _lastShaderAssetError = message;
+      _lastWallpaperError = message;
       _setStatusBanner('Wallpaper failed: $error');
     }
   }
@@ -2614,8 +3391,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
     if (_disposed) return;
     _rebuildActiveShaderConfig();
     await _shaderController.reloadCustomShaders(
-      config: _activeShaderConfig,
-      sourceLoader: _shaderProfileStore.loadShaderSource,
+      config: _buildSyncShaderConfig(),
+      sourceLoader: _loadShaderSourceWithCli,
     );
     if (_disposed) return;
     _syncShaderCompileBanner();
@@ -2706,8 +3483,23 @@ final class FtermWorkspaceController extends ChangeNotifier {
       pane.attachShaderBackend(_shaderController.backend);
     }
     _rebuildActiveShaderConfig();
+    _syncEditorRuntimeErrors();
     _syncShaderCompileBanner();
     _notifyChromeChanged();
+  }
+
+  void _syncEditorRuntimeErrors() {
+    for (final editor in _editorPanes.values) {
+      final ctrl = editor.controller;
+      if (ctrl.previewMode == ShaderEditorPreviewMode.off) {
+        ctrl.setRuntimeCompileError(null);
+        continue;
+      }
+      if (ctrl.isCompiling) continue;
+      ctrl.setRuntimeCompileError(
+        _shaderController.compileErrorForPass(editor.previewPassId),
+      );
+    }
   }
 
   void _onShaderDirectoryChanged(ShaderDirectoryChange _) {
@@ -2730,22 +3522,45 @@ final class FtermWorkspaceController extends ChangeNotifier {
   }
 
   TerminalShaderConfig _buildSyncShaderConfig() {
-    final cliBg = <ShaderPassSpec>[];
-    final cliFg = <ShaderPassSpec>[];
+    final extraBg = <ShaderPassSpec>[];
+    final extraFg = <ShaderPassSpec>[];
+    _collectCliFullPanePasses(extraBg, extraFg);
+    _collectEditorPreviewPasses(extraBg, extraFg);
+    if (extraBg.isEmpty && extraFg.isEmpty) return _activeShaderConfig;
+    return _activeShaderConfig.copyWith(
+      backgroundPasses: [..._activeShaderConfig.backgroundPasses, ...extraBg],
+      foregroundPasses: [..._activeShaderConfig.foregroundPasses, ...extraFg],
+    );
+  }
+
+  void _collectCliFullPanePasses(
+    List<ShaderPassSpec> bgOut,
+    List<ShaderPassSpec> fgOut,
+  ) {
     for (final pane in _panes.values) {
       for (final pass in pane.cliShaderState.collectActiveCliFullPanePasses()) {
         if (pass.stage == TerminalShaderStage.background) {
-          cliBg.add(pass);
+          bgOut.add(pass);
         } else {
-          cliFg.add(pass);
+          fgOut.add(pass);
         }
       }
     }
-    if (cliBg.isEmpty && cliFg.isEmpty) return _activeShaderConfig;
-    return _activeShaderConfig.copyWith(
-      backgroundPasses: [..._activeShaderConfig.backgroundPasses, ...cliBg],
-      foregroundPasses: [..._activeShaderConfig.foregroundPasses, ...cliFg],
-    );
+  }
+
+  void _collectEditorPreviewPasses(
+    List<ShaderPassSpec> bgOut,
+    List<ShaderPassSpec> fgOut,
+  ) {
+    for (final editor in _editorPanes.values) {
+      final pass = editor.activePreviewPassSpec;
+      if (pass == null) continue;
+      if (pass.stage == TerminalShaderStage.background) {
+        bgOut.add(pass);
+      } else {
+        fgOut.add(pass);
+      }
+    }
   }
 
   void _syncActiveCliFullPaneShaders() {
@@ -2755,13 +3570,38 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   Future<void> _syncActiveShaders() async {
     if (_disposed) return;
-    await _shaderController.syncConfig(
-      _buildSyncShaderConfig(),
-      sourceLoader: _loadShaderSourceWithCli,
-    );
+    for (var attempt = 0; attempt < 4 && !_disposed; attempt++) {
+      final config = _buildSyncShaderConfig();
+      await _shaderController.syncConfig(
+        config,
+        sourceLoader: _loadShaderSourceWithCli,
+      );
+      if (_disposed) return;
+      if (_matchesShaderPassSet(config, _buildSyncShaderConfig())) {
+        break;
+      }
+    }
     if (_disposed) return;
     _syncShaderCompileBanner();
     _notifyChromeChanged();
+  }
+
+  static bool _matchesShaderPassSet(
+    TerminalShaderConfig a,
+    TerminalShaderConfig b,
+  ) {
+    if (a.enabled != b.enabled ||
+        a.backgroundPasses.length != b.backgroundPasses.length ||
+        a.foregroundPasses.length != b.foregroundPasses.length) {
+      return false;
+    }
+    for (var i = 0; i < a.backgroundPasses.length; i++) {
+      if (a.backgroundPasses[i].id != b.backgroundPasses[i].id) return false;
+    }
+    for (var i = 0; i < a.foregroundPasses.length; i++) {
+      if (a.foregroundPasses[i].id != b.foregroundPasses[i].id) return false;
+    }
+    return true;
   }
 
   Future<void> _loadPersistedWallpaper(String pathOrKey) async {
@@ -2771,11 +3611,14 @@ final class FtermWorkspaceController extends ChangeNotifier {
       await _shaderController.setWallpaperBytes(bytes);
       if (_disposed) return;
       _lastShaderAssetError = null;
+      _lastWallpaperError = null;
       _rebuildActiveShaderConfig();
       _notifyChromeChanged();
     } on Object catch (error) {
       if (_disposed) return;
-      _lastShaderAssetError = '$error';
+      final message = '$error';
+      _lastShaderAssetError = message;
+      _lastWallpaperError = message;
       _setStatusBanner('Wallpaper failed: $error');
     }
   }
@@ -2809,7 +3652,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       animationMode: shaderAnimationMode,
       backgroundOpacity: backgroundOpacity,
       backgroundImage: _shaderController.wallpaperImage,
-      enabled: true,
+      enabled: !_shadersEmergencyStopped,
     );
   }
 
@@ -2917,17 +3760,30 @@ final class FtermWorkspaceController extends ChangeNotifier {
   }
 
   /// Updates and persists [FtermPreferences] (`audioMuted`, `audioVolume`,
-  /// `autoHideSingleTab`, `macosOptionAsAlt`, `fontSize`, shell overrides, and
-  /// update preferences).
+  /// `autoHideSingleTab`, `macosOptionAsAlt`, `metaKeyMode`,
+  /// `passthroughShortcuts`, `fontSize`, shell overrides, and update
+  /// preferences).
   void updatePreferences(FtermPreferences next) {
     if (_disposed || _preferences == next) return;
     _preferences = next;
     audioController
       ..setMuted(next.audioMuted)
       ..setVolume(next.audioVolume);
+    _syncClipboardPolicies();
+    _syncKittyLocalMediaPolicies();
     _settingsSaver.savePreferences(next);
     updateViewModel.onPreferencesChanged();
     _notifyChromeChanged();
+  }
+
+  /// Sets the persisted base terminal font size to [size], clamped to
+  /// `[FtermPreferences.minFontSize, FtermPreferences.maxFontSize]`.
+  void setFontSize(double size) {
+    if (_disposed || !size.isFinite) return;
+    final clamped = size
+        .clamp(FtermPreferences.minFontSize, FtermPreferences.maxFontSize)
+        .toDouble();
+    updatePreferences(_preferences.copyWith(fontSize: clamped));
   }
 
   /// Adjusts the persisted base terminal font size by [delta], clamped to
@@ -2944,6 +3800,123 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// falls back to [defaultFontSize].
   void resetFontSize() {
     updatePreferences(_preferences.copyWith(clearFontSize: true));
+  }
+
+  /// Active desktop window startup restoration policy.
+  WindowStartupPolicy get windowStartupPolicy =>
+      _preferences.windowStartupPolicy;
+
+  /// Last remembered logical desktop window bounds, if captured.
+  WindowGeometry? get lastWindowGeometry => _preferences.lastWindowGeometry;
+
+  /// User-configured custom default desktop window bounds, if configured.
+  WindowGeometry? get customWindowGeometry => _preferences.customWindowGeometry;
+
+  /// Whether a native desktop window bounds bridge is attached.
+  bool get supportsWindowGeometryBridge =>
+      _windowBridge is! UnsupportedAutomationWindowBridge;
+
+  /// Updates the desktop startup window restoration [policy].
+  void setWindowStartupPolicy(WindowStartupPolicy policy) {
+    if (_disposed || _preferences.windowStartupPolicy == policy) return;
+    updatePreferences(_preferences.copyWith(windowStartupPolicy: policy));
+  }
+
+  /// Updates or clears the custom default desktop window [geometry].
+  void setCustomWindowGeometry(WindowGeometry? geometry) {
+    if (_disposed) return;
+    if (geometry == null) {
+      updatePreferences(_preferences.copyWith(clearCustomWindowGeometry: true));
+      return;
+    }
+    if (!geometry.isValid) return;
+    updatePreferences(_preferences.copyWith(customWindowGeometry: geometry));
+  }
+
+  /// Clears any remembered desktop window bounds from preferences.
+  void clearRememberedWindowGeometry() {
+    if (_disposed) return;
+    _lastRestoredWindowGeometry = null;
+    updatePreferences(_preferences.copyWith(clearLastWindowGeometry: true));
+  }
+
+  /// Captures the live desktop window bounds via the native window bridge and
+  /// stores them as the custom default window geometry.
+  Future<WindowGeometry?> captureCurrentWindowAsCustomDefault() async {
+    if (_disposed) return null;
+    final WindowBoundsSnapshot snapshot;
+    try {
+      snapshot = await _windowBridge.getBounds();
+    } on Object {
+      return null;
+    }
+    if (_disposed) return null;
+    final captured = WindowGeometry.tryFromSnapshot(snapshot);
+    if (captured == null) return null;
+    final next = _mergeMaximizedWithRestored(captured);
+    updatePreferences(
+      _preferences.copyWith(
+        windowStartupPolicy: .customDefault,
+        customWindowGeometry: next,
+      ),
+    );
+    return next;
+  }
+
+  /// Restores the configured startup window bounds on desktop via the native
+  /// `fterm/window` channel, returning `true` when bounds were applied.
+  Future<bool> applyStartupWindowGeometry() async {
+    if (_disposed) return false;
+    final target = _preferences.resolveStartupWindowGeometry();
+    if (target == null) return false;
+    _applyingStartupGeometry = true;
+    try {
+      final snapshot = await _windowBridge.setBounds(target.toBoundsRequest());
+      return snapshot.supported;
+    } on Object {
+      return false;
+    } finally {
+      _applyingStartupGeometry = false;
+    }
+  }
+
+  /// Queries live desktop window bounds and persists them into
+  /// [FtermPreferences.lastWindowGeometry] when [windowStartupPolicy] is
+  /// [WindowStartupPolicy.rememberLast].
+  Future<bool> captureAndPersistWindowGeometry({bool flush = false}) async {
+    if (_disposed ||
+        _applyingStartupGeometry ||
+        _preferences.windowStartupPolicy != .rememberLast) {
+      return false;
+    }
+    final WindowBoundsSnapshot snapshot;
+    try {
+      snapshot = await _windowBridge.getBounds();
+    } on Object {
+      return false;
+    }
+    if (_disposed || _applyingStartupGeometry) return false;
+    final captured = WindowGeometry.tryFromSnapshot(snapshot);
+    if (captured == null) return false;
+    final next = _mergeMaximizedWithRestored(captured);
+    if (!captured.maximized) {
+      _lastRestoredWindowGeometry = captured;
+    }
+    if (next != _preferences.lastWindowGeometry) {
+      updatePreferences(_preferences.copyWith(lastWindowGeometry: next));
+    }
+    if (flush) {
+      _settingsSaver.flush();
+    }
+    return true;
+  }
+
+  WindowGeometry _mergeMaximizedWithRestored(WindowGeometry captured) {
+    if (!captured.maximized) return captured;
+    final restored =
+        _lastRestoredWindowGeometry ?? _preferences.lastWindowGeometry;
+    if (restored == null) return captured;
+    return restored.copyWith(maximized: true, dpr: captured.dpr);
   }
 
   static final RegExp _shellTokenPattern = RegExp(
@@ -2993,6 +3966,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
         loginShell: _preferences.loginShell,
         workingDirectory: workingDirectory,
         colorScheme: _platformBrightness,
+        allowLocalKittyMedia: _preferences.kittyTempFileMedium,
+        allowLocalKittyFiles: _preferences.kittyFileMedium,
+        allowLocalKittyShm: _preferences.kittySharedMemoryMedium,
+        allowClipboardWrite: _preferences.localClipboardWrite,
+        allowClipboardRead: _preferences.localClipboardRead,
       );
 
   /// Reloads stored settings and preferences synchronously from disk/localStorage.
@@ -3007,6 +3985,38 @@ final class FtermWorkspaceController extends ChangeNotifier {
       defaultDockPosition: _workspaceSettings.dockPosition,
     );
     _preferences = loadStoredPreferences(_storage);
+    _lastRestoredWindowGeometry = _preferences.lastWindowGeometry?.copyWith(
+      maximized: false,
+    );
+    _applyCurrentSettingsToRuntime();
+    return true;
+  }
+
+  /// Resets all user-configurable workspace settings and preferences back to
+  /// factory defaults and persists them to storage.
+  ///
+  /// Preserves internal release-tracking metadata (such as
+  /// [FtermPreferences.lastSeenWhatsNewVersion]) so resetting preferences does
+  /// not re-trigger one-time release modals.
+  void resetSettingsToDefaults() {
+    if (_disposed) return;
+    _workspaceSettings = CastWorkspaceSettings.defaults;
+    _preferences = FtermPreferences.defaults.copyWith(
+      lastSeenWhatsNewVersion: _preferences.lastSeenWhatsNewVersion,
+      lastUpdateCheckUtc: _preferences.lastUpdateCheckUtc,
+      lastReleaseTagEtag: _preferences.lastReleaseTagEtag,
+      cachedReleaseTags: _preferences.cachedReleaseTags,
+    );
+    _lastRestoredWindowGeometry = null;
+    _settingsSaver.save(_workspaceSettings);
+    _settingsSaver.savePreferences(_preferences);
+    _settingsSaver.flush();
+    _applyCurrentSettingsToRuntime();
+  }
+
+  void _applyCurrentSettingsToRuntime() {
+    _lastShaderAssetError = null;
+    _lastWallpaperError = null;
     audioController
       ..setMuted(_preferences.audioMuted)
       ..setVolume(_preferences.audioVolume);
@@ -3014,6 +4024,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
     _shaderParamsByPass = _decodeShaderParamsMap(
       _preferences.customShaderProfileJson,
     );
+    if (_preferences.backgroundImagePath case final path?) {
+      unawaited(_loadPersistedWallpaper(path));
+    } else {
+      _shaderController.clearWallpaperImage();
+    }
     _rebuildActiveShaderConfig();
     unawaited(
       _shaderController.setBackendOverride(
@@ -3023,10 +4038,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
     unawaited(_syncActiveShaders());
     _syncClipboardPolicies();
+    _syncKittyLocalMediaPolicies();
     _syncPaneCliShaderPolicies();
     updateViewModel.onPreferencesChanged();
     _notifyChromeChanged();
-    return true;
   }
 
   /// Synchronizes system dark/light brightness changes onto theme & local shells.
@@ -3059,8 +4074,31 @@ final class FtermWorkspaceController extends ChangeNotifier {
   }
 
   void _syncClipboardPolicies() {
+    final allowLocalWrite = _preferences.localClipboardWrite;
+    final allowLocalRead = _preferences.localClipboardRead;
     for (final pane in _panes.values) {
       pane.remotePort?.clipboardPolicy = _workspaceSettings.osc52Policy;
+      if (pane.localHost case final ClipboardConfigurablePaneHost host) {
+        host.setClipboardPolicy(
+          allowWrite: allowLocalWrite,
+          allowRead: allowLocalRead,
+        );
+      }
+    }
+  }
+
+  void _syncKittyLocalMediaPolicies() {
+    final allowTempFiles = _preferences.kittyTempFileMedium;
+    final allowFiles = _preferences.kittyFileMedium;
+    final allowSharedMemory = _preferences.kittySharedMemoryMedium;
+    for (final pane in _panes.values) {
+      if (pane.localHost case final KittyMediaConfigurablePaneHost host) {
+        host.setKittyLocalMediaPolicy(
+          allowTempFiles: allowTempFiles,
+          allowSharedMemory: allowSharedMemory,
+          allowFiles: allowFiles,
+        );
+      }
     }
   }
 
@@ -3094,7 +4132,23 @@ final class FtermWorkspaceController extends ChangeNotifier {
     String reason,
   ) {
     if (_disposed) return;
+    if (_isUserOrDraftShaderId(paneId, shaderId)) {
+      triggerShaderEmergencyStop(
+        reason: 'Shader "$shaderId" quarantined: $reason',
+      );
+      return;
+    }
     _setStatusBanner('Quarantined CLI shader "$shaderId": $reason');
+  }
+
+  bool _isUserOrDraftShaderId(String paneId, String shaderId) {
+    final pane = _panes[paneId];
+    if (pane != null && pane.cliShaderState.hasCustomShader(shaderId)) {
+      return false;
+    }
+    return _activeShaderConfig.backgroundPasses.any((p) => p.id == shaderId) ||
+        _activeShaderConfig.foregroundPasses.any((p) => p.id == shaderId) ||
+        _editorPanes.values.any((e) => e.previewPassId == shaderId);
   }
 
   /// Cancels throttled timers and flushes settings immediately (e.g., on pause).
@@ -3111,6 +4165,19 @@ final class FtermWorkspaceController extends ChangeNotifier {
   }) {
     if (port is RemoteTerminalPort) {
       port.clipboardPolicy = _workspaceSettings.osc52Policy;
+    }
+    if (localHost case final ClipboardConfigurablePaneHost clipHost) {
+      clipHost
+        ..setClipboardPolicy(
+          allowWrite: _preferences.localClipboardWrite,
+          allowRead: _preferences.localClipboardRead,
+        )
+        ..setClipboardReadHandler(
+          onRead: (selection) => (selection.contains('c') || selection.isEmpty)
+              ? _clipboardReader()
+              : null,
+          canRead: () => _canPaneReadClipboard(paneId),
+        );
     }
     final isLocalPane = localHost != null;
     final pane = FtermPaneController(
@@ -3237,9 +4304,29 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return _tabs[tabIdx].splitTree.panOf(paneId);
   }
 
+  static Future<String?> _defaultReadHostClipboard() async {
+    try {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      return data?.text;
+    } on Object {
+      return null;
+    }
+  }
+
+  bool _canPaneReadClipboard(String paneId) {
+    if (_disposed || !_preferences.localClipboardRead) return false;
+    if (!_workspaceVisible || !_windowFocused) return false;
+    return focusedPane?.paneId == paneId;
+  }
+
   void _handlePaneClipboard(String paneId, String selection, String text) {
     if (_disposed || text.isEmpty) return;
-    if (_workspaceSettings.osc52Policy == Osc52ClipboardPolicy.deny) return;
+    final pane = _panes[paneId];
+    if (pane == null) return;
+    final allowed = pane.isLocal
+        ? _preferences.localClipboardWrite
+        : _workspaceSettings.osc52Policy != Osc52ClipboardPolicy.deny;
+    if (!allowed) return;
     if (!_workspaceVisible || !_windowFocused) return;
     if (focusedPane?.paneId != paneId) return;
     const maxBytes = CastWorkspaceSettings.defaultMaxOsc52ClipboardBytes;
@@ -3393,7 +4480,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       if (!localHostDriver.isSupported) {
         _relayCredentials = RelayCredentials.empty;
         saveStoredRelayCredentials(_storage, RelayCredentials.empty);
-        _activeOverlay = FtermOverlay.connect;
+        _applyOverlayTransition(FtermOverlay.connect);
       }
       _notifyChromeChanged();
       return;
@@ -3729,6 +4816,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
     for (final MapEntry(key: id, value: pane) in _panes.entries) {
       pane.setFocused(id == activePaneId && _workspaceVisible);
     }
+    for (final MapEntry(key: id, value: editor) in _editorPanes.entries) {
+      editor.setFocused(id == activePaneId && _workspaceVisible);
+    }
   }
 
   void _applyColorResolver() {
@@ -3738,6 +4828,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
     for (final pane in _panes.values) {
       pane.setColorResolver(_colorResolver);
+    }
+    for (final editor in _editorPanes.values) {
+      editor.setTheme(_colorResolver.theme);
     }
   }
 
@@ -3792,6 +4885,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
     updateViewModel.dispose();
     aboutViewModel.dispose();
+    _automationPointerDispatcher = null;
+    _automationDriver.removeListener(_onAutomationDriverChanged);
+    await _automationDriver.setEnabled(false);
+    _automationDriver.dispose();
     final shaderWatchSubscription = _shaderWatchSubscription;
     _shaderWatchSubscription = null;
     _shaderController.removeListener(_onShaderControllerChanged);
@@ -3802,9 +4899,15 @@ final class FtermWorkspaceController extends ChangeNotifier {
     }
     await _settingsSaver.flushAsync();
     final activePanes = [..._panes.values];
+    final activeEditors = [..._editorPanes.values];
     _panes.clear();
+    _editorPanes.clear();
+    _pendingEditorShaderNames.clear();
     _tabs.clear();
     _ownedSharedSessionIds.clear();
+    for (final editor in activeEditors) {
+      _disposeEditorPane(editor);
+    }
     await Future.wait([
       _disposePanesAndHost(activePanes),
       audioController.dispose(),

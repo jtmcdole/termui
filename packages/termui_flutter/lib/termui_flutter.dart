@@ -69,9 +69,10 @@ library;
 
 export 'src/backend.dart' show FlutterTerminal;
 export 'src/terminal.dart' show Terminal;
-export 'src/terminal_ime_client.dart' show TerminalImeClient;
+export 'src/terminal_ime_client.dart'
+    show HostShortcutResult, TerminalImeClient, TerminalMetaKeyPolicy;
 export 'src/terminal_surface.dart'
-    show TerminalBufferChangeSignal, TerminalSurface;
+    show TerminalBufferChangeSignal, TerminalSurface, TerminalSurfaceState;
 export 'src/service/terminal_service.dart'
     show DefaultTerminalService, TerminalService;
 export 'src/rendering/atlas.dart'
@@ -96,6 +97,8 @@ export 'src/rendering/perf_trace.dart'
     show PerfPhaseStats, PerfTraceSummary, ShaderPerfTrace;
 export 'src/rendering/painter.dart'
     show HoveredLinkCellStyles, HoveredLinkStyler;
+export 'src/rendering/search_highlight.dart'
+    show TerminalSearchHighlight, TerminalSearchHighlightsProvider;
 export 'src/rendering/shader_backend.dart'
     show
         CompiledShaderHandle,
@@ -103,6 +106,9 @@ export 'src/rendering/shader_backend.dart'
         DirectTerminalShaderBackend,
         ShaderBackendDiagnostics,
         ShaderCompileException,
+        ShaderDiagnostic,
+        ShaderDiagnosticOrigin,
+        ShaderDiagnosticSeverity,
         ShaderPassInvocation,
         ShaderRegionPassInvocation,
         TerminalShaderBackend,

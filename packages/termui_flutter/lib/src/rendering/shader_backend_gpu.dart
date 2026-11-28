@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_gpu/gpu.dart' as gpu;
 import 'package:termui/ui/shader_region.dart';
@@ -189,15 +189,194 @@ final class GpuReflectionBindingCache {
       error.toString().contains('no texture named');
 }
 
+/// Slot-aware LRU cache for CPU-uploaded Kitty GPU textures.
+///
+/// Tracks uploaded textures by [ui.Image] identity while also indexing active
+/// entries by an optional [GpuKittyQuad.cacheSlot] value-equality key so
+/// superseded versions of a reused Kitty image ID are evicted immediately
+/// instead of accumulating up to the global LRU limit.
+@visibleForTesting
+final class KittyTextureUploadCache<T extends Object> {
+  final int _initialCapacity;
+  int _capacity;
+  final LinkedHashMap<ui.Image, T> _textures =
+      LinkedHashMap<ui.Image, T>.identity();
+  final Map<Object, ui.Image> _imageBySlot = <Object, ui.Image>{};
+
+  /// Creates an empty cache with a positive initial LRU [initialCapacity].
+  ///
+  /// Throws a [RangeError] if [initialCapacity] is less than or equal to zero.
+  KittyTextureUploadCache({required int initialCapacity})
+    : _initialCapacity = initialCapacity,
+      _capacity = initialCapacity {
+    if (initialCapacity <= 0) {
+      throw RangeError.value(
+        initialCapacity,
+        'initialCapacity',
+        'Must be positive.',
+      );
+    }
+  }
+
+  /// Number of cached textures currently retained.
+  int get length => _textures.length;
+
+  /// Current maximum number of textures retained before LRU eviction.
+  int get capacity => _capacity;
+
+  /// Whether [image] currently has a cached texture.
+  bool contains(ui.Image image) => _textures.containsKey(image);
+
+  /// Raises [capacity] to at least [minCapacity] monotonically until [clear]
+  /// is called.
+  void ensureCapacity(int minCapacity) {
+    if (minCapacity > _capacity) {
+      _capacity = minCapacity;
+    }
+  }
+
+  /// Stores [texture] for [image], evicting any superseded image in [cacheSlot]
+  /// and enforcing the LRU [capacity] bound.
+  void store(ui.Image image, T texture, {Object? cacheSlot}) {
+    _bindSlot(image, cacheSlot);
+    _textures.remove(image);
+    while (_textures.length >= _capacity && _textures.isNotEmpty) {
+      final evicted = _textures.keys.first;
+      _textures.remove(evicted);
+      _imageBySlot.removeWhere((_, tracked) => identical(tracked, evicted));
+    }
+    _textures[image] = texture;
+  }
+
+  /// Resolves textures for all [quads], synchronously uploading cache misses
+  /// via [uploadRawRgba] when [GpuKittyQuad.rawRgbaPixels] is available.
+  ///
+  /// Straight RGBA8888 buffers containing translucent pixels (`alpha < 255`)
+  /// are converted to premultiplied RGBA8888 before calling [uploadRawRgba] so
+  /// uploaded textures match `ui.ImageByteFormat.rawRgba` under premultiplied
+  /// source-over blending. Cache hits also bind [GpuKittyQuad.cacheSlot] so
+  /// primed non-RGBA textures (such as PNGs) participate in slot-based
+  /// eviction. Returns `null` if any quad is uncached and lacks valid raw RGBA
+  /// pixels or if [uploadRawRgba] returns `null`; textures uploaded for
+  /// earlier quads in [quads] remain cached on partial failure.
+  List<T>? resolveQuads(
+    List<GpuKittyQuad> quads, {
+    required T? Function(int width, int height, ByteData rgbaBytes)
+    uploadRawRgba,
+  }) {
+    if (quads.isEmpty) return <T>[];
+    final resolved = <T>[];
+    var ensuredCapacity = false;
+    for (var i = 0; i < quads.length; i++) {
+      final quad = quads[i];
+      var tex = _touch(quad.image);
+      if (tex != null) {
+        _bindSlot(quad.image, quad.cacheSlot);
+        resolved.add(tex);
+        continue;
+      }
+      final validBytes = _validatedRawRgbaBytes(quad);
+      if (validBytes == null) return null;
+      if (!ensuredCapacity) {
+        ensureCapacity(_countDistinctImages(quads));
+        _touchRemainingQuads(quads, i + 1);
+        ensuredCapacity = true;
+      }
+      tex = uploadRawRgba(quad.image.width, quad.image.height, validBytes);
+      if (tex == null) return null;
+      store(quad.image, tex, cacheSlot: quad.cacheSlot);
+      resolved.add(tex);
+    }
+    return resolved;
+  }
+
+  void _touchRemainingQuads(List<GpuKittyQuad> quads, int startIndex) {
+    for (var j = startIndex; j < quads.length; j++) {
+      _touch(quads[j].image);
+    }
+  }
+
+  T? _touch(ui.Image image) {
+    final existing = _textures.remove(image);
+    if (existing == null) return null;
+    _textures[image] = existing;
+    return existing;
+  }
+
+  void _bindSlot(ui.Image image, Object? cacheSlot) {
+    if (cacheSlot == null) return;
+    final previous = _imageBySlot[cacheSlot];
+    if (previous != null && !identical(previous, image)) {
+      _textures.remove(previous);
+    }
+    _imageBySlot.removeWhere(
+      (slot, tracked) => identical(tracked, image) && slot != cacheSlot,
+    );
+    _imageBySlot[cacheSlot] = image;
+  }
+
+  static int _countDistinctImages(List<GpuKittyQuad> quads) {
+    final distinct = LinkedHashSet<ui.Image>.identity();
+    for (final quad in quads) {
+      distinct.add(quad.image);
+    }
+    return distinct.length;
+  }
+
+  static ByteData? _validatedRawRgbaBytes(GpuKittyQuad quad) {
+    final raw = quad.rawRgbaPixels;
+    if (raw == null) return null;
+    final width = quad.image.width;
+    final height = quad.image.height;
+    if (width <= 0 || height <= 0) return null;
+    final expectedBytes = width * height * 4;
+    if (raw.length < expectedBytes) return null;
+    return _premultiplyStraightRgbaIfNeeded(
+      ByteData.sublistView(raw, 0, expectedBytes),
+    );
+  }
+
+  static ByteData _premultiplyStraightRgbaIfNeeded(ByteData straight) {
+    final src = straight.buffer.asUint8List(
+      straight.offsetInBytes,
+      straight.lengthInBytes,
+    );
+    var hasTranslucency = false;
+    for (var i = 3; i < src.length; i += 4) {
+      if (src[i] != 255) {
+        hasTranslucency = true;
+        break;
+      }
+    }
+    if (!hasTranslucency) return straight;
+    final premul = Uint8List(src.length);
+    for (var i = 0; i < src.length; i += 4) {
+      final a = src[i + 3];
+      premul[i] = (src[i] * a + 127) ~/ 255;
+      premul[i + 1] = (src[i + 1] * a + 127) ~/ 255;
+      premul[i + 2] = (src[i + 2] * a + 127) ~/ 255;
+      premul[i + 3] = a;
+    }
+    return ByteData.sublistView(premul);
+  }
+
+  /// Clears all cached textures and restores [capacity] to its initial bound.
+  void clear() {
+    _textures.clear();
+    _imageBySlot.clear();
+    _capacity = _initialCapacity;
+  }
+}
+
 /// Compiled `flutter_gpu` shader handle owned by [FlutterGpuShaderBackend].
 final class _GpuCompiledShaderHandle implements CompiledShaderHandle {
   @override
   final String id;
 
   final bool requestedUsesPrevFrame;
-  final gpu.ShaderLibrary library;
-  final gpu.Shader vertexShader;
-  final gpu.Shader fragmentShader;
+  gpu.ShaderLibrary library;
+  gpu.Shader vertexShader;
+  gpu.Shader fragmentShader;
   final GpuReflectionBindingCache reflectionCache = GpuReflectionBindingCache();
   final void Function(_GpuCompiledShaderHandle handle) onDispose;
 
@@ -243,9 +422,15 @@ final class _GpuCompiledShaderHandle implements CompiledShaderHandle {
   }
 
   void applyReload({
+    required gpu.ShaderLibrary nextLibrary,
+    required gpu.Shader nextVertexShader,
+    required gpu.Shader nextFragmentShader,
     required gpu.RenderPipeline nextPipeline,
     required bool analysisUsesPrevFrame,
   }) {
+    library = nextLibrary;
+    vertexShader = nextVertexShader;
+    fragmentShader = nextFragmentShader;
     pipeline = nextPipeline;
     _usesPrevFrame = requestedUsesPrevFrame || analysisUsesPrevFrame;
     _pipelineFailed = false;
@@ -434,9 +619,10 @@ final class FlutterGpuShaderBackend
       LinkedHashMap<ui.Image, gpu.Texture>.identity();
   final LinkedHashMap<ui.Image, gpu.Texture> _uploadedInputTextures =
       LinkedHashMap<ui.Image, gpu.Texture>.identity();
-  final LinkedHashMap<ui.Image, gpu.Texture> _uploadedKittyTextures =
-      LinkedHashMap<ui.Image, gpu.Texture>.identity();
-  int _uploadedKittyCapacity = _maxUploadedKittyTextures;
+  final KittyTextureUploadCache<gpu.Texture> _uploadedKittyTextures =
+      KittyTextureUploadCache<gpu.Texture>(
+        initialCapacity: _maxUploadedKittyTextures,
+      );
   final Map<ui.Image, Future<bool>> _pixelUploadsInFlight =
       Map<ui.Image, Future<bool>>.identity();
   final LinkedHashMap<(String, String), _CachedGpuRegionMask>
@@ -612,19 +798,32 @@ final class FlutterGpuShaderBackend
     );
     _ensureNotDisposed();
     _requireOwnedHandle(gpuHandle);
-    final error = gpuHandle.library.reinitializeFromBytes(compiled.bytes);
-    if (error != null) {
+    // Load a fresh ShaderLibrary (unique library_id) instead of mutating in
+    // place via reinitializeFromBytes(). In Flutter 3.50's Impeller GLES
+    // backend, dirty-shader eviction runs unlocked pipelines_ erasure and
+    // ShaderLibraryGLES::UnregisterFunction under a ReaderLock, which races
+    // with active sibling tabs and can deadlock Windows ANGLE/GLES.
+    final nextLibrary = await _loadShaderLibrary(gpuHandle.id, compiled.bytes);
+    _ensureNotDisposed();
+    _requireOwnedHandle(gpuHandle);
+    final nextVertex = nextLibrary[ShadertoyGlslShim.vertexShaderName];
+    final nextFragment = nextLibrary[ShadertoyGlslShim.fragmentShaderName];
+    if (nextVertex == null || nextFragment == null) {
       throw ShaderCompileException(
         shaderId: gpuHandle.id,
-        message: 'Failed to reload Impeller shader library: $error',
+        message:
+            'Compiled shader bundle is missing vertex or fragment entrypoint.',
       );
     }
     final nextPipeline = _createPipeline(
       gpuHandle.id,
-      gpuHandle.vertexShader,
-      gpuHandle.fragmentShader,
+      nextVertex,
+      nextFragment,
     );
     gpuHandle.applyReload(
+      nextLibrary: nextLibrary,
+      nextVertexShader: nextVertex,
+      nextFragmentShader: nextFragment,
       nextPipeline: nextPipeline,
       analysisUsesPrevFrame: compiled.analysis.usesPrevFrame,
     );
@@ -642,7 +841,9 @@ final class FlutterGpuShaderBackend
     GpuFrameWatchdog? watchdog,
   }) {
     _lastSyncFrameSkipped = false;
-    if (_disposed || passes.isEmpty || _hasQuarantinedPass(passes)) return null;
+    if (_disposed || passes.isEmpty) return null;
+    final activePasses = _filterHealthyPasses(passes);
+    if (activePasses.isEmpty) return null;
     final width = physicalSize.width.round();
     final height = physicalSize.height.round();
     if (width <= 0 || height <= 0) return null;
@@ -654,7 +855,7 @@ final class FlutterGpuShaderBackend
       return null;
     }
 
-    final paneKey = _paneKeyForPasses(passes, fallbackPrefix: 'bg');
+    final paneKey = _paneKeyForPasses(activePasses, fallbackPrefix: 'bg');
     final gateToken = _tryAcquireSyncFrameSlot(paneKey);
     if (gateToken == null) {
       _lastSyncFrameSkipped = true;
@@ -663,7 +864,7 @@ final class FlutterGpuShaderBackend
 
     final image = _renderPasses(
       paneKey: paneKey,
-      passes: passes,
+      passes: activePasses,
       width: width,
       height: height,
       inputTexture: null,
@@ -687,7 +888,9 @@ final class FlutterGpuShaderBackend
     ui.Image? wallpaperImage,
     GpuFrameWatchdog? watchdog,
   }) async {
-    if (_disposed || passes.isEmpty || _hasQuarantinedPass(passes)) return null;
+    if (_disposed || passes.isEmpty) return null;
+    final activePasses = _filterHealthyPasses(passes);
+    if (activePasses.isEmpty) return null;
     final width = physicalSize.width.round();
     final height = physicalSize.height.round();
     if (width <= 0 || height <= 0) return null;
@@ -705,14 +908,14 @@ final class FlutterGpuShaderBackend
     final wallpaperTexture = _wrapCachedWallpaperImage(wallpaperImage);
     final isForeground = inputImage != null;
     final paneKey = _paneKeyForPasses(
-      passes,
+      activePasses,
       fallbackPrefix: isForeground ? 'fg' : 'bg',
     );
 
     final completion = Completer<bool>();
     final image = _renderPasses(
       paneKey: paneKey,
-      passes: passes,
+      passes: activePasses,
       width: width,
       height: height,
       inputTexture: inputTexture,
@@ -770,10 +973,8 @@ final class FlutterGpuShaderBackend
     if (_disposed || _directPipelineFailed) return null;
     final pipeline = _directAtlasPipeline;
     if (pipeline == null) return null;
-    if (_hasQuarantinedPass(backgroundPasses) ||
-        _hasQuarantinedPass(foregroundPasses)) {
-      return null;
-    }
+    final activeBackgroundPasses = _filterHealthyPasses(backgroundPasses);
+    final activeForegroundPasses = _filterHealthyPasses(foregroundPasses);
 
     final width = physicalSize.width.round();
     final height = physicalSize.height.round();
@@ -787,7 +988,7 @@ final class FlutterGpuShaderBackend
         wallpaperTexture == null) {
       return null;
     }
-    final kittyTextures = _wrapKittyQuadTextures(batch.kittyQuads);
+    final kittyTextures = _wrapAllKittyQuadTextures(batch);
     if (kittyTextures == null) return null;
 
     final paneKey = batch.paneKey;
@@ -801,8 +1002,8 @@ final class FlutterGpuShaderBackend
       paneKey: paneKey,
       gateToken: gateToken,
       pipeline: pipeline,
-      backgroundPasses: backgroundPasses,
-      foregroundPasses: foregroundPasses,
+      backgroundPasses: activeBackgroundPasses,
+      foregroundPasses: activeForegroundPasses,
       width: width,
       height: height,
       atlasTexture: atlasTexture,
@@ -854,7 +1055,6 @@ final class FlutterGpuShaderBackend
     _uploadedWallpaperTextures.clear();
     _uploadedInputTextures.clear();
     _uploadedKittyTextures.clear();
-    _uploadedKittyCapacity = _maxUploadedKittyTextures;
     _pixelUploadsInFlight.clear();
     _cachedRegionMasks.clear();
     _viewportUboCache.clear();
@@ -913,16 +1113,47 @@ final class FlutterGpuShaderBackend
     }
   }
 
+  _WrappedKittyTextures? _wrapAllKittyQuadTextures(GpuAtlasQuadBatch batch) {
+    final underBg = batch.underBgKittyQuads;
+    final bg = batch.bgKittyQuads;
+    final fg = batch.kittyQuads;
+    if (!batch.hasAnyKittyQuads) {
+      return _WrappedKittyTextures.empty;
+    }
+    if (underBg.isEmpty && bg.isEmpty) {
+      final tex = _wrapKittyQuadTextures(fg);
+      return tex == null ? null : _WrappedKittyTextures(fg: tex);
+    }
+    final combined = <GpuKittyQuad>[...underBg, ...bg, ...fg];
+    final all = _wrapKittyQuadTextures(combined);
+    if (all == null) return null;
+    final uLen = underBg.length;
+    final bLen = bg.length;
+    return _WrappedKittyTextures(
+      underBg: _sliceTextureRange(all, 0, uLen),
+      bg: _sliceTextureRange(all, uLen, bLen),
+      fg: _sliceTextureRange(all, uLen + bLen, fg.length),
+    );
+  }
+
+  static List<gpu.Texture> _sliceTextureRange(
+    List<gpu.Texture> all,
+    int start,
+    int length,
+  ) => length <= 0
+      ? const <gpu.Texture>[]
+      : List<gpu.Texture>.of(
+          all.getRange(start, start + length),
+          growable: false,
+        );
+
   List<gpu.Texture>? _wrapKittyQuadTextures(List<GpuKittyQuad> quads) {
     if (quads.isEmpty) return const <gpu.Texture>[];
     if (_usePixelUploadForImages) {
-      final wrapped = <gpu.Texture>[];
-      for (final quad in quads) {
-        final tex = _touchLruTexture(_uploadedKittyTextures, quad.image);
-        if (tex == null) return null;
-        wrapped.add(tex);
-      }
-      return wrapped;
+      return _uploadedKittyTextures.resolveQuads(
+        quads,
+        uploadRawRgba: _createHostVisibleRgbaTexture,
+      );
     }
     final cache = Map<ui.Image, gpu.Texture>.identity();
     final wrapped = <gpu.Texture>[];
@@ -936,6 +1167,25 @@ final class FlutterGpuShaderBackend
       wrapped.add(tex);
     }
     return wrapped;
+  }
+
+  gpu.Texture? _createHostVisibleRgbaTexture(
+    int width,
+    int height,
+    ByteData rgbaBytes,
+  ) {
+    try {
+      return _context.createTexture(
+        gpu.StorageMode.hostVisible,
+        width,
+        height,
+        format: gpu.PixelFormat.r8g8b8a8UNormInt,
+        enableRenderTargetUsage: false,
+        enableShaderReadUsage: true,
+      )..overwrite(rgbaBytes);
+    } on Object {
+      return null;
+    }
   }
 
   void _markPanePrimed(Object paneKey) {
@@ -995,7 +1245,7 @@ final class FlutterGpuShaderBackend
     required ui.Image? wallpaperImage,
     required gpu.Texture? wallpaperTexture,
     required GpuAtlasQuadBatch batch,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
     required GpuFrameWatchdog? watchdog,
   }) {
     final tracing = ShaderPerfTrace.isEnabled;
@@ -1069,7 +1319,7 @@ final class FlutterGpuShaderBackend
     required ui.Image? wallpaperImage,
     required gpu.Texture? wallpaperTexture,
     required GpuAtlasQuadBatch batch,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
     required GpuFrameWatchdog? watchdog,
   }) {
     var submissionStarted = false;
@@ -1135,7 +1385,7 @@ final class FlutterGpuShaderBackend
     required ui.Image? wallpaperImage,
     required gpu.Texture? wallpaperTexture,
     required GpuAtlasQuadBatch batch,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
     required GpuFrameWatchdog? watchdog,
   }) {
     var submissionStarted = false;
@@ -1210,7 +1460,7 @@ final class FlutterGpuShaderBackend
     required ui.Image? wallpaperImage,
     required gpu.Texture? wallpaperTexture,
     required GpuAtlasQuadBatch batch,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
     required List<GpuPingPongSlot<gpu.Texture>> pendingSwaps,
     required GpuFrameWatchdog? watchdog,
   }) {
@@ -1408,7 +1658,7 @@ final class FlutterGpuShaderBackend
     required ui.Image? wallpaperImage,
     required gpu.Texture? wallpaperTexture,
     required GpuAtlasQuadBatch batch,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
     required List<_RenderedGpuRegion> renderedRegions,
   }) {
     final tracing = ShaderPerfTrace.isEnabled;
@@ -1503,7 +1753,7 @@ final class FlutterGpuShaderBackend
     required ui.Image? wallpaperImage,
     required gpu.Texture? wallpaperTexture,
     required GpuAtlasQuadBatch batch,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
     required bool splitLayers,
   }) {
     final tracing = ShaderPerfTrace.isEnabled;
@@ -1561,7 +1811,7 @@ final class FlutterGpuShaderBackend
     required ui.Image? wallpaperImage,
     required gpu.Texture? wallpaperTexture,
     required GpuAtlasQuadBatch batch,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
     required bool splitLayers,
   }) {
     final reuseExistingSize =
@@ -1591,7 +1841,9 @@ final class FlutterGpuShaderBackend
         wallpaperImage: wallpaperImage,
         wallpaperTexture: wallpaperTexture,
         instanceBuffer: instanceBuffer,
+        batch: batch,
         bgEnd: bgEnd,
+        kittyTextures: kittyTextures,
       );
       _renderStaticFgLayer(
         pipeline: pipeline,
@@ -1602,7 +1854,7 @@ final class FlutterGpuShaderBackend
         instanceBuffer: instanceBuffer,
         batch: batch,
         bgEnd: bgEnd,
-        kittyTextures: kittyTextures,
+        kittyTextures: kittyTextures.fg,
       );
     } else {
       _renderStaticCombinedLayer(
@@ -1635,14 +1887,25 @@ final class FlutterGpuShaderBackend
       atlasTexture: atlasTexture,
       wallpaperImage: wallpaperImage,
       wallpaperTexture: wallpaperTexture,
+      underBgKittyQuads: batch.underBgKittyQuads,
+      bgKittyQuads: batch.bgKittyQuads,
       kittyQuads: batch.kittyQuads,
-      kittyTextures: List<gpu.Texture>.of(kittyTextures, growable: false),
+      kittyTextures: kittyTextures.copyUnmodifiable(),
     );
     _cachedStaticLayers[key] = entry;
     while (_cachedStaticLayers.length > _maxStaticSceneLayers) {
       _cachedStaticLayers.remove(_cachedStaticLayers.keys.first);
     }
     return entry;
+  }
+
+  static int _resolveNonDefaultBgStart(GpuAtlasQuadBatch batch, int bgEnd) {
+    if (batch.underBgKittyQuads.isEmpty || bgEnd <= 0) return 0;
+    if ((batch.defaultBackgroundArgb >>> 24) == 0) return 0;
+    if (batch.instanceData.length < GpuAtlasQuadBatch.floatsPerInstance) {
+      return 0;
+    }
+    return batch.instanceData[14] == GpuAtlasQuadBatch.modeSolid ? 1 : 0;
   }
 
   void _renderStaticCombinedLayer({
@@ -1656,16 +1919,18 @@ final class FlutterGpuShaderBackend
     required gpu.DeviceBuffer? instanceBuffer,
     required GpuAtlasQuadBatch batch,
     required int bgEnd,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
   }) {
     final unitQuadView = _ensureDirectUnitQuadView();
     final atlasUbo = _stageDirectViewportUniform(width, height);
     final hasWallpaper = wallpaperImage != null && wallpaperTexture != null;
-    final auxView = hasWallpaper || batch.kittyQuads.isNotEmpty
+    final auxView = hasWallpaper || batch.hasAnyKittyQuads
         ? _stageDirectAuxQuads(
             width: width,
             height: height,
             wallpaperImage: hasWallpaper ? wallpaperImage : null,
+            underBgKittyQuads: batch.underBgKittyQuads,
+            bgKittyQuads: batch.bgKittyQuads,
             kittyQuads: batch.kittyQuads,
           )
         : null;
@@ -1681,24 +1946,39 @@ final class FlutterGpuShaderBackend
       atlasUbo: atlasUbo,
     );
     final samplerSlot = _resolvedDirectAtlasSamplerSlot;
-    var kittyAuxBase = 0;
+    var underBgAuxBase = 0;
     if (auxView != null && hasWallpaper) {
       renderPass.setColorBlendEnable(false);
       _drawAuxSingleQuad(renderPass, auxView, 0, samplerSlot, wallpaperTexture);
-      kittyAuxBase = 1;
+      underBgAuxBase = 1;
     }
     renderPass.setColorBlendEnable(true);
     renderPass.setColorBlendEquation(_premultipliedSrcOver);
+    final bgStart = _resolveNonDefaultBgStart(batch, bgEnd);
     final italicStart = batch.italicStartInstanceIndex;
     final kittySplit = batch.kittyInsertInstanceIndex;
+    final bgAuxBase = underBgAuxBase + kittyTextures.underBg.length;
+    final fgAuxBase = bgAuxBase + kittyTextures.bg.length;
+    _drawBgAndLayeredKittySlices(
+      renderPass: renderPass,
+      instanceBuffer: instanceBuffer,
+      auxView: auxView,
+      samplerSlot: samplerSlot,
+      atlasTexture: atlasTexture,
+      bgStart: bgStart,
+      bgEnd: bgEnd,
+      underBgAuxBase: underBgAuxBase,
+      bgAuxBase: bgAuxBase,
+      kittyTextures: kittyTextures,
+    );
     _drawDirectSliceIfNonEmpty(
       renderPass,
       instanceBuffer,
       samplerSlot,
       atlasTexture,
       _nearestClampSampler,
-      0,
-      italicStart,
+      bgEnd,
+      italicStart - bgEnd,
     );
     _drawDirectSliceIfNonEmpty(
       renderPass,
@@ -1712,9 +1992,9 @@ final class FlutterGpuShaderBackend
     _drawKittyAuxQuads(
       renderPass,
       auxView,
-      kittyAuxBase,
+      fgAuxBase,
       samplerSlot,
-      kittyTextures,
+      kittyTextures.fg,
     );
     _drawDirectSliceIfNonEmpty(
       renderPass,
@@ -1728,6 +2008,52 @@ final class FlutterGpuShaderBackend
     cmd.submit();
   }
 
+  void _drawBgAndLayeredKittySlices({
+    required gpu.RenderPass renderPass,
+    required gpu.DeviceBuffer? instanceBuffer,
+    required gpu.BufferView? auxView,
+    required gpu.UniformSlot samplerSlot,
+    required gpu.Texture atlasTexture,
+    required int bgStart,
+    required int bgEnd,
+    required int underBgAuxBase,
+    required int bgAuxBase,
+    required _WrappedKittyTextures kittyTextures,
+  }) {
+    _drawDirectSliceIfNonEmpty(
+      renderPass,
+      instanceBuffer,
+      samplerSlot,
+      atlasTexture,
+      _nearestClampSampler,
+      0,
+      bgStart,
+    );
+    _drawKittyAuxQuads(
+      renderPass,
+      auxView,
+      underBgAuxBase,
+      samplerSlot,
+      kittyTextures.underBg,
+    );
+    _drawDirectSliceIfNonEmpty(
+      renderPass,
+      instanceBuffer,
+      samplerSlot,
+      atlasTexture,
+      _nearestClampSampler,
+      bgStart,
+      bgEnd - bgStart,
+    );
+    _drawKittyAuxQuads(
+      renderPass,
+      auxView,
+      bgAuxBase,
+      samplerSlot,
+      kittyTextures.bg,
+    );
+  }
+
   void _renderStaticBgLayer({
     required gpu.RenderPipeline pipeline,
     required gpu.Texture targetTexture,
@@ -1737,15 +2063,22 @@ final class FlutterGpuShaderBackend
     required ui.Image? wallpaperImage,
     required gpu.Texture? wallpaperTexture,
     required gpu.DeviceBuffer? instanceBuffer,
+    required GpuAtlasQuadBatch batch,
     required int bgEnd,
+    required _WrappedKittyTextures kittyTextures,
   }) {
     final unitQuadView = _ensureDirectUnitQuadView();
     final atlasUbo = _stageDirectViewportUniform(width, height);
-    final auxView = wallpaperImage != null && wallpaperTexture != null
+    final hasWallpaper = wallpaperImage != null && wallpaperTexture != null;
+    final hasBgKitty =
+        batch.underBgKittyQuads.isNotEmpty || batch.bgKittyQuads.isNotEmpty;
+    final auxView = hasWallpaper || hasBgKitty
         ? _stageDirectAuxQuads(
             width: width,
             height: height,
-            wallpaperImage: wallpaperImage,
+            wallpaperImage: hasWallpaper ? wallpaperImage : null,
+            underBgKittyQuads: batch.underBgKittyQuads,
+            bgKittyQuads: batch.bgKittyQuads,
             kittyQuads: const <GpuKittyQuad>[],
           )
         : null;
@@ -1761,20 +2094,26 @@ final class FlutterGpuShaderBackend
       atlasUbo: atlasUbo,
     );
     final samplerSlot = _resolvedDirectAtlasSamplerSlot;
-    if (auxView != null && wallpaperTexture != null) {
+    var underBgAuxBase = 0;
+    if (auxView != null && hasWallpaper) {
       renderPass.setColorBlendEnable(false);
       _drawAuxSingleQuad(renderPass, auxView, 0, samplerSlot, wallpaperTexture);
+      underBgAuxBase = 1;
     }
     renderPass.setColorBlendEnable(true);
     renderPass.setColorBlendEquation(_premultipliedSrcOver);
-    _drawDirectSliceIfNonEmpty(
-      renderPass,
-      instanceBuffer,
-      samplerSlot,
-      atlasTexture,
-      _nearestClampSampler,
-      0,
-      bgEnd,
+    final bgStart = _resolveNonDefaultBgStart(batch, bgEnd);
+    _drawBgAndLayeredKittySlices(
+      renderPass: renderPass,
+      instanceBuffer: instanceBuffer,
+      auxView: auxView,
+      samplerSlot: samplerSlot,
+      atlasTexture: atlasTexture,
+      bgStart: bgStart,
+      bgEnd: bgEnd,
+      underBgAuxBase: underBgAuxBase,
+      bgAuxBase: underBgAuxBase + kittyTextures.underBg.length,
+      kittyTextures: kittyTextures,
     );
     cmd.submit();
   }
@@ -2005,7 +2344,7 @@ final class FlutterGpuShaderBackend
     required ui.Image? wallpaperImage,
     required gpu.Texture? wallpaperTexture,
     required GpuAtlasQuadBatch batch,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
     required List<_RenderedGpuRegion> renderedRegions,
   }) {
     final unitQuadView = _ensureDirectUnitQuadView();
@@ -2016,6 +2355,8 @@ final class FlutterGpuShaderBackend
       width: width,
       height: height,
       wallpaperImage: wallpaperImage,
+      underBgKittyQuads: batch.underBgKittyQuads,
+      bgKittyQuads: batch.bgKittyQuads,
       kittyQuads: batch.kittyQuads,
       renderedRegions: renderedRegions,
     );
@@ -2072,29 +2413,36 @@ final class FlutterGpuShaderBackend
     required int auxQuadIndex,
     required gpu.UniformSlot samplerSlot,
     required gpu.Texture atlasTexture,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
     required List<_RenderedGpuRegion> renderedRegions,
   }) {
     final bgEnd = batch.bgEndInstanceIndex.clamp(
       0,
       batch.italicStartInstanceIndex,
     );
+    final bgStart = _resolveNonDefaultBgStart(batch, bgEnd);
     final italicStart = batch.italicStartInstanceIndex;
     final kittySplit = batch.kittyInsertInstanceIndex;
     final underXform = batch.transformedUnderGlyphCount.clamp(
       0,
       batch.transformedInstanceCount,
     );
-    final regionAuxBase = auxQuadIndex + kittyTextures.length;
+    final underBgAuxBase = auxQuadIndex;
+    final bgAuxBase = underBgAuxBase + kittyTextures.underBg.length;
+    final fgAuxBase = bgAuxBase + kittyTextures.bg.length;
+    final regionAuxBase = fgAuxBase + kittyTextures.fg.length;
 
-    _drawDirectSliceIfNonEmpty(
-      renderPass,
-      instanceBuffer,
-      samplerSlot,
-      atlasTexture,
-      _nearestClampSampler,
-      0,
-      bgEnd,
+    _drawBgAndLayeredKittySlices(
+      renderPass: renderPass,
+      instanceBuffer: instanceBuffer,
+      auxView: auxView,
+      samplerSlot: samplerSlot,
+      atlasTexture: atlasTexture,
+      bgStart: bgStart,
+      bgEnd: bgEnd,
+      underBgAuxBase: underBgAuxBase,
+      bgAuxBase: bgAuxBase,
+      kittyTextures: kittyTextures,
     );
     _drawRenderedRegionsForStage(
       renderPass: renderPass,
@@ -2134,9 +2482,9 @@ final class FlutterGpuShaderBackend
     _drawKittyAuxQuads(
       renderPass,
       auxView,
-      auxQuadIndex,
+      fgAuxBase,
       samplerSlot,
-      kittyTextures,
+      kittyTextures.fg,
     );
     _drawDirectSliceIfNonEmpty(
       renderPass,
@@ -2290,9 +2638,7 @@ final class FlutterGpuShaderBackend
     final results = <_RenderedGpuRegion>[];
     var slotIndex = 0;
     for (final regionPass in batch.regionPasses) {
-      if (_hasQuarantinedPass(<ShaderPassInvocation>[
-        regionPass.toPassInvocation(),
-      ])) {
+      if (_isFailedHandle(regionPass.handle)) {
         continue;
       }
       final slice = _findRegionMaskSlice(
@@ -2707,6 +3053,8 @@ final class FlutterGpuShaderBackend
     required int width,
     required int height,
     required ui.Image? wallpaperImage,
+    List<GpuKittyQuad> underBgKittyQuads = const <GpuKittyQuad>[],
+    List<GpuKittyQuad> bgKittyQuads = const <GpuKittyQuad>[],
     required List<GpuKittyQuad> kittyQuads,
     List<_RenderedGpuRegion> renderedRegions = const <_RenderedGpuRegion>[],
     int fullscreenLayerQuadCount = 0,
@@ -2714,6 +3062,8 @@ final class FlutterGpuShaderBackend
     final quadCount =
         fullscreenLayerQuadCount +
         (wallpaperImage != null ? 1 : 0) +
+        underBgKittyQuads.length +
+        bgKittyQuads.length +
         kittyQuads.length +
         renderedRegions.length;
     if (quadCount <= 0) return null;
@@ -2767,24 +3117,17 @@ final class FlutterGpuShaderBackend
       );
       offsetFloats += GpuAtlasQuadBatch.floatsPerInstance;
     }
-    for (final quad in kittyQuads) {
-      GpuAtlasShaders.writeTexturedQuadInstance(
-        Float32List.sublistView(
-          scratch,
-          offsetFloats,
-          offsetFloats + GpuAtlasQuadBatch.floatsPerInstance,
-        ),
-        dstX: quad.dstX,
-        dstY: quad.dstY,
-        dstWidth: quad.dstWidth,
-        dstHeight: quad.dstHeight,
-        u0: quad.u0,
-        v0: quad.v0,
-        u1: quad.u1,
-        v1: quad.v1,
-      );
-      offsetFloats += GpuAtlasQuadBatch.floatsPerInstance;
-    }
+    offsetFloats = _writeKittyQuadsToScratch(
+      scratch,
+      offsetFloats,
+      underBgKittyQuads,
+    );
+    offsetFloats = _writeKittyQuadsToScratch(
+      scratch,
+      offsetFloats,
+      bgKittyQuads,
+    );
+    offsetFloats = _writeKittyQuadsToScratch(scratch, offsetFloats, kittyQuads);
     for (final region in renderedRegions) {
       final dst = region.pass.outputRectPhysical;
       GpuAtlasShaders.writeTexturedQuadInstance(
@@ -2823,6 +3166,33 @@ final class FlutterGpuShaderBackend
       offsetInBytes: slice.offsetInBytes,
       lengthInBytes: byteLength,
     );
+  }
+
+  static int _writeKittyQuadsToScratch(
+    Float32List scratch,
+    int offsetFloats,
+    List<GpuKittyQuad> quads,
+  ) {
+    var cursor = offsetFloats;
+    for (final quad in quads) {
+      GpuAtlasShaders.writeTexturedQuadInstance(
+        Float32List.sublistView(
+          scratch,
+          cursor,
+          cursor + GpuAtlasQuadBatch.floatsPerInstance,
+        ),
+        dstX: quad.dstX,
+        dstY: quad.dstY,
+        dstWidth: quad.dstWidth,
+        dstHeight: quad.dstHeight,
+        u0: quad.u0,
+        v0: quad.v0,
+        u1: quad.u1,
+        v1: quad.v1,
+      );
+      cursor += GpuAtlasQuadBatch.floatsPerInstance;
+    }
+    return cursor;
   }
 
   ui.Image? _renderPasses({
@@ -2872,15 +3242,32 @@ final class FlutterGpuShaderBackend
     );
   }
 
-  bool _hasQuarantinedPass(List<ShaderPassInvocation> passes) {
-    for (final pass in passes) {
-      final handle = pass.handle;
-      if (handle is _GpuCompiledShaderHandle && handle.isPipelineFailed) {
-        return true;
-      }
+  /// Filters [passes] to exclude shader handles whose GPU pipeline failed to
+  /// link or draw so healthy passes and direct atlas rendering continue
+  /// uninterrupted.
+  ///
+  /// Returns [passes] unchanged without allocating when all handles are
+  /// healthy.
+  @visibleForTesting
+  static List<ShaderPassInvocation> filterHealthyShaderPasses(
+    List<ShaderPassInvocation> passes, {
+    bool Function(CompiledShaderHandle handle) isFailed = _isFailedHandle,
+  }) {
+    if (passes.isEmpty || !passes.any((p) => isFailed(p.handle))) {
+      return passes;
     }
-    return false;
+    return <ShaderPassInvocation>[
+      for (final pass in passes)
+        if (!isFailed(pass.handle)) pass,
+    ];
   }
+
+  static bool _isFailedHandle(CompiledShaderHandle handle) =>
+      handle is _GpuCompiledShaderHandle && handle.isPipelineFailed;
+
+  static List<ShaderPassInvocation> _filterHealthyPasses(
+    List<ShaderPassInvocation> passes,
+  ) => filterHealthyShaderPasses(passes);
 
   ui.Image? _executeRingRender({
     required Object paneKey,
@@ -3474,12 +3861,7 @@ final class FlutterGpuShaderBackend
       );
 
   void _storeUploadedKittyTexture(ui.Image image, gpu.Texture texture) =>
-      _storeLruTexture(
-        _uploadedKittyTextures,
-        image,
-        texture,
-        maxEntries: _uploadedKittyCapacity,
-      );
+      _uploadedKittyTextures.store(image, texture);
 
   Future<bool> _primeDirectPixelUploads({
     required ui.Image atlasImage,
@@ -3488,9 +3870,7 @@ final class FlutterGpuShaderBackend
   }) async {
     final distinctKitty = LinkedHashSet<ui.Image>.identity()
       ..addAll(kittyImages);
-    if (distinctKitty.length > _uploadedKittyCapacity) {
-      _uploadedKittyCapacity = distinctKitty.length;
-    }
+    _uploadedKittyTextures.ensureCapacity(distinctKitty.length);
     final pending = <Future<bool>>[
       if (!_uploadedAtlasTextures.containsKey(atlasImage))
         _primeUploadedImage(atlasImage, _storeUploadedAtlasTexture),
@@ -3498,7 +3878,7 @@ final class FlutterGpuShaderBackend
           !_uploadedWallpaperTextures.containsKey(wallpaperImage))
         _primeUploadedImage(wallpaperImage, _storeUploadedWallpaperTexture),
       for (final kittyImage in distinctKitty)
-        if (!_uploadedKittyTextures.containsKey(kittyImage))
+        if (!_uploadedKittyTextures.contains(kittyImage))
           _primeUploadedImage(kittyImage, _storeUploadedKittyTexture),
     ];
     if (pending.isNotEmpty) {
@@ -3508,7 +3888,7 @@ final class FlutterGpuShaderBackend
     return _uploadedAtlasTextures.containsKey(atlasImage) &&
         (wallpaperImage == null ||
             _uploadedWallpaperTextures.containsKey(wallpaperImage)) &&
-        distinctKitty.every(_uploadedKittyTextures.containsKey);
+        distinctKitty.every(_uploadedKittyTextures.contains);
   }
 
   Future<void> _primeAsyncPassImages({
@@ -3676,6 +4056,45 @@ final class FlutterGpuShaderBackend
   }
 }
 
+final class _WrappedKittyTextures {
+  static const _WrappedKittyTextures empty = _WrappedKittyTextures();
+
+  final List<gpu.Texture> underBg;
+  final List<gpu.Texture> bg;
+  final List<gpu.Texture> fg;
+
+  const _WrappedKittyTextures({
+    this.underBg = const <gpu.Texture>[],
+    this.bg = const <gpu.Texture>[],
+    this.fg = const <gpu.Texture>[],
+  });
+
+  _WrappedKittyTextures copyUnmodifiable() => _WrappedKittyTextures(
+    underBg: underBg.isEmpty
+        ? const <gpu.Texture>[]
+        : List<gpu.Texture>.of(underBg, growable: false),
+    bg: bg.isEmpty
+        ? const <gpu.Texture>[]
+        : List<gpu.Texture>.of(bg, growable: false),
+    fg: fg.isEmpty
+        ? const <gpu.Texture>[]
+        : List<gpu.Texture>.of(fg, growable: false),
+  );
+
+  bool matches(_WrappedKittyTextures other) =>
+      _sameTextureList(underBg, other.underBg) &&
+      _sameTextureList(bg, other.bg) &&
+      _sameTextureList(fg, other.fg);
+
+  static bool _sameTextureList(List<gpu.Texture> a, List<gpu.Texture> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
+  }
+}
+
 final class _CachedStaticSceneLayers {
   final gpu.Texture bgTexture;
   final gpu.Texture? fgTexture;
@@ -3691,8 +4110,10 @@ final class _CachedStaticSceneLayers {
   final gpu.Texture atlasTexture;
   final ui.Image? wallpaperImage;
   final gpu.Texture? wallpaperTexture;
+  final List<GpuKittyQuad> underBgKittyQuads;
+  final List<GpuKittyQuad> bgKittyQuads;
   final List<GpuKittyQuad> kittyQuads;
-  final List<gpu.Texture> kittyTextures;
+  final _WrappedKittyTextures kittyTextures;
 
   const _CachedStaticSceneLayers({
     required this.bgTexture,
@@ -3709,6 +4130,8 @@ final class _CachedStaticSceneLayers {
     required this.atlasTexture,
     required this.wallpaperImage,
     required this.wallpaperTexture,
+    required this.underBgKittyQuads,
+    required this.bgKittyQuads,
     required this.kittyQuads,
     required this.kittyTextures,
   });
@@ -3720,7 +4143,7 @@ final class _CachedStaticSceneLayers {
     required gpu.Texture atlasTexture,
     required ui.Image? wallpaperImage,
     required gpu.Texture? wallpaperTexture,
-    required List<gpu.Texture> kittyTextures,
+    required _WrappedKittyTextures kittyTextures,
     required bool splitLayers,
   }) {
     if (this.splitLayers != splitLayers ||
@@ -3735,15 +4158,21 @@ final class _CachedStaticSceneLayers {
         kittySplit != batch.kittyInsertInstanceIndex ||
         !identical(this.atlasTexture, atlasTexture) ||
         !identical(this.wallpaperImage, wallpaperImage) ||
-        !identical(this.wallpaperTexture, wallpaperTexture) ||
-        this.kittyTextures.length != kittyTextures.length) {
+        !identical(this.wallpaperTexture, wallpaperTexture)) {
       return false;
     }
-    if (kittyTextures.isNotEmpty && !identical(kittyQuads, batch.kittyQuads)) {
+    if (!this.kittyTextures.matches(kittyTextures)) return false;
+    if (kittyTextures.underBg.isNotEmpty &&
+        !identical(underBgKittyQuads, batch.underBgKittyQuads)) {
       return false;
     }
-    for (var i = 0; i < kittyTextures.length; i++) {
-      if (!identical(this.kittyTextures[i], kittyTextures[i])) return false;
+    if (kittyTextures.bg.isNotEmpty &&
+        !identical(bgKittyQuads, batch.bgKittyQuads)) {
+      return false;
+    }
+    if (kittyTextures.fg.isNotEmpty &&
+        !identical(kittyQuads, batch.kittyQuads)) {
+      return false;
     }
     return true;
   }

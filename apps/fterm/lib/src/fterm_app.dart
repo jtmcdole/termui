@@ -2,12 +2,16 @@ import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 
 import 'about/about_service.dart';
 import 'audio/fterm_audio_controller.dart';
+import 'automation/automation_http_server_stub.dart';
+import 'automation/automation_models.dart';
+import 'automation/window_channel_bridge.dart';
 import 'desktop_launch_env.dart';
 import 'feedback/diagnostic_log.dart';
 import 'file_drop_bridge.dart';
@@ -15,6 +19,7 @@ import 'font_loader.dart';
 import 'launch_config.dart';
 import 'settings_storage.dart';
 import 'ui/fterm_shell_scaffold.dart';
+import 'ui/fterm_splash_screen.dart';
 import 'update/update_service.dart';
 import 'update/update_view_model.dart';
 import 'workspace/fterm_workspace_controller.dart';
@@ -84,6 +89,21 @@ final class FtermApp extends StatefulWidget {
   /// Optional test hook invoked with the created [FtermWorkspaceController].
   final void Function(FtermWorkspaceController workspace)? onWorkspaceCreated;
 
+  /// Optional native window bounds bridge seam for automation tests.
+  final AutomationWindowBridge? automationWindowBridge;
+
+  /// Optional loopback HTTP server backend seam for automation tests.
+  final AutomationHttpServerBackend? automationServerBackend;
+
+  /// Optional frame-settle hook for automation mutations in widget tests.
+  final Future<void> Function()? automationFrameSettle;
+
+  /// Optional override controlling whether desktop startup displays
+  /// [FtermSplashScreen] while applying saved window bounds before starting
+  /// the terminal workspace (`null` shows the splash on real desktop runs and
+  /// skips blocking under `FLUTTER_TEST` and Web).
+  final bool? showStartupSplashOverride;
+
   /// Creates the root `fterm` Flutter application.
   const FtermApp({
     super.key,
@@ -107,6 +127,10 @@ final class FtermApp extends StatefulWidget {
     this.iapProviderBuilder,
     this.gcloudPathProber,
     this.onWorkspaceCreated,
+    this.automationWindowBridge,
+    this.automationServerBackend,
+    this.automationFrameSettle,
+    this.showStartupSplashOverride,
   });
 
   @override
@@ -114,11 +138,21 @@ final class FtermApp extends StatefulWidget {
 }
 
 final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
+  static const Duration _startupWindowRestoreTimeout = Duration(seconds: 2);
+  static const Duration _exitWindowCaptureTimeout = Duration(milliseconds: 500);
+
   late FtermWorkspaceController _workspace;
   FileDropBridge? _fileDropBridge;
   Future<void>? _shutdownFuture;
   bool _isDraggingOverFiles = false;
   late ThemeMode _appThemeMode;
+  late bool _startupReady;
+
+  bool get _isWeb => widget.isWebOverride ?? kIsWeb;
+
+  bool get _shouldGateWithStartupSplash =>
+      !_isWeb &&
+      (widget.showStartupSplashOverride ?? !isFlutterTestEnvironment);
 
   static tui.TerminalBrightness _resolvePlatformBrightness() =>
       WidgetsBinding.instance.platformDispatcher.platformBrightness == .dark
@@ -134,12 +168,38 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       onDragHoverChanged: _handleDragHoverChanged,
       onFilesDropped: _handleFilesDropped,
     );
+    _startupReady = !_shouldGateWithStartupSplash;
     _initWorkspace();
+    if (_startupReady) {
+      if (!_isWeb) {
+        unawaited(_workspace.applyStartupWindowGeometry());
+      }
+      _startWorkspaceAndCleanup();
+    } else {
+      unawaited(_bootstrapDesktopStartup());
+    }
+  }
+
+  void _startWorkspaceAndCleanup() {
     unawaited(_workspace.start());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_workspace.updateViewModel.runStartupCleanup());
     });
+  }
+
+  Future<void> _bootstrapDesktopStartup() async {
+    try {
+      await _workspace.applyStartupWindowGeometry().timeout(
+        _startupWindowRestoreTimeout,
+        onTimeout: () => false,
+      );
+    } on Object {
+      // Never block workspace launch if native window positioning fails.
+    }
+    if (!mounted) return;
+    setState(() => _startupReady = true);
+    _startWorkspaceAndCleanup();
   }
 
   void _initWorkspace() {
@@ -169,6 +229,15 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
         widget.audioControllerFactory?.call() ??
         FtermAudioController(clock: widget.clock);
     final hostDriver = widget.localHostDriver ?? createLocalHostDriver();
+    final isWeb = widget.isWebOverride ?? kIsWeb;
+    final windowBridge =
+        widget.automationWindowBridge ??
+        (isWeb
+            ? const UnsupportedAutomationWindowBridge()
+            : const MethodChannelWindowBridge());
+    final serverBackend =
+        widget.automationServerBackend ??
+        (isWeb ? const StubAutomationHttpServer() : null);
 
     _workspace = FtermWorkspaceController(
       launchConfig: widget.config,
@@ -187,6 +256,9 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       iapProviderBuilder: widget.iapProviderBuilder,
       gcloudPathProber: widget.gcloudPathProber,
       onFrameRedrawn: widget.onFrameRedrawn,
+      automationWindowBridge: windowBridge,
+      automationServerBackend: serverBackend,
+      automationFrameSettle: widget.automationFrameSettle,
     );
     _appThemeMode = _resolveMaterialThemeMode();
     _workspace.chromeNotifier.addListener(_onWorkspaceThemeChanged);
@@ -232,6 +304,11 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
               SelfUpdateCapability.macosAppManagementDenied) {
         return AppExitResponse.cancel;
       }
+    }
+    if (!_isWeb && _startupReady) {
+      await _workspace
+          .captureAndPersistWindowGeometry(flush: true)
+          .timeout(_exitWindowCaptureTimeout, onTimeout: () => false);
     }
     await _shutdownBeforeExit();
     return AppExitResponse.exit;
@@ -303,14 +380,19 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
         fontFamily: castPrimaryFontFamily,
         fontFamilyFallback: castFallbackFontFamilies,
       ),
-      home: FtermShellScaffold(
-        workspace: _workspace,
-        fontSize: widget.fontSize,
-        onOpenUrl: widget.onOpenUrl,
-        platformOverride: widget.platformOverride,
-        isWebOverride: widget.isWebOverride,
-        isDraggingOverFiles: _isDraggingOverFiles,
-      ),
+      home: _startupReady
+          ? FtermShellScaffold(
+              workspace: _workspace,
+              fontSize: widget.fontSize,
+              onOpenUrl: widget.onOpenUrl,
+              platformOverride: widget.platformOverride,
+              isWebOverride: widget.isWebOverride,
+              isDraggingOverFiles: _isDraggingOverFiles,
+            )
+          : FtermSplashScreen(
+              scene: _workspace.aboutViewModel.logoScene,
+              version: _workspace.aboutViewModel.metadata.version,
+            ),
     );
   }
 }

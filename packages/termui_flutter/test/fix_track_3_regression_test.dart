@@ -375,9 +375,12 @@ void main() {
       },
     );
 
-    testWidgets('populates 1-based pixelX and pixelY on MouseEvent', (
+    testWidgets('populates 1-based physical pixelX and pixelY on MouseEvent', (
       tester,
     ) async {
+      tester.view.devicePixelRatio = 1.5;
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       final terminal = FlutterTerminal();
       addTearDown(terminal.dispose);
       final mouseEvents = <term.MouseEvent>[];
@@ -415,13 +418,121 @@ void main() {
         kind: PointerDeviceKind.mouse,
       );
       await tester.pump();
+      // Drag well past the right/bottom edge to verify physical pixel clamping.
+      await gesture.moveTo(topLeft + const Offset(9999, 9999));
+      await tester.pump();
       await gesture.up();
       await tester.pump();
 
       expect(mouseEvents, isNotEmpty);
-      expect(mouseEvents.first.pixelX, equals(24));
-      expect(mouseEvents.first.pixelY, equals(42));
+      // 23.7 * 1.5 = 35.55 -> floor 35 + 1 = 36; 41.2 * 1.5 = 61.8 -> floor 61 + 1 = 62
+      expect(mouseEvents.first.pixelX, equals(36));
+      expect(mouseEvents.first.pixelY, equals(62));
+
+      final (exactCellW, exactCellH) = terminal.exactCellPixelSize;
+      final maxPhysX = (terminal.backend.size.x * exactCellW).round();
+      final maxPhysY = (terminal.backend.size.y * exactCellH).round();
+      final dragEvent = mouseEvents.firstWhere(
+        (e) => e.type == term.MouseEventType.drag,
+      );
+      expect(dragEvent.pixelX, equals(maxPhysX));
+      expect(dragEvent.pixelY, equals(maxPhysY));
+
+      // Verify PointerScrollEvent also reports 1-based physical pixel coordinates.
+      mouseEvents.clear();
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          position: topLeft + const Offset(23.7, 41.2),
+          scrollDelta: const Offset(0, 60),
+        ),
+      );
+      await tester.pump();
+      final wheelEvent = mouseEvents.firstWhere(
+        (e) => e.button == term.MouseButton.wheelDown,
+      );
+      expect(wheelEvent.pixelX, equals(36));
+      expect(wheelEvent.pixelY, equals(62));
     });
+
+    testWidgets(
+      'onViewportSizeChanged and FlutterTerminal cellPixelSize report physical cell pixels and update on DPR change',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final terminal = FlutterTerminal();
+        addTearDown(terminal.dispose);
+        final atlasController = GlyphAtlasController(
+          fontSize: 14.0,
+          devicePixelRatio: 1.0,
+        );
+        addTearDown(atlasController.dispose);
+        final reports = <({int cols, int rows, double cellW, double cellH})>[];
+        final buffer = Buffer(40, 20);
+
+        await tester.pumpWidget(
+          _testApp(
+            home: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 400,
+                height: 300,
+                child: TerminalSurface(
+                  terminal: terminal,
+                  atlasController: atlasController,
+                  buffer: buffer,
+                  onViewportSizeChanged: (cols, rows, cellW, cellH) =>
+                      reports.add((
+                        cols: cols,
+                        rows: rows,
+                        cellW: cellW,
+                        cellH: cellH,
+                      )),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(reports, isNotEmpty);
+        final dpr1 = reports.last;
+        expect(
+          atlasController.exactCellPixelSize,
+          equals((dpr1.cellW, dpr1.cellH)),
+        );
+        expect(
+          atlasController.cellPixelSize,
+          equals((dpr1.cellW.round(), dpr1.cellH.round())),
+        );
+        expect(terminal.exactCellPixelSize, equals((dpr1.cellW, dpr1.cellH)));
+        expect(
+          terminal.cellPixelSize,
+          equals((dpr1.cellW.round(), dpr1.cellH.round())),
+        );
+
+        // Switching to 2.0x DPR without rebuilding the widget tree updates
+        // onViewportSizeChanged, GlyphAtlasController, and FlutterTerminal physical cell metrics.
+        tester.view.devicePixelRatio = 2.0;
+        await tester.pumpAndSettle();
+        final dpr2 = reports.last;
+
+        expect(dpr2.cellW, closeTo(dpr1.cellW * 2.0, 2.0));
+        expect(dpr2.cellH, closeTo(dpr1.cellH * 2.0, 2.0));
+        expect(
+          atlasController.exactCellPixelSize,
+          equals((dpr2.cellW, dpr2.cellH)),
+        );
+        expect(
+          atlasController.cellPixelSize,
+          equals((dpr2.cellW.round(), dpr2.cellH.round())),
+        );
+        expect(terminal.exactCellPixelSize, equals((dpr2.cellW, dpr2.cellH)));
+        expect(
+          terminal.cellPixelSize,
+          equals((dpr2.cellW.round(), dpr2.cellH.round())),
+        );
+      },
+    );
   });
 
   group('[M7] & Phase 4: GlyphStyleVariant, pre-baked ligatures, lazy variants', () {
@@ -1149,9 +1260,10 @@ void main() {
         final dragEventsPx = mouseEvents
             .where((e) => e.type == term.MouseEventType.drag)
             .toList();
+        final dpr = tester.view.devicePixelRatio;
         expect(dragEventsPx.length, equals(2));
-        expect(dragEventsPx[0].pixelX, equals(3));
-        expect(dragEventsPx[1].pixelX, equals(4));
+        expect(dragEventsPx[0].pixelX, equals((2.0 * dpr).floor() + 1));
+        expect(dragEventsPx[1].pixelX, equals((3.0 * dpr).floor() + 1));
 
         terminal.backend.write('\x1b[?1016l');
         expect(terminal.reportPixelMouseEvents, isFalse);
@@ -1305,5 +1417,277 @@ void main() {
       expect(identical(returned, atlas), isTrue);
       expect(atlas.isDisposed, isTrue);
     });
+
+    testWidgets(
+      'TerminalSurface evicts superseded Kitty GPU images when imageId is replaced across versions',
+      (tester) async {
+        final registry = KittyImageRegistry();
+        final terminal = FlutterTerminal();
+        addTearDown(terminal.dispose);
+        late void Function(Buffer) drawFrame;
+
+        await tester.pumpWidget(
+          _testApp(
+            home: SizedBox(
+              width: 300,
+              height: 200,
+              child: Terminal(
+                terminal: terminal,
+                onRun: (_, onDraw) async {
+                  drawFrame = onDraw;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        TuiAtlasPainter? readPainter() {
+          final finder = find.descendant(
+            of: find.byType(PrivateTuiView),
+            matching: find.byType(CustomPaint),
+          );
+          if (finder.evaluate().isEmpty) return null;
+          return tester.widget<CustomPaint>(finder).painter! as TuiAtlasPainter;
+        }
+
+        for (var v = 1; v <= 6; v++) {
+          final pixels = Uint8List(4 * 4 * 4);
+          for (var i = 0; i < pixels.length; i += 4) {
+            pixels[i] = (v * 40) & 0xFF;
+            pixels[i + 1] = 128;
+            pixels[i + 2] = 64;
+            pixels[i + 3] = 255;
+          }
+          final data = KittyImageData(
+            imageId: 1,
+            pixelWidth: 4,
+            pixelHeight: 4,
+            rgbaPixels: pixels,
+            gridCols: 2,
+            gridRows: 1,
+            version: v,
+          );
+          registry.registerImage(data);
+          final buf = Buffer(4, 2)
+            ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 2), registry);
+          buf.setAttributes(
+            0,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000001,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+          drawFrame(buf);
+          await tester.pump();
+          for (var attempt = 0; attempt < 100; attempt++) {
+            if (readPainter()?.kittyImages.containsKey(data) ?? false) break;
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)),
+            );
+            await tester.pump();
+          }
+          expect(readPainter()?.kittyImages.containsKey(data), isTrue);
+        }
+
+        final activePainter = readPainter()!;
+        expect(
+          activePainter.kittyImages.length,
+          equals(1),
+          reason:
+              'Superseded KittyImageData versions for the same (registry, imageId) '
+              'must be evicted once the newer version has decoded.',
+        );
+      },
+    );
+
+    testWidgets(
+      'TerminalSurface evicts oldest Kitty GPU images when distinct imageIds exceed 64',
+      (tester) async {
+        final registry = KittyImageRegistry();
+        final terminal = FlutterTerminal();
+        addTearDown(terminal.dispose);
+        late void Function(Buffer) drawFrame;
+
+        await tester.pumpWidget(
+          _testApp(
+            home: SizedBox(
+              width: 300,
+              height: 200,
+              child: Terminal(
+                terminal: terminal,
+                onRun: (_, onDraw) async {
+                  drawFrame = onDraw;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        TuiAtlasPainter? readPainter() {
+          final finder = find.descendant(
+            of: find.byType(PrivateTuiView),
+            matching: find.byType(CustomPaint),
+          );
+          if (finder.evaluate().isEmpty) return null;
+          return tester.widget<CustomPaint>(finder).painter! as TuiAtlasPainter;
+        }
+
+        KittyImageData? firstData;
+        for (var id = 1; id <= 65; id++) {
+          final pixels = Uint8List(2 * 2 * 4)..fillRange(0, 16, id & 0xFF);
+          final data = KittyImageData(
+            imageId: id,
+            pixelWidth: 2,
+            pixelHeight: 2,
+            rgbaPixels: pixels,
+            gridCols: 1,
+            gridRows: 1,
+          );
+          firstData ??= data;
+          registry.registerImage(data);
+          final buf = Buffer(4, 2)
+            ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 2), registry);
+          buf.setAttributes(
+            0,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000000 | id,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+          drawFrame(buf);
+          await tester.pump();
+          for (var attempt = 0; attempt < 100; attempt++) {
+            if (readPainter()?.kittyImages.containsKey(data) ?? false) break;
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)),
+            );
+            await tester.pump();
+          }
+          expect(readPainter()?.kittyImages.containsKey(data), isTrue);
+        }
+
+        final activePainter = readPainter()!;
+        expect(activePainter.kittyImages.length, equals(64));
+        expect(activePainter.kittyImages.containsKey(firstData), isFalse);
+      },
+    );
+
+    testWidgets(
+      'TerminalSurface discards late decodes for deleted or superseded Kitty image versions',
+      (tester) async {
+        final registry = KittyImageRegistry();
+        final terminal = FlutterTerminal();
+        addTearDown(terminal.dispose);
+        late void Function(Buffer) drawFrame;
+
+        await tester.pumpWidget(
+          _testApp(
+            home: SizedBox(
+              width: 300,
+              height: 200,
+              child: Terminal(
+                terminal: terminal,
+                onRun: (_, onDraw) async {
+                  drawFrame = onDraw;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        TuiAtlasPainter? readPainter() {
+          final finder = find.descendant(
+            of: find.byType(PrivateTuiView),
+            matching: find.byType(CustomPaint),
+          );
+          if (finder.evaluate().isEmpty) return null;
+          return tester.widget<CustomPaint>(finder).painter! as TuiAtlasPainter;
+        }
+
+        Buffer buildKittyBuffer() {
+          final buf = Buffer(4, 2)
+            ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 2), registry);
+          buf.setAttributes(
+            0,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000001,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+          return buf;
+        }
+
+        // Start decoding a large V1 image, then immediately delete it before
+        // decode completes; the late decode must be discarded rather than cached.
+        final deletedData = KittyImageData(
+          imageId: 1,
+          pixelWidth: 64,
+          pixelHeight: 64,
+          rgbaPixels: Uint8List(64 * 64 * 4)..fillRange(0, 64 * 64 * 4, 255),
+          gridCols: 2,
+          gridRows: 1,
+          version: 1,
+        );
+        registry.registerImage(deletedData);
+        drawFrame(buildKittyBuffer());
+        await tester.pump();
+        registry.clearImages();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        expect(readPainter()?.kittyImages.containsKey(deletedData), isFalse);
+
+        // Start decoding large V2, then immediately supersede with small V3;
+        // even if V3 finishes before V2, V2 must not evict V3.
+        final slowV2 = KittyImageData(
+          imageId: 1,
+          pixelWidth: 128,
+          pixelHeight: 128,
+          rgbaPixels: Uint8List(128 * 128 * 4)
+            ..fillRange(0, 128 * 128 * 4, 180),
+          gridCols: 2,
+          gridRows: 1,
+          version: 2,
+        );
+        final fastV3 = KittyImageData(
+          imageId: 1,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          rgbaPixels: Uint8List(2 * 2 * 4)..fillRange(0, 16, 240),
+          gridCols: 2,
+          gridRows: 1,
+          version: 3,
+        );
+        registry.registerImage(slowV2);
+        drawFrame(buildKittyBuffer());
+        await tester.pump();
+        registry.registerImage(fastV3);
+        drawFrame(buildKittyBuffer());
+        await tester.pump();
+        for (var attempt = 0; attempt < 100; attempt++) {
+          if (readPainter()?.kittyImages.containsKey(fastV3) ?? false) break;
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await tester.pump();
+        }
+        // Give any still-in-flight V2 decode time to arrive and verify V3 stays.
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+        final activePainter = readPainter()!;
+        expect(activePainter.kittyImages.length, equals(1));
+        expect(activePainter.kittyImages.containsKey(fastV3), isTrue);
+        expect(activePainter.kittyImages.containsKey(slowV2), isFalse);
+      },
+    );
   });
 }

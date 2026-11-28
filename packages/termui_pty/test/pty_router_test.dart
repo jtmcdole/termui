@@ -84,6 +84,7 @@ final class _FakeRoutedPtyBackend implements RoutedPtyBackend {
   final List<Uint8List> writtenChunks = [];
   final List<({int cols, int rows, int pixelWidth, int pixelHeight})> resizes =
       [];
+  final List<String> eventOrder = [];
   bool killed = false;
   bool disposed = false;
 
@@ -96,6 +97,7 @@ final class _FakeRoutedPtyBackend implements RoutedPtyBackend {
   @override
   void write(Uint8List bytes) {
     writtenChunks.add(Uint8List.fromList(bytes));
+    eventOrder.add('write:${utf8.decode(bytes, allowMalformed: true)}');
   }
 
   @override
@@ -106,6 +108,7 @@ final class _FakeRoutedPtyBackend implements RoutedPtyBackend {
       pixelWidth: pixelWidth,
       pixelHeight: pixelHeight,
     ));
+    eventOrder.add('resize:${cols}x$rows:${pixelWidth}x$pixelHeight');
   }
 
   @override
@@ -675,6 +678,111 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(port.fullSyncRevision, equals(port.renderRevision));
         expect(port.dirtySpans, isEmpty);
+      },
+    );
+
+    test(
+      'PtyRouter exposes OSC 22 mouseCursorShape on modes and forwards OSC 22 / OSC 99 query replies',
+      () async {
+        final backend = _FakeRoutedPtyBackend();
+        final router = PtyRouter();
+        final session = router.createSession(
+          id: 'osc22-1',
+          backend: backend,
+          initialCols: 40,
+          initialRows: 10,
+        );
+        final port = session.openPort(initialCols: 40, initialRows: 10);
+        addTearDown(() async {
+          await port.dispose();
+          await router.dispose();
+        });
+
+        var notifications = 0;
+        port.addListener(() => notifications++);
+        expect(port.modes.mouseCursorShape, isNull);
+        expect(
+          const TerminalPortModes(mouseCursorShape: 'pointer'),
+          equals(const TerminalPortModes(mouseCursorShape: 'pointer')),
+        );
+        expect(
+          const TerminalPortModes(mouseCursorShape: 'pointer').hashCode,
+          equals(const TerminalPortModes(mouseCursorShape: 'pointer').hashCode),
+        );
+        expect(
+          const TerminalPortModes(mouseCursorShape: 'pointer'),
+          isNot(equals(const TerminalPortModes(mouseCursorShape: 'text'))),
+        );
+
+        backend.emitOutput('\x1b]22;>pointer\x1b\\');
+        await Future<void>.delayed(Duration.zero);
+        expect(port.modes.mouseCursorShape, equals('pointer'));
+        expect(notifications, greaterThan(0));
+
+        backend.emitOutput('\x1b]22;?pointer,bogus\x1b\\');
+        backend.emitOutput('\x1b]99;i=ktty:p=?;\x1b\\');
+        await Future<void>.delayed(Duration.zero);
+        final replyText = backend.writtenChunks.map(utf8.decode).join();
+        expect(replyText, contains('\x1b]22;1,0\x1b\\'));
+        expect(
+          replyText,
+          contains(
+            '\x1b]99;i=ktty:p=?;a=report:c=1:p=title,body,close,?\x1b\\',
+          ),
+        );
+
+        backend.emitOutput('\x1b]22;<\x1b\\');
+        await Future<void>.delayed(Duration.zero);
+        expect(port.modes.mouseCursorShape, isNull);
+      },
+    );
+
+    test(
+      'setEndpointViewport emits a single atomic DECSET 2048 notification for combined grid and cell pixel updates',
+      () async {
+        final backend = _FakeRoutedPtyBackend();
+        final router = PtyRouter();
+        final session = router.createSession(
+          id: 'sess-2048',
+          backend: backend,
+          initialCols: 80,
+          initialRows: 24,
+          cellPixelWidth: 8,
+          cellPixelHeight: 16,
+        );
+        final port = session.openPort();
+        addTearDown(() async {
+          await port.dispose();
+          await router.dispose();
+        });
+
+        backend.emitOutput('\x1b[?2048h');
+        await Future<void>.delayed(Duration.zero);
+        expect([
+          for (final w in backend.writtenChunks) utf8.decode(w),
+        ], equals(['\x1b[48;24;80;384;640t']));
+        backend.writtenChunks.clear();
+        backend.eventOrder.clear();
+
+        // Combined grid + cell pixel resize updates TIOCSWINSZ before emitting CSI 48
+        // and dispatches change listeners exactly once.
+        var changeCount = 0;
+        port.addListener(() => changeCount++);
+        port.setViewportSize(100, 30, cellPixelWidth: 16, cellPixelHeight: 32);
+        expect(
+          backend.eventOrder,
+          equals(['resize:100x30:1600x960', 'write:\x1b[48;30;100;960;1600t']),
+        );
+        expect(changeCount, equals(1));
+        backend.writtenChunks.clear();
+        backend.eventOrder.clear();
+
+        // Cell-pixel-only change (same cols/rows, new DPR) also resizes backend before CSI 48.
+        port.setViewportSize(100, 30, cellPixelWidth: 12, cellPixelHeight: 24);
+        expect(
+          backend.eventOrder,
+          equals(['resize:100x30:1200x720', 'write:\x1b[48;30;100;720;1200t']),
+        );
       },
     );
   });

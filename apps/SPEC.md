@@ -511,7 +511,7 @@ ESC _ S a=reset[,target=<all|regions|xforms|pane>] ST
 
 ## 4. Chunked File Transfer (`termui_cast` Binary Frames `0x12`–`0x15`)
 
-Chunked drag-and-drop file uploads run out-of-band over the `termui_cast` binary WebSocket protocol (protocol version `8`) rather than inside the TTY byte stream. Keeping file transfer out-of-band prevents untrusted terminal output from initiating or spoofing uploads.
+Chunked drag-and-drop file uploads run out-of-band over the `termui_cast` binary WebSocket protocol (protocol version `9`, with legacy v8 compatibility on the relay) rather than inside the TTY byte stream. Keeping file transfer out-of-band prevents untrusted terminal output from initiating or spoofing uploads.
 
 Reference implementations:
 - Codec: `apps/termui_cast/protocol/lib/src/buffer_frame_codec.dart`
@@ -520,7 +520,7 @@ Reference implementations:
 
 ### Binary Envelope and Primitive Types
 
-Every `termui_cast` frame starts with `[uint8 version = 8][uint8 tag]`, followed by tag-specific fields in big-endian byte order:
+Every `termui_cast` frame starts with `[uint8 version = 9][uint8 tag]` (the relay also accepts legacy `version = 8` peers), followed by tag-specific fields in big-endian byte order:
 
 | Type | Encoding |
 | :--- | :------- |
@@ -609,7 +609,8 @@ This section lists all custom APC queries alongside the standard VT/OSC/CSI quer
 | Cursor Position (`CPR`) | `CSI 6 n` | `CSI <row> ; <col> R` | 1-based cursor coordinates (respects `DECOM`). |
 | Extended CPR (`DECXCPR`) | `CSI ? 6 n` | `CSI ? <row> ; <col> ; 1 R` | 1-based coordinates with page `1`. |
 | Color Scheme (`DSR 996`) | `CSI ? 996 n` | `CSI ? 997 ; <1\|2> n` | `1` = dark, `2` = light. Also emitted unsolicited on theme change when `DECSET 2031` is active. |
-| Request Mode (`DECRQM`) | `CSI ? <Ps> $ p` or `CSI <Ps> $ p` | `CSI [?] <Ps> ; <Pm> $ y` | `Pm`: `0` unrecognized, `1` set, `2` reset. Private modes recognized: `1, 6, 7, 9, 25, 47, 1000, 1002, 1003, 1004, 1006, 1007, 1016, 1047, 1048, 1049, 2004, 2026, 2027, 2031`. Standard mode recognized: `4` (`IRM`). |
+| Request Mode (`DECRQM`) | `CSI ? <Ps> $ p` or `CSI <Ps> $ p` | `CSI [?] <Ps> ; <Pm> $ y` | `Pm`: `0` unrecognized, `1` set, `2` reset. Private modes recognized: `1, 6, 7, 9, 25, 47, 1000, 1002, 1003, 1004, 1006, 1007, 1016, 1047, 1048, 1049, 2004, 2026, 2027, 2031, 2048`. Standard mode recognized: `4` (`IRM`). |
+| In-Band Window Resize (`DECSET 2048`) | `CSI ? 2048 h` / `l` | `CSI 48 ; <rows> ; <cols> ; <pxH> ; <pxW> t` | Emitted on enable (including repeat `h`) and when grid or cell pixel dimensions change; cleared by `DECSTR` and `RIS`. |
 | Window Pixel Size (`XTWINOPS 14t`) | `CSI 14 t` | `CSI 4 ; <pxH> ; <pxW> t` | Viewport size in pixels (`height * cellPxH`, `width * cellPxW`). |
 | Cell Pixel Size (`XTWINOPS 16t`) | `CSI 16 t` | `CSI 6 ; <cellPxH> ; <cellPxW> t` | Single cell dimensions in pixels. |
 | Grid Size (`XTWINOPS 18t`) | `CSI 18 t` | `CSI 8 ; <rows> ; <cols> t` | Active grid dimensions in cells. |

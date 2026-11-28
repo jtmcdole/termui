@@ -48,48 +48,122 @@ abstract base class BasePseudoTerminal implements PseudoTerminal {
 @pragma('vm:never-inline')
 void _keepAlive(Object? o) {}
 
-/// An isolate based PseudoTerminal implementation. Performs better than
-/// PollingPseudoTerminal and requires less resource. However this prevents
-/// flutter hot reload from working. Ideal for release builds. The underlying
-/// PtyCore must be blocking.
+/// An isolate-based [PseudoTerminal] implementation backed by a blocking
+/// [PtyCore].
+///
+/// Spawns separate background isolates for reading output, writing input, and
+/// waiting on process exit so blocking OS I/O never stalls the caller's
+/// isolate.
 final class BlockingPseudoTerminal extends BasePseudoTerminal {
   BlockingPseudoTerminal(super._core, this._syncProcessed);
 
   late SendPort _sendPort;
+  SendPort? _writerSendPort;
+  final List<Uint8List> _pendingWrites = <Uint8List>[];
   final bool _syncProcessed;
   late final StreamController<String> _outStreamController;
+  bool _initialized = false;
   bool _hasSendPort = false;
   bool _pendingAck = false;
   bool _outCancelled = false;
+  bool _writerClosed = false;
 
   late final Future<int> _exitCodeFuture;
 
-  @override
-  void init() {
-    _outStreamController = StreamController<String>(
-      onCancel: () {
-        _outCancelled = true;
-        ackProcessed();
-      },
-    );
-    out = _outStreamController.stream;
+  void _onWriterReady(SendPort sendPort) {
+    if (_writerClosed) {
+      _pendingWrites.clear();
+      sendPort.send(null);
+      return;
+    }
+    _writerSendPort = sendPort;
+    for (final chunk in _pendingWrites) {
+      sendPort.send(TransferableTypedData.fromList([chunk]));
+    }
+    _pendingWrites.clear();
+  }
 
+  void _closeWriter() {
+    if (_writerClosed) return;
+    _writerClosed = true;
+    _pendingWrites.clear();
+    final port = _writerSendPort;
+    _writerSendPort = null;
+    port?.send(null);
+  }
+
+  @override
+  void write(String input) {
+    if (_writerClosed || input.isEmpty) return;
+    final data = utf8.encode(input);
+    final port = _writerSendPort;
+    if (port != null) {
+      port.send(TransferableTypedData.fromList([data]));
+    } else {
+      _pendingWrites.add(data);
+    }
+  }
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    _closeWriter();
+    return super.kill(signal);
+  }
+
+  void _spawnWriterIsolate() {
+    final writer = _core.takeWriter();
+    final writerReadyPort = ReceivePort();
+    final writerExitPort = ReceivePort();
+    writerReadyPort.listen((msg) {
+      writerReadyPort.close();
+      _onWriterReady(msg as SendPort);
+    });
+    writerExitPort.listen((_) {
+      writerReadyPort.close();
+      writerExitPort.close();
+      _closeWriter();
+      _keepAlive(_core);
+    });
+    unawaited(
+      Isolate.spawn(
+        _writeUntilClosed,
+        _WriterIsolateArgs(writerReadyPort.sendPort, writer),
+        onExit: writerExitPort.sendPort,
+      ).then<void>(
+        (_) {},
+        onError: (Object _) {
+          writerReadyPort.close();
+          writerExitPort.close();
+          writer.free();
+          _closeWriter();
+        },
+      ),
+    );
+  }
+
+  void _spawnExitIsolate() {
     final exitPort = ReceivePort();
-    Isolate.spawn(
-      _waitForExitCode,
-      _IsolateArgs(exitPort.sendPort, _core.worker, _syncProcessed),
+    unawaited(
+      Isolate.spawn(
+        _waitForExitCode,
+        _IsolateArgs(exitPort.sendPort, _core.worker, _syncProcessed),
+      ),
     );
     _exitCodeFuture = exitPort.first.then((value) {
       exitPort.close();
+      _closeWriter();
       _keepAlive(_core);
       return value as int;
     });
+  }
 
+  void _spawnReaderIsolate() {
     final receivePort = ReceivePort();
     var first = true;
     receivePort.listen((msg) {
       if (msg == null) {
         receivePort.close();
+        _closeWriter();
         _core.onReaderClosed();
         _outStreamController.close();
         _keepAlive(_core);
@@ -105,37 +179,51 @@ final class BlockingPseudoTerminal extends BasePseudoTerminal {
         }
         return;
       }
-
       if (_outCancelled) {
         // Subscription was cancelled; keep draining the reader isolate to EOF
         // so its ReceivePort closes cleanly instead of idling forever.
         ackProcessed();
         return;
       }
-
       switch (msg) {
         case String _:
           _outStreamController.sink.add(msg);
-
-          break;
         case Uint8List _:
           _outStreamController.sink.add(utf8.decode(msg, allowMalformed: true));
-          break;
         default:
-        // print('wtf happened here? ${(type: msg.runtimeType, msg: msg)}');
+          break;
       }
     });
-    Isolate.spawn(
-      _readUntilExit,
-      _IsolateArgs(receivePort.sendPort, _core.worker, _syncProcessed),
+    unawaited(
+      Isolate.spawn(
+        _readUntilExit,
+        _IsolateArgs(receivePort.sendPort, _core.worker, _syncProcessed),
+      ),
     );
+  }
+
+  @override
+  void init() {
+    if (_initialized) {
+      throw StateError('BlockingPseudoTerminal has already been initialized.');
+    }
+    _initialized = true;
+    _outStreamController = StreamController<String>(
+      onCancel: () {
+        _outCancelled = true;
+        ackProcessed();
+      },
+    );
+    _spawnWriterIsolate();
+    _spawnExitIsolate();
+    _spawnReaderIsolate();
   }
 
   @override
   Future<int> get exitCode => _exitCodeFuture;
 
   @override
-  late Stream<String> out;
+  Stream<String> get out => _outStreamController.stream;
 
   @override
   void ackProcessed() {
@@ -158,6 +246,44 @@ class _IsolateArgs<T> {
   final SendPort sendPort;
   final T arg;
   final bool syncProcessed;
+}
+
+class _WriterIsolateArgs {
+  _WriterIsolateArgs(this.sendPort, this.writer);
+
+  final SendPort sendPort;
+  final PtyCoreWriter writer;
+}
+
+void _writeUntilClosed(_WriterIsolateArgs ctx) {
+  final rp = ReceivePort();
+  ctx.sendPort.send(rp.sendPort);
+
+  var closed = false;
+  void shutdown() {
+    if (closed) return;
+    closed = true;
+    rp.close();
+    ctx.writer.free();
+  }
+
+  rp.listen((message) {
+    if (closed) return;
+    if (message == null) {
+      shutdown();
+      return;
+    }
+    if (message is! TransferableTypedData) return;
+    try {
+      final bytes = message.materialize().asUint8List();
+      if (ctx.writer.write(bytes) == PtyWriteStatus.closed) {
+        shutdown();
+      }
+    } on Object {
+      shutdown();
+      rethrow;
+    }
+  });
 }
 
 void _waitForExitCode(_IsolateArgs<PtyCoreWorker> ctx) async {

@@ -6,6 +6,7 @@ import 'package:termui/termui.dart';
 import 'package:termui/terminal/terminal.dart' as term;
 import 'package:termui_pty/termui_pty.dart';
 
+import 'ktty_local_media_probe.dart';
 import 'ktty_probe_app.dart';
 import 'ktty_probe_report.dart';
 import 'ktty_wire_backend.dart';
@@ -45,6 +46,8 @@ VirtualTerminal _createConfiguredVirtualTerminal({
     maxScrollbackLines: 500,
     defaultForeground: const Color(220, 228, 240),
     defaultBackground: const Color(18, 22, 32),
+    allowLocalKittyMedia: true,
+    allowLocalKittyFiles: true,
     onReply: (reply) => _enqueueReply(probeInput, reply),
     onNotification: (title, message) {
       telemetry.lastNotification = title.isEmpty ? message : '$title: $message';
@@ -144,9 +147,19 @@ Future<KttyProbeReport> runVirtualTerminalKttyProbe(
     return true;
   };
 
+  final mediaSession = createLocalMediaProbeSession();
   try {
-    return await runKttyProbeOnWire(wireBackend, stopHandle: stopHandle);
+    return await runKttyProbeOnWire(
+      wireBackend,
+      stopHandle: stopHandle,
+      options: KttyProbeOptions(
+        tempProbeFilePath: mediaSession.tempFilePath,
+        shmProbeName: mediaSession.shmObjectName,
+        fileProbeFilePath: mediaSession.tempFilePath,
+      ),
+    );
   } finally {
+    mediaSession.dispose();
     if (cellPxSub != null) unawaited(cellPxSub.cancel());
     unawaited(sizeSub.cancel());
     if (!probeInput.isClosed) unawaited(probeInput.close());
@@ -380,15 +393,27 @@ final class _VirtualTerminalProbeShellState
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  String _formatHeaderTelemetry(int maxWidth) {
     final vt = widget.virtualTerminal;
     final kbHex =
         '0x${vt.kittyKeyboardFlags.toRadixString(16).padLeft(2, '0')}';
     final imgCount = vt.imageRegistry.registeredImageIds.length;
     final pxMode = vt.sgrPixelsMouseMode ? 'ON' : 'OFF';
     final title = vt.windowTitle.isEmpty ? '(untitled)' : vt.windowTitle;
+    final scheme = vt.colorScheme.name;
+    final pointer = vt.mouseCursorShape ?? 'default';
 
+    if (maxWidth >= 128) {
+      return ' Title: "$title" │ Kb:$kbHex │ ?1016:$pxMode │ Scheme:$scheme │ Ptr:$pointer │ Img:$imgCount │ Zone:${vt.promptZone.name} ';
+    }
+    if (maxWidth >= 106) {
+      return ' Title: "$title" │ Kb:$kbHex │ ?1016:$pxMode │ Scheme:$scheme │ Ptr:$pointer ';
+    }
+    return ' Kb:$kbHex │ Scheme:$scheme │ Ptr:$pointer │ Img:$imgCount ';
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) => Column([
         if (constraints.maxHeight >= 1)
@@ -407,8 +432,7 @@ final class _VirtualTerminalProbeShellState
                     ),
                   ),
                   TextSpan(
-                    text:
-                        ' Title: "$title" │ KbFlags: $kbHex │ ?1016: $pxMode │ Images: $imgCount │ Zone: ${vt.promptZone.name} ',
+                    text: _formatHeaderTelemetry(constraints.maxWidth),
                     style: const Style(foreground: CharmColors.salt),
                   ),
                 ],

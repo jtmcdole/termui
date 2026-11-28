@@ -26,8 +26,11 @@ import 'rendering/atlas_controller.dart';
 import 'rendering/cell_transform_painter.dart';
 import 'rendering/gpu_atlas_batch.dart';
 import 'rendering/gpu_frame_watchdog.dart';
+import 'rendering/kitty_run_helper.dart';
 import 'rendering/painter.dart';
 import 'rendering/perf_trace.dart';
+import 'rendering/png_rgba_decoder.dart';
+import 'rendering/search_highlight.dart';
 import 'rendering/shader_backend.dart';
 import 'rendering/shader_controller.dart';
 import 'rendering/shader_host.dart';
@@ -122,7 +125,15 @@ final class TerminalSurface extends StatefulWidget {
   /// Optional OSC 22 mouse cursor name when not using [terminal].
   final String? mouseCursorName;
 
+  /// Optional live getter for the OSC 22 mouse cursor name when not using [terminal].
+  final String? Function()? mouseCursorNameProvider;
+
   /// Callback invoked on initial layout or when grid/cell metrics change.
+  ///
+  /// [cellWidth] and [cellHeight] are reported in physical device pixels
+  /// (`atlas.cellWidth * devicePixelRatio`, `atlas.cellHeight * devicePixelRatio`)
+  /// to match `TIOCSWINSZ`, `XTWINOPS` (`CSI 14 t` / `16 t`), Kitty graphics,
+  /// and `DECSET 2048` in-band resize coordinates.
   final void Function(int cols, int rows, double cellWidth, double cellHeight)?
   onViewportSizeChanged;
 
@@ -133,7 +144,10 @@ final class TerminalSurface extends StatefulWidget {
   final void Function(String text)? onTextInput;
 
   /// Optional custom shortcut hook invoked before built-in shortcuts.
-  final bool Function(KeyEvent event, Set<term.Modifier> modifiers)?
+  final HostShortcutResult Function(
+    KeyEvent event,
+    Set<term.Modifier> modifiers,
+  )?
   onHostShortcut;
 
   /// Optional callback receiving screenshot/clipboard/status notifications.
@@ -162,6 +176,9 @@ final class TerminalSurface extends StatefulWidget {
 
   /// Treats macOS Option+printable keys as `Alt` instead of dead-key composition.
   final bool macosOptionAsAlt;
+
+  /// Policy for unhandled `Meta`/`Cmd` combinations after host/built-in shortcuts.
+  final TerminalMetaKeyPolicy metaKeyPolicy;
 
   /// Monospace font point size used when [atlasController] is omitted.
   final double fontSize;
@@ -292,6 +309,19 @@ final class TerminalSurface extends StatefulWidget {
   /// to [TerminalShaderHost.maxAmbientFps] (`null` = uncapped display vsync).
   final double? maxAmbientFps;
 
+  /// Optional live getter returning active search match highlights to overlay
+  /// above the terminal surface.
+  final TerminalSearchHighlightsProvider? searchHighlightsProvider;
+
+  /// Optional [Listenable] notifying when [searchHighlightsProvider] changes.
+  final Listenable? searchHighlightsListenable;
+
+  /// Optional base color used for inactive search highlight spans.
+  final Color? searchMatchColor;
+
+  /// Optional base color used for the active search highlight span and border.
+  final Color? activeSearchMatchColor;
+
   /// Creates a `Scaffold`-free [TerminalSurface].
   const TerminalSurface({
     super.key,
@@ -315,6 +345,7 @@ final class TerminalSurface extends StatefulWidget {
     this.copyOnSelect = true,
     this.copyOnSelectProvider,
     this.mouseCursorName,
+    this.mouseCursorNameProvider,
     this.onViewportSizeChanged,
     this.onInputEvent,
     this.onTextInput,
@@ -328,6 +359,7 @@ final class TerminalSurface extends StatefulWidget {
     this.imeClient,
     this.enableIme = true,
     this.macosOptionAsAlt = false,
+    this.metaKeyPolicy = .claimAll,
     this.fontSize = 13.0,
     this.fontFamily = 'Cascadia Mono',
     this.fontFamilyFallback,
@@ -364,6 +396,10 @@ final class TerminalSurface extends StatefulWidget {
     this.onCliShaderQuarantined,
     this.tweenClock,
     this.maxAmbientFps = TerminalShaderHost.defaultMaxAmbientFps,
+    this.searchHighlightsProvider,
+    this.searchHighlightsListenable,
+    this.searchMatchColor,
+    this.activeSearchMatchColor,
   });
 
   @override
@@ -431,9 +467,12 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   (int, int)? _cachedDirectPtySize;
   int _cachedDirectRegionRev = -1;
   int _cachedDirectTransformRev = -1;
+  int _cachedDirectKittyRev = -1;
   bool _cachedDirectHasTransforms = false;
   final _SurfaceRepaintNotifier _paintNotifier = _SurfaceRepaintNotifier();
   final _ShaderMouseNotifier _shaderMouseNotifier = _ShaderMouseNotifier();
+  bool _hasSearchHighlights = false;
+  Listenable? _searchOverlayRepaint;
   bool _shaderHasPointerClick = false;
   bool _shaderPrimaryButtonDown = false;
   double _shaderClickLogicalX = 0.0;
@@ -473,7 +512,21 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   ({int col, int row})? _lastHoverCell;
   bool _hoverLinkResolved = false;
   bool _isLinkModifierActive = false;
+  static const Duration _kittyAnimationTickInterval = Duration(
+    milliseconds: 16,
+  );
   Timer? _linkHoverTimer;
+  Timer? _kittyAnimationTimer;
+  int _lastAnimatedKittyRevisionHash = -1;
+
+  /// Whether the Kitty Graphics animation timer is currently active.
+  @visibleForTesting
+  bool get debugIsKittyAnimationTimerActive =>
+      _kittyAnimationTimer?.isActive ?? false;
+
+  /// Current paint notification version for verifying repaint triggers in tests.
+  @visibleForTesting
+  int get debugPaintNotifyVersion => _paintNotifier.version;
   late SelectionGestureMachine _gestureMachine;
   int _lastTopVirtualRow = 0;
   Object? _lastSelectionEpoch;
@@ -484,6 +537,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   DateTime? _lastScrollAt;
 
   bool _hasReportedLayout = false;
+  Size? _lastLayoutSize;
   int _lastReportedCols = 0;
   int _lastReportedRows = 0;
   double _lastReportedCellW = 0.0;
@@ -549,6 +603,45 @@ final class TerminalSurfaceState extends State<TerminalSurface>
 
   /// Per-pane [GpuFrameWatchdog] monitoring custom CLI shaders.
   GpuFrameWatchdog get gpuFrameWatchdog => _gpuWatchdog;
+
+  /// Most recent logical layout size computed for the terminal grid, or `null`
+  /// before the first layout pass.
+  Size? get lastLogicalLayoutSize => _lastLayoutSize;
+
+  /// Injects a normalized `[0.0, 1.0]` pointer position into shader `iMouse`
+  /// uniforms without moving the OS cursor or forwarding PTY mouse events.
+  ///
+  /// Clamps [x] and [y] to `[0.0, 1.0]` and maps them to logical pixels using
+  /// [_lastLayoutSize] (falling back to the mounted [RenderBox] size when laid
+  /// out). Preserves the initial press origin while [pressed] remains `true`.
+  void injectShaderPointerNormalized({
+    required double x,
+    required double y,
+    bool pressed = false,
+  }) {
+    if (!mounted || x.isNaN || y.isNaN) return;
+    final layoutSize = _resolveLogicalLayoutSize();
+    if (layoutSize == null) return;
+    final lx = x.clamp(0.0, 1.0) * layoutSize.width;
+    final ly = y.clamp(0.0, 1.0) * layoutSize.height;
+    if (pressed && !_shaderPrimaryButtonDown) {
+      _shaderHasPointerClick = true;
+      _shaderClickLogicalX = math.max(lx, 1e-3);
+      _shaderClickLogicalY = math.max(ly, 1e-3);
+    }
+    _shaderPrimaryButtonDown = pressed;
+    _publishShaderPointer(lx, ly);
+  }
+
+  /// Resets injected shader pointer state and zeroes `iMouse` uniforms.
+  void clearInjectedShaderPointer() {
+    if (!mounted) return;
+    _shaderHasPointerClick = false;
+    _shaderPrimaryButtonDown = false;
+    _shaderClickLogicalX = 0.0;
+    _shaderClickLogicalY = 0.0;
+    _shaderMouseNotifier.update(0.0, 0.0, 0.0, 0.0, notify: _hasShaderBinding);
+  }
 
   /// Compiles and registers a custom CLI GLSL shader [source] under [id] with
   /// a bounded [timeout] (defaults to `4s`).
@@ -634,6 +727,9 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     if (listenable is TerminalBufferChangeSignal) {
       _lastExternalCellContentRevision = listenable.cellContentRevision;
     }
+    _hasSearchHighlights = _readHasSearchHighlights();
+    _rebuildSearchOverlayRepaint();
+    widget.searchHighlightsListenable?.addListener(_onSearchHighlightsChanged);
     _hadActiveBuffer = _activeBuffer != null;
     _lastTopVirtualRow = _effectiveTopVirtualRow;
     _lastSelectionEpoch = widget.selectionEpochProvider?.call();
@@ -648,6 +744,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _gpuWatchdog =
         widget.gpuFrameWatchdog ??
         GpuFrameWatchdog(
+          warmupFrameCount: GpuFrameWatchdog.recommendedWarmupFrameCount,
           isBuiltinPreset: ShaderRegionPresets.isPreset,
           onShaderQuarantined: _onWatchdogShaderQuarantined,
         );
@@ -880,6 +977,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         widget.imeClient ??
         TerminalImeClient(
           macosOptionAsAlt: widget.macosOptionAsAlt,
+          metaKeyPolicy: widget.metaKeyPolicy,
           routePrintableThroughIme: widget.enableIme,
         );
     _bindImeClient();
@@ -888,6 +986,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   void _bindImeClient() {
     _imeClient
       ..macosOptionAsAlt = widget.macosOptionAsAlt
+      ..metaKeyPolicy = widget.metaKeyPolicy
       ..routePrintableThroughIme = widget.enableIme
       ..bindSurfaceHandlers(
         kittyKeyboardFlags: () => _effectiveKittyFlags,
@@ -907,13 +1006,27 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       ..clearSurfaceHandlers();
   }
 
+  MouseCursor _resolveExternalMouseCursor() => _mapOsc22ToSystemCursor(
+    widget.mouseCursorNameProvider?.call() ?? widget.mouseCursorName,
+  );
+
+  bool _syncExternalMouseCursorFromProvider() {
+    if (widget.terminal != null || widget.mouseCursorNameProvider == null) {
+      return false;
+    }
+    final nextCursor = _resolveExternalMouseCursor();
+    if (nextCursor == _currentCursor) return false;
+    _currentCursor = nextCursor;
+    return true;
+  }
+
   void _initModeFlags() {
     _enableLigatures =
         widget.enableLigatures || (widget.terminal?.enableLigatures ?? false);
     _terminalBuiltinSelection = widget.terminal?.enableBuiltinSelection ?? true;
     _terminalBuiltinLinkOpen = widget.terminal?.enableBuiltinLinkOpen ?? true;
     if (widget.terminal == null) {
-      _currentCursor = _mapOsc22ToSystemCursor(widget.mouseCursorName);
+      _currentCursor = _resolveExternalMouseCursor();
     }
   }
 
@@ -979,8 +1092,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final media = MediaQuery.maybeOf(context);
-    final dpr = media?.devicePixelRatio ?? 1.0;
+    final maybeDpr = MediaQuery.maybeDevicePixelRatioOf(context);
+    final dpr = maybeDpr ?? 1.0;
     if (_ownsAtlasController) {
       final dprChanged =
           dpr.isFinite && dpr > 0.0 && _atlasController.devicePixelRatio != dpr;
@@ -1003,7 +1116,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
           ),
         );
       }
-    } else if (media != null &&
+    } else if (maybeDpr != null &&
         dpr.isFinite &&
         dpr > 0.0 &&
         _atlasController.devicePixelRatio != dpr) {
@@ -1037,6 +1150,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _syncTerminalAndBufferBindings(oldWidget);
     _syncThemeAndModeBindings(oldWidget);
     _syncCliShaderAndWatchdogBindings(oldWidget);
+    _syncSearchHighlightsBinding(oldWidget);
   }
 
   bool _didDirectBatchPropsChange(TerminalSurface oldWidget) =>
@@ -1096,6 +1210,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       _gpuWatchdog =
           widget.gpuFrameWatchdog ??
           GpuFrameWatchdog(
+            warmupFrameCount: GpuFrameWatchdog.recommendedWarmupFrameCount,
             isBuiltinPreset: ShaderRegionPresets.isPreset,
             onShaderQuarantined: _onWatchdogShaderQuarantined,
           );
@@ -1213,16 +1328,21 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       _terminalBuiltinSelection =
           widget.terminal?.enableBuiltinSelection ?? true;
       _terminalBuiltinLinkOpen = widget.terminal?.enableBuiltinLinkOpen ?? true;
+      if (widget.terminal != null) {
+        _currentCursor = SystemMouseCursors.basic;
+      }
       _bindTerminalStreams();
       _syncTerminalCellMetrics();
     } else if (oldWidget.enableLigatures != widget.enableLigatures) {
       _enableLigatures = widget.enableLigatures;
     }
 
-    if (oldWidget.terminal == null &&
-        widget.terminal == null &&
-        oldWidget.mouseCursorName != widget.mouseCursorName) {
-      _currentCursor = _mapOsc22ToSystemCursor(widget.mouseCursorName);
+    if (widget.terminal == null &&
+        (widget.mouseCursorNameProvider != null ||
+            oldWidget.terminal != null ||
+            oldWidget.mouseCursorName != widget.mouseCursorName ||
+            oldWidget.mouseCursorNameProvider != null)) {
+      _currentCursor = _resolveExternalMouseCursor();
     }
 
     if (oldWidget.bufferListenable != widget.bufferListenable) {
@@ -1257,7 +1377,10 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     if (bindingsChanged) {
       _scheduleGeometrySync();
     }
-    if (activeBuf == null) return;
+    if (activeBuf == null) {
+      _stopKittyAnimationTimer();
+      return;
+    }
     if (!alreadyPrepared &&
         (bindingsChanged || widget.bufferListenable == null)) {
       _prepareBufferResources(activeBuf);
@@ -1306,10 +1429,15 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   @override
   void dispose() {
     _stopLinkHoverTicker();
+    _stopKittyAnimationTimer();
     _disposeCliShaderAndWatchdog();
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_onHardwareKeyEvent);
     widget.bufferListenable?.removeListener(_onExternalBufferChanged);
+    widget.searchHighlightsListenable?.removeListener(
+      _onSearchHighlightsChanged,
+    );
+    _searchOverlayRepaint = null;
     _cancelTerminalStreams();
     _disposeOwnedControllers();
     _disposeComposingPainter();
@@ -1419,11 +1547,11 @@ final class TerminalSurfaceState extends State<TerminalSurface>
 
   void _syncTerminalCellMetrics() {
     final terminal = widget.terminal;
-    final atlas = _atlasController.atlas;
-    if (terminal == null || atlas == null) return;
+    if (terminal == null || _atlasController.atlas == null) return;
+    final (physCellW, physCellH) = _atlasController.exactCellPixelSize;
     terminal
-      ..updateExactCellPixelSize(atlas.cellWidth, atlas.cellHeight)
-      ..updateCellPixelSize(atlas.cellWidth.round(), atlas.cellHeight.round());
+      ..updateExactCellPixelSize(physCellW, physCellH)
+      ..updateCellPixelSize(physCellW.round(), physCellH.round());
   }
 
   void _onExternalBufferChanged() {
@@ -1437,6 +1565,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         widget.cursorPositionProvider?.call() ?? widget.cursorPosition;
     final cursorMoved = cursor != _lastCursorPosition;
     _lastCursorPosition = cursor;
+    final cursorShapeChanged = _syncExternalMouseCursorFromProvider();
 
     final listenable = widget.bufferListenable;
     var overlayOnly = false;
@@ -1454,6 +1583,9 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     if (overlayOnly) {
       _syncCellTransformsAndRegions(buf, force: true);
       _paintNotifier.notifyTransformTick();
+      if (cursorShapeChanged) {
+        setState(() {});
+      }
       return;
     }
 
@@ -1469,6 +1601,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     }
     final needsWidgetRebuild =
         linkChanged ||
+        cursorShapeChanged ||
         !hasBuf ||
         !_hadActiveBuffer ||
         !identical(buf, _lastPaintedBuffer) ||
@@ -1489,6 +1622,47 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _syncComposingPainter();
     setState(() {});
     _scheduleGeometrySync();
+  }
+
+  bool _readHasSearchHighlights() =>
+      widget.searchHighlightsProvider?.call().isNotEmpty ?? false;
+
+  void _rebuildSearchOverlayRepaint() {
+    final listenable = widget.searchHighlightsListenable;
+    _searchOverlayRepaint = listenable == null
+        ? _paintNotifier
+        : Listenable.merge(<Listenable>[_paintNotifier, listenable]);
+  }
+
+  void _syncSearchHighlightsBinding(TerminalSurface oldWidget) {
+    if (!identical(
+      oldWidget.searchHighlightsListenable,
+      widget.searchHighlightsListenable,
+    )) {
+      oldWidget.searchHighlightsListenable?.removeListener(
+        _onSearchHighlightsChanged,
+      );
+      widget.searchHighlightsListenable?.addListener(
+        _onSearchHighlightsChanged,
+      );
+      _rebuildSearchOverlayRepaint();
+    }
+    _hasSearchHighlights = _readHasSearchHighlights();
+    if (_hasSearchHighlights &&
+        (widget.searchHighlightsListenable == null ||
+            oldWidget.topVirtualRow != widget.topVirtualRow)) {
+      _paintNotifier.notify();
+    }
+  }
+
+  void _onSearchHighlightsChanged() {
+    if (!mounted) return;
+    final next = _readHasSearchHighlights();
+    if (next != _hasSearchHighlights) {
+      setState(() {
+        _hasSearchHighlights = next;
+      });
+    }
   }
 
   void _onFocusChanged() {
@@ -1637,6 +1811,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       _bufferResourcesDirty = false;
     }
     _kittyCache.ensureForBuffer(buffer);
+    _lastAnimatedKittyRevisionHash = computeScopedKittyRevisionHash(buffer);
+    _syncKittyAnimationTimer(buffer);
     _atlasController.ensureFallbackPaintersForBuffer(
       buffer,
       defaultForegroundArgb: widget.foregroundColor.toARGB32(),
@@ -1644,6 +1820,83 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       faintOpacity: widget.faintOpacity,
       palette: widget.palette,
     );
+  }
+
+  static bool _hasVisibleRunningKittyAnimations(Buffer? buffer) {
+    if (KittyImageRegistry.global.hasRunningAnimations) return true;
+    if (buffer == null) return false;
+    for (final entry in buffer.scopedKittyRegistries) {
+      if (entry.registry.hasRunningAnimations) return true;
+    }
+    return false;
+  }
+
+  void _syncKittyAnimationTimer(Buffer? buffer) {
+    if (!mounted || !_hasVisibleRunningKittyAnimations(buffer)) {
+      _stopKittyAnimationTimer();
+      return;
+    }
+    if (_kittyAnimationTimer != null) return;
+    _kittyAnimationTimer = Timer.periodic(
+      _kittyAnimationTickInterval,
+      (_) => _onKittyAnimationTick(),
+    );
+  }
+
+  void _onKittyAnimationTick() {
+    if (!mounted) {
+      _stopKittyAnimationTimer();
+      return;
+    }
+    final buf = _activeBuffer;
+    if (buf == null) {
+      _stopKittyAnimationTimer();
+      return;
+    }
+    var anyChanged = false;
+    if (_hasVisibleRunningKittyAnimations(buf)) {
+      final nowMs = clock.now().millisecondsSinceEpoch;
+      anyChanged = _advanceVisibleKittyAnimations(buf, nowMs);
+    }
+    final nextHash = computeScopedKittyRevisionHash(buf);
+    if (nextHash != _lastAnimatedKittyRevisionHash) {
+      _lastAnimatedKittyRevisionHash = nextHash;
+      anyChanged = true;
+    }
+    if (anyChanged) {
+      _kittyCache.ensureForBuffer(buf);
+      _notifyDirectSurfaceVisualChange();
+    }
+    if (!_hasVisibleRunningKittyAnimations(buf)) {
+      _stopKittyAnimationTimer();
+    }
+  }
+
+  static bool _advanceVisibleKittyAnimations(Buffer buf, int nowMs) {
+    final visited = Set<KittyImageRegistry>.identity();
+    var anyChanged = false;
+    if (KittyImageRegistry.global.hasRunningAnimations) {
+      visited.add(KittyImageRegistry.global);
+      final before = KittyImageRegistry.global.revision;
+      if (KittyImageRegistry.global.advanceAnimations(nowMs) ||
+          KittyImageRegistry.global.revision != before) {
+        anyChanged = true;
+      }
+    }
+    for (final entry in buf.scopedKittyRegistries) {
+      final reg = entry.registry;
+      if (!reg.hasRunningAnimations || !visited.add(reg)) continue;
+      final before = reg.revision;
+      if (reg.advanceAnimations(nowMs) || reg.revision != before) {
+        anyChanged = true;
+      }
+    }
+    return anyChanged;
+  }
+
+  void _stopKittyAnimationTimer() {
+    _kittyAnimationTimer?.cancel();
+    _kittyAnimationTimer = null;
   }
 
   void _scheduleGeometrySync() {
@@ -1696,12 +1949,16 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     widget.terminal?.injectEvent(event);
   }
 
-  bool _handleHostShortcut(KeyEvent event, Set<term.Modifier> mods) {
-    if (widget.onHostShortcut?.call(event, mods) ?? false) {
-      return true;
+  HostShortcutResult _handleHostShortcut(
+    KeyEvent event,
+    Set<term.Modifier> mods,
+  ) {
+    final hostResult = widget.onHostShortcut?.call(event, mods) ?? .unhandled;
+    if (hostResult != .unhandled) {
+      return hostResult;
     }
     if (!widget.enableHostShortcuts) {
-      return false;
+      return .unhandled;
     }
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.f12) {
@@ -1710,7 +1967,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       } else {
         unawaited(_performTakeScreenshot());
       }
-      return true;
+      return .handled;
     }
     if (_builtinSelectionEnabled &&
         _selectionController.hasSelection &&
@@ -1718,13 +1975,13 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       if (event is KeyDownEvent) {
         _gestureMachine.dispatch(.copyShortcut);
       }
-      return true;
+      return .handled;
     }
     if (isTerminalPasteShortcut(key, mods)) {
       unawaited(_pasteFromClipboard());
-      return true;
+      return .handled;
     }
-    return false;
+    return .unhandled;
   }
 
   Future<void> _writeToClipboard(String text) async {
@@ -1913,14 +2170,25 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _scrollRemainderDy -= rawSteps * cellH;
     _hoverLinkResolved = false;
 
-    final (col, row, _) = _clampCellToActiveGrid(
+    final (:col, :row, :effCols, :effRows) = _clampCellToActiveGrid(
       (event.localPosition.dx / cellW).floor(),
       (event.localPosition.dy / cellH).floor(),
       maxCol,
       maxRow,
     );
-    final pixelX = event.localPosition.dx.floor().clamp(0, 100000) + 1;
-    final pixelY = event.localPosition.dy.floor().clamp(0, 100000) + 1;
+    final dpr = _effectiveDpr(atlas);
+    final pixelX = _clampPhysicalPixel(
+      event.localPosition.dx,
+      dpr,
+      effCols,
+      cellW,
+    );
+    final pixelY = _clampPhysicalPixel(
+      event.localPosition.dy,
+      dpr,
+      effRows,
+      cellH,
+    );
     final steps = rawSteps.abs().clamp(1, _maxWheelStepsPerEvent);
     final button = rawSteps < 0
         ? term.MouseButton.wheelUp
@@ -1943,7 +2211,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _syncVirtualScrollSelection();
   }
 
-  (int, int, int) _clampCellToActiveGrid(
+  ({int col, int row, int effCols, int effRows}) _clampCellToActiveGrid(
     int rawCol,
     int rawRow,
     int maxC,
@@ -1957,9 +2225,10 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         ? math.max(1, math.min(maxR, active.$2))
         : maxR;
     return (
-      rawCol.clamp(0, effCols - 1),
-      rawRow.clamp(0, effRows - 1),
-      effRows,
+      col: rawCol.clamp(0, effCols - 1),
+      row: rawRow.clamp(0, effRows - 1),
+      effCols: effCols,
+      effRows: effRows,
     );
   }
 
@@ -1995,26 +2264,57 @@ final class TerminalSurfaceState extends State<TerminalSurface>
 
     final rawCol = (event.localPosition.dx / atlas.cellWidth).floor();
     final rawRow = (event.localPosition.dy / atlas.cellHeight).floor();
-    final (clampedCol, clampedRow, effRows) = _clampCellToActiveGrid(
-      rawCol,
-      rawRow,
-      maxCol,
-      maxRow,
-    );
+    final (col: clampedCol, row: clampedRow, :effCols, :effRows) =
+        _clampCellToActiveGrid(rawCol, rawRow, maxCol, maxRow);
+    final dpr = _effectiveDpr(atlas);
     return (
       col: clampedCol,
       row: clampedRow,
       rawRow: rawRow,
       effRows: effRows,
-      pixelX: event.localPosition.dx.floor().clamp(0, 100000) + 1,
-      pixelY: event.localPosition.dy.floor().clamp(0, 100000) + 1,
+      pixelX: _clampPhysicalPixel(
+        event.localPosition.dx,
+        dpr,
+        effCols,
+        atlas.cellWidth,
+      ),
+      pixelY: _clampPhysicalPixel(
+        event.localPosition.dy,
+        dpr,
+        effRows,
+        atlas.cellHeight,
+      ),
     );
   }
 
-  void _updateShaderPointerState(PointerEvent event) {
-    final lx = event.localPosition.dx;
-    final ly = event.localPosition.dy;
-    _syncShaderPointerButtons(event, lx, ly);
+  static int _clampPhysicalPixel(
+    double localCoord,
+    double dpr,
+    int effCells,
+    double cellSize,
+  ) {
+    final maxPixel = math.max(1, (effCells * cellSize * dpr).round());
+    return (localCoord * dpr).floor().clamp(0, maxPixel - 1) + 1;
+  }
+
+  static double _effectiveDpr(GlyphAtlas atlas) =>
+      atlas.devicePixelRatio.isFinite && atlas.devicePixelRatio > 0.0
+      ? atlas.devicePixelRatio
+      : 1.0;
+
+  Size? _resolveLogicalLayoutSize() {
+    final cached = _lastLayoutSize;
+    if (cached != null && !cached.isEmpty) return cached;
+    final renderObject = context.findRenderObject();
+    if (renderObject is RenderBox &&
+        renderObject.hasSize &&
+        !renderObject.size.isEmpty) {
+      return renderObject.size;
+    }
+    return null;
+  }
+
+  void _publishShaderPointer(double lx, double ly) {
     final sign = _shaderPrimaryButtonDown ? 1.0 : -1.0;
     final clickZ = _shaderHasPointerClick ? sign * _shaderClickLogicalX : 0.0;
     final clickW = _shaderHasPointerClick ? sign * _shaderClickLogicalY : 0.0;
@@ -2025,6 +2325,13 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       clickW,
       notify: _hasShaderBinding,
     );
+  }
+
+  void _updateShaderPointerState(PointerEvent event) {
+    final lx = event.localPosition.dx;
+    final ly = event.localPosition.dy;
+    _syncShaderPointerButtons(event, lx, ly);
+    _publishShaderPointer(lx, ly);
   }
 
   void _syncShaderPointerButtons(PointerEvent event, double lx, double ly) {
@@ -2280,12 +2587,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     if (cell == null) return;
     final buf = _activeBuffer;
     if (buf == null || buf.width <= 0 || buf.height <= 0) return;
-    final (clampedCol, clampedRow, effRows) = _clampCellToActiveGrid(
-      cell.col,
-      cell.row,
-      buf.width,
-      buf.height,
-    );
+    final (col: clampedCol, row: clampedRow, effCols: _, :effRows) =
+        _clampCellToActiveGrid(cell.col, cell.row, buf.width, buf.height);
     _gestureMachine.dispatch(.pointerDrag, (
       col: clampedCol,
       row: clampedRow,
@@ -2598,31 +2901,49 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       ? '0x${argb.toRadixString(16).padLeft(8, '0').toUpperCase()}'
       : null;
 
-  MouseCursor _mapOsc22ToSystemCursor(String? cursorName) =>
-      switch (cursorName) {
-        null || '' || 'default' => SystemMouseCursors.basic,
-        'text' => SystemMouseCursors.text,
-        'pointer' => SystemMouseCursors.click,
-        'crosshair' => SystemMouseCursors.precise,
-        'help' => SystemMouseCursors.help,
-        'progress' => SystemMouseCursors.progress,
-        'wait' => SystemMouseCursors.wait,
-        'move' => SystemMouseCursors.move,
-        'not-allowed' => SystemMouseCursors.forbidden,
-        'grab' => SystemMouseCursors.grab,
-        'grabbing' => SystemMouseCursors.grabbing,
-        'none' => SystemMouseCursors.none,
-        'alias' => SystemMouseCursors.alias,
-        'copy' => SystemMouseCursors.copy,
-        'cell' => SystemMouseCursors.cell,
-        'no-drop' => SystemMouseCursors.noDrop,
-        'zoom-in' => SystemMouseCursors.zoomIn,
-        'zoom-out' => SystemMouseCursors.zoomOut,
-        'ns-resize' => SystemMouseCursors.resizeUpDown,
-        'ew-resize' => SystemMouseCursors.resizeLeftRight,
-        'all-scroll' => SystemMouseCursors.allScroll,
-        _ => SystemMouseCursors.basic,
-      };
+  MouseCursor _mapOsc22ToSystemCursor(String? cursorName) {
+    final pointer = term.MousePointer.fromOsc22Name(cursorName);
+    if (pointer == null) return SystemMouseCursors.basic;
+    return switch (pointer) {
+      term.MousePointer.defaultCursor => SystemMouseCursors.basic,
+      term.MousePointer.text => SystemMouseCursors.text,
+      term.MousePointer.pointer => SystemMouseCursors.click,
+      term.MousePointer.crosshair => SystemMouseCursors.precise,
+      term.MousePointer.help => SystemMouseCursors.help,
+      term.MousePointer.progress => SystemMouseCursors.progress,
+      term.MousePointer.wait => SystemMouseCursors.wait,
+      term.MousePointer.move => SystemMouseCursors.move,
+      term.MousePointer.notAllowed => SystemMouseCursors.forbidden,
+      term.MousePointer.grab => SystemMouseCursors.grab,
+      term.MousePointer.grabbing => SystemMouseCursors.grabbing,
+      term.MousePointer.none => SystemMouseCursors.none,
+      term.MousePointer.alias => SystemMouseCursors.alias,
+      term.MousePointer.copy => SystemMouseCursors.copy,
+      term.MousePointer.cell => SystemMouseCursors.cell,
+      term.MousePointer.noDrop => SystemMouseCursors.noDrop,
+      term.MousePointer.zoomIn => SystemMouseCursors.zoomIn,
+      term.MousePointer.zoomOut => SystemMouseCursors.zoomOut,
+      term.MousePointer.resizeUpDown => SystemMouseCursors.resizeUpDown,
+      term.MousePointer.resizeLeftRight => SystemMouseCursors.resizeLeftRight,
+      term.MousePointer.allScroll => SystemMouseCursors.allScroll,
+      term.MousePointer.contextMenu => SystemMouseCursors.contextMenu,
+      term.MousePointer.verticalText => SystemMouseCursors.verticalText,
+      term.MousePointer.colResize => SystemMouseCursors.resizeColumn,
+      term.MousePointer.rowResize => SystemMouseCursors.resizeRow,
+      term.MousePointer.resizeUp => SystemMouseCursors.resizeUp,
+      term.MousePointer.resizeDown => SystemMouseCursors.resizeDown,
+      term.MousePointer.resizeLeft => SystemMouseCursors.resizeLeft,
+      term.MousePointer.resizeRight => SystemMouseCursors.resizeRight,
+      term.MousePointer.resizeUpLeft => SystemMouseCursors.resizeUpLeft,
+      term.MousePointer.resizeUpRight => SystemMouseCursors.resizeUpRight,
+      term.MousePointer.resizeDownLeft => SystemMouseCursors.resizeDownLeft,
+      term.MousePointer.resizeDownRight => SystemMouseCursors.resizeDownRight,
+      term.MousePointer.resizeUpRightDownLeft =>
+        SystemMouseCursors.resizeUpRightDownLeft,
+      term.MousePointer.resizeUpLeftDownRight =>
+        SystemMouseCursors.resizeUpLeftDownRight,
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2640,9 +2961,16 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       atlas.cellWidth,
       atlas.cellHeight,
     );
-    _syncTerminalSizeAndIme(cols, rows, atlas.cellWidth, atlas.cellHeight);
+    final dpr = _effectiveDpr(atlas);
+    _syncTerminalSizeAndIme(
+      cols,
+      rows,
+      atlas.cellWidth * dpr,
+      atlas.cellHeight * dpr,
+    );
 
     final layoutSize = Size(cols * atlas.cellWidth, rows * atlas.cellHeight);
+    _lastLayoutSize = layoutSize;
     return Focus(
       focusNode: _focusNode,
       autofocus: widget.autofocus,
@@ -2760,6 +3088,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     hoveredLinkStyler: widget.hoveredLinkStyler,
     kittyImages: _kittyCache.images,
     kittyImagesById: _kittyCache.imagesById,
+    kittyDecodedRgba: _kittyCache.decodedRgbaPixels,
     defaultForegroundArgb: widget.foregroundColor.toARGB32(),
     defaultBackgroundArgb: effectiveBgColor.toARGB32(),
     faintOpacity: widget.faintOpacity,
@@ -2793,6 +3122,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       cursor == _cachedDirectCursor &&
       activePty == _cachedDirectPtySize &&
       buf.regionRevision == _cachedDirectRegionRev &&
+      computeScopedKittyRevisionHash(buf) == _cachedDirectKittyRev &&
       buf.hasCellTransforms == _cachedDirectHasTransforms;
 
   bool _canReuseDirectBatchCache({
@@ -2867,6 +3197,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _cachedDirectPtySize = activePty;
     _cachedDirectRegionRev = buf.regionRevision;
     _cachedDirectTransformRev = buf.transformRevision;
+    _cachedDirectKittyRev = computeScopedKittyRevisionHash(buf);
     _cachedDirectHasTransforms = buf.hasCellTransforms;
   }
 
@@ -3169,71 +3500,131 @@ final class TerminalSurfaceState extends State<TerminalSurface>
               ),
             ),
     );
-    if (!_hasShaderBinding) {
-      return canvasBox;
-    }
-    final atlas = _atlasController.atlas!;
-    final Widget shaderHost = TerminalShaderHost(
-      controller: widget.shaderController,
-      config: widget.shaderConfig ?? TerminalShaderConfig.empty,
-      paneKey: widget.key?.toString(),
-      cursorRectLogicalProvider: _readCursorRectLogical,
-      cursorColorArgb: widget.palette.cursorColor.argb,
-      cursorStyle: widget.cursorStyle,
-      cursorVisible:
-          widget.cursorVisibleProvider?.call() ?? widget.cursorVisible,
-      cursorVisibleProvider: widget.cursorVisibleProvider,
-      isFocused: _focusNode.hasFocus,
-      foregroundArgb: widget.foregroundColor.toARGB32(),
-      backgroundArgb: widget.backgroundColor.toARGB32(),
-      palette256Argb: _resolvePalette256Argb(),
-      cellSizeLogical: Size(atlas.cellWidth, atlas.cellHeight),
-      activityListenable: _paintNotifier,
-      activitySignal: _directPaintVersion,
-      directTerminalBatchProvider: buf == null
-          ? null
-          : _stageDirectTerminalBatch,
-      atlasImage: atlas.image,
-      atlasDevicePixelRatio: atlas.devicePixelRatio,
-      directLogicalSize: layoutSize,
-      cliShaderRegistry: _cliShaderRegistry,
-      watchdog: _gpuWatchdog,
-      regionLayoutsProvider: buf == null ? null : _provideRegionLayouts,
-      regionFallbackRenderer: buf == null ? null : _renderRegionsFallbackAsync,
-      mouseLogicalListenable: _shaderMouseNotifier,
-      maxAmbientFps: widget.maxAmbientFps,
-      child: canvasBox,
-    );
-    if (activeComposingText.isEmpty) {
-      return shaderHost;
-    }
+    final atlas = _atlasController.atlas;
+    final Widget baseSurface = _hasShaderBinding
+        ? _buildShaderHost(
+            layoutSize: layoutSize,
+            atlas: atlas!,
+            buf: buf,
+            canvasBox: canvasBox,
+          )
+        : canvasBox;
+    final showSearchOverlay =
+        _hasSearchHighlights &&
+        widget.searchHighlightsProvider != null &&
+        buf != null &&
+        atlas != null;
+    final showComposingOverlay =
+        _hasShaderBinding && activeComposingText.isNotEmpty && atlas != null;
     return Stack(
       fit: StackFit.passthrough,
       children: <Widget>[
-        shaderHost,
-        Positioned.fill(
-          child: IgnorePointer(
-            child: CustomPaint(
-              size: layoutSize,
-              painter: _TerminalComposingOverlayPainter(
-                cellWidth: atlas.cellWidth,
-                cellHeight: atlas.cellHeight,
-                cursorCol: cursor?.col ?? 0,
-                cursorRow: cursor?.row ?? 0,
-                composingText: activeComposingText,
-                composingPainter: _composingPainter,
-                fontFamily: _atlasController.fontFamily,
-                fontFamilyFallback: _atlasController.fontFamilyFallback,
-                fontSize: atlas.fontSize,
-                defaultForegroundArgb: widget.foregroundColor.toARGB32(),
-                defaultBackgroundArgb: effectiveBgColor.toARGB32(),
-              ),
-            ),
+        baseSurface,
+        if (showSearchOverlay)
+          _buildSearchHighlightOverlay(
+            layoutSize: layoutSize,
+            atlas: atlas,
+            buf: buf,
           ),
-        ),
+        if (showComposingOverlay)
+          _buildComposingOverlay(
+            layoutSize: layoutSize,
+            atlas: atlas,
+            cursor: cursor,
+            activeComposingText: activeComposingText,
+            effectiveBgColor: effectiveBgColor,
+          ),
       ],
     );
   }
+
+  Widget _buildShaderHost({
+    required Size layoutSize,
+    required GlyphAtlas atlas,
+    required Buffer? buf,
+    required Widget canvasBox,
+  }) => TerminalShaderHost(
+    controller: widget.shaderController,
+    config: widget.shaderConfig ?? TerminalShaderConfig.empty,
+    paneKey: widget.key?.toString(),
+    cursorRectLogicalProvider: _readCursorRectLogical,
+    cursorColorArgb: widget.palette.cursorColor.argb,
+    cursorStyle: widget.cursorStyle,
+    cursorVisible: widget.cursorVisibleProvider?.call() ?? widget.cursorVisible,
+    cursorVisibleProvider: widget.cursorVisibleProvider,
+    isFocused: _focusNode.hasFocus,
+    foregroundArgb: widget.foregroundColor.toARGB32(),
+    backgroundArgb: widget.backgroundColor.toARGB32(),
+    palette256Argb: _resolvePalette256Argb(),
+    cellSizeLogical: Size(atlas.cellWidth, atlas.cellHeight),
+    activityListenable: _paintNotifier,
+    activitySignal: _directPaintVersion,
+    directTerminalBatchProvider: buf == null ? null : _stageDirectTerminalBatch,
+    atlasImage: atlas.image,
+    atlasDevicePixelRatio: atlas.devicePixelRatio,
+    directLogicalSize: layoutSize,
+    cliShaderRegistry: _cliShaderRegistry,
+    watchdog: _gpuWatchdog,
+    regionLayoutsProvider: buf == null ? null : _provideRegionLayouts,
+    regionFallbackRenderer: buf == null ? null : _renderRegionsFallbackAsync,
+    mouseLogicalListenable: _shaderMouseNotifier,
+    maxAmbientFps: widget.maxAmbientFps,
+    child: canvasBox,
+  );
+
+  Widget _buildSearchHighlightOverlay({
+    required Size layoutSize,
+    required GlyphAtlas atlas,
+    required Buffer buf,
+  }) => Positioned.fill(
+    child: IgnorePointer(
+      child: CustomPaint(
+        size: layoutSize,
+        painter: TerminalSearchHighlightPainter(
+          repaint: _searchOverlayRepaint,
+          highlightsProvider: widget.searchHighlightsProvider!,
+          topVirtualRowProvider: _readEffectiveTopVirtualRow,
+          cellWidth: atlas.cellWidth,
+          cellHeight: atlas.cellHeight,
+          cols: buf.width,
+          rows: buf.height,
+          matchColor:
+              widget.searchMatchColor ??
+              Color(widget.palette.resolveAnsi256(4).argb),
+          activeMatchColor:
+              widget.activeSearchMatchColor ??
+              Color(widget.palette.resolveAnsi256(3).argb),
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildComposingOverlay({
+    required Size layoutSize,
+    required GlyphAtlas atlas,
+    required ({int col, int row})? cursor,
+    required String activeComposingText,
+    required Color effectiveBgColor,
+  }) => Positioned.fill(
+    child: IgnorePointer(
+      child: CustomPaint(
+        size: layoutSize,
+        painter: _TerminalComposingOverlayPainter(
+          cellWidth: atlas.cellWidth,
+          cellHeight: atlas.cellHeight,
+          cursorCol: cursor?.col ?? 0,
+          cursorRow: cursor?.row ?? 0,
+          composingText: activeComposingText,
+          composingPainter: _composingPainter,
+          fontFamily: _atlasController.fontFamily,
+          fontFamilyFallback: _atlasController.fontFamilyFallback,
+          fontSize: atlas.fontSize,
+          defaultForegroundArgb: widget.foregroundColor.toARGB32(),
+          defaultBackgroundArgb: effectiveBgColor.toARGB32(),
+        ),
+      ),
+    ),
+  );
 }
 
 final class _TerminalComposingOverlayPainter extends CustomPainter {
@@ -3310,13 +3701,18 @@ final class _KittyGpuImageCache {
 
   final VoidCallback onDecoded;
   final Map<KittyImageData, ui.Image> images = {};
+  final Map<KittyImageData, Uint8List> decodedRgbaPixels = {};
   final Map<(KittyImageRegistry, int), ui.Image> imagesById = {};
+  final Map<(KittyImageRegistry, int), KittyImageData> _dataBySlot = {};
   final Set<KittyImageData> _decoding = Set.identity();
+  final List<ui.Image> _pendingDisposals = <ui.Image>[];
+  bool _postFrameDisposalScheduled = false;
   bool _disposed = false;
 
   _KittyGpuImageCache({required this.onDecoded});
 
   void ensureForBuffer(Buffer buffer) {
+    _ensureRegistriesPlacementsAndAnimations(buffer);
     if (!buffer.hasKittyImages) return;
     final width = buffer.width;
     final total = width * buffer.height;
@@ -3354,6 +3750,44 @@ final class _KittyGpuImageCache {
     }
   }
 
+  void _ensureRegistriesPlacementsAndAnimations(Buffer buffer) {
+    final visited = Set<KittyImageRegistry>.identity();
+    if (KittyImageRegistry.global.hasPlacements ||
+        KittyImageRegistry.global.hasRunningAnimations) {
+      visited.add(KittyImageRegistry.global);
+      _ensureSingleRegistry(KittyImageRegistry.global);
+    }
+    for (final entry in buffer.scopedKittyRegistries) {
+      final reg = entry.registry;
+      if (!visited.add(reg)) continue;
+      if (reg.hasPlacements || reg.hasRunningAnimations) {
+        _ensureSingleRegistry(reg);
+      }
+    }
+  }
+
+  void _ensureSingleRegistry(KittyImageRegistry registry) {
+    final activeAlt = registry.activeAltScreen;
+    for (final placement in registry.allPlacements) {
+      if (placement.isAltScreen != activeAlt) continue;
+      _ensureActiveAndNextFrame(registry, placement.imageId);
+    }
+  }
+
+  void _ensureActiveAndNextFrame(KittyImageRegistry registry, int imageId) {
+    final active = registry.activeImageData(imageId);
+    if (active != null) {
+      _ensureImage(registry, active);
+    }
+    final anim = registry.lookupAnimation(imageId);
+    if (anim == null || anim.frames.length <= 1) return;
+    final nextIdx = (anim.currentFrameIndex + 1) % anim.frames.length;
+    final nextData = anim.frames[nextIdx].imageData;
+    if (!identical(nextData, active)) {
+      _ensureImage(registry, nextData);
+    }
+  }
+
   KittyImageData? _resolveAndEnsure(
     Buffer buffer,
     int x,
@@ -3364,9 +3798,9 @@ final class _KittyGpuImageCache {
     final imageId = extractKittyCellImageId(char, buffer.getForeground(x, y));
     if (imageId == 0) return lastKittyData;
     final registry = buffer.lookupKittyRegistry(x, y);
-    final data = registry.lookupImage(imageId);
+    final data = registry.activeImageData(imageId);
     if (data != null && !identical(data, lastKittyData)) {
-      _ensureImage(registry, data);
+      _ensureActiveAndNextFrame(registry, imageId);
       return data;
     }
     return lastKittyData;
@@ -3399,7 +3833,7 @@ final class _KittyGpuImageCache {
   static bool _isValidPngPayload(KittyImageData data) {
     final w = data.pixelWidth;
     final h = data.pixelHeight;
-    if (w <= 0 || w > 4096 || h <= 0 || h > 4096 || w * h > 4194304) {
+    if (w <= 0 || w > 8192 || h <= 0 || h > 8192 || w * h > 16777216) {
       return false;
     }
     final bytes = data.rgbaPixels;
@@ -3428,6 +3862,28 @@ final class _KittyGpuImageCache {
       _decoding.remove(data);
       return;
     }
+    final cpuDecoded = await decodeKittyPngToRgbaAsync(data.rgbaPixels);
+    if (_disposed) {
+      _decoding.remove(data);
+      return;
+    }
+    if (cpuDecoded != null &&
+        cpuDecoded.width == data.pixelWidth &&
+        cpuDecoded.height == data.pixelHeight) {
+      ui.decodeImageFromPixels(
+        cpuDecoded.rgba,
+        cpuDecoded.width,
+        cpuDecoded.height,
+        ui.PixelFormat.rgba8888,
+        (decoded) => _onImageDecoded(
+          registry,
+          data,
+          decoded,
+          decodedRgba: cpuDecoded.rgba,
+        ),
+      );
+      return;
+    }
     ui.Codec? codec;
     try {
       codec = await ui.instantiateImageCodec(
@@ -3444,32 +3900,102 @@ final class _KittyGpuImageCache {
     }
   }
 
+  void _scheduleImageDisposal(ui.Image image) {
+    _pendingDisposals.add(image);
+    if (_postFrameDisposalScheduled) return;
+    _postFrameDisposalScheduled = true;
+    final scheduler = SchedulerBinding.instance;
+    scheduler.addPostFrameCallback((_) => _flushPendingDisposals());
+    if (scheduler.schedulerPhase == SchedulerPhase.idle) {
+      scheduler.ensureVisualUpdate();
+    }
+  }
+
+  void _flushPendingDisposals() {
+    _postFrameDisposalScheduled = false;
+    if (_pendingDisposals.isEmpty) return;
+    for (final image in _pendingDisposals) {
+      image.dispose();
+    }
+    _pendingDisposals.clear();
+  }
+
   void _evictOldest() {
     final oldestKey = images.keys.first;
     final evicted = images.remove(oldestKey);
+    decodedRgbaPixels.remove(oldestKey);
     if (evicted == null) return;
     imagesById.removeWhere((_, img) => identical(img, evicted));
-    evicted.dispose();
+    _dataBySlot.removeWhere((_, cached) => cached == oldestKey);
+    _scheduleImageDisposal(evicted);
+  }
+
+  static bool _isLiveImageData(
+    KittyImageRegistry registry,
+    KittyImageData data,
+  ) {
+    if (identical(registry.lookupImage(data.imageId), data)) return true;
+    final anim = registry.lookupAnimation(data.imageId);
+    if (anim == null) return false;
+    for (final frame in anim.frames) {
+      if (identical(frame.imageData, data)) return true;
+    }
+    return false;
+  }
+
+  bool _isStaleDecodedImage(
+    KittyImageRegistry registry,
+    KittyImageData data,
+    KittyImageData? previousData,
+  ) {
+    if (!_isLiveImageData(registry, data)) return true;
+    if (registry.lookupAnimation(data.imageId) != null) return false;
+    final currentData = registry.lookupImage(data.imageId);
+    return previousData != null &&
+        identical(previousData, currentData) &&
+        !identical(previousData, data);
   }
 
   void _onImageDecoded(
     KittyImageRegistry registry,
     KittyImageData data,
-    ui.Image decoded,
-  ) {
+    ui.Image decoded, {
+    Uint8List? decodedRgba,
+  }) {
     _decoding.remove(data);
     if (_disposed) {
       decoded.dispose();
       return;
+    }
+    final slot = (registry, data.imageId);
+    final previousData = _dataBySlot[slot];
+    if (_isStaleDecodedImage(registry, data, previousData)) {
+      decoded.dispose();
+      return;
+    }
+    if (previousData != null &&
+        !identical(previousData, data) &&
+        !_isLiveImageData(registry, previousData)) {
+      final superseded = images.remove(previousData);
+      decodedRgbaPixels.remove(previousData);
+      if (superseded != null && !identical(superseded, decoded)) {
+        _scheduleImageDisposal(superseded);
+      }
     }
     while (images.length >= _maxKittyGpuImages && !images.containsKey(data)) {
       _evictOldest();
     }
     final old = images[data];
     images[data] = decoded;
-    imagesById[(registry, data.imageId)] = decoded;
+    if (decodedRgba != null) {
+      decodedRgbaPixels[data] = decodedRgba;
+    } else {
+      decodedRgbaPixels.remove(data);
+    }
+    imagesById[slot] = decoded;
+    _dataBySlot[slot] = data;
     if (old != null && !identical(old, decoded)) {
-      old.dispose();
+      _scheduleImageDisposal(old);
     }
     onDecoded();
   }
@@ -3477,11 +4003,14 @@ final class _KittyGpuImageCache {
   void dispose() {
     _disposed = true;
     imagesById.clear();
+    decodedRgbaPixels.clear();
+    _dataBySlot.clear();
     for (final image in images.values) {
       image.dispose();
     }
     images.clear();
     _decoding.clear();
+    _flushPendingDisposals();
   }
 }
 

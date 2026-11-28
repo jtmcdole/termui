@@ -1,3 +1,64 @@
+## 0.9.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(review): serialize async clipboard replies, guard TOCTOU, sanitize OSC 52 selection, and re-check chunked Kitty t=f.
+ - **FEAT**(fterm): add Thanks & Contributors overlay.
+ - **FEAT**(fterm): update What's New highlights for v0.9.0.
+ - **FEAT**(fterm): enable opt-in local Kitty t=f uploads and sync scrollback offsets.
+ - **FEAT**(termui_pty,fterm): add System settings for Kitty local media (t=t, t=s).
+ - **FEAT**(flutter,fterm): wire live OSC 22 pointer shapes to TerminalSurface.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(fterm): add local clipboard and Kitty file medium settings.
+
+## 0.8.1
+
+ - **FEAT**(fterm): refresh What's New cards and add minor-release reminder.
+
+## 0.8.0
+
+> Note: This release has breaking changes.
+
+ - **FEAT**(fterm): add VS Code-style Command Palette with scrollback jump and search (#486).
+ - **FEAT**(fterm): overhaul Settings modal with Blender-style sidebar, panels, and search (#485).
+ - **FEAT**(fterm): wire HTTP automation v1 router, OpenAPI spec, ConPTY fix, and sizzle director (#483).
+ - **FEAT**(fterm): add loopback HTTP automation server, screen search, and Settings tab (#482).
+ - **FEAT**(fterm): add automation driver contracts, CLI flags, and Win32 window bounds (#481).
+ - **BREAKING** **REFACTOR**(fterm): unify command, setting, and shortcut descriptors (#487).
+
+## 0.7.0
+
+> Note: This release has breaking changes.
+
+ - **REFACTOR**(api): apply API review mitigations.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(fterm): opt into 500ms undo burst coalescing in ShaderEditorController.
+ - **FIX**(fterm): use default cell background in shader editor so BG preview shows.
+ - **FIX**(fterm): surface runtime GPU link errors in open shader editors.
+ - **FIX**(fterm): pass through unhandled Meta/Cmd chords by default on Web and macOS (#465).
+ - **FEAT**(fterm): add Save As workflow and selection highlight to shader editor.
+ - **FEAT**(fterm): enable GpuFrameWatchdog warmup for CLI and editor shaders.
+ - **FEAT**(fterm): add escape pill above opaque FG previews lacking iChannel0.
+ - **FEAT**(fterm): add dirty shader tab highlight and right-click context menu.
+ - **FEAT**(fterm): render shader editor pane leaves and E-Stop recovery pill.
+ - **FEAT**(fterm): add shader editor shortcut and settings overlay entry points.
+ - **FEAT**(fterm): track ShaderEditorPane lifecycle in workspace controller.
+ - **FEAT**(fterm): add in-process ShaderEditorPane host.
+ - **FEAT**(fterm): add pure termui ShaderEditorView widget.
+ - **FEAT**(fterm): add shader editor controller with debounced compile.
+ - **FEAT**(fterm): bind Ctrl+Shift+F6 and Ctrl+\ 0 hotkeys to shader E-Stop.
+ - **FEAT**(fterm): add shader emergency stop state and watchdog escalation.
+ - **FEAT**(fterm): add chord recorder, platform presets, and collision hints to Keyboard Settings (#471).
+ - **FEAT**(fterm): add Ignored Chords list and validated text input to Keyboard Settings tab (#470).
+ - **FEAT**(fterm): add General and Keyboard Settings tabs with Meta key policy and toggles (#469).
+ - **FEAT**(fterm): dispatch configured passthroughShortcuts through host and early-F12 handlers (#468).
+ - **FEAT**(fterm): add compact KeyChord codec and persist passthroughShortcuts in FtermPreferences (#467).
+ - **FEAT**(fterm): add configurable FtermMetaKeyMode preference for Meta/Cmd key policy (#466).
+ - **FEAT**(cast-server,release): bundle gzip-only fterm WASM viewer with termui_cast_server (#423).
+ - **DOCS**(fterm): document GLSL shader editor and Emergency Stop controls.
+ - **BREAKING** **FIX**(fterm): address all 22 PR #475 shader editor review findings.
+ - **BREAKING** **FEAT**(termui_flutter): add HostShortcutResult and TerminalMetaKeyPolicy to TerminalImeClient (#464).
+
 ## 0.6.0
 
 > Note: This release has breaking changes.

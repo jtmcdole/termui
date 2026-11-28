@@ -1514,9 +1514,10 @@ void main() {
     );
 
     test(
-      'protocol v8 validates resumeToken, SessionCloseReason, RenameSessionFrame, and hostile titles',
+      'protocol v9 validates resumeToken, SessionCloseReason, RenameSessionFrame, and hostile titles',
       () {
-        check(BufferFrameCodec.protocolVersion).equals(8);
+        check(BufferFrameCodec.protocolVersion).equals(9);
+        check(BufferFrameCodec.legacyProtocolVersion).equals(8);
         const sessionId = SessionId('sess-v3');
 
         // Default RegisterSessionFrame resumeToken is 16 zero bytes.
@@ -3728,15 +3729,15 @@ void _testV6HostileAudioAndTitleFrames() {
     KittyImageChunkFrame(
       sessionId: sessionId,
       imageId: 1,
-      pixelWidth: 4097,
+      pixelWidth: 8193,
       pixelHeight: 1,
       gridCols: 1,
       gridRows: 1,
-      totalDecodedBytes: 4097 * 4,
-      totalWireBytes: 4097 * 4,
+      totalDecodedBytes: 8193 * 4,
+      totalWireBytes: 8193 * 4,
       chunkIndex: 0,
       chunkCount: 1,
-      data: Uint8List(4097 * 4),
+      data: Uint8List(8193 * 4),
     ),
     KittyImageChunkFrame(
       sessionId: sessionId,

@@ -52,21 +52,36 @@ enum CasterLifecycleEvent {
 
 /// Hierarchical state machine governing caster connection and jittered backoff.
 final class CasterConnectionMachine {
+  /// Default lower bound for randomized long-capped protocol mismatch backoff.
+  static const Duration defaultProtocolMismatchMinDelay = Duration(minutes: 5);
+
+  /// Default upper bound for randomized long-capped protocol mismatch backoff.
+  static const Duration defaultProtocolMismatchMaxDelay = Duration(minutes: 10);
+
   final Random _random;
   final Duration _baseDelay;
   final Duration _maxDelay;
+  final Duration _protocolMismatchMinDelay;
+  final Duration _protocolMismatchMaxDelay;
   late final Machine<CasterLifecycleState, CasterLifecycleEvent> _machine;
   CasterLifecycleState _activeLeaf = .idle;
   int _reconnectAttempt = 0;
 
   /// Creates a caster connection state machine.
+  ///
+  /// Inject [random] (defaults to `Random()`) to override backoff jitter
+  /// deterministically in tests.
   CasterConnectionMachine({
     Random? random,
     Duration baseDelay = const Duration(milliseconds: 200),
     Duration maxDelay = const Duration(seconds: 10),
+    Duration protocolMismatchMinDelay = defaultProtocolMismatchMinDelay,
+    Duration protocolMismatchMaxDelay = defaultProtocolMismatchMaxDelay,
   }) : _random = random ?? Random(),
        _baseDelay = baseDelay,
-       _maxDelay = maxDelay {
+       _maxDelay = maxDelay,
+       _protocolMismatchMinDelay = protocolMismatchMinDelay,
+       _protocolMismatchMaxDelay = protocolMismatchMaxDelay {
     final blueprint =
         MachineBlueprint<CasterLifecycleState, CasterLifecycleEvent>(
           name: 'caster-connection',
@@ -154,6 +169,17 @@ final class CasterConnectionMachine {
     );
     final jitterFactor = 0.5 + _random.nextDouble() * 0.5;
     final delayMs = max(1, (cappedMs * jitterFactor).round());
+    return Duration(milliseconds: delayMs);
+  }
+
+  /// Computes a randomized long-capped backoff delay for deterministic protocol
+  /// mismatches (defaulting to a uniform 5–10 minute window).
+  Duration nextProtocolMismatchBackoffDelay() {
+    final minMs = max(1, _protocolMismatchMinDelay.inMilliseconds);
+    final maxMs = max(minMs, _protocolMismatchMaxDelay.inMilliseconds);
+    final spanMs = maxMs - minMs;
+    final delayMs =
+        minMs + (spanMs == 0 ? 0 : (_random.nextDouble() * spanMs).round());
     return Duration(milliseconds: delayMs);
   }
 
