@@ -344,7 +344,6 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
   String? _hoveredCursorShape;
   int _matrixScrollOffset = 0;
   int _matrixViewportRows = 16;
-  int _matrixTotalRows = 0;
   int _notifySeq = 0;
   int _clipboardSeq = 0;
   int _titleSeq = 0;
@@ -358,11 +357,10 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
   bool get _isMatrixVisible => _activeTab == .overview || _activeTab == .matrix;
 
   int get _maxMatrixScrollOffset =>
-      math.max(0, _matrixTotalRows - _matrixViewportRows);
+      math.max(0, widget.backend.report.entries.length - _matrixViewportRows);
 
-  void _handleMatrixViewportMeasured(int viewportRows, int totalRows) {
+  void _handleMatrixViewportRowsMeasured(int viewportRows) {
     _matrixViewportRows = viewportRows;
-    _matrixTotalRows = totalRows;
   }
 
   void _setMatrixScrollOffset(int nextOffset) {
@@ -403,7 +401,6 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
   @override
   void initState() {
     super.initState();
-    _matrixTotalRows = widget.backend.report.entries.length;
     widget.backend.report.addListener(_onReportUpdated);
     _triggerProbe();
   }
@@ -723,8 +720,7 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
       onExportReport: _exportReport,
       onCopyReport: _copyReportToClipboard,
       onHoverCursorShape: _handleHoverCursorShape,
-      onMatrixScrollChanged: _setMatrixScrollOffset,
-      onMatrixViewportMeasured: _handleMatrixViewportMeasured,
+      onScrollMatrix: _setMatrixScrollOffset,
       onQuit: widget.onQuit,
     );
     return Focus(
@@ -732,7 +728,11 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
       autofocus: true,
       wantsKeyReleaseEvents: (_requestedKbFlags & 2) != 0,
       onKeyEvent: _handleKeyEvent,
-      child: KttyProbeDashboard(state: viewState, actions: actions),
+      child: KttyProbeDashboard(
+        state: viewState,
+        actions: actions,
+        onMatrixViewportRowsMeasured: _handleMatrixViewportRowsMeasured,
+      ),
     );
   }
 }

@@ -652,6 +652,21 @@ void main() {
         final singleRowText = _bufferToText(singleRowBuf);
         expect(singleRowText, contains('1-1/$totalEntries'));
         expect(singleRowText, contains('█'));
+
+        // Negative matrixScrollOffset violates the non-negative contract assertion.
+        expect(
+          () => KttyProbeViewState(
+            report: report,
+            activeTab: .overview,
+            requestedKeyboardFlags: 11,
+            sgrPixelsEnabled: true,
+            showOcclusion: false,
+            keyLog: const [],
+            lastActionMessage: 'Ready',
+            matrixScrollOffset: -1,
+          ),
+          throwsA(isA<AssertionError>()),
+        );
       },
     );
   });
