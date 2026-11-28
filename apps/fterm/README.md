@@ -7,6 +7,7 @@ See [SPEC.md](../SPEC.md) for the custom terminal escape sequences (audio, shade
 ## Features & Controls
 
 - **Desktop local startup**: Spawns your interactive shell (`$SHELL`, `pwsh.exe`, or `%COMSPEC%`) immediately on startup via `PtyRouter` and connects configured relays in the background.
+- **Desktop window geometry persistence**: Restores your last remembered window size, position, and maximized state across restarts on macOS, Linux, and Windows while displaying the `fterm` startup splash screen. Configure **Remember Last**, **Custom Default** (width, height, optional X/Y, maximized, Use Current Window, and Reset), or **System Default** under **Settings > Interface > Window** (`fterm.preferences.v1`).
 - **Per-pane relay sharing (`Ctrl+\ b`)**: Toggle relay broadcast on any local desktop pane (`killPty: false` on stop) while filtering self-cast `SessionId`s out of the Session Picker.
 - **Binary split trees & single shared atlas**: Horizontal (`Ctrl+\ |`, `Ctrl+\ %`, `Cmd+D`) and vertical (`Ctrl+\ -`, `Ctrl+\ "`, `Cmd+Shift+D`) splits with `1px` draggable dividers, `hjkl`/arrow navigation, `Ctrl+\ z` zoom, and `TerminalSurface` leaves sharing one `GlyphAtlas`.
 - **Smallest-viewport sizing**: Intersects viewport dimensions across active local and remote subscribers before resizing PTYs, dimming excess canvas margins cleanly.
