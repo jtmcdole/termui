@@ -503,6 +503,9 @@ Future<bool> relaunchDesktopApp({List<String> args = const []}) =>
 Future<bool> openDesktopDirectory(String directoryPath) =>
     impl.openPlatformDirectory(directoryPath);
 
+/// Whether the process is executing under `flutter test` (`FLUTTER_TEST` set).
+bool get isFlutterTestEnvironment => impl.isPlatformFlutterTest;
+
 IapTokenProvider? _resolveIapTokenProvider({
   required DesktopLaunchOverrides overrides,
   required Uri serverUri,

@@ -90,6 +90,13 @@ final class SettingsInterfaceSection extends StatelessWidget {
             capabilities: resolvedCapabilities,
             filter: filter,
           ),
+        if (!resolvedCapabilities.isWeb && filter.showPanel('interface-window'))
+          _InterfaceWindowPanel(
+            workspace: workspace,
+            palette: palette,
+            capabilities: resolvedCapabilities,
+            filter: filter,
+          ),
       ],
     );
   }
@@ -194,6 +201,424 @@ final class _InterfaceClipboardPanel extends StatelessWidget {
           ),
       ],
     ),
+  );
+}
+
+final class _InterfaceWindowPanel extends StatefulWidget {
+  final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
+  final FtermCapabilityContext capabilities;
+  final SettingsPanelFilter filter;
+
+  const _InterfaceWindowPanel({
+    required this.workspace,
+    required this.palette,
+    required this.capabilities,
+    required this.filter,
+  });
+
+  @override
+  State<_InterfaceWindowPanel> createState() => _InterfaceWindowPanelState();
+}
+
+final class _InterfaceWindowPanelState extends State<_InterfaceWindowPanel> {
+  late final TextEditingController _widthCtrl;
+  late final TextEditingController _heightCtrl;
+  late final TextEditingController _xCtrl;
+  late final TextEditingController _yCtrl;
+  WindowGeometry? _lastSyncedCustom;
+  bool _maximized = false;
+  String? _validationError;
+
+  @override
+  void initState() {
+    super.initState();
+    _widthCtrl = TextEditingController();
+    _heightCtrl = TextEditingController();
+    _xCtrl = TextEditingController();
+    _yCtrl = TextEditingController();
+    _syncControllersFrom(widget.workspace.customWindowGeometry);
+  }
+
+  @override
+  void didUpdateWidget(_InterfaceWindowPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final current = widget.workspace.customWindowGeometry;
+    if (current != _lastSyncedCustom) {
+      _syncControllersFrom(current);
+    }
+  }
+
+  @override
+  void dispose() {
+    _widthCtrl.dispose();
+    _heightCtrl.dispose();
+    _xCtrl.dispose();
+    _yCtrl.dispose();
+    super.dispose();
+  }
+
+  void _syncControllersFrom(WindowGeometry? geom) {
+    _lastSyncedCustom = geom;
+    _widthCtrl.text = (geom?.width ?? WindowGeometry.defaultWidth)
+        .round()
+        .toString();
+    _heightCtrl.text = (geom?.height ?? WindowGeometry.defaultHeight)
+        .round()
+        .toString();
+    _xCtrl.text = geom?.x != null ? geom!.x!.round().toString() : '';
+    _yCtrl.text = geom?.y != null ? geom!.y!.round().toString() : '';
+    _maximized = geom?.maximized ?? false;
+    _validationError = null;
+  }
+
+  double? _parseOptionalCoord(String raw, String label) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final parsed = double.tryParse(trimmed);
+    if (parsed == null || !parsed.isFinite) {
+      throw FormatException('$label must be a finite number.');
+    }
+    return parsed;
+  }
+
+  void _applyCustomBounds() {
+    final width = double.tryParse(_widthCtrl.text.trim());
+    final height = double.tryParse(_heightCtrl.text.trim());
+    if (width == null || !width.isFinite || width < WindowGeometry.minWidth) {
+      setState(
+        () => _validationError =
+            'Width must be at least ${WindowGeometry.minWidth.round()} px.',
+      );
+      return;
+    }
+    if (height == null ||
+        !height.isFinite ||
+        height < WindowGeometry.minHeight) {
+      setState(
+        () => _validationError =
+            'Height must be at least ${WindowGeometry.minHeight.round()} px.',
+      );
+      return;
+    }
+    final double? x;
+    final double? y;
+    try {
+      x = _parseOptionalCoord(_xCtrl.text, 'X');
+      y = _parseOptionalCoord(_yCtrl.text, 'Y');
+    } on FormatException catch (e) {
+      setState(() => _validationError = e.message);
+      return;
+    }
+    if ((x == null) != (y == null)) {
+      setState(
+        () => _validationError =
+            'Specify both X and Y coordinates, or leave both blank for Auto.',
+      );
+      return;
+    }
+    final geometry = WindowGeometry.tryCreate(
+      x: x,
+      y: y,
+      width: width,
+      height: height,
+      maximized: _maximized,
+    );
+    if (geometry == null) {
+      setState(() => _validationError = 'Invalid window dimensions.');
+      return;
+    }
+    setState(() => _validationError = null);
+    _lastSyncedCustom = geometry;
+    widget.workspace.setWindowStartupPolicy(.customDefault);
+    widget.workspace.setCustomWindowGeometry(geometry);
+  }
+
+  Future<void> _captureCurrentWindow() async {
+    final captured = await widget.workspace
+        .captureCurrentWindowAsCustomDefault();
+    if (!mounted) return;
+    if (captured == null) {
+      setState(
+        () => _validationError = 'Unable to read current window bounds.',
+      );
+      return;
+    }
+    setState(() => _syncControllersFrom(captured));
+  }
+
+  void _resetCustomBounds() {
+    widget.workspace.setCustomWindowGeometry(null);
+    setState(() => _syncControllersFrom(null));
+  }
+
+  static String _formatGeometry(WindowGeometry geom) {
+    final size = '${geom.width.round()} × ${geom.height.round()}';
+    final pos = geom.hasPosition
+        ? ' at (${geom.x!.round()}, ${geom.y!.round()})'
+        : '';
+    final max = geom.maximized ? ' (Maximized)' : '';
+    return '$size$pos$max';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ws = widget.workspace;
+    final palette = widget.palette;
+    final filter = widget.filter;
+    final showCustomEditor =
+        filter.showItem('interface-window-custom-bounds') &&
+        (ws.windowStartupPolicy == .customDefault ||
+            filter.visibleItemIds != null);
+    final showRememberedRow =
+        ws.windowStartupPolicy == .rememberLast &&
+        filter.showItem('interface-window-startup-policy');
+
+    return BlenderSettingsPanel(
+      id: 'interface-window',
+      title: 'Window',
+      categoryBreadcrumb: filter.categoryBreadcrumb,
+      expanded: filter.panelExpanded('interface-window'),
+      onToggleExpanded: filter.toggleFor('interface-window'),
+      palette: palette,
+      child: SettingsSpacedColumn(
+        spacing: 8,
+        children: [
+          if (filter.showItem('interface-window-startup-policy'))
+            _renderSettingRow(
+              'interface-window-startup-policy',
+              workspace: ws,
+              palette: palette,
+              capabilities: widget.capabilities,
+            ),
+          if (showRememberedRow)
+            _WindowRememberedRow(
+              geometry: ws.lastWindowGeometry,
+              palette: palette,
+              formatGeometry: _formatGeometry,
+              onReset: ws.clearRememberedWindowGeometry,
+            ),
+          if (showCustomEditor)
+            _WindowCustomBoundsEditor(
+              palette: palette,
+              widthController: _widthCtrl,
+              heightController: _heightCtrl,
+              xController: _xCtrl,
+              yController: _yCtrl,
+              maximized: _maximized,
+              canCaptureCurrent: ws.supportsWindowGeometryBridge,
+              hasCustomSaved: ws.customWindowGeometry != null,
+              validationError: _validationError,
+              onMaximizedChanged: (next) => setState(() => _maximized = next),
+              onApply: _applyCustomBounds,
+              onCaptureCurrent: () => unawaited(_captureCurrentWindow()),
+              onReset: _resetCustomBounds,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _WindowRememberedRow extends StatelessWidget {
+  final WindowGeometry? geometry;
+  final FtermOverlayPalette palette;
+  final String Function(WindowGeometry) formatGeometry;
+  final VoidCallback onReset;
+
+  const _WindowRememberedRow({
+    required this.geometry,
+    required this.palette,
+    required this.formatGeometry,
+    required this.onReset,
+  });
+
+  @override
+  Widget build(BuildContext context) => BlenderPropertyRow(
+    label: 'Saved Bounds',
+    palette: palette,
+    control: Row(
+      children: [
+        Expanded(
+          child: Text(
+            geometry == null ? 'Not saved yet' : formatGeometry(geometry!),
+            key: const ValueKey('settings-window-remembered-value'),
+            overflow: .ellipsis,
+            style: TextStyle(
+              color: geometry == null ? palette.muted : palette.foreground,
+              fontSize: 11.5,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        TextButton(
+          key: const ValueKey('settings-window-remember-reset'),
+          onPressed: geometry != null ? onReset : null,
+          child: const Text('Reset'),
+        ),
+      ],
+    ),
+  );
+}
+
+final class _WindowCustomBoundsEditor extends StatelessWidget {
+  final FtermOverlayPalette palette;
+  final TextEditingController widthController;
+  final TextEditingController heightController;
+  final TextEditingController xController;
+  final TextEditingController yController;
+  final bool maximized;
+  final bool canCaptureCurrent;
+  final bool hasCustomSaved;
+  final String? validationError;
+  final ValueChanged<bool> onMaximizedChanged;
+  final VoidCallback onApply;
+  final VoidCallback onCaptureCurrent;
+  final VoidCallback onReset;
+
+  const _WindowCustomBoundsEditor({
+    required this.palette,
+    required this.widthController,
+    required this.heightController,
+    required this.xController,
+    required this.yController,
+    required this.maximized,
+    required this.canCaptureCurrent,
+    required this.hasCustomSaved,
+    required this.validationError,
+    required this.onMaximizedChanged,
+    required this.onApply,
+    required this.onCaptureCurrent,
+    required this.onReset,
+  });
+
+  @override
+  Widget build(BuildContext context) => SettingsSpacedColumn(
+    spacing: 8,
+    children: [
+      BlenderPropertyRow(
+        label: 'Size (W × H)',
+        palette: palette,
+        control: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey('settings-window-custom-width'),
+                controller: widthController,
+                keyboardType: .number,
+                style: TextStyle(color: palette.foreground, fontSize: 11.5),
+                decoration: blenderInputDecoration(
+                  palette: palette,
+                  labelText: 'Width',
+                  hintText: '1280',
+                ),
+                onSubmitted: (_) => onApply(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                key: const ValueKey('settings-window-custom-height'),
+                controller: heightController,
+                keyboardType: .number,
+                style: TextStyle(color: palette.foreground, fontSize: 11.5),
+                decoration: blenderInputDecoration(
+                  palette: palette,
+                  labelText: 'Height',
+                  hintText: '720',
+                ),
+                onSubmitted: (_) => onApply(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      BlenderPropertyRow(
+        label: 'Position (X, Y)',
+        palette: palette,
+        control: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey('settings-window-custom-x'),
+                controller: xController,
+                keyboardType: .number,
+                style: TextStyle(color: palette.foreground, fontSize: 11.5),
+                decoration: blenderInputDecoration(
+                  palette: palette,
+                  labelText: 'X',
+                  hintText: 'Auto',
+                ),
+                onSubmitted: (_) => onApply(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: TextField(
+                key: const ValueKey('settings-window-custom-y'),
+                controller: yController,
+                keyboardType: .number,
+                style: TextStyle(color: palette.foreground, fontSize: 11.5),
+                decoration: blenderInputDecoration(
+                  palette: palette,
+                  labelText: 'Y',
+                  hintText: 'Auto',
+                ),
+                onSubmitted: (_) => onApply(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      BlenderCheckboxRow(
+        label: 'Start Maximized',
+        caption: 'Launch expanded to the display work area',
+        value: maximized,
+        controlKey: const ValueKey('settings-window-custom-maximized'),
+        palette: palette,
+        onChanged: onMaximizedChanged,
+      ),
+      BlenderPropertyRow(
+        label: 'Actions',
+        palette: palette,
+        control: Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: .center,
+          children: [
+            OutlinedButton(
+              key: const ValueKey('settings-window-custom-apply'),
+              onPressed: onApply,
+              child: const Text('Apply'),
+            ),
+            OutlinedButton(
+              key: const ValueKey('settings-window-custom-capture'),
+              onPressed: canCaptureCurrent ? onCaptureCurrent : null,
+              child: const Text('Use Current Window'),
+            ),
+            TextButton(
+              key: const ValueKey('settings-window-custom-reset'),
+              onPressed: hasCustomSaved ? onReset : null,
+              child: const Text('Reset'),
+            ),
+          ],
+        ),
+      ),
+      if (validationError case final error?)
+        Container(
+          key: const ValueKey('settings-window-custom-error'),
+          padding: const .symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            color: palette.danger.withValues(alpha: 0.12),
+            borderRadius: .circular(6),
+            border: .all(color: palette.danger),
+          ),
+          child: Text(
+            error,
+            style: TextStyle(color: palette.danger, fontSize: 11),
+          ),
+        ),
+    ],
   );
 }
 

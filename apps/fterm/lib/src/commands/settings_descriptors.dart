@@ -65,6 +65,59 @@ const List<FtermEnumOption<DockPosition>> _dockPositionOptions =
       ),
     ];
 
+const List<FtermEnumOption<WindowStartupPolicy>> _windowStartupPolicyOptions =
+    <FtermEnumOption<WindowStartupPolicy>>[
+      FtermEnumOption<WindowStartupPolicy>(
+        idSuffix: 'rememberLast',
+        value: .rememberLast,
+        label: 'Remember Last',
+        settingsKey: ValueKey('settings-window-policy-remember'),
+        extraKeywords: 'remember last previous geometry',
+      ),
+      FtermEnumOption<WindowStartupPolicy>(
+        idSuffix: 'customDefault',
+        value: .customDefault,
+        label: 'Custom Default',
+        settingsKey: ValueKey('settings-window-policy-custom'),
+        extraKeywords: 'custom default fixed dimensions',
+      ),
+      FtermEnumOption<WindowStartupPolicy>(
+        idSuffix: 'systemDefault',
+        value: .systemDefault,
+        label: 'System Default',
+        settingsKey: ValueKey('settings-window-policy-system'),
+        extraKeywords: 'system os window manager default',
+      ),
+    ];
+
+String _windowStartupPolicySummary(
+  FtermWorkspaceController ws,
+  FtermCapabilityContext _,
+) => switch (ws.windowStartupPolicy) {
+  .rememberLast => switch (ws.lastWindowGeometry) {
+    final geom? =>
+      'Restores last bounds (${_formatWindowGeometrySummary(geom)}).',
+    null => 'Restores window size and placement from your previous session.',
+  },
+  .customDefault => switch (ws.customWindowGeometry) {
+    final geom? =>
+      'Launches at custom bounds (${_formatWindowGeometrySummary(geom)}).',
+    null =>
+      'Configure a custom default width, height, and optional screen position.',
+  },
+  .systemDefault =>
+    'Uses the operating system default window size and placement.',
+};
+
+String _formatWindowGeometrySummary(WindowGeometry geom) {
+  final size = '${geom.width.round()}×${geom.height.round()}';
+  final pos = geom.hasPosition
+      ? ' at ${geom.x!.round()}, ${geom.y!.round()}'
+      : '';
+  final max = geom.maximized ? ', maximized' : '';
+  return '$size$pos$max';
+}
+
 const List<FtermEnumOption<ThemeAppearanceMode>> _appearanceModeOptions =
     <FtermEnumOption<ThemeAppearanceMode>>[
       FtermEnumOption<ThemeAppearanceMode>(
@@ -484,6 +537,46 @@ final FtermToggleSettingDescriptor _interfaceOsc52 =
       read: (ws) => ws.workspaceSettings.osc52Policy == .allowFocused,
       write: (ws, enabled) =>
           ws.setOsc52Policy(enabled ? .allowFocused : .deny),
+    );
+
+final FtermEnumSettingDescriptor<WindowStartupPolicy>
+_interfaceWindowStartupPolicy = FtermEnumSettingDescriptor<WindowStartupPolicy>(
+  id: 'interface-window-startup-policy',
+  paletteIdPrefix: 'interface.window_startup',
+  section: .interface,
+  panelId: 'interface-window',
+  panelTitle: 'Window',
+  settingsLabel: 'Startup Size & Position',
+  searchTitle: 'Window startup size and placement',
+  settingsHintBuilder: _windowStartupPolicySummary,
+  settingsHintKey: const ValueKey('settings-window-policy-hint'),
+  renderStyle: .segmented,
+  paletteCategory: 'Interface',
+  paletteTitlePrefix: 'Window Startup',
+  keywords:
+      'window size position placement geometry remember last custom '
+      'default startup bounds restore',
+  icon: Icons.aspect_ratio,
+  visibility: .desktopOnly,
+  optionsBuilder: (_) => _windowStartupPolicyOptions,
+  read: (ws) => ws.windowStartupPolicy,
+  write: (ws, policy) => ws.setWindowStartupPolicy(policy),
+);
+
+const FtermCustomSettingDescriptor _interfaceWindowCustomBounds =
+    FtermCustomSettingDescriptor(
+      id: 'interface-window-custom-bounds',
+      section: .interface,
+      panelId: 'interface-window',
+      panelTitle: 'Window',
+      title: 'Custom Default Size & Position',
+      keywords:
+          'window custom default width height x y position placement '
+          'maximized capture current reset bounds',
+      visibility: .desktopOnly,
+      paletteExcludedReason:
+          'Numeric width, height, and screen coordinate inputs edited inline '
+          'in Settings.',
     );
 
 // ---------------------------------------------------------------------------
@@ -1256,6 +1349,8 @@ final List<FtermDescriptor> allSettingDescriptors =
       _interfaceLocalClipboardWrite,
       _interfaceLocalClipboardRead,
       _interfaceOsc52,
+      _interfaceWindowStartupPolicy,
+      _interfaceWindowCustomBounds,
       // Themes
       _themesAppearanceMode,
       _themesPreset,
@@ -1362,6 +1457,7 @@ final List<FtermDescriptor> paletteSettingsToggleDescriptors =
 final List<FtermDescriptor> paletteSettingsEnumDescriptors =
     List<FtermDescriptor>.unmodifiable(<FtermDescriptor>[
       _interfaceDockPosition,
+      _interfaceWindowStartupPolicy,
       _keyboardMetaPolicy,
       _shellPreset,
       _systemGpuDriver,
