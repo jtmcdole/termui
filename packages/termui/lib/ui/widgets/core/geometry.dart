@@ -310,7 +310,10 @@ final class MinMaxConstraint extends Constraint {
   final int max;
 
   /// Creates a constraint with the specified [min] and [max] bounds.
-  const MinMaxConstraint({this.min = 0, this.max = 999999});
+  ///
+  /// Asserts that [min] is less than or equal to [max].
+  const MinMaxConstraint({this.min = 0, this.max = BoxConstraints.infinity})
+    : assert(min <= max, 'MinMaxConstraint requires min ($min) <= max ($max).');
 }
 
 /// Represents a relative 2D alignment within a rectangular box.

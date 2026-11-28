@@ -166,4 +166,21 @@ void main() {
       );
     });
   });
+
+  group('MinMaxConstraint Tests', () {
+    test('defaults to min 0 and max BoxConstraints.infinity', () {
+      const constraint = MinMaxConstraint();
+      expect(constraint.min, equals(0));
+      expect(constraint.max, equals(BoxConstraints.infinity));
+    });
+
+    test('asserts min <= max', () {
+      var minBound = 10;
+      var maxBound = 5;
+      expect(
+        () => MinMaxConstraint(min: minBound, max: maxBound),
+        throwsA(isA<AssertionError>()),
+      );
+    });
+  });
 }
