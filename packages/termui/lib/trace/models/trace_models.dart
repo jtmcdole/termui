@@ -123,7 +123,12 @@ class _StackEntry {
   _StackEntry(this.event, this.depth);
 }
 
-/// Reconstructs TraceSpans from raw TraceEvents.
+/// Reconstructs [TraceSpan] intervals from raw [TraceEvent] records.
+///
+/// Events are stably sorted by [TraceEvent.timestamp]. Complete (`'X'`) event
+/// durations clamp negative values to `0` and default `null` durations to `1`.
+/// Unclosed begin (`'B'`) events extend to the latest event timestamp or
+/// clamped `'X'` end timestamp in [events].
 List<TraceSpan> computeSpans(List<TraceEvent> events) {
   if (events.isEmpty) return [];
 
