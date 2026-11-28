@@ -53,54 +53,56 @@ List<Rect> splitRect(
   LayoutDirection direction, {
   MainAxisAlignment mainAxisAlignment = MainAxisAlignment.start,
 }) {
+  final n = constraints.length;
+  if (n == 0) return <Rect>[];
+
   final clampedArea = Rect(
     area.x,
     area.y,
     max(0, area.width),
     max(0, area.height),
   );
-  final totalSize = direction == LayoutDirection.horizontal
-      ? clampedArea.width
-      : clampedArea.height;
-  final sizes = List<int>.filled(constraints.length, 0);
+  final isHorizontal = direction == LayoutDirection.horizontal;
+  final totalSize = isHorizontal ? clampedArea.width : clampedArea.height;
+  final sizes = List<int>.filled(n, 0);
 
   var usedSize = 0;
   var totalFlex = 0;
   final flexIndices = <int>[];
 
-  // 1. Calculate fixed sizes, percentages, and min constraints
-  for (var i = 0; i < constraints.length; i++) {
+  // 1. Calculate non-negative fixed sizes, percentages, and min constraints
+  for (var i = 0; i < n; i++) {
     switch (constraints[i]) {
       case LengthConstraint(:final length):
-        sizes[i] = length;
-        usedSize += length;
+        final size = max(0, length);
+        sizes[i] = size;
+        usedSize += size;
       case PercentageConstraint(:final percentage):
-        final size = (totalSize * percentage / 100).round();
+        final size = max(0, (totalSize * percentage / 100).round());
         sizes[i] = size;
         usedSize += size;
       case FlexConstraint(:final flex):
-        totalFlex += flex;
-        flexIndices.add(i);
-      case MinMaxConstraint(:final min):
-        sizes[i] = min;
-        usedSize += min;
+        if (flex > 0) {
+          totalFlex += flex;
+          flexIndices.add(i);
+        }
+      case MinMaxConstraint(min: final minBound, max: final maxBound):
+        // Defensive clamp in case asserts are disabled in release builds.
+        final size = max(0, min(minBound, maxBound));
+        sizes[i] = size;
+        usedSize += size;
     }
   }
 
-  // 2. Distribute remaining space among Flex constraints
+  // 2. Distribute remaining space among positive Flex constraints
   if (totalFlex > 0 && usedSize < totalSize) {
-    final remaining = totalSize - usedSize;
-    var distributed = 0;
-    for (var j = 0; j < flexIndices.length; j++) {
-      final idx = flexIndices[j];
-      final flex = (constraints[idx] as FlexConstraint).flex;
-      final size = j == flexIndices.length - 1
-          ? remaining - distributed
-          : (remaining * flex / totalFlex).floor();
-      sizes[idx] = size;
-      distributed += size;
-    }
-    usedSize += distributed;
+    _distributeFlexSpace(
+      sizes,
+      constraints,
+      flexIndices,
+      totalFlex,
+      totalSize - usedSize,
+    );
   }
 
   // 3. (Removed: Scale down if used size exceeds total size)
@@ -108,63 +110,88 @@ List<Rect> splitRect(
   // to correctly overflow their bounds so the rendering engine can detect it
   // and display a visual warning, rather than silently hiding elements.
 
-  // 4. Respect Max Constraints on MinMax
-  for (var i = 0; i < constraints.length; i++) {
-    if (constraints[i] case MinMaxConstraint(:final min, :final max)) {
-      sizes[i] = sizes[i].clamp(min, max);
-    }
-    sizes[i] = max(0, sizes[i]);
-  }
-
-  // 5. Construct child Rects
-  final rects = <Rect>[];
-  final N = sizes.length;
-  final remaining = totalSize - usedSize;
-
-  if (N == 0) return rects;
-
-  final sumOfSizes = List<int>.filled(N + 1, 0);
-  for (var i = 0; i < N; i++) {
+  // 4. Construct child Rects using final clamped sizes
+  final sumOfSizes = List<int>.filled(n + 1, 0);
+  for (var i = 0; i < n; i++) {
     sumOfSizes[i + 1] = sumOfSizes[i] + sizes[i];
   }
+  final remaining = totalSize - sumOfSizes[n];
 
-  int getChildOffset(int i) {
-    if (remaining <= 0) {
-      return switch (mainAxisAlignment) {
-        .start => sumOfSizes[i],
-        .end => remaining + sumOfSizes[i],
-        .center => (remaining ~/ 2) + sumOfSizes[i],
-        _ =>
-          sumOfSizes[i], // Fallback to start for spaced alignments when overflowing
-      };
-    }
-    return switch (mainAxisAlignment) {
-      .start => sumOfSizes[i],
-      .end => remaining + sumOfSizes[i],
-      .center => (remaining ~/ 2) + sumOfSizes[i],
-      .spaceBetween =>
-        N <= 1 ? sumOfSizes[i] : ((remaining * i) ~/ (N - 1)) + sumOfSizes[i],
-      .spaceAround =>
-        (remaining * (i * 2 + 1) / (N * 2)).floor() + sumOfSizes[i],
-      .spaceEvenly => (remaining * (i + 1) / (N + 1)).floor() + sumOfSizes[i],
-    };
-  }
-
-  for (var i = 0; i < N; i++) {
+  final rects = <Rect>[];
+  for (var i = 0; i < n; i++) {
     final size = sizes[i];
-    final offset = getChildOffset(i);
-    if (direction == LayoutDirection.horizontal) {
-      rects.add(
-        Rect(clampedArea.x + offset, clampedArea.y, size, clampedArea.height),
-      );
-    } else {
-      rects.add(
-        Rect(clampedArea.x, clampedArea.y + offset, clampedArea.width, size),
-      );
-    }
+    final offset = _computeChildOffset(
+      mainAxisAlignment,
+      i,
+      n,
+      remaining,
+      sumOfSizes,
+    );
+    rects.add(
+      isHorizontal
+          ? Rect(
+              clampedArea.x + offset,
+              clampedArea.y,
+              size,
+              clampedArea.height,
+            )
+          : Rect(
+              clampedArea.x,
+              clampedArea.y + offset,
+              clampedArea.width,
+              size,
+            ),
+    );
   }
 
   return rects;
+}
+
+void _distributeFlexSpace(
+  List<int> sizes,
+  List<Constraint> constraints,
+  List<int> flexIndices,
+  int totalFlex,
+  int remaining,
+) {
+  var distributed = 0;
+  final lastIdx = flexIndices.length - 1;
+  for (var j = 0; j < flexIndices.length; j++) {
+    final idx = flexIndices[j];
+    final flex = (constraints[idx] as FlexConstraint).flex;
+    final size = j == lastIdx
+        ? remaining - distributed
+        : (remaining * flex / totalFlex).floor();
+    sizes[idx] = size;
+    distributed += size;
+  }
+}
+
+int _computeChildOffset(
+  MainAxisAlignment alignment,
+  int index,
+  int count,
+  int remaining,
+  List<int> sumOfSizes,
+) {
+  final base = sumOfSizes[index];
+  if (remaining <= 0) {
+    return switch (alignment) {
+      .start => base,
+      .end => remaining + base,
+      .center => (remaining ~/ 2) + base,
+      _ => base, // Fallback to start for spaced alignments when overflowing
+    };
+  }
+  return switch (alignment) {
+    .start => base,
+    .end => remaining + base,
+    .center => (remaining ~/ 2) + base,
+    .spaceBetween =>
+      count <= 1 ? base : ((remaining * index) ~/ (count - 1)) + base,
+    .spaceAround => (remaining * (index * 2 + 1) / (count * 2)).floor() + base,
+    .spaceEvenly => (remaining * (index + 1) / (count + 1)).floor() + base,
+  };
 }
 
 /// Retrieves the layout constraint for the given [widget].
