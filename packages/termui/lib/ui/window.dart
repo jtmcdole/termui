@@ -586,6 +586,7 @@ class WindowElement extends Element implements MouseEventHandler {
 
     switch (event.type) {
       case .press:
+        if (event.button != .left) break;
         _dragStartedOnTitle = false;
         _resizeStartedOnBottomLeft = false;
         _resizeStartedOnBottomRight = false;
