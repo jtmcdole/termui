@@ -165,95 +165,71 @@ class Text extends Widget {
   List<String> _wrapText(String text, int maxWidth) {
     if (maxWidth <= 0) return [];
     final lines = <String>[];
-    final paragraphs = text.split('\n');
+    for (final paragraph in text.split('\n')) {
+      _wrapParagraph(paragraph, maxWidth, lines);
+    }
+    return lines;
+  }
 
-    for (final paragraph in paragraphs) {
-      if (paragraph.isEmpty) {
-        lines.add('');
-        continue;
-      }
+  void _wrapParagraph(String paragraph, int maxWidth, List<String> lines) {
+    if (paragraph.isEmpty) {
+      lines.add('');
+      return;
+    }
 
-      final words = paragraph.split(' ');
-      var currentLine = '';
-      var currentLineLen = 0;
+    var currentLine = '';
+    var currentLineLen = 0;
 
-      for (final word in words) {
-        if (word.isEmpty) continue;
-
-        final wordWidth = measureStringWidth(word);
-
-        if (currentLine.isEmpty) {
-          if (wordWidth <= maxWidth) {
-            currentLine = word;
-            currentLineLen = wordWidth;
-          } else {
-            var temp = word.characters;
-            while (temp.isNotEmpty) {
-              var takeWidth = 0;
-              final chunk = StringBuffer();
-              while (temp.isNotEmpty) {
-                final char = temp.first;
-                final w = isWideGrapheme(char) ? 2 : 1;
-                if (takeWidth + w > maxWidth) break;
-                chunk.write(char);
-                takeWidth += w;
-                temp = temp.skip(1);
-              }
-              if (chunk.isNotEmpty) {
-                lines.add(chunk.toString());
-              } else {
-                lines.add(temp.first);
-                temp = temp.skip(1);
-              }
-            }
-          }
-        } else {
-          if (currentLineLen + 1 + wordWidth <= maxWidth) {
-            currentLine += ' $word';
-            currentLineLen += 1 + wordWidth;
-          } else {
-            lines.add(currentLine);
-            if (wordWidth <= maxWidth) {
-              currentLine = word;
-              currentLineLen = wordWidth;
-            } else {
-              var temp = word.characters;
-              currentLine = '';
-              currentLineLen = 0;
-              while (temp.isNotEmpty) {
-                var takeWidth = 0;
-                final chunk = StringBuffer();
-                while (temp.isNotEmpty) {
-                  final char = temp.first;
-                  final w = isWideGrapheme(char) ? 2 : 1;
-                  if (takeWidth + w > maxWidth) break;
-                  chunk.write(char);
-                  takeWidth += w;
-                  temp = temp.skip(1);
-                }
-                if (chunk.isNotEmpty) {
-                  if (currentLine.isEmpty) {
-                    currentLine = chunk.toString();
-                    currentLineLen = takeWidth;
-                  } else {
-                    lines.add(chunk.toString());
-                  }
-                } else {
-                  lines.add(temp.first);
-                  temp = temp.skip(1);
-                }
-              }
-            }
-          }
-        }
-      }
+    for (final word in paragraph.split(' ')) {
+      if (word.isEmpty) continue;
+      final wordWidth = measureStringWidth(word);
 
       if (currentLine.isNotEmpty) {
+        if (currentLineLen + 1 + wordWidth <= maxWidth) {
+          currentLine = '$currentLine $word';
+          currentLineLen += 1 + wordWidth;
+          continue;
+        }
         lines.add(currentLine);
+        currentLine = '';
+        currentLineLen = 0;
+      }
+
+      if (wordWidth <= maxWidth) {
+        currentLine = word;
+        currentLineLen = wordWidth;
+      } else {
+        _appendOversizedWordChunks(word, maxWidth, lines);
       }
     }
 
-    return lines;
+    if (currentLine.isNotEmpty) {
+      lines.add(currentLine);
+    }
+  }
+
+  void _appendOversizedWordChunks(
+    String word,
+    int maxWidth,
+    List<String> lines,
+  ) {
+    final chunk = StringBuffer();
+    var takeWidth = 0;
+
+    for (final char in word.characters) {
+      final w = isWideGrapheme(char) ? 2 : 1;
+      if (takeWidth > 0 && takeWidth + w > maxWidth) {
+        lines.add(chunk.toString());
+        chunk.clear();
+        takeWidth = 0;
+      }
+      chunk.write(char);
+      takeWidth += w;
+    }
+
+    if (chunk.isNotEmpty) {
+      lines.add(chunk.toString());
+    }
   }
 }
 
