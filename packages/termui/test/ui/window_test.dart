@@ -157,11 +157,11 @@ void main() {
 
         final suppressed = Window(
           title: 'Very Long Title',
-          width: 7,
+          width: 5,
           height: 5,
           child: const SizedBox.shrink(),
         );
-        expect(suppressed.isPositionOnTitle(3, 0), isFalse);
+        expect(suppressed.isPositionOnTitle(2, 0), isFalse);
 
         final truncated = Window(
           title: 'Very Long Title',
@@ -169,7 +169,7 @@ void main() {
           height: 5,
           child: const SizedBox.shrink(),
         );
-        // Displayed title: ' Very ... ' (length 10), centered at titleX = 1..10.
+        // Displayed title: ' Very Lo… ' (10 cells), centered at titleX = 1..10.
         expect(truncated.isPositionOnTitle(1, 0), isTrue);
         expect(truncated.isPositionOnTitle(10, 0), isTrue);
         expect(truncated.isPositionOnTitle(0, 0), isFalse);
@@ -293,8 +293,101 @@ void main() {
 
     test('formatWindowTitle boundary cases', () {
       expect(formatWindowTitle('Demo', 8), ' Demo ');
-      expect(formatWindowTitle('ABCDE', 8), ' A... ');
+      expect(formatWindowTitle('ABCDE', 8), ' ABC… ');
+      expect(formatWindowTitle('ABCDE', 6), ' A… ');
+      expect(formatWindowTitle('ABCDE', 5), '');
+      // Wide CJK: maxPrefixWidth = 1 at width 6 cannot fit a 2-cell grapheme.
+      expect(formatWindowTitle('漢字世界', 6), '');
+      expect(formatWindowTitle('漢字世界', 7), ' 漢… ');
+      expect(formatWindowTitle('漢字測試題', 10), ' 漢字… ');
+      // Pure zero-width titles are suppressed; leading zero-width is skipped.
+      expect(formatWindowTitle('\u200B\u200D', 10), '');
+      expect(formatWindowTitle('\u200B漢字測試題', 10), ' 漢字… ');
     });
+
+    test(
+      'wide CJK and emoji titles truncate and center by cell width without overrunning right border',
+      () {
+        // 5-grapheme CJK title (10 terminal cells) in width 10 window.
+        final cjkBuffer = Buffer.blank(16, 6);
+        final cjkWin = Window(
+          title: '漢字測試題',
+          width: 10,
+          height: 5,
+          child: const SizedBox.shrink(),
+        );
+        final cjkEl = cjkWin.createElement()..mount(null);
+        cjkEl.layout(BoxConstraints.tight(const Size(10, 5)));
+        cjkEl.paint(cjkBuffer, const Offset(1, 1));
+
+        final cjkTopRow = [
+          for (var x = 1; x < 11; x++) cjkBuffer.getCharacter(x, 1),
+        ].join();
+        expect(cjkTopRow, '┌ 漢字… ─┐');
+        expect(cjkBuffer.getCharacter(10, 1), '┐');
+        expect(cjkBuffer.getCharacter(11, 1), ' ');
+        expect(cjkWin.isPositionOnTitle(0, 0), isFalse);
+        expect(cjkWin.isPositionOnTitle(1, 0), isTrue);
+        expect(cjkWin.isPositionOnTitle(3, 0), isTrue);
+        expect(cjkWin.isPositionOnTitle(7, 0), isTrue);
+        expect(cjkWin.isPositionOnTitle(8, 0), isFalse);
+        expect(cjkWin.isPositionOnTitle(9, 0), isFalse);
+
+        // 5-grapheme wide emoji title (10 terminal cells) in width 10 window.
+        final emojiBuffer = Buffer.blank(16, 5);
+        final emojiWin = Window(
+          title: '🚀🔥🌟🎉🎯',
+          width: 10,
+          height: 5,
+          child: const SizedBox.shrink(),
+        );
+        final emojiEl = emojiWin.createElement()..mount(null);
+        emojiEl.layout(BoxConstraints.tight(const Size(10, 5)));
+        emojiEl.paint(emojiBuffer, Offset.zero);
+
+        final emojiTopRow = [
+          for (var x = 0; x < 10; x++) emojiBuffer.getCharacter(x, 0),
+        ].join();
+        expect(emojiTopRow, '┌ 🚀🔥… ─┐');
+        expect(emojiBuffer.getCharacter(9, 0), '┐');
+        expect(emojiBuffer.getCharacter(10, 0), ' ');
+
+        // Fitting wide title centers and hit-tests by terminal cell width.
+        final fitBuffer = Buffer.blank(12, 5);
+        final fitWin = Window(
+          title: '漢字',
+          width: 10,
+          height: 5,
+          child: const SizedBox.shrink(),
+        );
+        final fitEl = fitWin.createElement()..mount(null);
+        fitEl.layout(BoxConstraints.tight(const Size(10, 5)));
+        fitEl.paint(fitBuffer, Offset.zero);
+
+        final fitTopRow = [
+          for (var x = 0; x < 10; x++) fitBuffer.getCharacter(x, 0),
+        ].join();
+        expect(fitTopRow, '┌─ 漢字 ─┐');
+        expect(fitWin.isPositionOnTitle(1, 0), isFalse);
+        expect(fitWin.isPositionOnTitle(2, 0), isTrue);
+        expect(fitWin.isPositionOnTitle(7, 0), isTrue);
+        expect(fitWin.isPositionOnTitle(8, 0), isFalse);
+
+        // Pure zero-width title is suppressed and does not paint blank gap.
+        final zwBuffer = Buffer.blank(10, 5);
+        final zwWin = Window(
+          title: '\u200B',
+          width: 10,
+          height: 5,
+          child: const SizedBox.shrink(),
+        );
+        final zwEl = zwWin.createElement()..mount(null);
+        zwEl.layout(BoxConstraints.tight(const Size(10, 5)));
+        zwEl.paint(zwBuffer, Offset.zero);
+        expect(bufferRowText(zwBuffer, 0), '┌────────┐');
+        expect(zwWin.isPositionOnTitle(4, 0), isFalse);
+      },
+    );
 
     test(
       'wheel press on title bar or bottom corners does not latch drag or resize',
