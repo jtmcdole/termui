@@ -1,3 +1,12 @@
+## 0.10.3
+
+ - **REFACTOR**(api): apply API review mitigations for pty2 writer ownership and contracts.
+ - **FIX**(review): add per-isolate CSPRNG nonce to Windows named pipe path - pass 2.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(pty2): offload PTY writes to writer isolate to prevent ConPTY pipe deadlock.
+ - **FEAT**(fterm): wire HTTP automation v1 router, OpenAPI spec, ConPTY fix, and sizzle director (#483).
+ - **DOCS**(pty2): sync README and architecture guide for async writer isolate.
+
 ## 0.10.2
 
  - **FEAT**(fterm): wire HTTP automation v1 router, OpenAPI spec, ConPTY fix, and sizzle director (#483).

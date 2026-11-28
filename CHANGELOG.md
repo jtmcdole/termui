@@ -3,6 +3,96 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-11-28
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`termui` - `v0.22.0`](#termui---v0220)
+ - [`termui_flutter` - `v0.18.0`](#termui_flutter---v0180)
+ - [`termui_pty` - `v0.17.0`](#termui_pty---v0170)
+
+Packages with other changes:
+
+ - [`pty2` - `v0.10.3`](#pty2---v0103)
+ - [`termui_recorder` - `v0.10.15`](#termui_recorder---v01015)
+ - [`termui_test` - `v0.4.15`](#termui_test---v0415)
+ - [`termui_hotreload` - `v0.6.41`](#termui_hotreload---v0641)
+ - [`termui_tinpot` - `v0.5.13`](#termui_tinpot---v0513)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_recorder` - `v0.10.15`
+ - `termui_test` - `v0.4.15`
+ - `termui_hotreload` - `v0.6.41`
+ - `termui_tinpot` - `v0.5.13`
+
+---
+
+#### `termui` - `v0.22.0`
+
+ - **FIX**(core): address PR #501 review findings for OSC 66 overlay uncover, clearImages, and loading animation resume.
+ - **FEAT**(core): serialize Buffer OSC 66 text sizing in ANSI Renderer.
+ - **FEAT**(core): add KittyTextSizing, Buffer._textSizing, and Viewport scoping.
+ - **FEAT**(core): add KittyPlacement, animation state, and KittyImageRegistry lifecycle.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(core): expand MousePointer to all 35 CSS/W3C shapes.
+
+#### `termui_flutter` - `v0.18.0`
+
+ - **REFACTOR**(api): apply API review mitigations.
+ - **REFACTOR**(termui_flutter): extract KittyTextureUploadCache and expand test coverage.
+ - **FIX**(flutter): address PR #503 review findings for HiDPI Kitty cell offsets and OSC 66 decorations.
+ - **FIX**(termui_flutter): decode Kitty PNGs on CPU and defer GPU direct priming.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(termui_flutter): upload RGBA Kitty images directly and evict replaced IDs.
+ - **FEAT**(flutter): drive lifecycle-safe Kitty animation timer and pre-decode in TerminalSurface.
+ - **FEAT**(flutter): wire 3-pass Kitty quad rendering across Impeller GPU, WebGL2, and ShaderHost.
+ - **FEAT**(flutter): render 3-pass Kitty layering and OSC 66 text sizing in TuiAtlasPainter.
+ - **FEAT**(flutter): add 3-pass Kitty quads, per-frame cacheSlot, and OSC 66 fallback to GpuAtlasBatch.
+ - **FEAT**(flutter): add layered Kitty placement resolver, crop/offset UVs, and OSC 66 row fingerprinting.
+ - **FEAT**(flutter,fterm): wire live OSC 22 pointer shapes to TerminalSurface.
+ - **FEAT**(fterm): add VS Code-style Command Palette with scrollback jump and search (#486).
+ - **FEAT**(termui_flutter): export TerminalSurfaceState and add external iMouse pointer injection (#480).
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align GlyphAtlasController physical cell metrics and notify listeners on combined resize.
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align physical cell metrics, TIOCSWINSZ ordering, and DECSET 2048 resize handling.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(termui_flutter,termui_pty): report physical cell pixels and support DECSET 2048 resize notifications.
+
+#### `termui_pty` - `v0.17.0`
+
+ - **FIX**(review): serialize async clipboard replies, guard TOCTOU, sanitize OSC 52 selection, and re-check chunked Kitty t=f.
+ - **FIX**(pty): address PR #502 review findings for transparent OSC 66, pending-wrap anchor, and a=f budget/unlink.
+ - **FIX**(termui_pty): continue explicit-ID Kitty chunked uploads when a= is repeated.
+ - **FEAT**(pty): add live clipboard write/read policies and mutable Kitty t=f.
+ - **FEAT**(pty): add safe non-unlinking Kitty t=f regular-file reader.
+ - **FEAT**(pty): implement XTGETTCAP, DECRQSS, OSC 66, color stack, and OSC 5522.
+ - **FEAT**(pty): retain OSC 66 text sizing in ScrollbackBuffer and TerminalView.
+ - **FEAT**(termui_pty,fterm): add System settings for Kitty local media (t=t, t=s).
+ - **DOCS**: update termui_pty and termui_shared_examples READMEs for clipboard policies and expanded ktty_probe.
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align GlyphAtlasController physical cell metrics and notify listeners on combined resize.
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align physical cell metrics, TIOCSWINSZ ordering, and DECSET 2048 resize handling.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(pty): implement Kitty crop, layering, relative placements, deletes, and animations.
+ - **BREAKING** **FEAT**(pty): add TerminalHandler.dcs hook and 96 KiB large-OSC buffer.
+ - **BREAKING** **FEAT**(termui_flutter,termui_pty): report physical cell pixels and support DECSET 2048 resize notifications.
+ - **BREAKING** **FEAT**(pty): handle OSC 22 pointer shapes and OSC 99 p=? queries.
+
+#### `pty2` - `v0.10.3`
+
+ - **REFACTOR**(api): apply API review mitigations for pty2 writer ownership and contracts.
+ - **FIX**(review): add per-isolate CSPRNG nonce to Windows named pipe path - pass 2.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(pty2): offload PTY writes to writer isolate to prevent ConPTY pipe deadlock.
+ - **FEAT**(fterm): wire HTTP automation v1 router, OpenAPI spec, ConPTY fix, and sizzle director (#483).
+ - **DOCS**(pty2): sync README and architecture guide for async writer isolate.
+
+
 ## 2026-11-27
 
 ### Changes
