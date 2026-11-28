@@ -43,6 +43,8 @@ struct BoundsMutation {
   std::optional<bool> square_corners;
   std::optional<bool> always_on_top;
   bool focus = false;
+  std::optional<bool> maximized;
+  bool clamp_to_work_area = false;
 
   bool has_move() const { return x.has_value() || y.has_value(); }
   bool has_size() const { return width.has_value() || height.has_value(); }
@@ -108,6 +110,9 @@ BoundsMutation ParseBoundsMutation(const flutter::EncodableMap& args) {
   mutation.square_corners = TryGetBool(args, "squareCorners");
   mutation.always_on_top = TryGetBool(args, "alwaysOnTop");
   mutation.focus = TryGetBool(args, "focus").value_or(false);
+  mutation.maximized = TryGetBool(args, "maximized");
+  mutation.clamp_to_work_area =
+      TryGetBool(args, "clampToWorkArea").value_or(false);
   return mutation;
 }
 
@@ -164,15 +169,47 @@ flutter::EncodableMap MakeUnsupportedBounds() {
   };
 }
 
+// Converts GetWindowPlacement's workspace-coordinate rcNormalPosition to screen
+// coordinates by offsetting by the monitor's work-area origin. Note: iconic
+// windows have no live DWM extended frame, so invisible-border adjustment is
+// omitted and minimized bounds are approximate normal coordinates.
+RECT WorkspaceRectToScreenRect(const RECT& workspace_rect) {
+  HMONITOR monitor = MonitorFromRect(&workspace_rect, MONITOR_DEFAULTTONEAREST);
+  if (monitor == nullptr) {
+    return workspace_rect;
+  }
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(MONITORINFO);
+  if (!GetMonitorInfo(monitor, &mi)) {
+    return workspace_rect;
+  }
+  const LONG dx = mi.rcWork.left - mi.rcMonitor.left;
+  const LONG dy = mi.rcWork.top - mi.rcMonitor.top;
+  return RECT{workspace_rect.left + dx, workspace_rect.top + dy,
+              workspace_rect.right + dx, workspace_rect.bottom + dy};
+}
+
 flutter::EncodableMap QueryWindowBounds(HWND hwnd) {
   if (hwnd == nullptr) {
     return MakeUnsupportedBounds();
   }
-  RECT window_rect{};
-  if (!GetWindowRect(hwnd, &window_rect)) {
-    return MakeUnsupportedBounds();
+  const bool minimized = IsIconic(hwnd) != 0;
+  const bool maximized = IsZoomed(hwnd) != 0;
+  RECT extended_rect{};
+  if (minimized) {
+    WINDOWPLACEMENT placement{};
+    placement.length = sizeof(WINDOWPLACEMENT);
+    if (!GetWindowPlacement(hwnd, &placement)) {
+      return MakeUnsupportedBounds();
+    }
+    extended_rect = WorkspaceRectToScreenRect(placement.rcNormalPosition);
+  } else {
+    RECT window_rect{};
+    if (!GetWindowRect(hwnd, &window_rect)) {
+      return MakeUnsupportedBounds();
+    }
+    extended_rect = QueryExtendedFrameRect(hwnd, window_rect);
   }
-  const RECT extended_rect = QueryExtendedFrameRect(hwnd, window_rect);
   const double dpr = static_cast<double>(QueryWindowDpi(hwnd)) / 96.0;
   const double phys_x = static_cast<double>(extended_rect.left);
   const double phys_y = static_cast<double>(extended_rect.top);
@@ -195,6 +232,10 @@ flutter::EncodableMap QueryWindowBounds(HWND hwnd) {
        flutter::EncodableValue(always_on_top)},
       {flutter::EncodableValue("squareCorners"),
        flutter::EncodableValue(QuerySquareCorners(hwnd))},
+      {flutter::EncodableValue("maximized"),
+       flutter::EncodableValue(maximized)},
+      {flutter::EncodableValue("minimized"),
+       flutter::EncodableValue(minimized)},
   };
 }
 
@@ -295,6 +336,42 @@ bool NeedsCorrectivePos(const BoundsMutation& mutation, const RECT& actual_ext,
   return mutation.height.has_value() && actual_h != target_h;
 }
 
+RECT ClampToMonitorWorkArea(const RECT& target_ext) {
+  HMONITOR monitor = MonitorFromRect(&target_ext, MONITOR_DEFAULTTONEAREST);
+  if (monitor == nullptr) {
+    return target_ext;
+  }
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(MONITORINFO);
+  if (!GetMonitorInfo(monitor, &mi)) {
+    return target_ext;
+  }
+  const RECT& work = mi.rcWork;
+  const LONG work_w = work.right - work.left;
+  const LONG work_h = work.bottom - work.top;
+  if (work_w <= 0 || work_h <= 0) {
+    return target_ext;
+  }
+  const LONG target_w = std::max<LONG>(1, target_ext.right - target_ext.left);
+  const LONG target_h = std::max<LONG>(1, target_ext.bottom - target_ext.top);
+  const LONG clamped_w = std::min(target_w, work_w);
+  const LONG clamped_h = std::min(target_h, work_h);
+  const LONG clamped_x =
+      std::clamp(target_ext.left, work.left, work.right - clamped_w);
+  const LONG clamped_y =
+      std::clamp(target_ext.top, work.top, work.bottom - clamped_h);
+  return RECT{clamped_x, clamped_y, clamped_x + clamped_w,
+              clamped_y + clamped_h};
+}
+
+RECT ResolveAndClampTargetPhysicalRect(const BoundsMutation& mutation,
+                                       const RECT& base_extended_rect,
+                                       double scale) {
+  const RECT raw =
+      ResolveTargetPhysicalRect(mutation, base_extended_rect, scale);
+  return mutation.clamp_to_work_area ? ClampToMonitorWorkArea(raw) : raw;
+}
+
 void ApplyCorrectiveWindowPosIfNeeded(HWND hwnd, const BoundsMutation& mutation,
                                       const RECT& initial_ext,
                                       UINT initial_dpi) {
@@ -307,7 +384,7 @@ void ApplyCorrectiveWindowPosIfNeeded(HWND hwnd, const BoundsMutation& mutation,
   const double post_scale =
       mutation.is_logical ? (static_cast<double>(post_dpi) / 96.0) : 1.0;
   const RECT final_target_ext =
-      ResolveTargetPhysicalRect(mutation, initial_ext, post_scale);
+      ResolveAndClampTargetPhysicalRect(mutation, initial_ext, post_scale);
   if (!NeedsCorrectivePos(mutation, post_ext, final_target_ext, initial_dpi,
                           post_dpi)) {
     return;
@@ -318,28 +395,44 @@ void ApplyCorrectiveWindowPosIfNeeded(HWND hwnd, const BoundsMutation& mutation,
                     /*allow_zorder=*/false);
 }
 
-flutter::EncodableMap ApplyWindowBounds(HWND hwnd,
-                                        const flutter::EncodableMap& args) {
-  if (hwnd == nullptr) {
-    return MakeUnsupportedBounds();
-  }
-  const BoundsMutation mutation = ParseBoundsMutation(args);
+void PrepareWindowVisibilityAndState(HWND hwnd,
+                                     const BoundsMutation& mutation) {
   if (!IsWindowVisible(hwnd)) {
     ShowWindow(hwnd, mutation.focus ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
   }
-  if ((mutation.has_move() || mutation.has_size()) &&
+  const bool unmaximize =
+      mutation.maximized.has_value() && !*mutation.maximized;
+  if ((mutation.has_move() || mutation.has_size() || unmaximize) &&
       (IsIconic(hwnd) || IsZoomed(hwnd))) {
     ShowWindow(hwnd, mutation.focus ? SW_RESTORE : SW_SHOWNOACTIVATE);
   } else if (mutation.focus && IsIconic(hwnd)) {
     ShowWindow(hwnd, SW_RESTORE);
   }
-
   if (mutation.square_corners.has_value()) {
     DWORD preference =
         *mutation.square_corners ? DWMWCP_DONOTROUND : DWMWCP_DEFAULT;
     DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &preference,
                           sizeof(preference));
   }
+}
+
+void ApplyMaximizeAndFocus(HWND hwnd, const BoundsMutation& mutation) {
+  if (mutation.maximized.has_value() && *mutation.maximized) {
+    ShowWindow(hwnd, SW_MAXIMIZE);
+  }
+  if (mutation.focus) {
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+  }
+}
+
+flutter::EncodableMap ApplyWindowBounds(HWND hwnd,
+                                        const flutter::EncodableMap& args) {
+  if (hwnd == nullptr) {
+    return MakeUnsupportedBounds();
+  }
+  const BoundsMutation mutation = ParseBoundsMutation(args);
+  PrepareWindowVisibilityAndState(hwnd, mutation);
 
   RECT window_rect{};
   if (!GetWindowRect(hwnd, &window_rect)) {
@@ -355,7 +448,7 @@ flutter::EncodableMap ApplyWindowBounds(HWND hwnd,
         ResolveTargetDpr(mutation, initial_ext, initial_dpr);
     const double scale = mutation.is_logical ? target_dpr : 1.0;
     const RECT target_ext =
-        ResolveTargetPhysicalRect(mutation, initial_ext, scale);
+        ResolveAndClampTargetPhysicalRect(mutation, initial_ext, scale);
     const DwmFrameDeltas deltas = ComputeFrameDeltas(window_rect, initial_ext);
     IssueSetWindowPos(hwnd, mutation, target_ext, deltas,
                       /*allow_zorder=*/true);
@@ -366,11 +459,7 @@ flutter::EncodableMap ApplyWindowBounds(HWND hwnd,
     }
   }
 
-  if (mutation.focus) {
-    BringWindowToTop(hwnd);
-    SetForegroundWindow(hwnd);
-  }
-
+  ApplyMaximizeAndFocus(hwnd, mutation);
   return QueryWindowBounds(hwnd);
 }
 

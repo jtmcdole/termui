@@ -91,8 +91,13 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   static const double leftRailWidth = 172.0;
   static const double macOsTrafficLightInset = 72.0;
   static const MethodChannel _windowChannel = MethodChannel('fterm/window');
+  static const Duration _windowBoundsMetricsDebounce = Duration(
+    milliseconds: 350,
+  );
 
   GlyphAtlasController? _atlasController;
+  Timer? _windowBoundsDebounceTimer;
+  bool _inNativeSizeMove = false;
   late FtermShortcutDispatcher _shortcutDispatcher;
   late final TerminalService _terminalService;
   late final AutomationPointerDispatcher _automationPointerDispatcher;
@@ -199,11 +204,34 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   Future<Object?> _handleWindowChannelCall(MethodCall call) async {
     if (call.method == 'windowSizeMoveChanged' && mounted) {
-      widget.workspace.shaderController.setAmbientTicksPaused(
-        call.arguments == true,
-      );
+      final inSizeMove = call.arguments == true;
+      _inNativeSizeMove = inSizeMove;
+      widget.workspace.shaderController.setAmbientTicksPaused(inSizeMove);
+      if (inSizeMove) {
+        _windowBoundsDebounceTimer?.cancel();
+        _windowBoundsDebounceTimer = null;
+      } else if (!_isWeb) {
+        _windowBoundsDebounceTimer?.cancel();
+        _windowBoundsDebounceTimer = null;
+        unawaited(widget.workspace.captureAndPersistWindowGeometry());
+      }
     }
     return null;
+  }
+
+  void _scheduleWindowBoundsCapture() {
+    if (_isWeb ||
+        _inNativeSizeMove ||
+        !widget.workspace.supportsWindowGeometryBridge ||
+        widget.workspace.windowStartupPolicy != .rememberLast) {
+      return;
+    }
+    _windowBoundsDebounceTimer?.cancel();
+    _windowBoundsDebounceTimer = Timer(_windowBoundsMetricsDebounce, () {
+      _windowBoundsDebounceTimer = null;
+      if (!mounted || _inNativeSizeMove) return;
+      unawaited(widget.workspace.captureAndPersistWindowGeometry());
+    });
   }
 
   @override
@@ -228,6 +256,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   @override
   void didChangeMetrics() {
     _syncAtlasConfig();
+    _scheduleWindowBoundsCapture();
     if (_isWeb && mounted) {
       setState(() {});
     }
@@ -549,6 +578,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   @override
   void dispose() {
+    _windowBoundsDebounceTimer?.cancel();
+    _windowBoundsDebounceTimer = null;
     _windowChannel.setMethodCallHandler(null);
     widget.workspace.shaderController.setAmbientTicksPaused(false);
     WidgetsBinding.instance.removeObserver(this);

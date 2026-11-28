@@ -206,6 +206,10 @@ Future<bool> relaunchPlatformDesktopApp({
   }
 }
 
+/// Whether `FLUTTER_TEST` is present in [Platform.environment].
+bool get isPlatformFlutterTest =>
+    Platform.environment.containsKey('FLUTTER_TEST');
+
 /// Opens [directoryPath] in the native desktop file manager (`explorer.exe`,
 /// `open`, or `xdg-open`), returning `false` under `FLUTTER_TEST` or on failure.
 Future<bool> openPlatformDirectory(

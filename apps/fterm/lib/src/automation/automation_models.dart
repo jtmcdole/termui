@@ -117,6 +117,12 @@ final class WindowBoundsSnapshot {
   /// Whether Windows 11 rounded corners are suppressed for crisp capture edges.
   final bool squareCorners;
 
+  /// Whether the native desktop window is currently maximized / zoomed.
+  final bool maximized;
+
+  /// Whether the native desktop window is currently minimized / iconified.
+  final bool minimized;
+
   /// Creates an immutable [WindowBoundsSnapshot].
   const WindowBoundsSnapshot({
     required this.supported,
@@ -125,6 +131,8 @@ final class WindowBoundsSnapshot {
     this.dpr = 1.0,
     this.alwaysOnTop = false,
     this.squareCorners = false,
+    this.maximized = false,
+    this.minimized = false,
   });
 
   /// Parses a [WindowBoundsSnapshot] returned by `MethodChannel('fterm/window')`.
@@ -142,6 +150,8 @@ final class WindowBoundsSnapshot {
       dpr: dpr,
       alwaysOnTop: map['alwaysOnTop'] == true,
       squareCorners: map['squareCorners'] == true,
+      maximized: map['maximized'] == true,
+      minimized: map['minimized'] == true,
     );
   }
 
@@ -153,6 +163,8 @@ final class WindowBoundsSnapshot {
     'dpr': dpr,
     'alwaysOnTop': alwaysOnTop,
     'squareCorners': squareCorners,
+    if (maximized) 'maximized': true,
+    if (minimized) 'minimized': true,
   };
 
   @override
@@ -164,7 +176,9 @@ final class WindowBoundsSnapshot {
           other.logical == logical &&
           other.dpr == dpr &&
           other.alwaysOnTop == alwaysOnTop &&
-          other.squareCorners == squareCorners;
+          other.squareCorners == squareCorners &&
+          other.maximized == maximized &&
+          other.minimized == minimized;
 
   @override
   int get hashCode => Object.hash(
@@ -174,13 +188,16 @@ final class WindowBoundsSnapshot {
     dpr,
     alwaysOnTop,
     squareCorners,
+    maximized,
+    minimized,
   );
 
   @override
   String toString() =>
       'WindowBoundsSnapshot(supported: $supported, physical: $physical, '
       'logical: $logical, dpr: $dpr, alwaysOnTop: $alwaysOnTop, '
-      'squareCorners: $squareCorners)';
+      'squareCorners: $squareCorners, maximized: $maximized, '
+      'minimized: $minimized)';
 }
 
 /// Immutable request to update native window placement, size, and flags.
@@ -209,6 +226,15 @@ final class WindowBoundsRequest {
   /// Optional request to activate and bring the window to the foreground.
   final bool? focus;
 
+  /// Optional request to maximize (`true`) or unmaximize/restore (`false`) the
+  /// native desktop window.
+  final bool? maximized;
+
+  /// Optional request to clamp target position and size to the nearest monitor
+  /// work area (set for persisted user geometry restores; omitted by default
+  /// so explicit automation bounds requests remain unclamped).
+  final bool? clampToWorkArea;
+
   /// Creates an immutable [WindowBoundsRequest].
   const WindowBoundsRequest({
     this.x,
@@ -219,6 +245,8 @@ final class WindowBoundsRequest {
     this.squareCorners,
     this.alwaysOnTop,
     this.focus,
+    this.maximized,
+    this.clampToWorkArea,
   });
 
   /// Parses and validates a [WindowBoundsRequest] from JSON [map].
@@ -235,6 +263,8 @@ final class WindowBoundsRequest {
     final squareCorners = _parseOptionalBool(map, 'squareCorners');
     final alwaysOnTop = _parseOptionalBool(map, 'alwaysOnTop');
     final focus = _parseOptionalBool(map, 'focus');
+    final maximized = _parseOptionalBool(map, 'maximized');
+    final clampToWorkArea = _parseOptionalBool(map, 'clampToWorkArea');
     return WindowBoundsRequest(
       x: x,
       y: y,
@@ -244,6 +274,8 @@ final class WindowBoundsRequest {
       squareCorners: squareCorners,
       alwaysOnTop: alwaysOnTop,
       focus: focus,
+      maximized: maximized,
+      clampToWorkArea: clampToWorkArea,
     );
   }
 
@@ -261,7 +293,8 @@ final class WindowBoundsRequest {
       height == null &&
       squareCorners == null &&
       alwaysOnTop == null &&
-      focus == null;
+      focus == null &&
+      maximized == null;
 
   /// Serializes this request for JSON responses or `MethodChannel('fterm/window')`.
   Map<String, Object?> toJson() => <String, Object?>{
@@ -273,6 +306,8 @@ final class WindowBoundsRequest {
     'squareCorners': ?squareCorners,
     'alwaysOnTop': ?alwaysOnTop,
     'focus': ?focus,
+    'maximized': ?maximized,
+    'clampToWorkArea': ?clampToWorkArea,
   };
 
   @override
@@ -286,7 +321,9 @@ final class WindowBoundsRequest {
           other.units == units &&
           other.squareCorners == squareCorners &&
           other.alwaysOnTop == alwaysOnTop &&
-          other.focus == focus;
+          other.focus == focus &&
+          other.maximized == maximized &&
+          other.clampToWorkArea == clampToWorkArea;
 
   @override
   int get hashCode => Object.hash(
@@ -298,13 +335,16 @@ final class WindowBoundsRequest {
     squareCorners,
     alwaysOnTop,
     focus,
+    maximized,
+    clampToWorkArea,
   );
 
   @override
   String toString() =>
       'WindowBoundsRequest(x: $x, y: $y, width: $width, height: $height, '
       'units: ${units.wireName}, squareCorners: $squareCorners, '
-      'alwaysOnTop: $alwaysOnTop, focus: $focus)';
+      'alwaysOnTop: $alwaysOnTop, focus: $focus, maximized: $maximized, '
+      'clampToWorkArea: $clampToWorkArea)';
 }
 
 /// Persisted desktop-only configuration for the loopback HTTP automation driver.

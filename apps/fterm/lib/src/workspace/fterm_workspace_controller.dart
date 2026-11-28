@@ -329,6 +329,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Loopback HTTP automation driver lifecycle and configuration controller.
   late final AutomationDriverController _automationDriver;
   late final AutomationRouter _automationRouter;
+  final AutomationWindowBridge _windowBridge;
+  WindowGeometry? _lastRestoredWindowGeometry;
+  bool _applyingStartupGeometry = false;
   AutomationPointerDispatcher? _automationPointerDispatcher;
   FtermSettingsSection? _requestedSettingsSection;
   FtermSettingsSection _lastSettingsSection = FtermSettingsSection.interface;
@@ -536,6 +539,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
        _platformBrightness = initialBrightness,
        _workspaceSettings = initialSettings,
        _preferences = initialPreferences,
+       _windowBridge =
+           automationWindowBridge ?? const UnsupportedAutomationWindowBridge(),
+       _lastRestoredWindowGeometry = initialPreferences.lastWindowGeometry
+           ?.copyWith(maximized: false),
        _relayCredentials = initialCredentials,
        _activeRelayUri = launchConfig.serverUri,
        _activeClientToken = launchConfig.token,
@@ -584,8 +591,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     _automationPointerDispatcher = automationPointerDispatcher;
     _automationRouter = AutomationRouter(
       workspace: this,
-      windowBridge:
-          automationWindowBridge ?? const UnsupportedAutomationWindowBridge(),
+      windowBridge: _windowBridge,
       readPointerDispatcher: () => _automationPointerDispatcher,
       awaitFrameSettle: automationFrameSettle,
       resizeSettleDelay: _resizeDebounce == Duration.zero
@@ -3796,6 +3802,123 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     updatePreferences(_preferences.copyWith(clearFontSize: true));
   }
 
+  /// Active desktop window startup restoration policy.
+  WindowStartupPolicy get windowStartupPolicy =>
+      _preferences.windowStartupPolicy;
+
+  /// Last remembered logical desktop window bounds, if captured.
+  WindowGeometry? get lastWindowGeometry => _preferences.lastWindowGeometry;
+
+  /// User-configured custom default desktop window bounds, if configured.
+  WindowGeometry? get customWindowGeometry => _preferences.customWindowGeometry;
+
+  /// Whether a native desktop window bounds bridge is attached.
+  bool get supportsWindowGeometryBridge =>
+      _windowBridge is! UnsupportedAutomationWindowBridge;
+
+  /// Updates the desktop startup window restoration [policy].
+  void setWindowStartupPolicy(WindowStartupPolicy policy) {
+    if (_disposed || _preferences.windowStartupPolicy == policy) return;
+    updatePreferences(_preferences.copyWith(windowStartupPolicy: policy));
+  }
+
+  /// Updates or clears the custom default desktop window [geometry].
+  void setCustomWindowGeometry(WindowGeometry? geometry) {
+    if (_disposed) return;
+    if (geometry == null) {
+      updatePreferences(_preferences.copyWith(clearCustomWindowGeometry: true));
+      return;
+    }
+    if (!geometry.isValid) return;
+    updatePreferences(_preferences.copyWith(customWindowGeometry: geometry));
+  }
+
+  /// Clears any remembered desktop window bounds from preferences.
+  void clearRememberedWindowGeometry() {
+    if (_disposed) return;
+    _lastRestoredWindowGeometry = null;
+    updatePreferences(_preferences.copyWith(clearLastWindowGeometry: true));
+  }
+
+  /// Captures the live desktop window bounds via the native window bridge and
+  /// stores them as the custom default window geometry.
+  Future<WindowGeometry?> captureCurrentWindowAsCustomDefault() async {
+    if (_disposed) return null;
+    final WindowBoundsSnapshot snapshot;
+    try {
+      snapshot = await _windowBridge.getBounds();
+    } on Object {
+      return null;
+    }
+    if (_disposed) return null;
+    final captured = WindowGeometry.tryFromSnapshot(snapshot);
+    if (captured == null) return null;
+    final next = _mergeMaximizedWithRestored(captured);
+    updatePreferences(
+      _preferences.copyWith(
+        windowStartupPolicy: .customDefault,
+        customWindowGeometry: next,
+      ),
+    );
+    return next;
+  }
+
+  /// Restores the configured startup window bounds on desktop via the native
+  /// `fterm/window` channel, returning `true` when bounds were applied.
+  Future<bool> applyStartupWindowGeometry() async {
+    if (_disposed) return false;
+    final target = _preferences.resolveStartupWindowGeometry();
+    if (target == null) return false;
+    _applyingStartupGeometry = true;
+    try {
+      final snapshot = await _windowBridge.setBounds(target.toBoundsRequest());
+      return snapshot.supported;
+    } on Object {
+      return false;
+    } finally {
+      _applyingStartupGeometry = false;
+    }
+  }
+
+  /// Queries live desktop window bounds and persists them into
+  /// [FtermPreferences.lastWindowGeometry] when [windowStartupPolicy] is
+  /// [WindowStartupPolicy.rememberLast].
+  Future<bool> captureAndPersistWindowGeometry({bool flush = false}) async {
+    if (_disposed ||
+        _applyingStartupGeometry ||
+        _preferences.windowStartupPolicy != .rememberLast) {
+      return false;
+    }
+    final WindowBoundsSnapshot snapshot;
+    try {
+      snapshot = await _windowBridge.getBounds();
+    } on Object {
+      return false;
+    }
+    if (_disposed || _applyingStartupGeometry) return false;
+    final captured = WindowGeometry.tryFromSnapshot(snapshot);
+    if (captured == null) return false;
+    final next = _mergeMaximizedWithRestored(captured);
+    if (!captured.maximized) {
+      _lastRestoredWindowGeometry = captured;
+    }
+    if (next != _preferences.lastWindowGeometry) {
+      updatePreferences(_preferences.copyWith(lastWindowGeometry: next));
+    }
+    if (flush) {
+      _settingsSaver.flush();
+    }
+    return true;
+  }
+
+  WindowGeometry _mergeMaximizedWithRestored(WindowGeometry captured) {
+    if (!captured.maximized) return captured;
+    final restored =
+        _lastRestoredWindowGeometry ?? _preferences.lastWindowGeometry;
+    if (restored == null) return captured;
+    return restored.copyWith(maximized: true, dpr: captured.dpr);
+  }
+
   static final RegExp _shellTokenPattern = RegExp(
     r'''(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])+''',
   );
@@ -3862,6 +3985,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       defaultDockPosition: _workspaceSettings.dockPosition,
     );
     _preferences = loadStoredPreferences(_storage);
+    _lastRestoredWindowGeometry = _preferences.lastWindowGeometry?.copyWith(
+      maximized: false,
+    );
     _applyCurrentSettingsToRuntime();
     return true;
   }
@@ -3881,6 +4007,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       lastReleaseTagEtag: _preferences.lastReleaseTagEtag,
       cachedReleaseTags: _preferences.cachedReleaseTags,
     );
+    _lastRestoredWindowGeometry = null;
     _settingsSaver.save(_workspaceSettings);
     _settingsSaver.savePreferences(_preferences);
     _settingsSaver.flush();
