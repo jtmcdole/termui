@@ -1615,9 +1615,24 @@ final class _KttyMatrixScrollPanelState extends State<_KttyMatrixScrollPanel>
   }
 
   @override
+  void dispose() {
+    _draggingScrollbar = false;
+    super.dispose();
+  }
+
+  @override
   bool handleMouseEvent(MouseEvent event, int localX, int localY) {
+    if (!mounted || widget.onScrollMatrix == null) {
+      _draggingScrollbar = false;
+      return false;
+    }
     if (_draggingScrollbar) {
-      return _handleActiveScrollbarDrag(event, localY);
+      if (_maxScrollOffset > 0 &&
+          (event.type == MouseEventType.drag ||
+              event.type == MouseEventType.release)) {
+        return _handleActiveScrollbarDrag(event, localY);
+      }
+      _draggingScrollbar = false;
     }
     if (event.type != MouseEventType.press || _maxScrollOffset <= 0) {
       return false;
@@ -1723,7 +1738,6 @@ final class _KttyMatrixScrollPanelState extends State<_KttyMatrixScrollPanel>
         width: 1,
         child: _KttyVerticalScrollBar(
           totalItems: entries.length,
-          viewportRows: viewportRows,
           scrollOffset: effectiveOffset,
         ),
       ),
@@ -1788,12 +1802,10 @@ final class _KttyMatrixScrollPanelState extends State<_KttyMatrixScrollPanel>
 
 final class _KttyVerticalScrollBar extends Widget {
   final int totalItems;
-  final int viewportRows;
   final int scrollOffset;
 
   const _KttyVerticalScrollBar({
     required this.totalItems,
-    required this.viewportRows,
     required this.scrollOffset,
   });
 

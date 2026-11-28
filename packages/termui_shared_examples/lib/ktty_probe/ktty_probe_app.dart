@@ -361,6 +361,9 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
 
   void _handleMatrixViewportRowsMeasured(int viewportRows) {
     _matrixViewportRows = viewportRows;
+    if (viewportRows > 0 && _matrixScrollOffset > _maxMatrixScrollOffset) {
+      _matrixScrollOffset = _maxMatrixScrollOffset;
+    }
   }
 
   void _setMatrixScrollOffset(int nextOffset) {
@@ -377,7 +380,7 @@ final class _KttyProbeStatefulRootState extends State<KttyProbeStatefulRoot> {
   }
 
   bool _dispatchMatrixScrollKey(term.KeyEvent event) {
-    if (!_isMatrixVisible) return false;
+    if (!_isMatrixVisible || event.modifiers.isNotEmpty) return false;
     final pageStep = math.max(1, _matrixViewportRows - 1);
     switch (event.type) {
       case term.KeyType.up:
