@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:characters/characters.dart';
 import 'package:termui/termui.dart';
 import 'package:termui/terminal/terminal.dart' as term;
 
@@ -351,67 +350,70 @@ class _TreeWidgetElement extends Element {
       final nodeIdx = scrollOffsetVal + i;
       if (nodeIdx >= nodes.length) break;
 
-      final flat = nodes[nodeIdx];
       final isSelected = nodeIdx == selIdx;
-
-      var x = 0;
-
-      // 1. Ancestor guide lines
-      for (var depthIdx = 0; depthIdx < flat.depth - 1; depthIdx++) {
-        if (x >= size.width) break;
-        final isLast = flat.ancestorIsLast[depthIdx];
-        final part = isLast ? '   ' : '│  ';
-        viewport.writeString(
-          x,
-          i,
-          part,
-          isSelected ? activeSelectedStyle : tWidget.lineStyle,
-        );
-        x += 3;
-      }
-
-      // 2. Active node guide line
-      if (flat.depth > 0 && x < size.width) {
-        final isLast = flat.ancestorIsLast.last;
-        final part = isLast ? '└── ' : '├── ';
-        viewport.writeString(
-          x,
-          i,
-          part,
-          isSelected ? activeSelectedStyle : tWidget.lineStyle,
-        );
-        x += 4;
-      }
-
-      // 3. Expander indicator
-      if (x < size.width) {
-        final indicator = flat.node.isLeaf
-            ? '  '
-            : (flat.node.isExpanded ? '▼ ' : '▶ ');
-        viewport.writeString(
-          x,
-          i,
-          indicator,
-          isSelected ? activeSelectedStyle : tWidget.lineStyle,
-        );
-        x += 2;
-      }
-
-      // 4. Label
-      final remainingWidth = size.width - x;
-      if (remainingWidth > 0) {
-        final labelChars = flat.node.label.characters;
-        final labelText = labelChars.length > remainingWidth
-            ? labelChars.take(remainingWidth).toString()
-            : labelChars.toString() +
-                  (' ' * (remainingWidth - labelChars.length));
-        viewport.writeString(
-          x,
-          i,
-          labelText,
-          isSelected ? activeSelectedStyle : tWidget.unselectedStyle,
-        );
-      }
+      _paintRow(
+        viewport,
+        rowY: i,
+        flat: nodes[nodeIdx],
+        lineStyle: isSelected ? activeSelectedStyle : tWidget.lineStyle,
+        labelStyle: isSelected ? activeSelectedStyle : tWidget.unselectedStyle,
+      );
     }
+  }
+
+  void _paintRow(
+    Viewport viewport, {
+    required int rowY,
+    required FlatNode<Object?> flat,
+    required Style lineStyle,
+    required Style labelStyle,
+  }) {
+    final x = _paintPrefix(viewport, rowY, flat, lineStyle);
+    final remainingWidth = size.width - x;
+    if (remainingWidth <= 0) return;
+
+    final sanitized = _sanitizeSingleLine(flat.node.label);
+    final labelText = padOrTruncate(sanitized, remainingWidth);
+    viewport.writeString(x, rowY, labelText, labelStyle);
+  }
+
+  int _paintPrefix(
+    Viewport viewport,
+    int rowY,
+    FlatNode<Object?> flat,
+    Style lineStyle,
+  ) {
+    var x = 0;
+
+    // 1. Ancestor guide lines
+    for (var depthIdx = 0; depthIdx < flat.depth - 1; depthIdx++) {
+      if (x >= size.width) return x;
+      final part = flat.ancestorIsLast[depthIdx] ? '   ' : '│  ';
+      viewport.writeString(x, rowY, part, lineStyle);
+      x += 3;
+    }
+
+    // 2. Active node guide line
+    if (flat.depth > 0 && x < size.width) {
+      final part = flat.ancestorIsLast.last ? '└── ' : '├── ';
+      viewport.writeString(x, rowY, part, lineStyle);
+      x += 4;
+    }
+
+    // 3. Expander indicator
+    if (x >= size.width) return x;
+    final indicator = flat.node.isLeaf
+        ? '  '
+        : (flat.node.isExpanded ? '▼ ' : '▶ ');
+    viewport.writeString(x, rowY, indicator, lineStyle);
+    return x + 2;
+  }
+
+  static String _sanitizeSingleLine(String text) {
+    if (!text.contains('\n') && !text.contains('\r')) return text;
+    return text
+        .replaceAll('\r\n', ' ')
+        .replaceAll('\r', ' ')
+        .replaceAll('\n', ' ');
   }
 }

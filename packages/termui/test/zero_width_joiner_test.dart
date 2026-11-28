@@ -163,5 +163,30 @@ void main() {
         );
       },
     );
+
+    test(
+      'Viewport.writeString skips standalone zero-width graphemes without advancing column',
+      () {
+        final parent = Buffer(8, 2);
+        final viewport = Viewport(parent, const Rect(1, 0, 5, 2));
+
+        viewport.writeString(
+          0,
+          0,
+          'A\u200B\u00ADB\uFEFF\nC\u200BD',
+          Style.empty,
+        );
+
+        expect(parent.getCharacter(1, 0), 'A');
+        expect(
+          parent.getCharacter(2, 0),
+          'B',
+          reason: 'Zero-width graphemes must not advance column in Viewport',
+        );
+        expect(parent.getCharacter(3, 0), ' ');
+        expect(parent.getCharacter(1, 1), 'C');
+        expect(parent.getCharacter(2, 1), 'D');
+      },
+    );
   });
 }
