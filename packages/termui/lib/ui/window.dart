@@ -400,7 +400,11 @@ class Window extends Widget {
   /// Returns true if the local coordinates [localX] and [localY] lie on the title text.
   bool isPositionOnTitle(int localX, int localY) {
     if (localY != 0) return false;
-    final layout = layoutWindowTitle(title, width);
+    final layout = layoutWindowTitle(
+      title,
+      width,
+      showCloseButton: showCloseButton,
+    );
     if (layout == null) return false;
     return localX >= layout.offsetX && localX < layout.offsetX + layout.width;
   }
