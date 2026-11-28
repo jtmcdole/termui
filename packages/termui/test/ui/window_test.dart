@@ -2,8 +2,7 @@ import 'package:termui/src/window_title.dart';
 import 'package:termui/termui.dart';
 import 'package:test/test.dart';
 
-String _rowText(Buffer buffer, int y) =>
-    [for (var x = 0; x < buffer.width; x++) buffer.getCharacter(x, y)].join();
+import '../helpers/buffer_helpers.dart';
 
 void main() {
   setUp(() {
@@ -124,9 +123,25 @@ void main() {
       el.layout(BoxConstraints.tight(const Size(16, 6)));
       el.paint(buffer, const Offset(3, 2));
 
-      final topRow = _rowText(buffer, 2);
+      final topRow = bufferRowText(buffer, 2);
       // offset.dx (3) + w (16) - 4 = 15.
       expect(topRow.substring(15, 18), '[x]');
+    });
+
+    test('showCloseButton is suppressed when width is 5 (< 6)', () {
+      final buffer = Buffer.blank(10, 6);
+      final win = Window(
+        title: 'A',
+        width: 5,
+        height: 4,
+        showCloseButton: true,
+        child: const SizedBox.shrink(),
+      );
+      final el = win.createElement()..mount(null);
+      el.layout(BoxConstraints.tight(const Size(5, 4)));
+      el.paint(buffer, Offset.zero);
+
+      expect(bufferRowText(buffer, 0).substring(0, 5), '┌ A ┐');
     });
 
     test(
@@ -451,6 +466,131 @@ void main() {
         );
 
         expect(panEvents, [(2, 1), (3, 2)]);
+      },
+    );
+
+    test(
+      'consecutive drag events emit incremental deltas from updated _lastX/_lastY',
+      () {
+        final panEvents = <(int, int)>[];
+        final win = Window(
+          title: 'Demo',
+          width: 20,
+          height: 8,
+          onPan: (dx, dy) => panEvents.add((dx, dy)),
+          child: const SizedBox.shrink(),
+        );
+        final el = win.createElement() as WindowElement..mount(null);
+        el.layout(BoxConstraints.tight(const Size(20, 8)));
+
+        el.handleMouseEvent(
+          const MouseEvent(x: 8, y: 0, button: .left, type: .press),
+          8,
+          0,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 11, y: 2, button: .left, type: .drag),
+          11,
+          2,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 13, y: 5, button: .left, type: .drag),
+          13,
+          5,
+        );
+
+        expect(panEvents, [(3, 2), (2, 3)]);
+      },
+    );
+
+    test(
+      'vertical 2-cell corner resize tolerance hits at y = height - 3 and misses above it, and release ends resize',
+      () {
+        final panEvents = <(int, int)>[];
+        final resizeEvents = <(int, int)>[];
+        final win = Window(
+          title: 'Resize',
+          width: 12,
+          height: 6,
+          onPan: (dx, dy) => panEvents.add((dx, dy)),
+          onResize: (w, h) => resizeEvents.add((w, h)),
+          child: const SizedBox.shrink(),
+        );
+        final el = win.createElement() as WindowElement..mount(null);
+        el.layout(BoxConstraints.tight(const Size(12, 6)));
+
+        // Left vertical edge miss at (0, 2) (< height - 3 = 3).
+        el.handleMouseEvent(
+          const MouseEvent(x: 0, y: 2, button: .left, type: .press),
+          0,
+          2,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 2, y: 4, button: .left, type: .drag),
+          2,
+          4,
+        );
+        expect(resizeEvents, isEmpty);
+
+        // Right vertical edge miss at (11, 2) (< height - 3 = 3).
+        el.handleMouseEvent(
+          const MouseEvent(x: 11, y: 2, button: .left, type: .press),
+          11,
+          2,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 14, y: 4, button: .left, type: .drag),
+          14,
+          4,
+        );
+        expect(resizeEvents, isEmpty);
+
+        // Left vertical edge hit at (0, 3) (== height - 3), then release + drag.
+        el.handleMouseEvent(
+          const MouseEvent(x: 0, y: 3, button: .left, type: .press),
+          0,
+          3,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: -2, y: 5, button: .left, type: .drag),
+          -2,
+          5,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: -2, y: 5, button: .left, type: .release),
+          -2,
+          5,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: -4, y: 7, button: .left, type: .drag),
+          -4,
+          7,
+        );
+        expect(panEvents, [(-2, 0)]);
+        expect(resizeEvents, [(14, 8)]);
+
+        // Right vertical edge hit at (11, 3) (== height - 3), then release + drag.
+        el.handleMouseEvent(
+          const MouseEvent(x: 11, y: 3, button: .left, type: .press),
+          11,
+          3,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 15, y: 6, button: .left, type: .drag),
+          15,
+          6,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 15, y: 6, button: .left, type: .release),
+          15,
+          6,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 18, y: 9, button: .left, type: .drag),
+          18,
+          9,
+        );
+        expect(resizeEvents, [(14, 8), (16, 9)]);
       },
     );
   });

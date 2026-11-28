@@ -1,4 +1,9 @@
+import 'dart:math';
+
 import 'package:characters/characters.dart';
+
+/// Laid-out title text, horizontal offset within the frame, and width.
+typedef WindowTitleLayout = ({String text, int offsetX, int width});
 
 /// Formats [title] to fit inside a bordered frame of [width] grapheme clusters.
 ///
@@ -11,4 +16,15 @@ String formatWindowTitle(String title, int width) {
   final cutLen = width - 7;
   if (cutLen <= 0) return '';
   return ' ${titleChars.take(cutLen).string}... ';
+}
+
+/// Computes the formatted title and centered horizontal offset for a bordered
+/// frame of [width] columns, or `null` when no title can be displayed.
+WindowTitleLayout? layoutWindowTitle(String title, int width) {
+  if (width < 2) return null;
+  final text = formatWindowTitle(title, width);
+  if (text.isEmpty) return null;
+  final titleWidth = text.characters.length;
+  final offsetX = max(1, min(width - 2, (width - titleWidth) ~/ 2));
+  return (text: text, offsetX: offsetX, width: titleWidth);
 }
