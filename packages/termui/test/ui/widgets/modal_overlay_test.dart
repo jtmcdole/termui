@@ -119,5 +119,54 @@ void main() {
         expect(suppressedModal.isPositionOnTitle(4, 1), isFalse);
       },
     );
+
+    test(
+      'wheel, right, and middle presses outside dialogBounds do not dismiss while left press does',
+      () {
+        var dismissCount = 0;
+        final modal = ModalOverlay(
+          title: 'Dismiss',
+          width: 20,
+          height: 10,
+          dialogBounds: const Rect(4, 2, 12, 6),
+          modalFocusNodes: const [],
+          onDismiss: () => dismissCount++,
+          child: const SizedBox.shrink(),
+        );
+        final el = modal.createElement() as ModalOverlayElement..mount(null);
+        el.layout(BoxConstraints.tight(const Size(20, 10)));
+
+        // Non-left presses outside dialogBounds (at (1, 1)) must not dismiss.
+        for (final button in [
+          MouseButton.wheelUp,
+          MouseButton.wheelDown,
+          MouseButton.right,
+          MouseButton.middle,
+        ]) {
+          el.handleMouseEvent(
+            MouseEvent(x: 1, y: 1, button: button, type: .press),
+            1,
+            1,
+          );
+        }
+        expect(dismissCount, 0);
+
+        // Left press inside dialogBounds does not dismiss.
+        el.handleMouseEvent(
+          const MouseEvent(x: 6, y: 4, button: .left, type: .press),
+          6,
+          4,
+        );
+        expect(dismissCount, 0);
+
+        // Left press outside dialogBounds dismisses.
+        el.handleMouseEvent(
+          const MouseEvent(x: 1, y: 1, button: .left, type: .press),
+          1,
+          1,
+        );
+        expect(dismissCount, 1);
+      },
+    );
   });
 }

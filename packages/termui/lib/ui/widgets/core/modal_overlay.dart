@@ -129,7 +129,8 @@ class ModalOverlay extends Window {
       _handleMouseEvent;
 
   void _handleMouseEvent(MouseEvent event, int localX, int localY) {
-    if (event.type == MouseEventType.press) {
+    if (event.type == MouseEventType.press &&
+        event.button == MouseButton.left) {
       final isInside =
           localX >= dialogBounds.x &&
           localX < dialogBounds.x + dialogBounds.width &&

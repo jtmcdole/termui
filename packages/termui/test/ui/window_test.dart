@@ -280,5 +280,178 @@ void main() {
       expect(formatWindowTitle('Demo', 8), ' Demo ');
       expect(formatWindowTitle('ABCDE', 8), ' A... ');
     });
+
+    test(
+      'wheel press on title bar or bottom corners does not latch drag or resize',
+      () {
+        final panEvents = <(int, int)>[];
+        final resizeEvents = <(int, int)>[];
+        final forwarded = <(MouseButton, MouseEventType)>[];
+        final win = Window(
+          title: 'Demo',
+          width: 20,
+          height: 8,
+          onPan: (dx, dy) => panEvents.add((dx, dy)),
+          onResize: (w, h) => resizeEvents.add((w, h)),
+          onMouseEvent: (e, _, _) => forwarded.add((e.button, e.type)),
+          child: const SizedBox.shrink(),
+        );
+        final el = win.createElement() as WindowElement..mount(null);
+        el.layout(BoxConstraints.tight(const Size(20, 8)));
+
+        // Wheel scroll on title bar (no matching release) must not latch pan.
+        el.handleMouseEvent(
+          const MouseEvent(x: 8, y: 0, button: .wheelUp, type: .press),
+          8,
+          0,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 12, y: 3, button: .left, type: .drag),
+          12,
+          3,
+        );
+
+        // Wheel scroll on bottom-right corner must not latch resize.
+        el.handleMouseEvent(
+          const MouseEvent(x: 19, y: 7, button: .wheelDown, type: .press),
+          19,
+          7,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 15, y: 5, button: .left, type: .drag),
+          15,
+          5,
+        );
+
+        // Wheel scroll on bottom-left corner must not latch resize/pan.
+        el.handleMouseEvent(
+          const MouseEvent(x: 0, y: 7, button: .wheelUp, type: .press),
+          0,
+          7,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 3, y: 5, button: .left, type: .drag),
+          3,
+          5,
+        );
+
+        expect(panEvents, isEmpty);
+        expect(resizeEvents, isEmpty);
+        expect(
+          forwarded,
+          containsAll([
+            (MouseButton.wheelUp, MouseEventType.press),
+            (MouseButton.wheelDown, MouseEventType.press),
+          ]),
+        );
+      },
+    );
+
+    test(
+      'right and middle presses on title bar or corners do not start pan or resize',
+      () {
+        final panEvents = <(int, int)>[];
+        final resizeEvents = <(int, int)>[];
+        final win = Window(
+          title: 'Demo',
+          width: 20,
+          height: 8,
+          onPan: (dx, dy) => panEvents.add((dx, dy)),
+          onResize: (w, h) => resizeEvents.add((w, h)),
+          child: const SizedBox.shrink(),
+        );
+        final el = win.createElement() as WindowElement..mount(null);
+        el.layout(BoxConstraints.tight(const Size(20, 8)));
+
+        el.handleMouseEvent(
+          const MouseEvent(x: 8, y: 0, button: .right, type: .press),
+          8,
+          0,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 12, y: 3, button: .right, type: .drag),
+          12,
+          3,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 19, y: 7, button: .middle, type: .press),
+          19,
+          7,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 15, y: 5, button: .middle, type: .drag),
+          15,
+          5,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 0, y: 7, button: .right, type: .press),
+          0,
+          7,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 3, y: 5, button: .right, type: .drag),
+          3,
+          5,
+        );
+
+        expect(panEvents, isEmpty);
+        expect(resizeEvents, isEmpty);
+      },
+    );
+
+    test(
+      'wheel or right press mid-drag does not cancel active left-button pan and X10 release ends it',
+      () {
+        final panEvents = <(int, int)>[];
+        final win = Window(
+          title: 'Demo',
+          width: 20,
+          height: 8,
+          onPan: (dx, dy) => panEvents.add((dx, dy)),
+          child: const SizedBox.shrink(),
+        );
+        final el = win.createElement() as WindowElement..mount(null);
+        el.layout(BoxConstraints.tight(const Size(20, 8)));
+
+        el.handleMouseEvent(
+          const MouseEvent(x: 8, y: 0, button: .left, type: .press),
+          8,
+          0,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 10, y: 1, button: .left, type: .drag),
+          10,
+          1,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 10, y: 1, button: .wheelUp, type: .press),
+          10,
+          1,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 10, y: 1, button: .right, type: .press),
+          10,
+          1,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 13, y: 3, button: .left, type: .drag),
+          13,
+          3,
+        );
+        // X10 mouse release decodes with MouseButton.none and must still stop drag.
+        el.handleMouseEvent(
+          const MouseEvent(x: 13, y: 3, button: .none, type: .release),
+          13,
+          3,
+        );
+        el.handleMouseEvent(
+          const MouseEvent(x: 16, y: 5, button: .left, type: .drag),
+          16,
+          5,
+        );
+
+        expect(panEvents, [(2, 1), (3, 2)]);
+      },
+    );
   });
 }
