@@ -7,11 +7,14 @@ See [SPEC.md](../SPEC.md) for the custom terminal escape sequences (audio, shade
 ## Features & Controls
 
 - **Desktop local startup**: Spawns your interactive shell (`$SHELL`, `pwsh.exe`, or `%COMSPEC%`) immediately on startup via `PtyRouter` and connects configured relays in the background.
+- **Desktop window geometry persistence**: Restores your last remembered window size, position, and maximized state across restarts on macOS, Linux, and Windows while displaying the `fterm` startup splash screen. Configure **Remember Last**, **Custom Default** (width, height, optional X/Y, maximized, Use Current Window, and Reset), or **System Default** under **Settings > Interface > Window** (`fterm.preferences.v1`).
 - **Per-pane relay sharing (`Ctrl+\ b`)**: Toggle relay broadcast on any local desktop pane (`killPty: false` on stop) while filtering self-cast `SessionId`s out of the Session Picker.
 - **Binary split trees & single shared atlas**: Horizontal (`Ctrl+\ |`, `Ctrl+\ %`, `Cmd+D`) and vertical (`Ctrl+\ -`, `Ctrl+\ "`, `Cmd+Shift+D`) splits with `1px` draggable dividers, `hjkl`/arrow navigation, `Ctrl+\ z` zoom, and `TerminalSurface` leaves sharing one `GlyphAtlas`.
 - **Smallest-viewport sizing**: Intersects viewport dimensions across active local and remote subscribers before resizing PTYs, dimming excess canvas margins cleanly.
 - **Audio & Web CSP**: Lazy first-gesture `FlutterAudioEngine` setup with stereo-panned `BEL` chimes, `ESC _ A` (`APC A`) tones/clips, and external `web/audio_unlock.js` (zero inline scripts).
 - **28px tab bar & 0px bottom bar**: Supports `top` (with `72px` macOS traffic-light inset and empty-strip window drag), `left`, `hidden`, and `autoHideSingle` modes, unread bell badges, and live vs user-pinned titles (`clearPin`).
+- **In-app GLSL shader editor (`Ctrl+\ e`)**: Opens a live Shadertoy GLSL editor tab with syntax highlighting, SGR 58 diagnostic squiggles, live BG/FG preview (`Solo` or `Blend`), multi-line selection, Save (`Alt+S` / `Cmd+S`), and Save As (`Alt+Shift+S` / `Cmd+Shift+S` / `Ctrl+Shift+S` or tab context menu).
+- **GPU shader Emergency Stop (`Ctrl+Shift+F6` or `Ctrl+\ 0`)**: Immediately bypasses all custom and preset shaders across desktop and web, paired with a per-shader `GpuFrameWatchdog` warmup grace window and an out-of-band recovery pill.
 
 ## Install from GitHub Releases
 

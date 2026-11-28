@@ -437,6 +437,15 @@ final class _AboutLinksColumn extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         _AboutActionLink(
+          key: const ValueKey('about-thanks-button'),
+          icon: Icons.favorite_outline,
+          label: 'Thanks & Contributors',
+          palette: palette,
+          accent: false,
+          onTap: () => workspace.setOverlay(FtermOverlay.thanks),
+        ),
+        const SizedBox(height: 6),
+        _AboutActionLink(
           key: const ValueKey('about-open-licenses'),
           icon: Icons.description_outlined,
           label: 'Open Source Licenses',

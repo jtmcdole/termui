@@ -123,37 +123,57 @@ class _StackEntry {
   _StackEntry(this.event, this.depth);
 }
 
-/// Reconstructs TraceSpans from raw TraceEvents.
+/// Reconstructs [TraceSpan] intervals from raw [TraceEvent] records.
+///
+/// Events are stably sorted by [TraceEvent.timestamp]. Complete (`'X'`) event
+/// durations clamp negative values to `0` and default `null` durations to `1`.
+/// Unclosed begin (`'B'`) events extend to the latest event timestamp or
+/// clamped `'X'` end timestamp in [events].
 List<TraceSpan> computeSpans(List<TraceEvent> events) {
-  final indexedEvents = List.generate(
-    events.length,
-    (i) => MapEntry(i, events[i]),
-  );
-  indexedEvents.sort((a, b) {
-    final cmp = a.value.timestamp.compareTo(b.value.timestamp);
-    return cmp != 0 ? cmp : a.key.compareTo(b.key);
-  });
-  final sorted = [for (final e in indexedEvents) e.value];
+  if (events.isEmpty) return [];
 
-  final absoluteMaxTimestamp = sorted.isEmpty ? 0 : sorted.last.timestamp;
+  final indexedEvents = List.generate(events.length, (i) => (i, events[i]));
+  indexedEvents.sort((a, b) {
+    final cmp = a.$2.timestamp.compareTo(b.$2.timestamp);
+    return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
+  });
+
+  var absoluteMaxTimestamp = indexedEvents.first.$2.timestamp;
   final spans = <TraceSpan>[];
   final activeStacksByTid = <int, List<_StackEntry>>{};
 
-  for (final event in sorted) {
-    final stack = activeStacksByTid[event.tid] ??= [];
+  for (final (_, event) in indexedEvents) {
+    absoluteMaxTimestamp = max(absoluteMaxTimestamp, event.timestamp);
+    final stack = activeStacksByTid.putIfAbsent(event.tid, () => []);
+
     switch (event.phase) {
       case 'B':
         stack.add(_StackEntry(event, stack.length));
       case 'E':
-        _closeMatchingSpan(stack, event, spans);
+        _closeMatchingBegin(stack, event, spans);
       case 'i':
-        spans.add(_spanFromEvent(event, event.timestamp + 1, stack.length));
-      case 'X':
         spans.add(
-          _spanFromEvent(
-            event,
-            event.timestamp + (event.dur ?? 1),
-            stack.length,
+          TraceSpan(
+            name: event.name,
+            category: event.category,
+            startUs: event.timestamp,
+            endUs: event.timestamp + 1,
+            depth: stack.length,
+            args: event.args,
+          ),
+        );
+      case 'X':
+        final duration = max(0, event.dur ?? 1);
+        final endUs = event.timestamp + duration;
+        absoluteMaxTimestamp = max(absoluteMaxTimestamp, endUs);
+        spans.add(
+          TraceSpan(
+            name: event.name,
+            category: event.category,
+            startUs: event.timestamp,
+            endUs: endUs,
+            depth: stack.length,
+            args: event.args,
           ),
         );
     }
@@ -161,13 +181,24 @@ List<TraceSpan> computeSpans(List<TraceEvent> events) {
 
   for (final stack in activeStacksByTid.values) {
     for (final entry in stack) {
-      spans.add(_spanFromEvent(entry.event, absoluteMaxTimestamp, entry.depth));
+      final begin = entry.event;
+      spans.add(
+        TraceSpan(
+          name: begin.name,
+          category: begin.category,
+          startUs: begin.timestamp,
+          endUs:
+              absoluteMaxTimestamp, // Indicates missing 'E' phase is clamped to trace end
+          depth: entry.depth,
+          args: begin.args,
+        ),
+      );
     }
   }
   return spans;
 }
 
-void _closeMatchingSpan(
+void _closeMatchingBegin(
   List<_StackEntry> stack,
   TraceEvent endEvent,
   List<TraceSpan> spans,
@@ -175,20 +206,22 @@ void _closeMatchingSpan(
   final matchIdx = stack.lastIndexWhere((e) => e.event.name == endEvent.name);
   if (matchIdx == -1) return;
 
+  // Pop orphaned children above the matched parent, then the parent itself.
   while (stack.length > matchIdx) {
     final entry = stack.removeLast();
-    spans.add(_spanFromEvent(entry.event, endEvent.timestamp, entry.depth));
+    final begin = entry.event;
+    spans.add(
+      TraceSpan(
+        name: begin.name,
+        category: begin.category,
+        startUs: begin.timestamp,
+        endUs: endEvent.timestamp,
+        depth: entry.depth,
+        args: begin.args,
+      ),
+    );
   }
 }
-
-TraceSpan _spanFromEvent(TraceEvent event, int endUs, int depth) => TraceSpan(
-  name: event.name,
-  category: event.category,
-  startUs: event.timestamp,
-  endUs: endUs,
-  depth: depth,
-  args: event.args,
-);
 
 Future<Map<String, Object>?> parseTraceFile(
   String path, {

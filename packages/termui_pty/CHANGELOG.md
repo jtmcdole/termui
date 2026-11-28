@@ -1,3 +1,36 @@
+## 0.17.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(review): serialize async clipboard replies, guard TOCTOU, sanitize OSC 52 selection, and re-check chunked Kitty t=f.
+ - **FIX**(pty): address PR #502 review findings for transparent OSC 66, pending-wrap anchor, and a=f budget/unlink.
+ - **FIX**(termui_pty): continue explicit-ID Kitty chunked uploads when a= is repeated.
+ - **FEAT**(pty): add live clipboard write/read policies and mutable Kitty t=f.
+ - **FEAT**(pty): add safe non-unlinking Kitty t=f regular-file reader.
+ - **FEAT**(pty): implement XTGETTCAP, DECRQSS, OSC 66, color stack, and OSC 5522.
+ - **FEAT**(pty): retain OSC 66 text sizing in ScrollbackBuffer and TerminalView.
+ - **FEAT**(termui_pty,fterm): add System settings for Kitty local media (t=t, t=s).
+ - **DOCS**: update termui_pty and termui_shared_examples READMEs for clipboard policies and expanded ktty_probe.
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align GlyphAtlasController physical cell metrics and notify listeners on combined resize.
+ - **BREAKING** **FIX**(termui_flutter,termui_pty): align physical cell metrics, TIOCSWINSZ ordering, and DECSET 2048 resize handling.
+ - **BREAKING** **FIX**(termui_pty,termui_flutter,termui): support Kitty t=t/t=s media, placement-preserving a=d, and U+10EEEE shorthand runs (#494).
+ - **BREAKING** **FEAT**(pty): implement Kitty crop, layering, relative placements, deletes, and animations.
+ - **BREAKING** **FEAT**(pty): add TerminalHandler.dcs hook and 96 KiB large-OSC buffer.
+ - **BREAKING** **FEAT**(termui_flutter,termui_pty): report physical cell pixels and support DECSET 2048 resize notifications.
+ - **BREAKING** **FEAT**(pty): handle OSC 22 pointer shapes and OSC 99 p=? queries.
+
+## 0.16.3
+
+ - Update a dependency to the latest release.
+
+## 0.16.2
+
+ - Update a dependency to the latest release.
+
+## 0.16.1
+
+ - Update a dependency to the latest release.
+
 ## 0.16.0
 
 > Note: This release has breaking changes.

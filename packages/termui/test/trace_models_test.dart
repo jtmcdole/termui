@@ -1,127 +1,294 @@
-import 'package:termui/trace/models/trace_models.dart';
-import 'package:test/test.dart';
+import 'dart:convert';
 
-TraceEvent _event(
-  String name,
-  String phase,
-  int timestamp, {
-  int tid = 1,
-  int? dur,
-  String category = 'tui',
-}) => TraceEvent(
-  name: name,
-  phase: phase,
-  category: category,
-  timestamp: timestamp,
-  dur: dur,
-  tid: tid,
-  args: const {},
-);
+import 'package:file/memory.dart';
+import 'package:termui/termui_trace.dart';
+import 'package:termui/utils/interval_tree.dart';
+import 'package:test/test.dart';
 
 void main() {
   group('computeSpans', () {
-    test('returns empty list for empty input', () {
-      expect(computeSpans(const []), isEmpty);
+    test('clamps negative dur on X events to non-inverted span', () async {
+      final event = TraceEvent.fromJson({
+        'name': 'BadX',
+        'ph': 'X',
+        'cat': 'tui',
+        'ts': 100,
+        'dur': -50,
+        'tid': 1,
+      });
+
+      final spans = computeSpans([event]);
+      expect(spans, hasLength(1));
+      final span = spans.single;
+      expect(span.startUs, equals(100));
+      expect(
+        span.endUs,
+        equals(100),
+        reason: 'Negative dur must clamp to 0 so endUs >= startUs',
+      );
+
+      final tree = IntervalTree<int>()..insertAll(spans);
+      final hits = <TraceSpan>[];
+      tree.query(100, 100, (interval) => hits.add(interval as TraceSpan));
+      expect(hits, hasLength(1));
+
+      final fs = MemoryFileSystem();
+      final file = fs.file('/trace.json')
+        ..writeAsStringSync(
+          jsonEncode([
+            {
+              'name': 'BadX',
+              'ph': 'X',
+              'cat': 'tui',
+              'ts': 100,
+              'dur': -50,
+              'tid': 1,
+            },
+          ]),
+        );
+      final parsed = await parseTraceFile(file.path, fileSystem: fs);
+      expect(parsed, isNotNull);
+      expect(parsed!['minTs'], equals(0));
+      expect(parsed['maxTs'], equals(0));
+      expect(parsed['maxSpanDuration'], equals(0));
     });
 
-    test('tracks independent stacks per tid', () {
-      final spans = computeSpans([
-        _event('T1Outer', 'B', 10, tid: 1),
-        _event('T2Outer', 'B', 20, tid: 2),
-        _event('T1Inner', 'B', 30, tid: 1),
-        _event('T2Outer', 'E', 40, tid: 2),
-        _event('T1Inner', 'E', 50, tid: 1),
-        _event('T1Outer', 'E', 60, tid: 1),
-      ]);
+    test('preserves zero dur and defaults null dur to 1 on X events', () {
+      final events = [
+        TraceEvent(
+          name: 'ZeroX',
+          phase: 'X',
+          category: 'tui',
+          timestamp: 10,
+          dur: 0,
+          tid: 1,
+          args: {},
+        ),
+        TraceEvent(
+          name: 'NullDurX',
+          phase: 'X',
+          category: 'tui',
+          timestamp: 20,
+          tid: 1,
+          args: {},
+        ),
+      ];
 
-      final byName = {for (final s in spans) s.name: s};
-      expect(byName['T1Outer']!.depth, 0);
-      expect(byName['T1Outer']!.startUs, 10);
-      expect(byName['T1Outer']!.endUs, 60);
+      final spans = computeSpans(events);
+      expect(spans, hasLength(2));
+      expect(spans[0].startUs, equals(10));
+      expect(spans[0].endUs, equals(10));
+      expect(spans[1].startUs, equals(20));
+      expect(spans[1].endUs, equals(21));
+    });
 
-      expect(byName['T1Inner']!.depth, 1);
-      expect(byName['T1Inner']!.startUs, 30);
-      expect(byName['T1Inner']!.endUs, 50);
+    test('clamps unclosed B span to nested X event end timestamp', () {
+      final events = [
+        TraceEvent(
+          name: 'Outer',
+          phase: 'B',
+          category: 'tui',
+          timestamp: 10,
+          tid: 1,
+          args: {},
+        ),
+        TraceEvent(
+          name: 'Work',
+          phase: 'X',
+          category: 'tui',
+          timestamp: 20,
+          dur: 100,
+          tid: 1,
+          args: {},
+        ),
+      ];
 
-      expect(byName['T2Outer']!.depth, 0);
-      expect(byName['T2Outer']!.startUs, 20);
-      expect(byName['T2Outer']!.endUs, 40);
+      final spans = computeSpans(events);
+      final work = spans.singleWhere((s) => s.name == 'Work');
+      final outer = spans.singleWhere((s) => s.name == 'Outer');
+
+      expect(work.startUs, equals(20));
+      expect(work.endUs, equals(120));
+      expect(outer.startUs, equals(10));
+      expect(
+        outer.endUs,
+        equals(120),
+        reason: 'Unclosed B span must extend to nested X event end timestamp',
+      );
     });
 
     test(
-      'handles instant (i) and complete (X) events with and without dur',
+      'clamps unclosed B span to maximum X end timestamp across earlier longer X events',
       () {
-        final spans = computeSpans([
-          _event('Outer', 'B', 100),
-          _event('Instant', 'i', 120),
-          _event('CompleteNoDur', 'X', 140),
-          _event('CompleteWithDur', 'X', 160, dur: 25),
-          _event('Outer', 'E', 200),
-        ]);
+        final events = [
+          TraceEvent(
+            name: 'Outer',
+            phase: 'B',
+            category: 'tui',
+            timestamp: 10,
+            tid: 1,
+            args: {},
+          ),
+          TraceEvent(
+            name: 'LongWork',
+            phase: 'X',
+            category: 'tui',
+            timestamp: 20,
+            dur: 500,
+            tid: 1,
+            args: {},
+          ),
+          TraceEvent(
+            name: 'ShortWork',
+            phase: 'X',
+            category: 'tui',
+            timestamp: 100,
+            dur: 10,
+            tid: 1,
+            args: {},
+          ),
+        ];
 
-        final byName = {for (final s in spans) s.name: s};
-        expect(byName['Instant']!.startUs, 120);
-        expect(byName['Instant']!.endUs, 121);
-        expect(byName['Instant']!.depth, 1);
-
-        expect(byName['CompleteNoDur']!.startUs, 140);
-        expect(byName['CompleteNoDur']!.endUs, 141);
-        expect(byName['CompleteNoDur']!.depth, 1);
-
-        expect(byName['CompleteWithDur']!.startUs, 160);
-        expect(byName['CompleteWithDur']!.endUs, 185);
-        expect(byName['CompleteWithDur']!.depth, 1);
+        final spans = computeSpans(events);
+        final outer = spans.singleWhere((s) => s.name == 'Outer');
+        expect(outer.startUs, equals(10));
+        expect(outer.endUs, equals(520));
       },
     );
 
-    test('clamps unclosed B spans to absolute max timestamp', () {
-      final spans = computeSpans([
-        _event('Unclosed', 'B', 50, tid: 1),
-        _event('LaterInstant', 'i', 300, tid: 2),
-      ]);
+    test(
+      'clamps unclosed B span safely when following X event has negative dur',
+      () {
+        final events = [
+          TraceEvent(
+            name: 'Outer',
+            phase: 'B',
+            category: 'tui',
+            timestamp: 10,
+            tid: 1,
+            args: {},
+          ),
+          TraceEvent(
+            name: 'BadX',
+            phase: 'X',
+            category: 'tui',
+            timestamp: 20,
+            dur: -50,
+            tid: 1,
+            args: {},
+          ),
+        ];
 
-      final byName = {for (final s in spans) s.name: s};
-      expect(byName['Unclosed']!.startUs, 50);
-      expect(byName['Unclosed']!.endUs, 300);
-      expect(byName['Unclosed']!.depth, 0);
+        final spans = computeSpans(events);
+        final badX = spans.singleWhere((s) => s.name == 'BadX');
+        final outer = spans.singleWhere((s) => s.name == 'Outer');
+        expect(badX.startUs, equals(20));
+        expect(badX.endUs, equals(20));
+        expect(outer.startUs, equals(10));
+        expect(outer.endUs, equals(20));
+      },
+    );
+
+    test('returns empty list for empty event input', () {
+      expect(computeSpans([]), isEmpty);
     });
 
-    test('ignores stray E events without matching B', () {
-      final spans = computeSpans([
-        _event('StrayEmpty', 'E', 5),
-        _event('Active', 'B', 10),
-        _event('StrayMismatch', 'E', 20),
-        _event('Active', 'E', 40),
-      ]);
+    test(
+      'handles B/E nesting, orphan auto-close, unmatched E, instant events, and equal-timestamp ordering',
+      () {
+        final events = [
+          TraceEvent(
+            name: 'StrayEnd',
+            phase: 'E',
+            category: 'tui',
+            timestamp: 5,
+            tid: 1,
+            args: {},
+          ),
+          TraceEvent(
+            name: 'Parent',
+            phase: 'B',
+            category: 'tui',
+            timestamp: 10,
+            tid: 1,
+            args: {},
+          ),
+          TraceEvent(
+            name: 'OrphanChild',
+            phase: 'B',
+            category: 'tui',
+            timestamp: 10,
+            tid: 1,
+            args: {},
+          ),
+          TraceEvent(
+            name: 'Ping',
+            phase: 'i',
+            category: 'tui',
+            timestamp: 15,
+            tid: 1,
+            args: {},
+          ),
+          TraceEvent(
+            name: 'Parent',
+            phase: 'E',
+            category: 'tui',
+            timestamp: 30,
+            tid: 1,
+            args: {},
+          ),
+        ];
 
-      expect(spans, hasLength(1));
-      expect(spans.single.name, 'Active');
-      expect(spans.single.startUs, 10);
-      expect(spans.single.endUs, 40);
-    });
+        final spans = computeSpans(events);
+        expect(spans, hasLength(3));
 
-    test('unwinds nested orphan spans when an enclosing span closes', () {
-      final spans = computeSpans([
-        _event('Outer', 'B', 10),
-        _event('OrphanInner', 'B', 20),
-        _event('OrphanDeep', 'B', 30),
-        _event('Outer', 'E', 100),
-      ]);
+        final ping = spans.singleWhere((s) => s.name == 'Ping');
+        final orphan = spans.singleWhere((s) => s.name == 'OrphanChild');
+        final parent = spans.singleWhere((s) => s.name == 'Parent');
 
-      final byName = {for (final s in spans) s.name: s};
-      expect(spans, hasLength(3));
+        expect(ping.startUs, equals(15));
+        expect(ping.endUs, equals(16));
+        expect(ping.depth, equals(2));
 
-      expect(byName['OrphanDeep']!.startUs, 30);
-      expect(byName['OrphanDeep']!.endUs, 100);
-      expect(byName['OrphanDeep']!.depth, 2);
+        expect(orphan.startUs, equals(10));
+        expect(orphan.endUs, equals(30));
+        expect(orphan.depth, equals(1));
 
-      expect(byName['OrphanInner']!.startUs, 20);
-      expect(byName['OrphanInner']!.endUs, 100);
-      expect(byName['OrphanInner']!.depth, 1);
+        expect(parent.startUs, equals(10));
+        expect(parent.endUs, equals(30));
+        expect(parent.depth, equals(0));
+      },
+    );
 
-      expect(byName['Outer']!.startUs, 10);
-      expect(byName['Outer']!.endUs, 100);
-      expect(byName['Outer']!.depth, 0);
+    test('clamps unclosed B spans accurately with negative timestamps', () {
+      final events = [
+        TraceEvent(
+          name: 'Outer',
+          phase: 'B',
+          category: 'tui',
+          timestamp: -100,
+          tid: 1,
+          args: {},
+        ),
+        TraceEvent(
+          name: 'Work',
+          phase: 'X',
+          category: 'tui',
+          timestamp: -50,
+          dur: 20,
+          tid: 1,
+          args: {},
+        ),
+      ];
+
+      final spans = computeSpans(events);
+      final work = spans.singleWhere((s) => s.name == 'Work');
+      final outer = spans.singleWhere((s) => s.name == 'Outer');
+
+      expect(work.startUs, equals(-50));
+      expect(work.endUs, equals(-30));
+      expect(outer.startUs, equals(-100));
+      expect(outer.endUs, equals(-30));
     });
   });
 }

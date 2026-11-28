@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -19,6 +20,7 @@ import 'atlas.dart';
 import 'atlas_quad_table.dart';
 import 'cell_transform_painter.dart';
 import 'gpu_atlas_batch.dart';
+import 'kitty_run_helper.dart';
 import 'staging_cache.dart';
 
 /// Reusable per-frame typed sink for writing visual overrides across hovered
@@ -460,6 +462,9 @@ final class TuiAtlasPainter extends CustomPainter {
   /// Optional pre-decoded GPU textures keyed by `(KittyImageRegistry, imageId)` so resized or updated placements keep rendering on GPU within the same pane without leaking across panes.
   final Map<(KittyImageRegistry, int), ui.Image> kittyImagesById;
 
+  /// Optional CPU-decoded straight RGBA8888 pixel buffers for PNG [KittyImageData] entries so direct GPU backends can upload them without GPU-to-CPU readbacks.
+  final Map<KittyImageData, Uint8List> kittyDecodedRgba;
+
   /// Enables multi-cell ligatures. Defaults to false.
   final bool enableLigatures;
 
@@ -468,6 +473,25 @@ final class TuiAtlasPainter extends CustomPainter {
 
   /// Maximum entries retained in [ligaturePainters] before LRU eviction.
   static const int maxLigaturePainters = 128;
+
+  /// Maximum entries retained in [_osc66PainterCache] before LRU eviction.
+  static const int maxOsc66Painters = 256;
+
+  static final LinkedHashMap<_Osc66PainterKey, TextPainter> _osc66PainterCache =
+      LinkedHashMap<_Osc66PainterKey, TextPainter>();
+
+  /// Current number of cached `OSC 66` scaled [TextPainter] entries.
+  @visibleForTesting
+  static int get debugOsc66PainterCacheLength => _osc66PainterCache.length;
+
+  /// Disposes and clears all cached `OSC 66` scaled [TextPainter] entries.
+  @visibleForTesting
+  static void debugClearOsc66PainterCache() {
+    for (final tp in _osc66PainterCache.values) {
+      tp.dispose();
+    }
+    _osc66PainterCache.clear();
+  }
 
   static const int _selectionBgArgb = 0xFF264F78;
   static const int _decorationMask =
@@ -507,6 +531,7 @@ final class TuiAtlasPainter extends CustomPainter {
     this.hoveredLinkStyler,
     this.kittyImages = const {},
     this.kittyImagesById = const {},
+    this.kittyDecodedRgba = const {},
     this.defaultForegroundArgb = 0xFFFFFFFF,
     this.defaultBackgroundArgb = 0xFF000000,
     this.faintOpacity = 140 / 255,
@@ -642,6 +667,7 @@ final class TuiAtlasPainter extends CustomPainter {
         stagingGeneration: prepared.generation,
         kittyImages: kittyImages,
         kittyImagesById: kittyImagesById,
+        kittyDecodedRgba: kittyDecodedRgba,
         activePtyCols: activePtyCols,
         activePtyRows: activePtyRows,
         outOfBoundsDimArgb: outOfBoundsDimColor?.toARGB32(),
@@ -683,18 +709,15 @@ final class TuiAtlasPainter extends CustomPainter {
     StagingBufferSet staged,
     int count,
   ) {
-    if (count > 0 && (defaultBackgroundArgb >>> 24) != 0) {
-      _defaultBgPaint.color = Color(defaultBackgroundArgb);
-      canvas.drawRect(
-        Rect.fromLTWH(
-          0.0,
-          0.0,
-          buffer.width * geo.cellWidth,
-          buffer.height * geo.cellHeight,
-        ),
-        _defaultBgPaint,
-      );
-    }
+    final layered = collectLayeredDirectKittyPlacements(
+      buffer,
+      cellWidth: geo.cellWidth,
+      cellHeight: geo.cellHeight,
+      devicePixelRatio: atlas.devicePixelRatio,
+    );
+
+    _paintDefaultBackgroundRect(canvas, geo, count);
+    _paintLayeredDirectKittyPlacements(canvas, layered.underBgPlacements);
 
     if (staged.bgCount > 0) {
       _drawRawAtlasInChunks(
@@ -707,6 +730,8 @@ final class TuiAtlasPainter extends CustomPainter {
         _atlasSpritePaint,
       );
     }
+
+    _paintLayeredDirectKittyPlacements(canvas, layered.bgPlacements);
 
     if (staged.fgCount > 0) {
       _drawRawAtlasInChunks(
@@ -743,6 +768,8 @@ final class TuiAtlasPainter extends CustomPainter {
     if (staged.ligatureCount > 0) {
       _paintLigatureCells(canvas, staged);
     }
+
+    _paintLayeredDirectKittyPlacements(canvas, layered.fgPlacements);
 
     if (staged.decoCount > 0) {
       _drawRawAtlasInChunks(
@@ -1420,10 +1447,6 @@ final class TuiAtlasPainter extends CustomPainter {
     return char.length >= 2 && char.startsWith(kittyPlaceholderChar);
   }
 
-  bool _isKittyCell(String char, int modifiers) =>
-      Modifier.has(modifiers, Modifier.kittyPlaceholder) ||
-      (char.length >= 2 && char.startsWith(kittyPlaceholderChar));
-
   void _stageSingleCell(
     StagingBufferSet dst,
     StagingCacheInternals internals,
@@ -1496,6 +1519,29 @@ final class TuiAtlasPainter extends CustomPainter {
               (_hoveredLinkStyles.modifiersAt(linkIdx) ?? Modifier.underline))
         : modifiers;
 
+    if (buffer.hasTextSizing) {
+      final tsBits = buffer.getTextSizingAt(idx);
+      if (tsBits != KittyTextSizing.none) {
+        _stageOsc66Cell(
+          dst,
+          code: code,
+          glyphCells: glyphCells,
+          cellIdx: idx,
+          linkIdx: linkIdx,
+          gridCol: x,
+          gridRow: y,
+          modifiers: effectiveModifiers,
+          fgArgb: fgArgb,
+          resolvedFg: resolvedFg,
+          screenX: screenX,
+          screenY: screenY,
+          sizing: KittyTextSizing(tsBits),
+          geo: geo,
+        );
+        return;
+      }
+    }
+
     if (code != GlyphCellList.wideContinuationCode &&
         code != GlyphCellList.spaceCode) {
       _stageForegroundCode(
@@ -1528,6 +1574,48 @@ final class TuiAtlasPainter extends CustomPainter {
         geo: geo,
       );
     }
+  }
+
+  void _stageOsc66Cell(
+    StagingBufferSet dst, {
+    required int code,
+    required GlyphCellList glyphCells,
+    required int cellIdx,
+    required int linkIdx,
+    required int gridCol,
+    required int gridRow,
+    required int modifiers,
+    required int fgArgb,
+    required int resolvedFg,
+    required double screenX,
+    required double screenY,
+    required KittyTextSizing sizing,
+    required _AtlasGeometry geo,
+  }) {
+    if (sizing.isContinuation ||
+        code == GlyphCellList.wideContinuationCode ||
+        (code == GlyphCellList.spaceCode &&
+            (modifiers & _decorationMask) == 0)) {
+      return;
+    }
+    final resolvedUl = _resolveUnderlineColor(
+      cellIdx,
+      resolvedFg,
+      linkIdx >= 0 ? _hoveredLinkStyles.underlineColorAt(linkIdx) : null,
+    );
+    dst.addFallbackCell(
+      char: glyphCells.decodeCode(code),
+      gridCol: gridCol,
+      gridRow: gridRow,
+      modifiers: modifiers,
+      fgArgb: fgArgb,
+      bgArgb: resolvedUl,
+      resolvedFg: resolvedFg,
+      x: screenX,
+      y: screenY,
+      w: sizing.boxCols * geo.cellWidth,
+      h: sizing.boxRows * geo.cellHeight,
+    );
   }
 
   void _stageCodeDecorations(
@@ -1577,6 +1665,10 @@ final class TuiAtlasPainter extends CustomPainter {
   ) {
     if (startX + 1 >= cols) return null;
     final firstIdx = rowStart + startX;
+    if (buffer.hasTextSizing &&
+        buffer.getTextSizingAt(firstIdx) != KittyTextSizing.none) {
+      return null;
+    }
     if (!_isLigatureCode(codes[firstIdx])) return null;
     if (overrideMask != null &&
         firstIdx < maskLen &&
@@ -1686,6 +1778,10 @@ final class TuiAtlasPainter extends CustomPainter {
   }) {
     if (x >= linkStart && x <= linkEnd) return false;
     if (overrideMask != null && idx < maskLen && overrideMask[idx] != 0) {
+      return false;
+    }
+    if (buffer.hasTextSizing &&
+        buffer.getTextSizingAt(idx) != KittyTextSizing.none) {
       return false;
     }
     if (!_isLigatureCode(codes[idx])) return false;
@@ -2382,7 +2478,7 @@ final class TuiAtlasPainter extends CustomPainter {
     required double screenY,
     required _AtlasGeometry geo,
   }) {
-    final isKitty = _isKittyCell(char, modifiers);
+    final isKitty = isKittyPlaceholderCell(char, modifiers);
     if (!isKitty) {
       dst.addMissingGlyph(char);
       dst.addMissingStyledGlyph(char, variantIndex);
@@ -2491,17 +2587,169 @@ final class TuiAtlasPainter extends CustomPainter {
 
   void _paintFallbackCells(Canvas canvas, StagingBufferSet staged) {
     final count = staged.fallbackCount;
+    final hasTextSizing = buffer.hasTextSizing;
     var i = 0;
     while (i < count) {
+      if (hasTextSizing) {
+        final gBase = i << 1;
+        final ts = KittyTextSizing(
+          buffer.getTextSizing(
+            staged.fallbackGridCoords[gBase],
+            staged.fallbackGridCoords[gBase + 1],
+          ),
+        );
+        if (ts.isContinuation) {
+          i++;
+          continue;
+        }
+        if (ts.isAnchor) {
+          _paintOsc66Cell(canvas, staged, i, ts);
+          i++;
+          continue;
+        }
+      }
       final char = staged.fallbackChars[i];
       final mods = staged.fallbackAttrs[i << 2];
-      if (_isKittyCell(char, mods)) {
+      if (isKittyPlaceholderCell(char, mods)) {
         i = _paintKittyCellOrRun(canvas, _kittyPaint, staged, i);
         continue;
       }
       _paintSingleFallbackGlyph(canvas, staged, i);
       i++;
     }
+  }
+
+  void _paintOsc66Cell(
+    Canvas canvas,
+    StagingBufferSet staged,
+    int idx,
+    KittyTextSizing sizing,
+  ) {
+    final char = staged.fallbackChars[idx];
+    final aBase = idx << 2;
+    final modifiers = staged.fallbackAttrs[aBase];
+    final resolvedUl = staged.fallbackAttrs[aBase + 2];
+    final resolvedFg = staged.fallbackAttrs[aBase + 3];
+    final x = staged.fallbackRects[aBase];
+    final y = staged.fallbackRects[aBase + 1];
+    final boxW = sizing.boxCols * atlas.cellWidth;
+    final boxH = sizing.boxRows * atlas.cellHeight;
+    final scaledFontSize = atlas.fontSize * sizing.fontScale;
+    final tp = _getOsc66Painter(
+      text: char,
+      fontSize: scaledFontSize,
+      isBold: Modifier.has(modifiers, Modifier.bold),
+      isItalic: Modifier.has(modifiers, Modifier.italic),
+      colorArgb: resolvedFg,
+    );
+    final dx = switch (sizing.hAlign) {
+      1 => boxW - tp.width,
+      2 => (boxW - tp.width) * 0.5,
+      _ => 0.0,
+    };
+    final dy = switch (sizing.vAlign) {
+      1 => boxH - tp.height,
+      2 => (boxH - tp.height) * 0.5,
+      _ => 0.0,
+    };
+    canvas.save();
+    try {
+      canvas.clipRect(Rect.fromLTWH(x, y, boxW, boxH));
+      tp.paint(canvas, Offset(x + dx, y + dy));
+      if ((modifiers & _decorationMask) != 0) {
+        _paintOsc66Decorations(
+          canvas,
+          x: x,
+          y: y,
+          boxW: boxW,
+          boxH: boxH,
+          strokeWidth: math.max(1.0, sizing.fontScale),
+          modifiers: modifiers,
+          resolvedFg: resolvedFg,
+          resolvedUl: resolvedUl,
+        );
+      }
+    } finally {
+      canvas.restore();
+    }
+  }
+
+  void _paintOsc66Decorations(
+    Canvas canvas, {
+    required double x,
+    required double y,
+    required double boxW,
+    required double boxH,
+    required double strokeWidth,
+    required int modifiers,
+    required int resolvedFg,
+    required int resolvedUl,
+  }) {
+    final paint = Paint()..style = PaintingStyle.fill;
+    if (Modifier.has(modifiers, Modifier.overline)) {
+      paint.color = Color(resolvedFg);
+      canvas.drawRect(Rect.fromLTWH(x, y, boxW, strokeWidth), paint);
+    }
+    if (Modifier.has(modifiers, Modifier.crossedOut)) {
+      paint.color = Color(resolvedFg);
+      canvas.drawRect(
+        Rect.fromLTWH(x, y + (boxH - strokeWidth) * 0.5, boxW, strokeWidth),
+        paint,
+      );
+    }
+    if (Modifier.has(modifiers, Modifier.underline)) {
+      paint.color = Color(resolvedUl);
+      final ulY = math.max(y, y + boxH - strokeWidth * 1.5);
+      canvas.drawRect(Rect.fromLTWH(x, ulY, boxW, strokeWidth), paint);
+    }
+  }
+
+  TextPainter _getOsc66Painter({
+    required String text,
+    required double fontSize,
+    required bool isBold,
+    required bool isItalic,
+    required int colorArgb,
+  }) {
+    final fallbackHash = fontFamilyFallback == null
+        ? 0
+        : Object.hashAll(fontFamilyFallback!);
+    final key = (
+      text: text,
+      fontFamily: fontFamily,
+      fontFallbackHash: fallbackHash,
+      fontSize: fontSize,
+      isBold: isBold,
+      isItalic: isItalic,
+      colorArgb: colorArgb,
+    );
+    final existing = _osc66PainterCache.remove(key);
+    if (existing != null) {
+      _osc66PainterCache[key] = existing;
+      return existing;
+    }
+    while (_osc66PainterCache.length >= maxOsc66Painters) {
+      final oldestKey = _osc66PainterCache.keys.first;
+      _osc66PainterCache.remove(oldestKey)?.dispose();
+    }
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontFamily: fontFamily,
+          fontFamilyFallback: fontFamilyFallback,
+          fontSize: fontSize,
+          color: Color(colorArgb),
+          fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
+          fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
+          letterSpacing: 0.0,
+          height: 1.0,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    _osc66PainterCache[key] = painter;
+    return painter;
   }
 
   void _paintLigatureCells(Canvas canvas, StagingBufferSet staged) {
@@ -2609,6 +2857,110 @@ final class TuiAtlasPainter extends CustomPainter {
     }
   }
 
+  void _paintDefaultBackgroundRect(
+    Canvas canvas,
+    _AtlasGeometry geo,
+    int count,
+  ) {
+    if (count <= 0 || (defaultBackgroundArgb >>> 24) == 0) return;
+    _defaultBgPaint.color = Color(defaultBackgroundArgb);
+    canvas.drawRect(
+      Rect.fromLTWH(
+        0.0,
+        0.0,
+        buffer.width * geo.cellWidth,
+        buffer.height * geo.cellHeight,
+      ),
+      _defaultBgPaint,
+    );
+  }
+
+  void _paintLayeredDirectKittyPlacements(
+    Canvas canvas,
+    List<ResolvedKittyDirectPlacement> placements,
+  ) {
+    if (placements.isEmpty) return;
+    for (final item in placements) {
+      final gpuImage =
+          kittyImages[item.imageData] ??
+          kittyImagesById[(item.registry, item.placement.imageId)];
+      if (gpuImage != null) {
+        final imgW = gpuImage.width.toDouble();
+        final imgH = gpuImage.height.toDouble();
+        _kittyPaint.color = const Color(0xFFFFFFFF);
+        canvas.drawImageRect(
+          gpuImage,
+          Rect.fromLTRB(
+            item.u0 * imgW,
+            item.v0 * imgH,
+            item.u1 * imgW,
+            item.v1 * imgH,
+          ),
+          Rect.fromLTWH(item.dstX, item.dstY, item.dstWidth, item.dstHeight),
+          _kittyPaint,
+        );
+      } else {
+        _paintDirectKittySubpixels(canvas, _kittyPaint, item);
+      }
+    }
+  }
+
+  void _paintDirectKittySubpixels(
+    Canvas canvas,
+    Paint paint,
+    ResolvedKittyDirectPlacement item,
+  ) {
+    final data = item.imageData;
+    if (data.format == KittyImageData.formatPng ||
+        data.pixelWidth <= 0 ||
+        data.pixelHeight <= 0) {
+      return;
+    }
+    final rgba = data.rgbaPixels;
+    final stepsX = math.min(
+      data.pixelWidth,
+      math.max(1, (item.dstWidth / 4.0).ceil()),
+    );
+    final stepsY = math.min(
+      data.pixelHeight,
+      math.max(1, (item.dstHeight / 4.0).ceil()),
+    );
+    final subW = item.dstWidth / stepsX;
+    final subH = item.dstHeight / stepsY;
+    for (var sy = 0; sy < stepsY; sy++) {
+      final normY = item.v0 + (item.v1 - item.v0) * ((sy + 0.5) / stepsY);
+      final py = (normY * data.pixelHeight).floor().clamp(
+        0,
+        data.pixelHeight - 1,
+      );
+      final rowBase = py * data.pixelWidth * 4;
+      for (var sx = 0; sx < stepsX; sx++) {
+        final normX = item.u0 + (item.u1 - item.u0) * ((sx + 0.5) / stepsX);
+        final px = (normX * data.pixelWidth).floor().clamp(
+          0,
+          data.pixelWidth - 1,
+        );
+        final pIdx = rowBase + px * 4;
+        if (pIdx + 3 >= rgba.length || rgba[pIdx + 3] == 0) continue;
+        paint.color = Color.fromARGB(
+          rgba[pIdx + 3],
+          rgba[pIdx],
+          rgba[pIdx + 1],
+          rgba[pIdx + 2],
+        );
+        canvas.drawRect(
+          Rect.fromLTWH(
+            item.dstX + sx * subW,
+            item.dstY + sy * subH,
+            subW + 0.25,
+            subH + 0.25,
+          ),
+          paint,
+        );
+      }
+    }
+  }
+
   int _paintKittyCellOrRun(
     Canvas canvas,
     Paint paint,
@@ -2631,97 +2983,96 @@ final class TuiAtlasPainter extends CustomPainter {
 
     final imageId = extractKittyCellImageId(char, fgArgb);
     final registry = buffer.lookupKittyRegistry(gridCol, gridRow);
-    final data = registry.lookupImage(imageId);
+    final data = registry.activeImageData(imageId);
+    final placementId = extractKittyCellPlacementId(
+      buffer.getUnderlineColor(gridCol, gridRow),
+    );
+    final placement = registry.lookupPlacement(imageId, placementId);
+    final gridCols = placement != null && placement.cols > 0
+        ? placement.cols
+        : (data?.gridCols ?? 0);
+    final gridRows = placement != null && placement.rows > 0
+        ? placement.rows
+        : (data?.gridRows ?? 0);
     if (data == null ||
-        data.gridCols <= 0 ||
-        data.gridRows <= 0 ||
-        coords.row >= data.gridRows ||
-        coords.col >= data.gridCols) {
+        gridCols <= 0 ||
+        gridRows <= 0 ||
+        coords.row >= gridRows ||
+        coords.col >= gridCols) {
       return index + 1;
     }
 
+    final endIdx = measureKittyRunEnd(
+      staged: staged,
+      buffer: buffer,
+      startIndex: index,
+      data: data,
+      imageId: imageId,
+      gridRow: gridRow,
+      startGridCol: gridCol,
+      tileRow: coords.row,
+      startTileCol: coords.col,
+      maxTileCols: gridCols,
+    );
+    final runCols = endIdx - index;
+
+    final offset = resolveKittyCellOffset(
+      placement: placement,
+      cellWidth: w,
+      cellHeight: h,
+      devicePixelRatio: atlas.devicePixelRatio,
+    );
     final gpuImage = kittyImages[data] ?? kittyImagesById[(registry, imageId)];
     if (gpuImage == null) {
-      _paintKittySubpixels(
-        canvas,
-        paint,
-        x,
-        y,
-        w,
-        h,
-        data,
-        coords.row,
-        coords.col,
-      );
-      return index + 1;
+      for (var i = 0; i < runCols; i++) {
+        final cellBase = (index + i) << 2;
+        final cellUv = resolveKittySourceUv(
+          imageWidth: data.pixelWidth,
+          imageHeight: data.pixelHeight,
+          placement: placement,
+          subU0: (coords.col + i) / gridCols,
+          subV0: coords.row / gridRows,
+          subU1: (coords.col + i + 1) / gridCols,
+          subV1: (coords.row + 1) / gridRows,
+        );
+        _paintKittySubpixels(
+          canvas,
+          paint,
+          staged.fallbackRects[cellBase] + offset.dx,
+          staged.fallbackRects[cellBase + 1] + offset.dy,
+          staged.fallbackRects[cellBase + 2],
+          staged.fallbackRects[cellBase + 3],
+          data,
+          cellUv,
+        );
+      }
+      return endIdx;
     }
 
-    final count = staged.fallbackCount;
-    var endIdx = index + 1;
-    var lastTileCol = coords.col;
-    var lastGridCol = gridCol;
-    while (endIdx < count &&
-        _isNextKittyRunCell(
-          staged,
-          endIdx,
-          data: data,
-          imageId: imageId,
-          expectedGridRow: gridRow,
-          expectedGridCol: lastGridCol + 1,
-          expectedTileRow: coords.row,
-          expectedTileCol: lastTileCol + 1,
-        )) {
-      lastTileCol++;
-      lastGridCol++;
-      endIdx++;
-    }
-    final runCols = lastTileCol - coords.col + 1;
-    final tileW = gpuImage.width / data.gridCols;
-    final tileH = gpuImage.height / data.gridRows;
+    final uv = resolveKittySourceUv(
+      imageWidth: data.pixelWidth,
+      imageHeight: data.pixelHeight,
+      placement: placement,
+      subU0: coords.col / gridCols,
+      subV0: coords.row / gridRows,
+      subU1: (coords.col + runCols) / gridCols,
+      subV1: (coords.row + 1) / gridRows,
+    );
+    final imgW = gpuImage.width.toDouble();
+    final imgH = gpuImage.height.toDouble();
     paint.color = const Color(0xFFFFFFFF);
     canvas.drawImageRect(
       gpuImage,
+      Rect.fromLTRB(uv.u0 * imgW, uv.v0 * imgH, uv.u1 * imgW, uv.v1 * imgH),
       Rect.fromLTWH(
-        coords.col * tileW,
-        coords.row * tileH,
-        runCols * tileW,
-        tileH,
+        x + offset.dx,
+        y + offset.dy,
+        runCols * w + kittyTileOverlapLogical,
+        h + kittyTileOverlapLogical,
       ),
-      Rect.fromLTWH(x, y, runCols * w + 0.25, h + 0.25),
       paint,
     );
     return endIdx;
-  }
-
-  bool _isNextKittyRunCell(
-    StagingBufferSet staged,
-    int index, {
-    required KittyImageData data,
-    required int imageId,
-    required int expectedGridRow,
-    required int expectedGridCol,
-    required int expectedTileRow,
-    required int expectedTileCol,
-  }) {
-    final char = staged.fallbackChars[index];
-    final aBase = index << 2;
-    if (!_isKittyCell(char, staged.fallbackAttrs[aBase])) return false;
-    final gBase = index << 1;
-    final gridCol = staged.fallbackGridCoords[gBase];
-    final gridRow = staged.fallbackGridCoords[gBase + 1];
-    if (gridRow != expectedGridRow || gridCol != expectedGridCol) return false;
-    final coords = parseKittyPlaceholderCell(char);
-    if (coords == null ||
-        coords.row != expectedTileRow ||
-        coords.col != expectedTileCol) {
-      return false;
-    }
-    final nextId = extractKittyCellImageId(
-      char,
-      staged.fallbackAttrs[aBase + 1],
-    );
-    if (nextId != imageId) return false;
-    return identical(buffer.lookupKittyImage(gridCol, gridRow, nextId), data);
   }
 
   void _paintKittySubpixels(
@@ -2732,23 +3083,23 @@ final class TuiAtlasPainter extends CustomPainter {
     double cellW,
     double cellH,
     KittyImageData data,
-    int tileRow,
-    int tileCol,
+    KittySourceUv uv,
   ) {
-    if (data.format == KittyImageData.formatPng) return;
-    final stepsX = math.min(
-      2,
-      math.max(1, data.pixelWidth ~/ math.max(1, data.gridCols)),
-    );
-    final stepsY = math.min(
-      4,
-      math.max(1, data.pixelHeight ~/ math.max(1, data.gridRows)),
-    );
+    if (data.format == KittyImageData.formatPng ||
+        data.pixelWidth <= 0 ||
+        data.pixelHeight <= 0) {
+      return;
+    }
+    final spanU = uv.u1 - uv.u0;
+    final spanV = uv.v1 - uv.v0;
+    if (spanU <= 0.0 || spanV <= 0.0) return;
+    final stepsX = math.min(2, math.max(1, (spanU * data.pixelWidth).round()));
+    final stepsY = math.min(4, math.max(1, (spanV * data.pixelHeight).round()));
     final subW = cellW / stepsX;
     final subH = cellH / stepsY;
 
     for (var sy = 0; sy < stepsY; sy++) {
-      final normY = (tileRow + (sy + 0.5) / stepsY) / data.gridRows;
+      final normY = uv.v0 + spanV * ((sy + 0.5) / stepsY);
       final py = (normY * data.pixelHeight).floor().clamp(
         0,
         data.pixelHeight - 1,
@@ -2758,7 +3109,8 @@ final class TuiAtlasPainter extends CustomPainter {
         paint,
         cellX,
         data,
-        tileCol,
+        uv.u0,
+        spanU,
         stepsX,
         subW,
         subH,
@@ -2773,7 +3125,8 @@ final class TuiAtlasPainter extends CustomPainter {
     Paint paint,
     double cellX,
     KittyImageData data,
-    int tileCol,
+    double u0,
+    double spanU,
     int stepsX,
     double subW,
     double subH,
@@ -2787,8 +3140,8 @@ final class TuiAtlasPainter extends CustomPainter {
         rgba,
         rowBase,
         data.pixelWidth,
-        data.gridCols,
-        tileCol,
+        u0,
+        spanU,
         sx,
         stepsX,
       );
@@ -2802,8 +3155,8 @@ final class TuiAtlasPainter extends CustomPainter {
                 rgba,
                 rowBase,
                 data.pixelWidth,
-                data.gridCols,
-                tileCol,
+                u0,
+                spanU,
                 runEnd,
                 stepsX,
               ) ==
@@ -2828,12 +3181,12 @@ final class TuiAtlasPainter extends CustomPainter {
     Uint8List rgba,
     int rowBase,
     int pixelWidth,
-    int gridCols,
-    int tileCol,
+    double u0,
+    double spanU,
     int sx,
     int stepsX,
   ) {
-    final normX = (tileCol + (sx + 0.5) / stepsX) / gridCols;
+    final normX = u0 + spanU * ((sx + 0.5) / stepsX);
     final px = (normX * pixelWidth).floor().clamp(0, pixelWidth - 1);
     final pIdx = rowBase + px * 4;
     if (pIdx + 3 >= rgba.length) return 0;
@@ -3100,6 +3453,7 @@ final class TuiAtlasPainter extends CustomPainter {
       (hoveredLink != null && hoveredLinkStyler != null) ||
       oldDelegate.kittyImages != kittyImages ||
       oldDelegate.kittyImagesById != kittyImagesById ||
+      oldDelegate.kittyDecodedRgba != kittyDecodedRgba ||
       oldDelegate.defaultForegroundArgb != defaultForegroundArgb ||
       oldDelegate.defaultBackgroundArgb != defaultBackgroundArgb ||
       oldDelegate.faintOpacity != faintOpacity ||
@@ -3115,6 +3469,16 @@ final class TuiAtlasPainter extends CustomPainter {
           (onMissingStyledGlyphs == null) ||
       (oldDelegate.onBeforePaint == null) != (onBeforePaint == null);
 }
+
+typedef _Osc66PainterKey = ({
+  String text,
+  String fontFamily,
+  int fontFallbackHash,
+  double fontSize,
+  bool isBold,
+  bool isItalic,
+  int colorArgb,
+});
 
 final class _AtlasGeometry {
   final double cellWidth;

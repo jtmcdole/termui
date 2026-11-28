@@ -39,3 +39,6 @@ Future<bool> relaunchPlatformDesktopApp({List<String> args = const []}) async =>
 
 /// Unsupported desktop directory reveal stub on Web.
 Future<bool> openPlatformDirectory(String directoryPath) async => false;
+
+/// Always `false` on Web where `dart:io` `Platform.environment` is unavailable.
+bool get isPlatformFlutterTest => false;

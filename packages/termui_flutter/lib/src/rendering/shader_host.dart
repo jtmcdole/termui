@@ -244,6 +244,13 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   bool _directFallbackActive = false;
   bool _directFallbackScheduled = false;
   bool _directPrepareInFlight = false;
+  bool _directPrimingSucceededWithoutFrame = false;
+  int _directPrepareGeneration = 0;
+  DirectTerminalShaderBackend? _lastDirectBackend;
+  ui.Image? _lastPrimedAtlas;
+  ui.Image? _lastPrimedWallpaper;
+  Set<ui.Image> _lastPrimedKittyImages = Set<ui.Image>.identity();
+  final Map<String, int> _lastWatchdogPassGenerations = <String, int>{};
   _DirectFallbackReason _directFallbackReason = _DirectFallbackReason.none;
 
   double _devicePixelRatio = 1.0;
@@ -344,8 +351,30 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   bool get _hasCompiledForegroundPasses =>
       _isBackendActive && _hasAnyCompiledPass(widget.config.foregroundPasses);
 
+  static bool _isCustomHostPass(ShaderPassSpec spec) {
+    final hasInline = spec.inlineGlsl != null && spec.inlineGlsl!.isNotEmpty;
+    final hasPath =
+        spec.customSourcePath != null &&
+        spec.customSourcePath!.trim().isNotEmpty;
+    if (hasInline || hasPath) return true;
+    return spec.preset == null || spec.preset == TerminalShaderPreset.none;
+  }
+
+  static bool _isCompiledCustomHostPass(
+    TerminalShaderController ctrl,
+    ShaderPassSpec spec,
+  ) =>
+      _isCustomHostPass(spec) &&
+      spec.id.isNotEmpty &&
+      ctrl.handleForPass(spec.id) != null;
+
+  bool _isPassQuarantined(ShaderPassSpec spec) =>
+      _isCustomHostPass(spec) &&
+      (widget.watchdog?.isQuarantined(spec.id) ?? false);
+
   bool _isPassElided(ShaderPassSpec spec) =>
-      spec.preset == TerminalShaderPreset.cursorGlow && !_cursorVisible;
+      _isPassQuarantined(spec) ||
+      (spec.preset == TerminalShaderPreset.cursorGlow && !_cursorVisible);
 
   bool get _hasAnyActiveTimePass {
     final ctrl = widget.controller;
@@ -391,7 +420,12 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   }
 
   bool get _shouldAnimate {
-    if (_isInactive || !_tickerModeEnabled || !_isBackendActive) return false;
+    if (_isInactive ||
+        !_tickerModeEnabled ||
+        !_isBackendActive ||
+        _directPrepareInFlight) {
+      return false;
+    }
     final ctrl = widget.controller;
     if (ctrl == null || ctrl.ambientTicksPaused) return false;
     final regionUsesTime = widget.cliShaderRegistry?.anyShaderUsesTime ?? false;
@@ -410,10 +444,47 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     final ctrl = widget.controller;
     if (ctrl == null || specs.isEmpty) return false;
     for (final spec in specs) {
+      if (_isPassQuarantined(spec)) continue;
       if (ctrl.handleForPass(spec.id) != null) return true;
     }
     return false;
   }
+
+  void _syncWatchdogCustomShaders({bool forceResetWarmup = false}) {
+    final watchdog = widget.watchdog;
+    if (watchdog == null) {
+      _lastWatchdogPassGenerations.clear();
+      return;
+    }
+    if (!widget.config.enabled || !_isBackendActive) {
+      _lastWatchdogPassGenerations.clear();
+      watchdog.setActiveCustomShaders(const <String>[], source: 'host');
+      return;
+    }
+    final ctrl = widget.controller!;
+    final activeIds = _collectActiveCustomHostPassIds(ctrl);
+    watchdog.setActiveCustomShaders(activeIds, source: 'host');
+    final activeSet = activeIds.toSet();
+    _lastWatchdogPassGenerations.removeWhere(
+      (id, _) => !activeSet.contains(id),
+    );
+    for (final id in activeIds) {
+      final generation = ctrl.passGenerationFor(id);
+      final previous = _lastWatchdogPassGenerations[id];
+      _lastWatchdogPassGenerations[id] = generation;
+      if (forceResetWarmup || (previous != null && previous != generation)) {
+        watchdog.resetWarmup(id);
+      }
+    }
+  }
+
+  List<String> _collectActiveCustomHostPassIds(TerminalShaderController ctrl) =>
+      <String>[
+        for (final spec in widget.config.backgroundPasses)
+          if (_isCompiledCustomHostPass(ctrl, spec)) spec.id,
+        for (final spec in widget.config.foregroundPasses)
+          if (_isCompiledCustomHostPass(ctrl, spec)) spec.id,
+      ];
 
   @override
   void initState() {
@@ -430,6 +501,8 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     widget.cliShaderRegistry?.addListener(_onControllerChanged);
     widget.activityListenable?.addListener(_onExternalActivity);
     widget.mouseLogicalListenable?.addListener(_onMouseChanged);
+    _lastDirectBackend = _directBackend;
+    _syncWatchdogCustomShaders();
   }
 
   @override
@@ -463,6 +536,16 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   void didUpdateWidget(TerminalShaderHost oldWidget) {
     super.didUpdateWidget(oldWidget);
     _rebindListeners(oldWidget);
+    if (!identical(oldWidget.watchdog, widget.watchdog)) {
+      oldWidget.watchdog?.setActiveCustomShaders(
+        const <String>[],
+        source: 'host',
+      );
+      _lastWatchdogPassGenerations.clear();
+    }
+    _syncWatchdogCustomShaders(
+      forceResetWarmup: !identical(oldWidget.controller, widget.controller),
+    );
     _syncFocusTransition(oldWidget);
     _syncActivityAndDirtyFlags(oldWidget);
     _maybeRecoverDirectModeOnUpdate(oldWidget);
@@ -483,29 +566,68 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     }
   }
 
+  void _invalidateDirectPriming({
+    required bool clearAtlas,
+    required bool clearExternalInputs,
+  }) {
+    _directPrimingSucceededWithoutFrame = false;
+    _directPrepareGeneration++;
+    _directPrepareInFlight = false;
+    if (clearAtlas) {
+      _lastPrimedAtlas = null;
+    }
+    if (clearExternalInputs) {
+      _lastPrimedWallpaper = null;
+      _lastPrimedKittyImages = Set<ui.Image>.identity();
+    }
+  }
+
+  bool _shouldClearDirectFallbackOnUpdate({
+    required bool controllerChanged,
+    required bool backendChanged,
+    required bool atlasChanged,
+    required bool configChanged,
+    required bool dprChanged,
+  }) {
+    if (controllerChanged || backendChanged) return true;
+    return switch (_directFallbackReason) {
+      _DirectFallbackReason.priming => atlasChanged || configChanged,
+      _DirectFallbackReason.runtimeError => configChanged,
+      _DirectFallbackReason.dprMismatch =>
+        (dprChanged || atlasChanged) && _isAtlasDprMatched,
+      _DirectFallbackReason.none || _DirectFallbackReason.canvasOnly => false,
+    };
+  }
+
   void _maybeRecoverDirectModeOnUpdate(TerminalShaderHost oldWidget) {
+    final atlasChanged = !identical(oldWidget.atlasImage, widget.atlasImage);
+    final controllerChanged = !identical(
+      oldWidget.controller,
+      widget.controller,
+    );
+    final configChanged = oldWidget.config != widget.config;
+    final nextDirectBackend = _directBackend;
+    final backendChanged = !identical(_lastDirectBackend, nextDirectBackend);
+    _lastDirectBackend = nextDirectBackend;
+    if (controllerChanged || backendChanged || atlasChanged || configChanged) {
+      _invalidateDirectPriming(
+        clearAtlas: controllerChanged || backendChanged || atlasChanged,
+        clearExternalInputs: controllerChanged || backendChanged,
+      );
+    }
     if (!_directFallbackActive ||
         !_canUseDirectTerminalRender ||
         _directPrepareInFlight) {
       return;
     }
-    final atlasChanged = !identical(oldWidget.atlasImage, widget.atlasImage);
-    final dprChanged =
-        oldWidget.atlasDevicePixelRatio != widget.atlasDevicePixelRatio;
-    final controllerChanged = !identical(
-      oldWidget.controller,
-      widget.controller,
-    );
-    if (controllerChanged ||
-        (_directFallbackReason == _DirectFallbackReason.runtimeError &&
-            oldWidget.config != widget.config)) {
-      _directFallbackActive = false;
-      _directFallbackReason = _DirectFallbackReason.none;
-      return;
-    }
-    if (_directFallbackReason == _DirectFallbackReason.dprMismatch &&
-        (dprChanged || atlasChanged) &&
-        _isAtlasDprMatched) {
+    if (_shouldClearDirectFallbackOnUpdate(
+      controllerChanged: controllerChanged,
+      backendChanged: backendChanged,
+      atlasChanged: atlasChanged,
+      configChanged: configChanged,
+      dprChanged:
+          oldWidget.atlasDevicePixelRatio != widget.atlasDevicePixelRatio,
+    )) {
       _directFallbackActive = false;
       _directFallbackReason = _DirectFallbackReason.none;
       return;
@@ -522,12 +644,14 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       widget.controller?.addListener(_onControllerChanged);
       _backgroundDirty = true;
       _childCaptureDirty = true;
+      _frameNotifier.notify();
     }
     if (!identical(oldWidget.cliShaderRegistry, widget.cliShaderRegistry)) {
       oldWidget.cliShaderRegistry?.removeListener(_onControllerChanged);
       widget.cliShaderRegistry?.addListener(_onControllerChanged);
       _regionFallbackDirty = true;
       _childCaptureDirty = true;
+      _frameNotifier.notify();
     }
     if (!identical(oldWidget.activityListenable, widget.activityListenable)) {
       oldWidget.activityListenable?.removeListener(_onExternalActivity);
@@ -591,14 +715,22 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     _backgroundDirty = true;
     _childCaptureDirty = true;
     _regionFallbackDirty = true;
+    final nextDirectBackend = _directBackend;
+    final backendChanged = !identical(_lastDirectBackend, nextDirectBackend);
+    if (backendChanged) {
+      _lastDirectBackend = nextDirectBackend;
+      _invalidateDirectPriming(clearAtlas: true, clearExternalInputs: true);
+    }
     if (_directFallbackActive &&
         _canUseDirectTerminalRender &&
         !_directPrepareInFlight &&
-        _directFallbackReason != _DirectFallbackReason.canvasOnly &&
-        _directFallbackReason != _DirectFallbackReason.runtimeError) {
+        (backendChanged ||
+            (_directFallbackReason != _DirectFallbackReason.canvasOnly &&
+                _directFallbackReason != _DirectFallbackReason.runtimeError))) {
       _directFallbackActive = false;
       _directFallbackReason = _DirectFallbackReason.none;
     }
+    _syncWatchdogCustomShaders();
     _syncTicker();
     setState(() {});
     _frameNotifier.notify();
@@ -641,6 +773,10 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     _frameNotifier.notify();
     if (_hasActiveRegionSupport) {
       _scheduleRegionFallbackRender();
+    }
+    if (!_hasCompiledForegroundPasses && _foregroundOutputImage != null) {
+      _replaceForegroundOutputImage(null);
+      setState(() {});
     }
     if (_hasCompiledForegroundPasses) {
       _scheduleForegroundRender();
@@ -817,6 +953,10 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     if (_hasActiveRegionSupport) {
       _regionFallbackDirty = true;
       _scheduleRegionFallbackRender();
+    }
+    if (!_hasCompiledForegroundPasses && _foregroundOutputImage != null) {
+      _replaceForegroundOutputImage(null);
+      setState(() {});
     }
     if (_hasCompiledForegroundPasses) {
       if (_hasCompiledBackgroundPasses || _hasActiveRegionSupport) {
@@ -1118,6 +1258,12 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     _recordLogicalSize(logicalSize);
     if (!_hasCompiledBackgroundPasses) {
       return null;
+    }
+    // Avoid submitting concurrent background GPU frames while direct resource
+    // priming (which may invoke IO-thread ui.Image.toByteData on Windows) is
+    // still in flight, preventing ANGLE/D3D11 Present-vs-readback deadlocks.
+    if (_directPrepareInFlight) {
+      return _backgroundOutputImage;
     }
     final physicalSize = Size(
       logicalSize.width * _devicePixelRatio,
@@ -1502,6 +1648,14 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     widget.cliShaderRegistry?.removeListener(_onControllerChanged);
     widget.activityListenable?.removeListener(_onExternalActivity);
     widget.mouseLogicalListenable?.removeListener(_onMouseChanged);
+    widget.watchdog?.setActiveCustomShaders(const <String>[], source: 'host');
+    _directPrepareGeneration++;
+    _directPrepareInFlight = false;
+    _lastDirectBackend = null;
+    _lastPrimedAtlas = null;
+    _lastPrimedWallpaper = null;
+    _lastPrimedKittyImages.clear();
+    _lastWatchdogPassGenerations.clear();
     _backgroundOutputImage?.dispose();
     _backgroundOutputImage = null;
     _foregroundOutputImage?.dispose();
@@ -1557,6 +1711,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
 
     final batch = provider(logicalSize, _devicePixelRatio);
     if (batch == null || batch.hasCanvasOnlyContent) {
+      _directPrimingSucceededWithoutFrame = false;
       _enterDirectFallbackPostFrame(_DirectFallbackReason.canvasOnly);
       return _directBridgeImageFor(logicalSize);
     }
@@ -1589,21 +1744,49 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       atlasImage: atlasImage,
       batch: effectiveBatch,
     );
+    return _handleDirectSyncOutcome(
+      result: result,
+      backend: backend,
+      atlasImage: atlasImage,
+      batch: batch,
+      logicalSize: logicalSize,
+    );
+  }
+
+  ui.Image? _handleDirectSyncOutcome({
+    required ({ui.Image? image, bool failed}) result,
+    required DirectTerminalShaderBackend backend,
+    required ui.Image atlasImage,
+    required GpuAtlasQuadBatch batch,
+    required Size logicalSize,
+  }) {
     if (result.image != null) {
+      _directPrimingSucceededWithoutFrame = false;
       _directOutputLogicalSize = logicalSize;
       _replaceDirectOutputImage(result.image);
       return result.image;
     }
-
     if (result.failed) {
+      _directPrimingSucceededWithoutFrame = false;
       _enterDirectFallbackPostFrame(_DirectFallbackReason.runtimeError);
       return _directBridgeImageFor(logicalSize);
     }
-
     if (_wasLastSyncFrameSkipped(backend)) {
       return _directBridgeImageFor(logicalSize);
     }
-
+    if (_directPrepareInFlight) {
+      _enterDirectFallbackPostFrame(_DirectFallbackReason.priming);
+      return _directBridgeImageFor(logicalSize);
+    }
+    final hasUnprimedInput =
+        !identical(atlasImage, _lastPrimedAtlas) ||
+        !identical(_effectiveWallpaper, _lastPrimedWallpaper) ||
+        _hasUnprimedKittyImages(batch);
+    if (_directPrimingSucceededWithoutFrame && !hasUnprimedInput) {
+      _directPrimingSucceededWithoutFrame = false;
+      _enterDirectFallbackPostFrame(_DirectFallbackReason.runtimeError);
+      return _directBridgeImageFor(logicalSize);
+    }
     _prepareDirectResourcesAsync(backend, atlasImage, batch);
     _enterDirectFallbackPostFrame(_DirectFallbackReason.priming);
     return _directBridgeImageFor(logicalSize);
@@ -1656,6 +1839,15 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     }
   }
 
+  bool _hasUnprimedKittyImages(GpuAtlasQuadBatch batch) =>
+      batch.underBgKittyQuads.any(
+        (q) => !_lastPrimedKittyImages.contains(q.image),
+      ) ||
+      batch.bgKittyQuads.any(
+        (q) => !_lastPrimedKittyImages.contains(q.image),
+      ) ||
+      batch.kittyQuads.any((q) => !_lastPrimedKittyImages.contains(q.image));
+
   void _prepareDirectResourcesAsync(
     DirectTerminalShaderBackend backend,
     ui.Image atlasImage,
@@ -1663,33 +1855,92 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   ) {
     if (_directPrepareInFlight) return;
     _directPrepareInFlight = true;
+    _syncTicker();
+    final generation = ++_directPrepareGeneration;
+    final wallpaper = _effectiveWallpaper;
     final kittyImages = <ui.Image>[
+      for (final quad in batch.underBgKittyQuads) quad.image,
+      for (final quad in batch.bgKittyQuads) quad.image,
       for (final quad in batch.kittyQuads) quad.image,
     ];
-    unawaited(
-      backend
-          .prepareDirectResources(
-            atlasImage: atlasImage,
-            wallpaperImage: _effectiveWallpaper,
-            kittyImages: kittyImages,
-          )
-          .then((ready) {
-            _directPrepareInFlight = false;
-            if (!mounted || !ready) return;
-            if (_directFallbackReason == _DirectFallbackReason.priming) {
-              _directFallbackReason = _DirectFallbackReason.none;
-              if (_directFallbackActive) {
-                setState(() {
-                  _directFallbackActive = false;
-                });
-              }
-            }
-            _frameNotifier.notify();
-          })
-          .catchError((Object _) {
-            _directPrepareInFlight = false;
-          }),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _directPrepareGeneration) return;
+      if (!identical(_directBackend, backend)) {
+        _directPrepareInFlight = false;
+        _syncTicker();
+        return;
+      }
+      unawaited(
+        backend
+            .prepareDirectResources(
+              atlasImage: atlasImage,
+              wallpaperImage: wallpaper,
+              kittyImages: kittyImages,
+            )
+            .then(
+              (ready) => _handleDirectPrepareComplete(
+                backend: backend,
+                generation: generation,
+                ready: ready,
+                atlasImage: atlasImage,
+                wallpaper: wallpaper,
+                kittyImages: kittyImages,
+              ),
+            )
+            .catchError((Object _) => _handleDirectPrepareError(generation)),
+      );
+    });
+  }
+
+  void _handleDirectPrepareComplete({
+    required DirectTerminalShaderBackend backend,
+    required int generation,
+    required bool ready,
+    required ui.Image atlasImage,
+    required ui.Image? wallpaper,
+    required List<ui.Image> kittyImages,
+  }) {
+    if (!mounted || generation != _directPrepareGeneration) {
+      return;
+    }
+    _directPrepareInFlight = false;
+    _syncTicker();
+    if (!identical(_directBackend, backend)) {
+      if (_directFallbackReason == _DirectFallbackReason.priming) {
+        _directFallbackReason = _DirectFallbackReason.none;
+      }
+      setState(() {});
+      _frameNotifier.notify();
+      return;
+    }
+    if (!ready) {
+      if (_directFallbackActive) {
+        _frameNotifier.notify();
+      }
+      return;
+    }
+    _lastPrimedAtlas = atlasImage;
+    _lastPrimedWallpaper = wallpaper;
+    _lastPrimedKittyImages = Set<ui.Image>.identity()..addAll(kittyImages);
+    _directPrimingSucceededWithoutFrame = true;
+    if (_directFallbackReason == _DirectFallbackReason.priming) {
+      _directFallbackReason = _DirectFallbackReason.none;
+      if (_directFallbackActive) {
+        setState(() {
+          _directFallbackActive = false;
+        });
+      }
+    }
+    _frameNotifier.notify();
+  }
+
+  void _handleDirectPrepareError(int generation) {
+    if (!mounted || generation != _directPrepareGeneration) return;
+    _directPrepareInFlight = false;
+    _syncTicker();
+    if (_directFallbackActive) {
+      _frameNotifier.notify();
+    }
   }
 
   void _enterDirectFallbackPostFrame(_DirectFallbackReason reason) {
@@ -1941,7 +2192,9 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
               child: CustomPaint(
                 painter: _ForegroundShaderPainter(
                   repaint: _frameNotifier,
-                  imageProvider: () => _foregroundOutputImage,
+                  imageProvider: () => _hasCompiledForegroundPasses
+                      ? _foregroundOutputImage
+                      : null,
                   backgroundColor: Color(widget.backgroundArgb | 0xFF000000),
                   onPaintSize: _onForegroundPaint,
                 ),

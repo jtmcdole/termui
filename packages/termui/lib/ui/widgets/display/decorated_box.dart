@@ -506,238 +506,12 @@ class DecoratedBoxElement extends SingleChildElement {
     }
 
     if (bgStyle != null) {
-      final bgFg = bgStyle.foreground?.argb;
-      final bgBg = bgStyle.background?.argb;
-      final bgModifiers = bgStyle.modifiers;
-
-      final startY = max(0, -area.y);
-      final endY = min(area.height, buffer.height - area.y);
-      final startX = max(0, -area.x);
-      final endX = min(area.width, buffer.width - area.x);
-
-      if (startX < endX && startY < endY) {
-        for (var y = startY; y < endY; y++) {
-          final drawY = area.y + y;
-          for (var x = startX; x < endX; x++) {
-            buffer.setAttributes(
-              area.x + x,
-              drawY,
-              char: ' ',
-              fg: bgFg,
-              bg: bgBg,
-              modifiers: bgModifiers,
-            );
-          }
-        }
-      }
+      _paintBackground(buffer, area, bgStyle);
     }
 
     final border = db.decoration.border;
     if (border != null) {
-      final style = bgStyle != null
-          ? bgStyle.merge(border.style)
-          : border.style;
-
-      // Extract colors for gradient check
-      final borderStart = db.decoration.borderStartColor;
-      final borderEnd = db.decoration.borderEndColor;
-      final hasGradient = borderStart != null && borderEnd != null;
-      final angle = db.decoration.borderGradientAngle;
-
-      double cosA = 0.0;
-      double sinA = 0.0;
-      double pMin = 0.0;
-      double pRange = 0.0;
-      int startR = 0, startG = 0, startB = 0;
-      int diffR = 0, diffG = 0, diffB = 0;
-
-      if (hasGradient) {
-        final start = borderStart;
-        final end = borderEnd;
-        startR = start.r;
-        startG = start.g;
-        startB = start.b;
-        diffR = end.r - startR;
-        diffG = end.g - startG;
-        diffB = end.b - startB;
-      }
-
-      if (hasGradient && angle != 0.0) {
-        cosA = cos(angle);
-        sinA = sin(angle);
-        final dx = size.width - 1.0;
-        final dy = size.height - 1.0;
-        final p00 = 0.0;
-        final pW0 = dx * cosA;
-        final p0H = dy * sinA;
-        final pWH = dx * cosA + dy * sinA;
-
-        pMin = p00;
-        if (pW0 < pMin) pMin = pW0;
-        if (p0H < pMin) pMin = p0H;
-        if (pWH < pMin) pMin = pWH;
-
-        var pMax = p00;
-        if (pW0 > pMax) pMax = pW0;
-        if (p0H > pMax) pMax = p0H;
-        if (pWH > pMax) pMax = pWH;
-
-        pRange = pMax - pMin;
-      }
-
-      Color? getGradientColor(int x, int y) {
-        if (!hasGradient) return null;
-        final w = size.width;
-
-        if (angle == 0.0) {
-          if (w <= 1) return borderStart;
-          final ratio = x / (w - 1);
-          final r = (startR + diffR * ratio).round().clamp(0, 255);
-          final g = (startG + diffG * ratio).round().clamp(0, 255);
-          final b = (startB + diffB * ratio).round().clamp(0, 255);
-          return Color(r, g, b);
-        }
-
-        if (pRange.abs() < 1e-5) return borderStart;
-        final proj = x * cosA + y * sinA;
-        final ratio = (proj - pMin) / pRange;
-        final r = (startR + diffR * ratio).round().clamp(0, 255);
-        final g = (startG + diffG * ratio).round().clamp(0, 255);
-        final b = (startB + diffB * ratio).round().clamp(0, 255);
-        return Color(r, g, b);
-      }
-
-      // Optimisation: Cache style objects for horizontal gradients (angle == 0.0)
-      List<Style>? horizontalStyleCache;
-      if (hasGradient && angle == 0.0) {
-        horizontalStyleCache = List.generate(size.width, (x) {
-          final gColor = getGradientColor(x, 0);
-          return Style(
-            foreground: gColor,
-            background: style.background,
-            modifiers: style.modifiers,
-          );
-        });
-      }
-
-      Style getCellStyle(int x, int y) {
-        if (!hasGradient) return style;
-        if (angle == 0.0 && horizontalStyleCache != null) {
-          return horizontalStyleCache[x];
-        }
-        final gColor = getGradientColor(x, y);
-        if (gColor != null) {
-          return Style(
-            foreground: gColor,
-            background: style.background,
-            modifiers: style.modifiers,
-          );
-        }
-        return style;
-      }
-
-      // Draw horizontal lines (excluding corners)
-      if (border.topChar.isNotEmpty && area.height > 0) {
-        final step = max(1, _topCharWidth);
-        for (
-          var x = _cachedLeftOffset;
-          x < area.width - _cachedRightOffset;
-          x += step
-        ) {
-          buffer.writeString(
-            area.x + x,
-            area.y,
-            border.topChar,
-            getCellStyle(x, 0),
-          );
-        }
-      }
-      if (border.bottomChar.isNotEmpty && area.height > 1) {
-        final step = max(1, _bottomCharWidth);
-        for (
-          var x = _cachedLeftOffset;
-          x < area.width - _cachedRightOffset;
-          x += step
-        ) {
-          buffer.writeString(
-            area.x + x,
-            area.y + area.height - 1,
-            border.bottomChar,
-            getCellStyle(x, area.height - 1),
-          );
-        }
-      }
-
-      // Draw vertical lines (excluding corners)
-      if (border.leftChar.isNotEmpty && area.width > 0) {
-        for (
-          var y = _cachedTopOffset;
-          y < area.height - _cachedBottomOffset;
-          y++
-        ) {
-          buffer.writeString(
-            area.x,
-            area.y + y,
-            border.leftChar,
-            getCellStyle(0, y),
-          );
-        }
-      }
-      if (border.rightChar.isNotEmpty &&
-          area.width > _cachedLeftOffset + _cachedRightOffset) {
-        for (
-          var y = _cachedTopOffset;
-          y < area.height - _cachedBottomOffset;
-          y++
-        ) {
-          buffer.writeString(
-            area.x + area.width - _cachedRightOffset,
-            area.y + y,
-            border.rightChar,
-            getCellStyle(area.width - _cachedRightOffset, y),
-          );
-        }
-      }
-
-      // Draw corners
-      if (border.topLeftChar.isNotEmpty && area.width > 0 && area.height > 0) {
-        buffer.writeString(
-          area.x,
-          area.y,
-          border.topLeftChar,
-          getCellStyle(0, 0),
-        );
-      }
-      if (border.topRightChar.isNotEmpty &&
-          area.width > _cachedLeftOffset + _cachedRightOffset &&
-          area.height > 0) {
-        buffer.writeString(
-          area.x + area.width - _topRightCharWidth,
-          area.y,
-          border.topRightChar,
-          getCellStyle(area.width - _topRightCharWidth, 0),
-        );
-      }
-      if (border.bottomLeftChar.isNotEmpty &&
-          area.width > 0 &&
-          area.height > _cachedTopOffset + _cachedBottomOffset) {
-        buffer.writeString(
-          area.x,
-          area.y + area.height - 1,
-          border.bottomLeftChar,
-          getCellStyle(0, area.height - 1),
-        );
-      }
-      if (border.bottomRightChar.isNotEmpty &&
-          area.width > _cachedLeftOffset + _cachedRightOffset &&
-          area.height > _cachedTopOffset + _cachedBottomOffset) {
-        buffer.writeString(
-          area.x + area.width - _bottomRightCharWidth,
-          area.y + area.height - 1,
-          border.bottomRightChar,
-          getCellStyle(area.width - _bottomRightCharWidth, area.height - 1),
-        );
-      }
+      _paintBorder(buffer, area, db.decoration, border, bgStyle);
     }
 
     if (childElement != null) {
@@ -745,8 +519,341 @@ class DecoratedBoxElement extends SingleChildElement {
     }
   }
 
+  void _paintBackground(Buffer buffer, Rect area, Style bgStyle) {
+    final bgFg = bgStyle.foreground?.argb;
+    final bgBg = bgStyle.background?.argb;
+    final bgModifiers = bgStyle.modifiers;
+
+    final startY = max(0, -area.y);
+    final endY = min(area.height, buffer.height - area.y);
+    final startX = max(0, -area.x);
+    final endX = min(area.width, buffer.width - area.x);
+
+    if (startX >= endX || startY >= endY) return;
+
+    for (var y = startY; y < endY; y++) {
+      final drawY = area.y + y;
+      for (var x = startX; x < endX; x++) {
+        buffer.setAttributes(
+          area.x + x,
+          drawY,
+          char: ' ',
+          fg: bgFg,
+          bg: bgBg,
+          modifiers: bgModifiers,
+        );
+      }
+    }
+  }
+
+  void _paintBorder(
+    Buffer buffer,
+    Rect area,
+    BoxDecoration decoration,
+    Border border,
+    Style? bgStyle,
+  ) {
+    final baseStyle = bgStyle != null
+        ? bgStyle.merge(border.style)
+        : border.style;
+
+    final borderStart = decoration.borderStartColor;
+    final borderEnd = decoration.borderEndColor;
+    final gradient = borderStart != null && borderEnd != null
+        ? _BorderGradient.create(
+            baseStyle: baseStyle,
+            start: borderStart,
+            end: borderEnd,
+            angle: decoration.borderGradientAngle,
+            size: size,
+          )
+        : null;
+
+    _paintHorizontalBorders(buffer, area, border, baseStyle, gradient);
+    _paintVerticalBorders(buffer, area, border, baseStyle, gradient);
+    _paintBorderCorners(buffer, area, border, baseStyle, gradient);
+  }
+
+  void _paintHorizontalBorders(
+    Buffer buffer,
+    Rect area,
+    Border border,
+    Style baseStyle,
+    _BorderGradient? gradient,
+  ) {
+    if (border.topChar.isNotEmpty && area.height > 0) {
+      final step = max(1, _topCharWidth);
+      for (
+        var x = _cachedLeftOffset;
+        x < area.width - _cachedRightOffset;
+        x += step
+      ) {
+        buffer.writeString(
+          area.x + x,
+          area.y,
+          border.topChar,
+          gradient?.styleAt(x, 0) ?? baseStyle,
+        );
+      }
+    }
+    if (border.bottomChar.isNotEmpty && area.height > 1) {
+      final step = max(1, _bottomCharWidth);
+      for (
+        var x = _cachedLeftOffset;
+        x < area.width - _cachedRightOffset;
+        x += step
+      ) {
+        buffer.writeString(
+          area.x + x,
+          area.y + area.height - 1,
+          border.bottomChar,
+          gradient?.styleAt(x, area.height - 1) ?? baseStyle,
+        );
+      }
+    }
+  }
+
+  void _paintVerticalBorders(
+    Buffer buffer,
+    Rect area,
+    Border border,
+    Style baseStyle,
+    _BorderGradient? gradient,
+  ) {
+    if (border.leftChar.isNotEmpty && area.width > 0) {
+      for (
+        var y = _cachedTopOffset;
+        y < area.height - _cachedBottomOffset;
+        y++
+      ) {
+        buffer.writeString(
+          area.x,
+          area.y + y,
+          border.leftChar,
+          gradient?.styleAt(0, y) ?? baseStyle,
+        );
+      }
+    }
+    if (border.rightChar.isNotEmpty &&
+        area.width > _cachedLeftOffset + _cachedRightOffset) {
+      for (
+        var y = _cachedTopOffset;
+        y < area.height - _cachedBottomOffset;
+        y++
+      ) {
+        buffer.writeString(
+          area.x + area.width - _cachedRightOffset,
+          area.y + y,
+          border.rightChar,
+          gradient?.styleAt(area.width - _cachedRightOffset, y) ?? baseStyle,
+        );
+      }
+    }
+  }
+
+  void _paintBorderCorners(
+    Buffer buffer,
+    Rect area,
+    Border border,
+    Style baseStyle,
+    _BorderGradient? gradient,
+  ) {
+    if (border.topLeftChar.isNotEmpty && area.width > 0 && area.height > 0) {
+      buffer.writeString(
+        area.x,
+        area.y,
+        border.topLeftChar,
+        gradient?.styleAt(0, 0) ?? baseStyle,
+      );
+    }
+    if (border.topRightChar.isNotEmpty &&
+        area.width > _cachedLeftOffset + _cachedRightOffset &&
+        area.height > 0) {
+      buffer.writeString(
+        area.x + area.width - _topRightCharWidth,
+        area.y,
+        border.topRightChar,
+        gradient?.styleAt(area.width - _topRightCharWidth, 0) ?? baseStyle,
+      );
+    }
+    if (border.bottomLeftChar.isNotEmpty &&
+        area.width > 0 &&
+        area.height > _cachedTopOffset + _cachedBottomOffset) {
+      buffer.writeString(
+        area.x,
+        area.y + area.height - 1,
+        border.bottomLeftChar,
+        gradient?.styleAt(0, area.height - 1) ?? baseStyle,
+      );
+    }
+    if (border.bottomRightChar.isNotEmpty &&
+        area.width > _cachedLeftOffset + _cachedRightOffset &&
+        area.height > _cachedTopOffset + _cachedBottomOffset) {
+      buffer.writeString(
+        area.x + area.width - _bottomRightCharWidth,
+        area.y + area.height - 1,
+        border.bottomRightChar,
+        gradient?.styleAt(
+              area.width - _bottomRightCharWidth,
+              area.height - 1,
+            ) ??
+            baseStyle,
+      );
+    }
+  }
+
   @override
   void visitChildren(void Function(Element child) visitor) {
     if (childElement != null) visitor(childElement!);
+  }
+}
+
+final class _BorderGradient {
+  final Style baseStyle;
+  final Color startColor;
+  final int startR;
+  final int startG;
+  final int startB;
+  final int diffR;
+  final int diffG;
+  final int diffB;
+  final double cosA;
+  final double sinA;
+  final double pMin;
+  final double pRange;
+  final List<Style>? horizontalStyleCache;
+
+  const _BorderGradient._({
+    required this.baseStyle,
+    required this.startColor,
+    required this.startR,
+    required this.startG,
+    required this.startB,
+    required this.diffR,
+    required this.diffG,
+    required this.diffB,
+    required this.cosA,
+    required this.sinA,
+    required this.pMin,
+    required this.pRange,
+    required this.horizontalStyleCache,
+  });
+
+  factory _BorderGradient.create({
+    required Style baseStyle,
+    required Color start,
+    required Color end,
+    required double angle,
+    required Size size,
+  }) {
+    final startR = start.r;
+    final startG = start.g;
+    final startB = start.b;
+    final diffR = end.r - startR;
+    final diffG = end.g - startG;
+    final diffB = end.b - startB;
+
+    if (angle == 0.0) {
+      final w = max(0, size.width);
+      final cache = List<Style>.generate(w, (x) {
+        final color = w <= 1
+            ? start
+            : _lerpColor(
+                startR,
+                startG,
+                startB,
+                diffR,
+                diffG,
+                diffB,
+                x / (w - 1),
+              );
+        return Style(
+          foreground: color,
+          background: baseStyle.background,
+          modifiers: baseStyle.modifiers,
+        );
+      });
+      return _BorderGradient._(
+        baseStyle: baseStyle,
+        startColor: start,
+        startR: startR,
+        startG: startG,
+        startB: startB,
+        diffR: diffR,
+        diffG: diffG,
+        diffB: diffB,
+        cosA: 0.0,
+        sinA: 0.0,
+        pMin: 0.0,
+        pRange: 0.0,
+        horizontalStyleCache: cache,
+      );
+    }
+
+    final cosA = cos(angle);
+    final sinA = sin(angle);
+    final dx = size.width - 1.0;
+    final dy = size.height - 1.0;
+    const p00 = 0.0;
+    final pW0 = dx * cosA;
+    final p0H = dy * sinA;
+    final pWH = dx * cosA + dy * sinA;
+
+    final pMin = min(min(p00, pW0), min(p0H, pWH));
+    final pMax = max(max(p00, pW0), max(p0H, pWH));
+
+    return _BorderGradient._(
+      baseStyle: baseStyle,
+      startColor: start,
+      startR: startR,
+      startG: startG,
+      startB: startB,
+      diffR: diffR,
+      diffG: diffG,
+      diffB: diffB,
+      cosA: cosA,
+      sinA: sinA,
+      pMin: pMin,
+      pRange: pMax - pMin,
+      horizontalStyleCache: null,
+    );
+  }
+
+  static Color _lerpColor(
+    int startR,
+    int startG,
+    int startB,
+    int diffR,
+    int diffG,
+    int diffB,
+    double ratio,
+  ) => Color(
+    (startR + diffR * ratio).round().clamp(0, 255),
+    (startG + diffG * ratio).round().clamp(0, 255),
+    (startB + diffB * ratio).round().clamp(0, 255),
+  );
+
+  Style styleAt(int x, int y) {
+    final cache = horizontalStyleCache;
+    if (cache != null) {
+      return cache.isEmpty ? baseStyle : cache[x.clamp(0, cache.length - 1)];
+    }
+
+    final color = pRange.abs() < 1e-5
+        ? startColor
+        : _lerpColor(
+            startR,
+            startG,
+            startB,
+            diffR,
+            diffG,
+            diffB,
+            (x * cosA + y * sinA - pMin) / pRange,
+          );
+    return Style(
+      foreground: color,
+      background: baseStyle.background,
+      modifiers: baseStyle.modifiers,
+    );
   }
 }

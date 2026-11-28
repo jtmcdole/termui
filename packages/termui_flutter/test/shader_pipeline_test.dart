@@ -20,9 +20,6 @@ import 'package:termui_flutter/src/rendering/painter.dart';
 // ignore: implementation_imports
 import 'package:termui_flutter/src/rendering/shader_backend_gpu.dart'
     show packAlignedUniformBatch;
-// ignore: implementation_imports
-import 'package:termui_flutter/src/terminal_surface.dart'
-    show TerminalSurfaceState;
 
 final class _FakeShaderHandle implements CompiledShaderHandle {
   @override
@@ -3325,15 +3322,1257 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       },
     );
   });
+
+  group('TerminalShaderHost watchdog registration and quarantine filtering', () {
+    testWidgets(
+      'registers non-preset passes under host source without wiping cli shaders',
+      (tester) async {
+        final backend = _FakeShaderBackend();
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+        final watchdog = GpuFrameWatchdog();
+        addTearDown(watchdog.dispose);
+        final replacementWatchdog = GpuFrameWatchdog();
+        addTearDown(replacementWatchdog.dispose);
+
+        watchdog.setActiveCustomShaders(const <String>[
+          'cli:spark',
+        ], source: 'cli');
+
+        final config = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'user:bg_custom',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: _validStaticGlsl,
+            ),
+            ShaderPassSpec(
+              id: 'bg:wave',
+              stage: TerminalShaderStage.background,
+              preset: TerminalShaderPreset.wallpaperWave,
+            ),
+          ],
+          foregroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'editor:fg_draft',
+              stage: TerminalShaderStage.foreground,
+              inlineGlsl: _validStaticGlsl,
+            ),
+            ShaderPassSpec(
+              id: 'fg:scan',
+              stage: TerminalShaderStage.foreground,
+              preset: TerminalShaderPreset.scanlineOverlay,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.staticOnly,
+        );
+        await tester.runAsync(() => controller.syncConfig(config));
+
+        Widget buildHost(TerminalShaderConfig cfg, GpuFrameWatchdog wd) =>
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: SizedBox(
+                width: 64,
+                height: 48,
+                child: TerminalShaderHost(
+                  controller: controller,
+                  config: cfg,
+                  watchdog: wd,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            );
+
+        await tester.pumpWidget(buildHost(config, watchdog));
+        expect(
+          watchdog.activeCustomShaderIds,
+          equals(<String>{'cli:spark', 'user:bg_custom', 'editor:fg_draft'}),
+        );
+
+        // Disabling config clears host passes without touching cli shaders.
+        await tester.pumpWidget(
+          buildHost(config.copyWith(enabled: false), watchdog),
+        );
+        expect(watchdog.activeCustomShaderIds, equals(<String>{'cli:spark'}));
+
+        // Re-enabling restores host registrations.
+        await tester.pumpWidget(buildHost(config, watchdog));
+        expect(
+          watchdog.activeCustomShaderIds,
+          equals(<String>{'cli:spark', 'user:bg_custom', 'editor:fg_draft'}),
+        );
+
+        // Swapping watchdog clears host entries on old watchdog only.
+        await tester.pumpWidget(buildHost(config, replacementWatchdog));
+        expect(watchdog.activeCustomShaderIds, equals(<String>{'cli:spark'}));
+        expect(
+          replacementWatchdog.activeCustomShaderIds,
+          equals(<String>{'user:bg_custom', 'editor:fg_draft'}),
+        );
+
+        // Disposing host clears host entries cleanly.
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(replacementWatchdog.activeCustomShaderIds, isEmpty);
+        expect(watchdog.activeCustomShaderIds, equals(<String>{'cli:spark'}));
+      },
+    );
+
+    testWidgets(
+      'skips quarantined custom passes while keeping built-in presets active',
+      (tester) async {
+        final backend = _FakeShaderBackend();
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+        final activity = _ManualNotifier();
+        addTearDown(activity.dispose);
+        final watchdog = GpuFrameWatchdog(
+          slowFrameThreshold: const Duration(milliseconds: 16),
+          consecutiveSlowFrameLimit: 2,
+        );
+        addTearDown(watchdog.dispose);
+
+        final config = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'user:bg_slow',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: _validStaticGlsl,
+            ),
+            ShaderPassSpec(
+              id: 'bg:wave',
+              stage: TerminalShaderStage.background,
+              preset: TerminalShaderPreset.wallpaperWave,
+            ),
+          ],
+          foregroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'editor:fg_draft',
+              stage: TerminalShaderStage.foreground,
+              inlineGlsl: _validStaticGlsl,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.staticOnly,
+        );
+        await tester.runAsync(() => controller.syncConfig(config));
+
+        Widget buildHost() => Directionality(
+          textDirection: TextDirection.ltr,
+          child: SizedBox(
+            width: 64,
+            height: 48,
+            child: TerminalShaderHost(
+              controller: controller,
+              config: config,
+              watchdog: watchdog,
+              activityListenable: activity,
+              child: const ColoredBox(color: Color(0xFF102030)),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(buildHost());
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+        int countAsyncCallsFor(String passId) => backend.asyncPassCalls
+            .where((passes) => passes.any((p) => p.handle.id == passId))
+            .length;
+
+        expect(
+          backend.syncBackgroundCalls.last.map((p) => p.handle.id),
+          equals(<String>['user:bg_slow', 'bg:wave']),
+        );
+        expect(countAsyncCallsFor('editor:fg_draft'), greaterThanOrEqualTo(1));
+
+        // Quarantine custom passes via slow frames and direct quarantine.
+        watchdog.recordShaderFrameDuration(
+          'user:bg_slow',
+          const Duration(milliseconds: 50),
+        );
+        watchdog.recordShaderFrameDuration(
+          'user:bg_slow',
+          const Duration(milliseconds: 50),
+        );
+        watchdog.quarantineShader('editor:fg_draft', 'slow foreground');
+        // Built-in preset stays unaffected even if its ID appears in watchdog.
+        watchdog.quarantineShader('bg:wave', 'should not block preset');
+
+        expect(watchdog.isQuarantined('user:bg_slow'), isTrue);
+        expect(watchdog.isQuarantined('editor:fg_draft'), isTrue);
+
+        final fgCallsBefore = countAsyncCallsFor('editor:fg_draft');
+        activity.trigger();
+        await tester.pumpWidget(buildHost());
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+
+        expect(
+          backend.syncBackgroundCalls.last.map((p) => p.handle.id),
+          equals(<String>['bg:wave']),
+        );
+        expect(countAsyncCallsFor('editor:fg_draft'), equals(fgCallsBefore));
+        final hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(hostState.debugForegroundOutputImage, isNull);
+
+        // Clearing quarantine resumes custom pass rendering.
+        watchdog.clearQuarantine();
+        activity.trigger();
+        await tester.pumpWidget(buildHost());
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+
+        expect(
+          backend.syncBackgroundCalls.last.map((p) => p.handle.id),
+          equals(<String>['user:bg_slow', 'bg:wave']),
+        );
+        expect(
+          countAsyncCallsFor('editor:fg_draft'),
+          greaterThan(fgCallsBefore),
+        );
+      },
+    );
+
+    testWidgets(
+      'falls back to canvas child instead of looping black frames when direct render keeps returning null after priming succeeds',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final atlasImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 32,
+            height: 32,
+            color: const Color(0xFFFFFFFF),
+          ),
+        );
+        addTearDown(() => atlasImg?.dispose());
+        final outputImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 120,
+            height: 60,
+            color: const Color(0xFF2288EE),
+          ),
+        );
+        addTearDown(() => outputImg?.dispose());
+
+        final prepareCompleter = Completer<bool>();
+        final backend = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: true,
+          prepareFuture: prepareCompleter.future,
+        )..forceNullDirectRender = true;
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+        final activity = _TestPaintNotifier();
+        addTearDown(activity.dispose);
+
+        final batch = GpuAtlasQuadBatch(
+          instanceData: Float32List(16),
+          instanceCount: 1,
+          italicStartInstanceIndex: 1,
+          kittyInsertInstanceIndex: 1,
+          generation: 1,
+          defaultBackgroundArgb: 0xFF000000,
+          kittyQuads: const <GpuKittyQuad>[],
+          hasCanvasOnlyContent: false,
+        );
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: TerminalShaderHost(
+                controller: controller,
+                config: TerminalShaderConfig.empty,
+                activityListenable: activity,
+                atlasImage: atlasImg,
+                atlasDevicePixelRatio: 1.0,
+                directLogicalSize: const Size(120, 60),
+                directTerminalBatchProvider: (_, _) => batch,
+                child: const SizedBox(
+                  key: Key('canvas-fallback-child'),
+                  width: 120,
+                  height: 60,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // Repaint while prepareDirectResources is still in flight stays in priming.
+        activity.fire();
+        await tester.pump();
+        expect(backend.prepareCallCount, equals(1));
+
+        prepareCompleter.complete(true);
+        for (var i = 0; i < 4; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+
+        final hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        // Must exit direct mode to Canvas fallback so real tabs show terminal
+        // text instead of bouncing black frames in an infinite priming loop.
+        expect(hostState.debugIsDirectModeActive, isFalse);
+        expect(find.byKey(const Key('canvas-fallback-child')), findsOneWidget);
+        expect(backend.prepareCallCount, lessThanOrEqualTo(2));
+      },
+    );
+
+    testWidgets(
+      're-primes direct mode on wallpaper swap instead of locking fallback and resets watchdog warmup when custom pass source changes',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final atlasImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 8,
+            height: 8,
+            color: const Color(0xFFFFFFFF),
+          ),
+        );
+        final outputImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 16,
+            height: 16,
+            color: const Color(0xFF112233),
+          ),
+        );
+        final wallpaperA = await tester.runAsync(
+          () => _createSolidImage(
+            width: 8,
+            height: 8,
+            color: const Color(0xFF440000),
+          ),
+        );
+        final wallpaperB = await tester.runAsync(
+          () => _createSolidImage(
+            width: 8,
+            height: 8,
+            color: const Color(0xFF004400),
+          ),
+        );
+        addTearDown(() => atlasImg?.dispose());
+        addTearDown(() => outputImg?.dispose());
+
+        final backend = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: false,
+        );
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+        controller.setWallpaperImage(wallpaperA);
+        final watchdog = GpuFrameWatchdog(warmupFrameCount: 5);
+        addTearDown(watchdog.dispose);
+        final activity = _TestPaintNotifier();
+        addTearDown(activity.dispose);
+
+        final batch = GpuAtlasQuadBatch(
+          instanceData: Float32List(16),
+          instanceCount: 1,
+          italicStartInstanceIndex: 1,
+          kittyInsertInstanceIndex: 1,
+          generation: 1,
+          defaultBackgroundArgb: 0xFF000000,
+          kittyQuads: const <GpuKittyQuad>[],
+          hasCanvasOnlyContent: false,
+        );
+
+        final configV1 = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'user:live_bg',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: _validStaticGlsl,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.staticOnly,
+        );
+        await tester.runAsync(() => controller.syncConfig(configV1));
+
+        Widget buildHost(TerminalShaderConfig cfg) => Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: TerminalShaderHost(
+              controller: controller,
+              config: cfg,
+              watchdog: watchdog,
+              activityListenable: activity,
+              atlasImage: atlasImg,
+              atlasDevicePixelRatio: 1.0,
+              directLogicalSize: const Size(120, 60),
+              directTerminalBatchProvider: (_, _) => batch,
+              child: const SizedBox(width: 120, height: 60),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(buildHost(configV1));
+        for (var i = 0; i < 3; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+        expect(backend.prepareCallCount, equals(1));
+
+        // Exhaust warmup frames for user:live_bg.
+        for (var i = 0; i < 5; i++) {
+          watchdog.recordShaderFrameDuration(
+            'user:live_bg',
+            const Duration(milliseconds: 50),
+          );
+        }
+        expect(watchdog.warmupFramesRemainingFor('user:live_bg'), equals(0));
+
+        // Simulate controller wallpaper swap needing re-prime: must re-prime
+        // instead of locking into runtimeError fallback.
+        backend.primed = false;
+        controller.setWallpaperImage(wallpaperB);
+        await tester.pump();
+        for (var i = 0; i < 3; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+        expect(backend.prepareCallCount, equals(2));
+        final hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(hostState.debugIsDirectModeActive, isTrue);
+
+        // Editing inlineGlsl under the same pass id resets warmup frames.
+        final configV2 = configV1.copyWith(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'user:live_bg',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: '$_validStaticGlsl\n// edited',
+            ),
+          ],
+        );
+        await tester.runAsync(() => controller.syncConfig(configV2));
+        await tester.pumpWidget(buildHost(configV2));
+        expect(watchdog.warmupFramesRemainingFor('user:live_bg'), equals(5));
+      },
+    );
+
+    testWidgets(
+      'stale prepareDirectResources completions do not poison or stall direct mode on controller or atlas swaps',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final atlasA = await tester.runAsync(
+          () => _createSolidImage(
+            width: 8,
+            height: 8,
+            color: const Color(0xFFFFFFFF),
+          ),
+        );
+        final atlasB = await tester.runAsync(
+          () => _createSolidImage(
+            width: 16,
+            height: 16,
+            color: const Color(0xFFEEEEEE),
+          ),
+        );
+        final outputImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 16,
+            height: 16,
+            color: const Color(0xFF112233),
+          ),
+        );
+        addTearDown(() => atlasA?.dispose());
+        addTearDown(() => atlasB?.dispose());
+        addTearDown(() => outputImg?.dispose());
+
+        final batch = GpuAtlasQuadBatch(
+          instanceData: Float32List(16),
+          instanceCount: 1,
+          italicStartInstanceIndex: 1,
+          kittyInsertInstanceIndex: 1,
+          generation: 1,
+          defaultBackgroundArgb: 0xFF000000,
+          kittyQuads: const <GpuKittyQuad>[],
+          hasCanvasOnlyContent: false,
+        );
+
+        // 1A: Controller swap during in-flight priming (completing true).
+        final prepareA = Completer<bool>();
+        final backendA = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: false,
+          prepareFuture: prepareA.future,
+        );
+        final backendB = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: false,
+        );
+        final controllerA = TerminalShaderController(backend: backendA);
+        final controllerB = TerminalShaderController(backend: backendB);
+        addTearDown(controllerA.dispose);
+        addTearDown(controllerB.dispose);
+
+        Widget buildHost(TerminalShaderController ctrl, ui.Image? atlas) =>
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Center(
+                child: TerminalShaderHost(
+                  controller: ctrl,
+                  config: TerminalShaderConfig.empty,
+                  atlasImage: atlas,
+                  atlasDevicePixelRatio: 1.0,
+                  directLogicalSize: const Size(120, 60),
+                  directTerminalBatchProvider: (_, _) => batch,
+                  child: const SizedBox(width: 120, height: 60),
+                ),
+              ),
+            );
+
+        await tester.pumpWidget(buildHost(controllerA, atlasA));
+        await tester.pump();
+        expect(backendA.prepareCallCount, equals(1));
+
+        await tester.pumpWidget(buildHost(controllerB, atlasA));
+        prepareA.complete(true);
+        for (var i = 0; i < 4; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+        var hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(backendB.prepareCallCount, greaterThanOrEqualTo(1));
+        expect(hostState.debugIsDirectModeActive, isTrue);
+
+        // 1B: atlasImage swap during in-flight priming primes the new atlas.
+        final prepareAtlasA = Completer<bool>();
+        final atlasBackend = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: false,
+          prepareHandler: (atlas) async {
+            if (identical(atlas, atlasA)) {
+              return prepareAtlasA.future;
+            }
+            return true;
+          },
+        );
+        final atlasController = TerminalShaderController(backend: atlasBackend);
+        addTearDown(atlasController.dispose);
+
+        await tester.pumpWidget(buildHost(atlasController, atlasA));
+        await tester.pump();
+        expect(atlasBackend.prepareCallCount, equals(1));
+
+        await tester.pumpWidget(buildHost(atlasController, atlasB));
+        prepareAtlasA.complete(true);
+        for (var i = 0; i < 4; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+        hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(atlasBackend.prepareCallCount, greaterThanOrEqualTo(2));
+        expect(hostState.debugIsDirectModeActive, isTrue);
+
+        // 1C: Controller swap during in-flight priming resolving false or
+        // throwing leaves healthy replacement backend active in direct mode.
+        final prepareFail = Completer<bool>();
+        final backendFail = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: false,
+          prepareFuture: prepareFail.future,
+        );
+        final backendHealthy = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: false,
+        );
+        final controllerFail = TerminalShaderController(backend: backendFail);
+        final controllerHealthy = TerminalShaderController(
+          backend: backendHealthy,
+        );
+        addTearDown(controllerFail.dispose);
+        addTearDown(controllerHealthy.dispose);
+
+        await tester.pumpWidget(buildHost(controllerFail, atlasA));
+        await tester.pump();
+        await tester.pumpWidget(buildHost(controllerHealthy, atlasA));
+        prepareFail.completeError(StateError('stale prime error'));
+        for (var i = 0; i < 4; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+        hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(backendHealthy.prepareCallCount, greaterThanOrEqualTo(1));
+        expect(hostState.debugIsDirectModeActive, isTrue);
+
+        // 1D: In-place backend switch on the same controller during in-flight
+        // priming invalidates the stale completion and primes the new backend.
+        final prepareOld = Completer<bool>();
+        final backendOld = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: false,
+          prepareFuture: prepareOld.future,
+        );
+        final backendSwitched = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: false,
+        );
+        final switchingController = TerminalShaderController(
+          backend: backendOld,
+          backendFactory: (_) => backendSwitched,
+        );
+        addTearDown(switchingController.dispose);
+
+        await tester.pumpWidget(buildHost(switchingController, atlasA));
+        await tester.pump();
+        expect(backendOld.prepareCallCount, equals(1));
+
+        await tester.runAsync(
+          () =>
+              switchingController.setBackendOverride(ShaderBackendKind.webGl2),
+        );
+        prepareOld.complete(false);
+        for (var i = 0; i < 4; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+        hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(backendSwitched.prepareCallCount, greaterThanOrEqualTo(1));
+        expect(hostState.debugIsDirectModeActive, isTrue);
+      },
+    );
+
+    testWidgets(
+      'quarantining last custom foreground pass clears stale foreground image without widget rebuild',
+      (tester) async {
+        final backend = _FakeShaderBackend();
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+        final watchdog = GpuFrameWatchdog();
+        addTearDown(watchdog.dispose);
+        final activity = _TestPaintNotifier();
+        addTearDown(activity.dispose);
+
+        final config = TerminalShaderConfig(
+          foregroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'editor:fg_draft',
+              stage: TerminalShaderStage.foreground,
+              inlineGlsl: _validStaticGlsl,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.staticOnly,
+        );
+        await tester.runAsync(() => controller.syncConfig(config));
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: SizedBox(
+              width: 32,
+              height: 24,
+              child: TerminalShaderHost(
+                controller: controller,
+                config: config,
+                watchdog: watchdog,
+                activityListenable: activity,
+                child: const ColoredBox(color: Color(0xFF102030)),
+              ),
+            ),
+          ),
+        );
+        for (var i = 0; i < 3; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+
+        final hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(hostState.debugForegroundOutputImage, isNotNull);
+
+        // Runtime quarantine triggers activityListenable without parent rebuild.
+        watchdog.quarantineShader('editor:fg_draft', 'slow foreground');
+        activity.fire();
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+
+        expect(hostState.debugForegroundOutputImage, isNull);
+
+        // Animated foreground pass quarantined while ticking also clears stale
+        // foreground output on the next tick without a parent rebuild.
+        watchdog.clearQuarantine();
+        final animatedConfig = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'bg:wave',
+              stage: TerminalShaderStage.background,
+              preset: TerminalShaderPreset.wallpaperWave,
+            ),
+          ],
+          foregroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'editor:fg_anim',
+              stage: TerminalShaderStage.foreground,
+              inlineGlsl: _validAnimatedGlsl,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.always,
+        );
+        await tester.runAsync(() => controller.syncConfig(animatedConfig));
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: SizedBox(
+              width: 32,
+              height: 24,
+              child: TerminalShaderHost(
+                controller: controller,
+                config: animatedConfig,
+                watchdog: watchdog,
+                child: const ColoredBox(color: Color(0xFF102030)),
+              ),
+            ),
+          ),
+        );
+        for (var i = 0; i < 3; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(hostState.debugForegroundOutputImage, isNotNull);
+
+        watchdog.quarantineShader('editor:fg_anim', 'slow animated fg');
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(hostState.debugForegroundOutputImage, isNull);
+      },
+    );
+
+    testWidgets(
+      'reloadCustomShaders and async syncConfig grant fresh watchdog warmup frames after compilation',
+      (tester) async {
+        final backend = _FakeShaderBackend();
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+        final watchdog = GpuFrameWatchdog(warmupFrameCount: 5);
+        addTearDown(watchdog.dispose);
+
+        var diskSource = _validStaticGlsl;
+        final diskConfig = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'user:disk_bg',
+              stage: TerminalShaderStage.background,
+              customSourcePath: '/virtual/live.glsl',
+            ),
+          ],
+          animationMode: ShaderAnimationMode.staticOnly,
+        );
+        await tester.runAsync(
+          () => controller.syncConfig(
+            diskConfig,
+            sourceLoader: (_) async => diskSource,
+          ),
+        );
+
+        Widget buildHost(TerminalShaderConfig cfg, GpuFrameWatchdog? wd) =>
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: SizedBox(
+                width: 32,
+                height: 24,
+                child: TerminalShaderHost(
+                  controller: controller,
+                  config: cfg,
+                  watchdog: wd,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            );
+
+        await tester.pumpWidget(buildHost(diskConfig, watchdog));
+        for (var i = 0; i < 5; i++) {
+          watchdog.recordShaderFrameDuration(
+            'user:disk_bg',
+            const Duration(milliseconds: 50),
+          );
+        }
+        expect(watchdog.warmupFramesRemainingFor('user:disk_bg'), equals(0));
+
+        // H6a: In-place disk shader reload resets warmup without config change.
+        diskSource = '$_validStaticGlsl\n// modified on disk';
+        await tester.runAsync(
+          () => controller.reloadCustomShaders(
+            sourceLoader: (_) async => diskSource,
+          ),
+        );
+        await tester.pump();
+        expect(watchdog.warmupFramesRemainingFor('user:disk_bg'), equals(5));
+
+        // H6b: Updating widget.config before async syncConfig finishes must NOT
+        // drain warmup on old-shader frames; warmup resets when compile lands.
+        final inlineV1 = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'user:inline_bg',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: _validStaticGlsl,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.staticOnly,
+        );
+        await tester.runAsync(() => controller.syncConfig(inlineV1));
+        await tester.pumpWidget(buildHost(inlineV1, watchdog));
+        for (var i = 0; i < 5; i++) {
+          watchdog.recordShaderFrameDuration(
+            'user:inline_bg',
+            const Duration(milliseconds: 50),
+          );
+        }
+        expect(watchdog.warmupFramesRemainingFor('user:inline_bg'), equals(0));
+
+        final inlineV2 = inlineV1.copyWith(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'user:inline_bg',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: '$_validStaticGlsl\n// async edit',
+            ),
+          ],
+        );
+        // Host receives updated config while old shader is still active.
+        await tester.pumpWidget(buildHost(inlineV2, watchdog));
+        expect(watchdog.warmupFramesRemainingFor('user:inline_bg'), equals(0));
+
+        // Async compilation completes and swaps the pipeline -> fresh warmup!
+        await tester.runAsync(() => controller.syncConfig(inlineV2));
+        await tester.pump();
+        expect(watchdog.warmupFramesRemainingFor('user:inline_bg'), equals(5));
+
+        // Clearing watchdog to null clears internal tracking cleanly.
+        await tester.pumpWidget(buildHost(inlineV2, null));
+        expect(watchdog.activeCustomShaderIds, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'pauses ambient background sync renders while direct priming is in flight for a new Kitty image',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final atlasImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 8,
+            height: 8,
+            color: const Color(0xFFFFFFFF),
+          ),
+        );
+        final outputImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 16,
+            height: 16,
+            color: const Color(0xFF112233),
+          ),
+        );
+        final kittyV1 = await tester.runAsync(
+          () => _createSolidImage(
+            width: 8,
+            height: 8,
+            color: const Color(0xFFFF0000),
+          ),
+        );
+        final kittyV2 = await tester.runAsync(
+          () => _createSolidImage(
+            width: 12,
+            height: 8,
+            color: const Color(0xFF00FF00),
+          ),
+        );
+        addTearDown(() => atlasImg?.dispose());
+        addTearDown(() => outputImg?.dispose());
+        addTearDown(() => kittyV1?.dispose());
+        addTearDown(() => kittyV2?.dispose());
+
+        final prepareV2 = Completer<bool>();
+        final uploadedKitty = <ui.Image>{kittyV1!};
+        late _FakeDirectShaderBackend backend;
+        backend = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: true,
+          prepareHandler: (_) async {
+            final ready = await prepareV2.future;
+            if (ready) {
+              uploadedKitty.add(kittyV2!);
+              backend.forceNullDirectRender = false;
+            }
+            return ready;
+          },
+        );
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+        final activity = _TestPaintNotifier();
+        addTearDown(activity.dispose);
+
+        final config = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'user:damask_bg',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: _validAnimatedGlsl,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.always,
+        );
+        await tester.runAsync(() => controller.syncConfig(config));
+
+        GpuAtlasQuadBatch buildBatch(ui.Image kittyImg, int gen) =>
+            GpuAtlasQuadBatch(
+              instanceData: Float32List(16),
+              instanceCount: 1,
+              italicStartInstanceIndex: 1,
+              kittyInsertInstanceIndex: 1,
+              generation: gen,
+              defaultBackgroundArgb: 0xFF000000,
+              kittyQuads: <GpuKittyQuad>[
+                GpuKittyQuad(
+                  image: kittyImg,
+                  dstX: 0.0,
+                  dstY: 0.0,
+                  dstWidth: 8.0,
+                  dstHeight: 8.0,
+                  u0: 0.0,
+                  v0: 0.0,
+                  u1: 1.0,
+                  v1: 1.0,
+                ),
+              ],
+              hasCanvasOnlyContent: false,
+            );
+
+        var currentBatch = buildBatch(kittyV1, 1);
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: TerminalShaderHost(
+                controller: controller,
+                config: config,
+                isFocused: true,
+                activityListenable: activity,
+                atlasImage: atlasImg,
+                atlasDevicePixelRatio: 1.0,
+                directLogicalSize: const Size(120, 60),
+                directTerminalBatchProvider: (_, _) => currentBatch,
+                child: const SizedBox(width: 120, height: 60),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(backend.directSyncRenderCount, greaterThanOrEqualTo(1));
+
+        // Navigate to a new Kitty image not yet uploaded on GPU -> triggers
+        // _DirectFallbackReason.priming with prepareDirectResources in flight.
+        currentBatch = buildBatch(kittyV2!, 2);
+        backend.forceNullDirectRender = true;
+        backend.syncBackgroundCalls.clear();
+        activity.fire();
+        await tester.pump();
+        expect(backend.prepareCallCount, equals(1));
+
+        // While prepareDirectResources (Windows IO-thread toByteData) is in
+        // flight, ambient 60 FPS background sync renders must pause rather than
+        // hammering DXGI SwapChain::Present concurrently on the Raster thread.
+        for (var i = 0; i < 5; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(
+          backend.syncBackgroundCalls,
+          isEmpty,
+          reason:
+              'Ambient renderBackgroundSync frames must not submit while direct '
+              'priming (toByteData) is still in flight.',
+        );
+
+        // Once priming finishes, direct GPU rendering and ticking resume.
+        final rendersBefore = backend.directSyncRenderCount;
+        prepareV2.complete(true);
+        for (var i = 0; i < 4; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        final hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(hostState.debugIsDirectModeActive, isTrue);
+        expect(backend.directSyncRenderCount, greaterThan(rendersBefore));
+      },
+    );
+
+    testWidgets(
+      'resumes ambient background shader rendering if direct priming rejects with an error',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final atlasImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 32,
+            height: 32,
+            color: const Color(0xFFFFFFFF),
+          ),
+        );
+        addTearDown(() => atlasImg?.dispose());
+        final outputImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 120,
+            height: 60,
+            color: const Color(0xFF112233),
+          ),
+        );
+        addTearDown(() => outputImg?.dispose());
+        final kittyV2 = await tester.runAsync(
+          () => _createSolidImage(
+            width: 4,
+            height: 4,
+            color: const Color(0xFF00FF00),
+          ),
+        );
+        addTearDown(() => kittyV2?.dispose());
+
+        final prepareV2 = Completer<bool>();
+        final backend = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: true,
+          prepareHandler: (_) => prepareV2.future,
+        );
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+
+        final config = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'bg:anim',
+              stage: TerminalShaderStage.background,
+              customSourcePath: 'anim.glsl',
+            ),
+          ],
+          animationMode: ShaderAnimationMode.always,
+        );
+        await tester.runAsync(
+          () => controller.syncConfig(
+            config,
+            sourceLoader: (_) async => _validAnimatedGlsl,
+          ),
+        );
+
+        final activity = _TestPaintNotifier();
+        addTearDown(activity.dispose);
+        final batch = GpuAtlasQuadBatch(
+          instanceData: Float32List(16),
+          instanceCount: 1,
+          italicStartInstanceIndex: 1,
+          kittyInsertInstanceIndex: 1,
+          generation: 1,
+          defaultBackgroundArgb: 0xFF000000,
+          kittyQuads: <GpuKittyQuad>[
+            GpuKittyQuad(
+              image: kittyV2!,
+              dstX: 0,
+              dstY: 0,
+              dstWidth: 16,
+              dstHeight: 16,
+              u0: 0,
+              v0: 0,
+              u1: 1,
+              v1: 1,
+            ),
+          ],
+          hasCanvasOnlyContent: false,
+        );
+
+        backend.forceNullDirectRender = true;
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: TerminalShaderHost(
+                controller: controller,
+                config: config,
+                isFocused: true,
+                activityListenable: activity,
+                atlasImage: atlasImg,
+                atlasDevicePixelRatio: 1.0,
+                directLogicalSize: const Size(120, 60),
+                directTerminalBatchProvider: (_, _) => batch,
+                child: const SizedBox(width: 120, height: 60),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(backend.prepareCallCount, equals(1));
+        expect(backend.syncBackgroundCalls, isEmpty);
+
+        // Completing priming with an error must clear _directPrepareInFlight
+        // and resume the ticker so fallback background renders recover.
+        prepareV2.completeError(StateError('simulated upload error'));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(backend.syncBackgroundCalls, isNotEmpty);
+      },
+    );
+
+    testWidgets(
+      'resumes fallback background rendering when direct pipeline compile disables direct mode or priming returns false on a static shader',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final atlasImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 32,
+            height: 32,
+            color: const Color(0xFFFFFFFF),
+          ),
+        );
+        addTearDown(() => atlasImg?.dispose());
+        final outputImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 120,
+            height: 60,
+            color: const Color(0xFF112233),
+          ),
+        );
+        addTearDown(() => outputImg?.dispose());
+        final kittyImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 4,
+            height: 4,
+            color: const Color(0xFF00FF00),
+          ),
+        );
+        addTearDown(() => kittyImg?.dispose());
+
+        final prepareCompleter = Completer<bool>();
+        final backend = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+          primedInitially: true,
+          prepareHandler: (_) => prepareCompleter.future,
+        );
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+
+        // Static (non-animated) background shader so _syncTicker() is a no-op
+        // and recovery depends on clearing _directPrepareInFlight + notifying
+        // _frameNotifier.
+        const staticBgGlsl = '''
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(0.1, 0.2, 0.3, 1.0);
+}
+''';
+        final config = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'bg:static',
+              stage: TerminalShaderStage.background,
+              customSourcePath: 'static.glsl',
+            ),
+          ],
+          animationMode: ShaderAnimationMode.always,
+        );
+        await tester.runAsync(
+          () => controller.syncConfig(
+            config,
+            sourceLoader: (_) async => staticBgGlsl,
+          ),
+        );
+
+        final activity = _TestPaintNotifier();
+        addTearDown(activity.dispose);
+        final batch = GpuAtlasQuadBatch(
+          instanceData: Float32List(16),
+          instanceCount: 1,
+          italicStartInstanceIndex: 1,
+          kittyInsertInstanceIndex: 1,
+          generation: 1,
+          defaultBackgroundArgb: 0xFF000000,
+          kittyQuads: <GpuKittyQuad>[
+            GpuKittyQuad(
+              image: kittyImg!,
+              dstX: 0,
+              dstY: 0,
+              dstWidth: 16,
+              dstHeight: 16,
+              u0: 0,
+              v0: 0,
+              u1: 1,
+              v1: 1,
+            ),
+          ],
+          hasCanvasOnlyContent: false,
+        );
+
+        backend.forceNullDirectRender = true;
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: TerminalShaderHost(
+                controller: controller,
+                config: config,
+                isFocused: true,
+                activityListenable: activity,
+                atlasImage: atlasImg,
+                atlasDevicePixelRatio: 1.0,
+                directLogicalSize: const Size(120, 60),
+                directTerminalBatchProvider: (_, _) => batch,
+                child: const SizedBox(width: 120, height: 60),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(backend.prepareCallCount, equals(1));
+        expect(backend.syncBackgroundCalls, isEmpty);
+
+        // Simulate _compileDirectAtlasPipeline failing: supportsDirect turns
+        // false before prepareDirectResources completes with false.
+        backend.supportsDirect = false;
+        prepareCompleter.complete(false);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        await tester.pump();
+        expect(backend.syncBackgroundCalls, isNotEmpty);
+      },
+    );
+  });
 }
 
 final class _FakeDirectShaderBackend extends _FakeShaderBackend
     implements DirectTerminalShaderBackend, DiagnosableShaderBackend {
   final ui.Image Function() syncOutputFactory;
   final Future<bool>? prepareFuture;
+  final Future<bool> Function(ui.Image atlasImage)? prepareHandler;
   Object? directRenderError;
   bool primed;
+  bool supportsDirect = true;
   bool simulateBackpressureSkip = false;
+  bool forceNullDirectRender = false;
   bool _lastSyncSkipped = false;
   int directSyncAttemptCount = 0;
   int directSyncRenderCount = 0;
@@ -3346,11 +4585,12 @@ final class _FakeDirectShaderBackend extends _FakeShaderBackend
     required this.syncOutputFactory,
     bool primedInitially = true,
     this.prepareFuture,
+    this.prepareHandler,
     this.directRenderError,
   }) : primed = primedInitially;
 
   @override
-  bool get supportsDirectTerminalRender => true;
+  bool get supportsDirectTerminalRender => supportsDirect;
 
   @override
   ShaderBackendDiagnostics readDiagnostics() => ShaderBackendDiagnostics(
@@ -3365,6 +4605,12 @@ final class _FakeDirectShaderBackend extends _FakeShaderBackend
     Iterable<ui.Image> kittyImages = const <ui.Image>[],
   }) async {
     prepareCallCount++;
+    final handler = prepareHandler;
+    if (handler != null) {
+      final ok = await handler(atlasImage);
+      if (ok) primed = true;
+      return ok;
+    }
     if (prepareFuture != null) {
       return prepareFuture!;
     }
@@ -3388,7 +4634,7 @@ final class _FakeDirectShaderBackend extends _FakeShaderBackend
     if (error != null) {
       throw error;
     }
-    if (!primed) return null;
+    if (!primed || forceNullDirectRender) return null;
     if (simulateBackpressureSkip) {
       _lastSyncSkipped = true;
       return null;

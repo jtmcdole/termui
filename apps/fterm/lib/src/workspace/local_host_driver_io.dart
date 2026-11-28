@@ -202,6 +202,11 @@ final class IoLocalHostDriver implements LocalHostDriver {
       cellPixelWidth: config.cellPixelWidth,
       cellPixelHeight: config.cellPixelHeight,
       colorScheme: config.colorScheme,
+      allowLocalKittyMedia: config.allowLocalKittyMedia,
+      allowLocalKittyShm: config.allowLocalKittyShm,
+      allowLocalKittyFiles: config.allowLocalKittyFiles,
+      allowClipboardWrite: config.allowClipboardWrite,
+      allowClipboardRead: config.allowClipboardRead,
     );
     final port = session.openPort(
       initialCols: config.initialCols,
@@ -392,7 +397,11 @@ final class IoLocalHostDriver implements LocalHostDriver {
   }
 }
 
-final class _IoLocalPaneHost implements LocalPaneHost {
+final class _IoLocalPaneHost
+    implements
+        PromptIndexedPaneHost,
+        KittyMediaConfigurablePaneHost,
+        ClipboardConfigurablePaneHost {
   @override
   final String id;
   final String _executableName;
@@ -575,8 +584,46 @@ final class _IoLocalPaneHost implements LocalPaneHost {
   }
 
   @override
+  void setKittyLocalMediaPolicy({
+    required bool allowTempFiles,
+    required bool allowSharedMemory,
+    bool? allowFiles,
+  }) {
+    if (_disposed) return;
+    _session.terminal
+      ..allowLocalKittyMedia = allowTempFiles
+      ..allowLocalKittyShm = allowSharedMemory;
+    if (allowFiles != null) {
+      _session.terminal.allowLocalKittyFiles = allowFiles;
+    }
+  }
+
+  @override
+  void setClipboardPolicy({required bool allowWrite, required bool allowRead}) {
+    if (_disposed) return;
+    _session.terminal
+      ..allowClipboardWrite = allowWrite
+      ..allowClipboardRead = allowRead;
+  }
+
+  @override
+  void setClipboardReadHandler({
+    required FutureOr<String?> Function(String selection)? onRead,
+    required bool Function()? canRead,
+  }) {
+    if (_disposed) return;
+    _session.terminal
+      ..onClipboardRead = onRead
+      ..canReadClipboard = canRead;
+  }
+
+  @override
   bool isLiveRowWrapped(int row) =>
       !_disposed && _session.terminal.isRowWrapped(row);
+
+  @override
+  List<int> get promptLines =>
+      !_disposed ? _session.terminal.promptLineIndices : const <int>[];
 
   Future<void> _disposeLocalPty() async {
     await port.dispose();

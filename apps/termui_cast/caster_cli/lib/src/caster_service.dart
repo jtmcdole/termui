@@ -887,6 +887,7 @@ final class CasterService {
   static const int _maxReplyCharsPerChunk = 1024;
   static const int _maxReplyBufferChars = 64 * 1024;
   static const int _maxPendingWaveformQueries = 16;
+  static const int _authProtocolMismatchThreshold = 2;
   static const Duration _drainTimeout = Duration(milliseconds: 500);
   final StringBuffer _replyBuffer = StringBuffer();
   final Queue<String> _overflowReplies = Queue<String>();
@@ -900,6 +901,7 @@ final class CasterService {
   String? _pendingClipboardText;
   bool _pendingClipboardReadBlocked = false;
   int _subscriberCount = 0;
+  int _consecutiveAuthFormatErrors = 0;
   bool _registrationConfirmed = false;
   bool _relaySupportsShaderFrames = false;
   final Queue<int> _pendingWaveformReqIds = Queue<int>();
@@ -1665,6 +1667,7 @@ final class CasterService {
       return;
     }
     final epoch = ++_connectEpoch;
+    _consecutiveAuthFormatErrors = 0;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     onLog?.call(
@@ -1752,16 +1755,20 @@ final class CasterService {
       onLog?.call('Relay authentication timed out');
       unawaited(_scheduleReconnect(epoch: epoch));
     });
-    _sendFrame(AuthFrame(role: .caster, token: config.token));
+    _sendFrame(
+      AuthFrame(role: .caster, token: config.token, shaderFrames: true),
+    );
   }
 
   void _onServerBytes(Uint8List raw) {
     final CastMessage msg;
     try {
-      msg = BufferFrameCodec.decode(raw);
+      msg = BufferFrameCodec.decode(
+        raw,
+        expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+      );
     } on FormatException catch (error) {
-      onLog?.call('Malformed server frame: $error');
-      unawaited(_scheduleReconnect());
+      _handleMalformedServerFrame(error);
       return;
     }
     switch (msg) {
@@ -1823,6 +1830,25 @@ final class CasterService {
     );
   }
 
+  void _handleMalformedServerFrame(FormatException error) {
+    final isVersionMismatch = error is UnsupportedProtocolVersionException;
+    final isAuthPhase = stateMachine.state == .connecting;
+    if (isAuthPhase && !isVersionMismatch) {
+      _consecutiveAuthFormatErrors++;
+    }
+    final isProtocolMismatch =
+        isVersionMismatch ||
+        (isAuthPhase &&
+            _consecutiveAuthFormatErrors >= _authProtocolMismatchThreshold);
+    _lastError = isProtocolMismatch
+        ? 'Protocol mismatch: ${error.message}'
+        : 'Malformed server frame: ${error.message}';
+    if (!isProtocolMismatch) {
+      onLog?.call('Malformed server frame: $error');
+    }
+    unawaited(_scheduleReconnect(protocolMismatch: isProtocolMismatch));
+  }
+
   Future<void> _onAuthAccepted({required bool shaderFrames}) async {
     final channel = _activeChannel;
     if (channel == null) return;
@@ -1833,6 +1859,7 @@ final class CasterService {
     if (!transitioned || _isStaleEpoch(epoch) || !_isActiveChannel(channel)) {
       return;
     }
+    _consecutiveAuthFormatErrors = 0;
     _lastError = null;
     _registrationConfirmed = false;
     _relaySupportsShaderFrames = shaderFrames;
@@ -2410,6 +2437,7 @@ final class CasterService {
 
   Future<void> _scheduleReconnect({
     bool fromConnectFailure = false,
+    bool protocolMismatch = false,
     int? epoch,
   }) async {
     final targetEpoch = epoch ?? _connectEpoch;
@@ -2431,8 +2459,18 @@ final class CasterService {
     if (_isStaleEpoch(backoffEpoch) || stateMachine.state == .terminated) {
       return;
     }
+    final delay = protocolMismatch
+        ? stateMachine.nextProtocolMismatchBackoffDelay()
+        : stateMachine.nextBackoffDelay();
+    if (protocolMismatch) {
+      onLog?.call(
+        'Protocol mismatch (${_lastError ?? 'incompatible relay frame'}); '
+        'upgrade or restart termui_cast to match the relay server. '
+        'Backing off for ${delay.inSeconds}s while keeping PTY alive.',
+      );
+    }
     _reconnectTimer = Timer(
-      stateMachine.nextBackoffDelay(),
+      delay,
       () => unawaited(_onReconnectTimerFired(backoffEpoch)),
     );
   }

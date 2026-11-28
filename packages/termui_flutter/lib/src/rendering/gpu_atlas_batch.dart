@@ -3,9 +3,9 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:termui/ui/buffer.dart';
-import 'package:termui/ui/style.dart';
 import 'package:termui/ui/widgets/display/kitty_image.dart';
 
+import 'kitty_run_helper.dart';
 import 'shader_backend.dart';
 import 'staging_cache.dart';
 
@@ -38,6 +38,23 @@ final class GpuKittyQuad {
   /// Decoded Kitty GPU image to sample.
   final ui.Image image;
 
+  /// Optional CPU-side straight (unpremultiplied) RGBA8888 pixel buffer
+  /// matching [image]'s dimensions (at least `image.width * image.height * 4`
+  /// bytes).
+  ///
+  /// When provided, direct GPU backends may upload pixels synchronously without
+  /// reading back [image]. Callers must not mutate the buffer after creating
+  /// this quad.
+  final Uint8List? rawRgbaPixels;
+
+  /// Optional immutable key with stable value equality (`==` and `hashCode`)
+  /// identifying the logical Kitty image slot (for example, a `(registry,
+  /// imageId)` record).
+  ///
+  /// GPU texture caches use this key to evict superseded versions when a
+  /// logical image slot is replaced.
+  final Object? cacheSlot;
+
   /// Destination X origin in physical pixels.
   final double dstX;
 
@@ -65,6 +82,8 @@ final class GpuKittyQuad {
   /// Creates an immutable Kitty textured quad descriptor.
   const GpuKittyQuad({
     required this.image,
+    this.rawRgbaPixels,
+    this.cacheSlot,
     required this.dstX,
     required this.dstY,
     required this.dstWidth,
@@ -138,13 +157,28 @@ final class GpuAtlasQuadBatch {
   /// Packed ARGB default terminal background color.
   final int defaultBackgroundArgb;
 
-  /// Coalesced Kitty graphics quads drawn at [kittyInsertInstanceIndex].
+  /// Direct layered Kitty graphics quads with `z < -1073741824` drawn before
+  /// non-default cell background quads.
+  final List<GpuKittyQuad> underBgKittyQuads;
+
+  /// Direct layered Kitty graphics quads with `-1073741824 <= z < 0` drawn at
+  /// [bgEndInstanceIndex] (between cell backgrounds and text glyphs).
+  final List<GpuKittyQuad> bgKittyQuads;
+
+  /// Coalesced Kitty graphics quads (`U+10EEEE` placeholders and direct `z >= 0`
+  /// placements) drawn at [kittyInsertInstanceIndex].
   final List<GpuKittyQuad> kittyQuads;
+
+  /// Whether any of the three Kitty Z-layer quad lists is non-empty.
+  bool get hasAnyKittyQuads =>
+      underBgKittyQuads.isNotEmpty ||
+      bgKittyQuads.isNotEmpty ||
+      kittyQuads.isNotEmpty;
 
   /// True when the frame contains Canvas-only elements (unbaked non-Kitty
   /// fallback glyphs, raw RGBA subpixel Kitty cells without a decoded GPU
-  /// image, multi-cell ligature runs, or inline IME composing text) that
-  /// require falling back to `TuiAtlasPainter`.
+  /// image, `OSC 66` scaled text anchor cells, multi-cell ligature runs, or
+  /// inline IME composing text) that require falling back to `TuiAtlasPainter`.
   final bool hasCanvasOnlyContent;
 
   /// Separate `zLayer`-sorted transformed-cell instance slice uploaded
@@ -192,6 +226,8 @@ final class GpuAtlasQuadBatch {
     required this.kittyInsertInstanceIndex,
     required this.generation,
     required this.defaultBackgroundArgb,
+    this.underBgKittyQuads = const <GpuKittyQuad>[],
+    this.bgKittyQuads = const <GpuKittyQuad>[],
     required this.kittyQuads,
     required this.hasCanvasOnlyContent,
     Float32List? transformedInstanceData,
@@ -229,6 +265,8 @@ final class GpuAtlasQuadBatch {
     kittyInsertInstanceIndex: kittyInsertInstanceIndex,
     generation: generation,
     defaultBackgroundArgb: defaultBackgroundArgb,
+    underBgKittyQuads: underBgKittyQuads,
+    bgKittyQuads: bgKittyQuads,
     kittyQuads: kittyQuads,
     hasCanvasOnlyContent: hasCanvasOnlyContent ?? this.hasCanvasOnlyContent,
     transformedInstanceData:
@@ -255,7 +293,6 @@ final class GpuAtlasBatchBuilder {
   static const double _italicTranslateXFactor = 0.14;
   static const double _italicSkewSlopeX = -0.18;
   static const double _boldItalicOffsetLogical = 0.6;
-  static const double _kittyTileOverlapLogical = 0.25;
   static const int _defaultOutOfBoundsDimArgb = 0x80000000;
   static const int _lightBorderArgb = 0x33FFFFFF;
   static const int _darkBorderArgb = 0x33000000;
@@ -267,6 +304,7 @@ final class GpuAtlasBatchBuilder {
   int _lastStagingGeneration = -1;
   int _lastConfigSignature = 0;
   int _lastInstanceCount = -1;
+  int _lastKittyQuadSignature = 0;
   GpuAtlasQuadBatch? _lastBatch;
 
   /// Packs [staged] into a [GpuAtlasQuadBatch] scaled to physical pixels using
@@ -287,11 +325,14 @@ final class GpuAtlasBatchBuilder {
     required int stagingGeneration,
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
+    Map<KittyImageData, Uint8List> kittyDecodedRgba =
+        const <KittyImageData, Uint8List>{},
     int? activePtyCols,
     int? activePtyRows,
     int? outOfBoundsDimArgb,
     String composingText = '',
   }) {
+    final kittyRevisionHash = computeScopedKittyRevisionHash(buffer);
     final configSignature = Object.hash(
       logicalSize,
       devicePixelRatio,
@@ -308,6 +349,8 @@ final class GpuAtlasBatchBuilder {
       composingText.isNotEmpty,
       kittyImages.length,
       kittyImagesById.length,
+      kittyRevisionHash,
+      buffer.hasTextSizing,
     );
 
     final cached = _lastBatch;
@@ -315,7 +358,9 @@ final class GpuAtlasBatchBuilder {
         stagingGeneration == _lastStagingGeneration &&
         configSignature == _lastConfigSignature &&
         staged.fallbackCount == 0 &&
-        staged.ligatureCount == 0) {
+        staged.ligatureCount == 0 &&
+        !buffer.hasKittyImages &&
+        !cached.hasAnyKittyQuads) {
       return cached;
     }
 
@@ -395,7 +440,20 @@ final class GpuAtlasBatchBuilder {
       dpr: devicePixelRatio,
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
+      kittyDecodedRgba: kittyDecodedRgba,
     );
+    final directLayers = _collectDirectLayeredKittyQuads(
+      buffer: buffer,
+      cellWidth: cellWidth,
+      cellHeight: cellHeight,
+      dpr: devicePixelRatio,
+      kittyImages: kittyImages,
+      kittyImagesById: kittyImagesById,
+      kittyDecodedRgba: kittyDecodedRgba,
+    );
+    final fgKittyQuads = directLayers.fgQuads.isEmpty
+        ? fallbackResult.kittyQuads
+        : <GpuKittyQuad>[...fallbackResult.kittyQuads, ...directLayers.fgQuads];
 
     _appendSpriteList(
       transforms: staged.decoTransforms,
@@ -422,17 +480,25 @@ final class GpuAtlasBatchBuilder {
 
     final hasCanvasOnly =
         fallbackResult.hasCanvasOnlyFallback ||
+        directLayers.hasCanvasOnlyFallback ||
         staged.ligatureCount > 0 ||
         composingText.isNotEmpty;
+    final kittyQuadSig = _computeKittyQuadSignature(
+      directLayers.underBgQuads,
+      directLayers.bgQuads,
+      fgKittyQuads,
+    );
 
     if (stagingGeneration != _lastStagingGeneration ||
         configSignature != _lastConfigSignature ||
         _instanceCount != _lastInstanceCount ||
+        kittyQuadSig != _lastKittyQuadSignature ||
         staged.fallbackCount > 0) {
       _batchGeneration++;
       _lastStagingGeneration = stagingGeneration;
       _lastConfigSignature = configSignature;
       _lastInstanceCount = _instanceCount;
+      _lastKittyQuadSignature = kittyQuadSig;
     }
 
     final batch = GpuAtlasQuadBatch(
@@ -443,7 +509,9 @@ final class GpuAtlasBatchBuilder {
       kittyInsertInstanceIndex: kittyInsert,
       generation: _batchGeneration,
       defaultBackgroundArgb: defaultBackgroundArgb,
-      kittyQuads: fallbackResult.kittyQuads,
+      underBgKittyQuads: directLayers.underBgQuads,
+      bgKittyQuads: directLayers.bgQuads,
+      kittyQuads: fgKittyQuads,
       hasCanvasOnlyContent: hasCanvasOnly,
     );
     _lastBatch = batch;
@@ -638,6 +706,22 @@ final class GpuAtlasBatchBuilder {
     _instanceCount++;
   }
 
+  static int _classifyFallbackOsc66Cell(
+    Buffer buffer,
+    StagingBufferSet staged,
+    int index,
+  ) {
+    final gBase = index << 1;
+    final ts = KittyTextSizing(
+      buffer.getTextSizing(
+        staged.fallbackGridCoords[gBase],
+        staged.fallbackGridCoords[gBase + 1],
+      ),
+    );
+    if (ts.isContinuation) return 1;
+    return ts.isAnchor ? 2 : 0;
+  }
+
   ({List<GpuKittyQuad> kittyQuads, bool hasCanvasOnlyFallback})
   _collectKittyQuads({
     required StagingBufferSet staged,
@@ -645,19 +729,30 @@ final class GpuAtlasBatchBuilder {
     required double dpr,
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
+    required Map<KittyImageData, Uint8List> kittyDecodedRgba,
   }) {
     final count = staged.fallbackCount;
     if (count <= 0) {
       return (kittyQuads: const <GpuKittyQuad>[], hasCanvasOnlyFallback: false);
     }
 
+    final hasTextSizing = buffer.hasTextSizing;
     List<GpuKittyQuad>? quads;
     var hasCanvasOnly = false;
     var index = 0;
     while (index < count) {
+      final osc66Kind = hasTextSizing
+          ? _classifyFallbackOsc66Cell(buffer, staged, index)
+          : 0;
+      if (osc66Kind != 0) {
+        if (osc66Kind == 2) hasCanvasOnly = true;
+        index++;
+        continue;
+      }
+
       final char = staged.fallbackChars[index];
       final mods = staged.fallbackAttrs[index << 2];
-      if (!_isKittyCell(char, mods)) {
+      if (!isKittyPlaceholderCell(char, mods)) {
         hasCanvasOnly = true;
         index++;
         continue;
@@ -670,6 +765,7 @@ final class GpuAtlasBatchBuilder {
         dpr: dpr,
         kittyImages: kittyImages,
         kittyImagesById: kittyImagesById,
+        kittyDecodedRgba: kittyDecodedRgba,
       );
       if (step.quad != null) {
         (quads ??= <GpuKittyQuad>[]).add(step.quad!);
@@ -686,6 +782,154 @@ final class GpuAtlasBatchBuilder {
     );
   }
 
+  ({
+    List<GpuKittyQuad> underBgQuads,
+    List<GpuKittyQuad> bgQuads,
+    List<GpuKittyQuad> fgQuads,
+    bool hasCanvasOnlyFallback,
+  })
+  _collectDirectLayeredKittyQuads({
+    required Buffer buffer,
+    required double cellWidth,
+    required double cellHeight,
+    required double dpr,
+    required Map<KittyImageData, ui.Image> kittyImages,
+    required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
+    required Map<KittyImageData, Uint8List> kittyDecodedRgba,
+  }) {
+    final layered = collectLayeredDirectKittyPlacements(
+      buffer,
+      cellWidth: cellWidth,
+      cellHeight: cellHeight,
+      devicePixelRatio: dpr,
+    );
+    if (layered.underBgPlacements.isEmpty &&
+        layered.bgPlacements.isEmpty &&
+        layered.fgPlacements.isEmpty) {
+      return (
+        underBgQuads: const <GpuKittyQuad>[],
+        bgQuads: const <GpuKittyQuad>[],
+        fgQuads: const <GpuKittyQuad>[],
+        hasCanvasOnlyFallback: false,
+      );
+    }
+    final underBg = _buildDirectLayerQuads(
+      layered.underBgPlacements,
+      dpr: dpr,
+      kittyImages: kittyImages,
+      kittyImagesById: kittyImagesById,
+      kittyDecodedRgba: kittyDecodedRgba,
+    );
+    final bg = _buildDirectLayerQuads(
+      layered.bgPlacements,
+      dpr: dpr,
+      kittyImages: kittyImages,
+      kittyImagesById: kittyImagesById,
+      kittyDecodedRgba: kittyDecodedRgba,
+    );
+    final fg = _buildDirectLayerQuads(
+      layered.fgPlacements,
+      dpr: dpr,
+      kittyImages: kittyImages,
+      kittyImagesById: kittyImagesById,
+      kittyDecodedRgba: kittyDecodedRgba,
+    );
+    return (
+      underBgQuads: underBg.quads,
+      bgQuads: bg.quads,
+      fgQuads: fg.quads,
+      hasCanvasOnlyFallback:
+          underBg.hasCanvasOnlyFallback ||
+          bg.hasCanvasOnlyFallback ||
+          fg.hasCanvasOnlyFallback,
+    );
+  }
+
+  ({List<GpuKittyQuad> quads, bool hasCanvasOnlyFallback})
+  _buildDirectLayerQuads(
+    List<ResolvedKittyDirectPlacement> placements, {
+    required double dpr,
+    required Map<KittyImageData, ui.Image> kittyImages,
+    required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
+    required Map<KittyImageData, Uint8List> kittyDecodedRgba,
+  }) {
+    if (placements.isEmpty) {
+      return (quads: const <GpuKittyQuad>[], hasCanvasOnlyFallback: false);
+    }
+    List<GpuKittyQuad>? quads;
+    var needsCanvasFallback = false;
+    for (final item in placements) {
+      final exactImage = kittyImages[item.imageData];
+      final gpuImage =
+          exactImage ??
+          kittyImagesById[(item.registry, item.placement.imageId)];
+      if (gpuImage == null) {
+        if (item.imageData.format != KittyImageData.formatPng) {
+          needsCanvasFallback = true;
+        }
+        continue;
+      }
+      (quads ??= <GpuKittyQuad>[]).add(
+        GpuKittyQuad(
+          image: gpuImage,
+          rawRgbaPixels: _resolveRawRgbaPixels(
+            exactImage,
+            item.imageData,
+            kittyDecodedRgba,
+          ),
+          cacheSlot: _resolveKittyCacheSlot(
+            exactImage,
+            item.registry,
+            item.placement.imageId,
+          ),
+          dstX: item.dstX * dpr,
+          dstY: item.dstY * dpr,
+          dstWidth: item.dstWidth * dpr,
+          dstHeight: item.dstHeight * dpr,
+          u0: item.u0,
+          v0: item.v0,
+          u1: item.u1,
+          v1: item.v1,
+        ),
+      );
+    }
+    return (
+      quads: quads ?? const <GpuKittyQuad>[],
+      hasCanvasOnlyFallback: needsCanvasFallback,
+    );
+  }
+
+  static int _computeKittyQuadSignature(
+    List<GpuKittyQuad> underBg,
+    List<GpuKittyQuad> bg,
+    List<GpuKittyQuad> fg,
+  ) {
+    if (underBg.isEmpty && bg.isEmpty && fg.isEmpty) return 0;
+    var h = Object.hash(underBg.length, bg.length, fg.length);
+    h = _mixKittyQuadListSignature(h, underBg);
+    h = _mixKittyQuadListSignature(h, bg);
+    return _mixKittyQuadListSignature(h, fg);
+  }
+
+  static int _mixKittyQuadListSignature(int seed, List<GpuKittyQuad> quads) {
+    var h = seed;
+    for (final q in quads) {
+      h = Object.hash(
+        h,
+        identityHashCode(q.image),
+        q.dstX,
+        q.dstY,
+        q.dstWidth,
+        q.dstHeight,
+        q.u0,
+        q.v0,
+        q.u1,
+        q.v1,
+      );
+    }
+    return h;
+  }
+
   ({int nextIndex, GpuKittyQuad? quad, bool needsCanvasFallback})
   _resolveKittyRun({
     required StagingBufferSet staged,
@@ -694,6 +938,7 @@ final class GpuAtlasBatchBuilder {
     required double dpr,
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
+    required Map<KittyImageData, Uint8List> kittyDecodedRgba,
   }) {
     final char = staged.fallbackChars[index];
     final coords = parseKittyPlaceholderCell(char);
@@ -713,103 +958,123 @@ final class GpuAtlasBatchBuilder {
 
     final imageId = extractKittyCellImageId(char, fgArgb);
     final registry = buffer.lookupKittyRegistry(gridCol, gridRow);
-    final data = registry.lookupImage(imageId);
+    final data = registry.activeImageData(imageId);
+    final placementId = extractKittyCellPlacementId(
+      buffer.getUnderlineColor(gridCol, gridRow),
+    );
+    final placement = registry.lookupPlacement(imageId, placementId);
+    final gridCols = placement != null && placement.cols > 0
+        ? placement.cols
+        : (data?.gridCols ?? 0);
+    final gridRows = placement != null && placement.rows > 0
+        ? placement.rows
+        : (data?.gridRows ?? 0);
     if (data == null ||
-        data.gridCols <= 0 ||
-        data.gridRows <= 0 ||
-        coords.row >= data.gridRows ||
-        coords.col >= data.gridCols) {
+        gridCols <= 0 ||
+        gridRows <= 0 ||
+        coords.row >= gridRows ||
+        coords.col >= gridCols) {
       return (nextIndex: index + 1, quad: null, needsCanvasFallback: false);
     }
 
-    final gpuImage = kittyImages[data] ?? kittyImagesById[(registry, imageId)];
+    final endIdx = measureKittyRunEnd(
+      staged: staged,
+      buffer: buffer,
+      startIndex: index,
+      data: data,
+      imageId: imageId,
+      gridRow: gridRow,
+      startGridCol: gridCol,
+      tileRow: coords.row,
+      startTileCol: coords.col,
+      maxTileCols: gridCols,
+    );
+    final runCols = endIdx - index;
+
+    final exactImage = kittyImages[data];
+    final gpuImage = exactImage ?? kittyImagesById[(registry, imageId)];
     if (gpuImage == null) {
       final needsSubpixelCanvas = data.format != KittyImageData.formatPng;
       return (
-        nextIndex: index + 1,
+        nextIndex: endIdx,
         quad: null,
         needsCanvasFallback: needsSubpixelCanvas,
       );
     }
 
-    final count = staged.fallbackCount;
-    var endIdx = index + 1;
-    var lastTileCol = coords.col;
-    var lastGridCol = gridCol;
-    while (endIdx < count &&
-        _isNextKittyRunCell(
-          staged: staged,
-          buffer: buffer,
-          index: endIdx,
-          data: data,
-          imageId: imageId,
-          expectedGridRow: gridRow,
-          expectedGridCol: lastGridCol + 1,
-          expectedTileRow: coords.row,
-          expectedTileCol: lastTileCol + 1,
-        )) {
-      lastTileCol++;
-      lastGridCol++;
-      endIdx++;
-    }
-
-    final runCols = lastTileCol - coords.col + 1;
-    final u0 = coords.col / data.gridCols;
-    final v0 = coords.row / data.gridRows;
-    final u1 = (coords.col + runCols) / data.gridCols;
-    final v1 = (coords.row + 1) / data.gridRows;
+    final uv = resolveKittySourceUv(
+      imageWidth: data.pixelWidth,
+      imageHeight: data.pixelHeight,
+      placement: placement,
+      subU0: coords.col / gridCols,
+      subV0: coords.row / gridRows,
+      subU1: (coords.col + runCols) / gridCols,
+      subV1: (coords.row + 1) / gridRows,
+    );
+    final offset = resolveKittyCellOffset(
+      placement: placement,
+      cellWidth: w,
+      cellHeight: h,
+      devicePixelRatio: dpr,
+    );
 
     return (
       nextIndex: endIdx,
       quad: GpuKittyQuad(
         image: gpuImage,
-        dstX: x * dpr,
-        dstY: y * dpr,
-        dstWidth: (runCols * w + _kittyTileOverlapLogical) * dpr,
-        dstHeight: (h + _kittyTileOverlapLogical) * dpr,
-        u0: u0,
-        v0: v0,
-        u1: u1,
-        v1: v1,
+        rawRgbaPixels: _resolveRawRgbaPixels(
+          exactImage,
+          data,
+          kittyDecodedRgba,
+        ),
+        cacheSlot: _resolveKittyCacheSlot(exactImage, registry, imageId),
+        dstX: (x + offset.dx) * dpr,
+        dstY: (y + offset.dy) * dpr,
+        dstWidth: (runCols * w + kittyTileOverlapLogical) * dpr,
+        dstHeight: (h + kittyTileOverlapLogical) * dpr,
+        u0: uv.u0,
+        v0: uv.v0,
+        u1: uv.u1,
+        v1: uv.v1,
       ),
       needsCanvasFallback: false,
     );
   }
 
-  static bool _isKittyCell(String char, int modifiers) =>
-      Modifier.has(modifiers, Modifier.kittyPlaceholder) ||
-      (char.length >= 2 && char.startsWith(kittyPlaceholderChar));
-
-  static bool _isNextKittyRunCell({
-    required StagingBufferSet staged,
-    required Buffer buffer,
-    required int index,
-    required KittyImageData data,
-    required int imageId,
-    required int expectedGridRow,
-    required int expectedGridCol,
-    required int expectedTileRow,
-    required int expectedTileCol,
-  }) {
-    final char = staged.fallbackChars[index];
-    final aBase = index << 2;
-    if (!_isKittyCell(char, staged.fallbackAttrs[aBase])) return false;
-    final gBase = index << 1;
-    final gridCol = staged.fallbackGridCoords[gBase];
-    final gridRow = staged.fallbackGridCoords[gBase + 1];
-    if (gridRow != expectedGridRow || gridCol != expectedGridCol) return false;
-    final coords = parseKittyPlaceholderCell(char);
-    if (coords == null ||
-        coords.row != expectedTileRow ||
-        coords.col != expectedTileCol) {
-      return false;
+  static Object? _resolveKittyCacheSlot(
+    ui.Image? exactImage,
+    KittyImageRegistry registry,
+    int imageId,
+  ) {
+    if (exactImage == null) return null;
+    final anim = registry.lookupAnimation(imageId);
+    if (anim != null) {
+      return (registry, imageId, anim.currentFrameNumber);
     }
-    final nextId = extractKittyCellImageId(
-      char,
-      staged.fallbackAttrs[aBase + 1],
-    );
-    if (nextId != imageId) return false;
-    return identical(buffer.lookupKittyImage(gridCol, gridRow, nextId), data);
+    return (registry, imageId);
+  }
+
+  static Uint8List? _resolveRawRgbaPixels(
+    ui.Image? exactImage,
+    KittyImageData data,
+    Map<KittyImageData, Uint8List> kittyDecodedRgba,
+  ) {
+    if (exactImage == null) return null;
+    if (exactImage.width != data.pixelWidth ||
+        exactImage.height != data.pixelHeight) {
+      return null;
+    }
+    final raw = switch (data.format) {
+      KittyImageData.formatRgba32 => data.rgbaPixels,
+      KittyImageData.formatPng => kittyDecodedRgba[data],
+      _ => null,
+    };
+    if (raw == null) return null;
+    final expectedBytes = data.pixelWidth * data.pixelHeight * 4;
+    if (expectedBytes <= 0 || raw.length < expectedBytes) {
+      return null;
+    }
+    return raw;
   }
 
   void _appendOutOfBoundsDimming({

@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:characters/characters.dart';
 import 'package:termui/termui.dart';
@@ -135,6 +137,38 @@ final class _PendingOsc99 {
   }
 }
 
+typedef _ColorStackEntry = ({
+  Map<int, Color> osc4Overrides,
+  Color? osc10Override,
+  Color? osc11Override,
+  Color? osc12Override,
+});
+
+typedef _Osc66Params = ({
+  int scale,
+  int explicitWidth,
+  int numerator,
+  int denominator,
+  int vAlign,
+  int hAlign,
+});
+
+final class _PendingOsc5522Write {
+  final String selection;
+  final String id;
+  final bool denied;
+  final BytesBuilder textBytes = BytesBuilder(copy: false);
+  String? activeMime;
+  String? capturedMime;
+  bool failed = false;
+
+  _PendingOsc5522Write({
+    required this.selection,
+    required this.id,
+    this.denied = false,
+  });
+}
+
 /// A virtual terminal that maintains primary and alternate screen buffers,
 /// cursor state, scroll margins, and terminal modes in response to ANSI/VT100
 /// escape sequences.
@@ -206,6 +240,8 @@ final class VirtualTerminal implements TerminalHandler {
 
   static final RegExp _whitespaceRegex = RegExp(r'\s+');
   static final RegExp _conEmuOsc9Regex = RegExp(r'^\d+;');
+  static final RegExp _osc52ReadSelectionRegex = RegExp(r'^[cpsq0-7]{1,8}$');
+  static const int _maxQueuedReplies = 256;
   static const int _maxOsc52PayloadLength = 1_400_000;
   static const int _maxOsc52DecodedBytes = 1_048_576;
   static const int _maxTitleStackDepth = 20;
@@ -213,6 +249,26 @@ final class VirtualTerminal implements TerminalHandler {
   static const int _maxOsc99Chars = 16 * 1024;
   static const int _maxPendingOsc99 = 32;
   static const int _maxCellGraphemeUnits = 32;
+  static const int _maxXtgettcapQueries = 64;
+  static const int _maxColorStackDepth = 10;
+  static const int _maxOsc5522DecodedBytes = 65536;
+  static const int _maxOsc66TextUnits = 64;
+  static const Map<String, String> _xtgettcapValues = {
+    'TN': 'xterm-256color',
+    'name': 'xterm-256color',
+    'RGB': '8/8/8',
+    'Tc': '1',
+    'Smulx': '\x1b[4:%p1%dm',
+    'Setulc':
+        '\x1b[58:2::%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%d%;m',
+    'Sync': '1',
+    'Su': '1',
+    'colors': '256',
+    'Co': '256',
+    'setrgbf': '\x1b[38:2:%p1%d:%p2%d:%p3%dm',
+    'setrgbb': '\x1b[48:2:%p1%d:%p2%d:%p3%dm',
+    'Ms': '\x1b]52;%p1%s;%p2%s\x07',
+  };
 
   /// The width of the virtual terminal in columns.
   int width;
@@ -515,6 +571,7 @@ final class VirtualTerminal implements TerminalHandler {
       copyW,
       underlineColors: sbLine.underlineColors,
       uris: sbLine.uris,
+      textSizing: sbLine.textSizing,
     );
     final sbCells = sbLine.glyphCellList;
     final n = math.min(sbCells.length, copyW);
@@ -546,13 +603,17 @@ final class VirtualTerminal implements TerminalHandler {
   /// Height of a single character cell in pixels (reported via `CSI 16 t` and `CSI 14 t`).
   int get cellPixelHeight => _cellPixelHeight;
 
-  /// Updates the cell pixel dimensions (`>= 1`) used for `XTWINOPS` (`14t`/`16t`) and `?1016` mouse scaling.
+  /// Updates the cell pixel dimensions (`>= 1`) used for `XTWINOPS` (`14t`/`16t`),
+  /// Kitty graphics sizing, `DECSET 2048` in-band resize reports, and `?1016` mouse scaling.
   void setCellPixelSize(int pixelWidth, int pixelHeight) {
     final nextW = math.max(1, pixelWidth);
     final nextH = math.max(1, pixelHeight);
     if (_cellPixelWidth == nextW && _cellPixelHeight == nextH) return;
     _cellPixelWidth = nextW;
     _cellPixelHeight = nextH;
+    if (_inBandWindowResize) {
+      _replyWindowResize();
+    }
     _notifyListeners();
   }
 
@@ -720,15 +781,39 @@ final class VirtualTerminal implements TerminalHandler {
   /// Callback invoked when an `OSC 133` semantic prompt transition occurs.
   void Function(ShellPromptZone zone, {int? exitCode})? onShellIntegration;
 
-  /// Callback invoked when an `OSC 52` clipboard write sequence is decoded.
+  /// Callback invoked when an `OSC 52` or `OSC 5522` clipboard write sequence is decoded.
   ///
   /// The `selection` parameter is the target selection buffer (e.g. `'c'` for
   /// clipboard or `'p'` for primary), and `text` is the decoded UTF-8 string.
   void Function(String selection, String text)? onClipboardWrite;
 
-  /// Callback invoked when a remote application sends an `OSC 52` clipboard
-  /// read query (`\x1b]52;<selection>;?\x07`), which is blocked for security.
+  /// Callback invoked when a terminal application sends an `OSC 52` or `OSC 5522`
+  /// clipboard read query that is denied by [allowClipboardRead] or
+  /// [canReadClipboard].
   void Function(String selection)? onClipboardReadBlocked;
+
+  /// Optional sync or async callback reading plain text from the host clipboard
+  /// for `OSC 52 ; ?` and `OSC 5522 ; type=read` when [allowClipboardRead] is `true`.
+  FutureOr<String?> Function(String selection)? onClipboardRead;
+
+  /// Optional synchronous focus/policy gate checked before serving a clipboard
+  /// read when [allowClipboardRead] is `true`.
+  ///
+  /// Returning `false` rejects the read with `EPERM` (for `OSC 5522`) and
+  /// invokes [onClipboardReadBlocked].
+  bool Function()? canReadClipboard;
+
+  /// Whether `OSC 52` and `OSC 5522` clipboard write sequences are permitted.
+  ///
+  /// Defaults to `true`. When `false`, `OSC 52` writes are ignored and
+  /// `OSC 5522` writes reply `status=EPERM`.
+  bool allowClipboardWrite;
+
+  /// Whether `OSC 52 ; ?` and `OSC 5522 ; type=read` clipboard read sequences
+  /// are permitted when [onClipboardRead] is configured.
+  ///
+  /// Defaults to `false` for security.
+  bool allowClipboardRead;
 
   /// Callback invoked when the terminal generates an escape sequence reply to a
   /// terminal query (`DSR`, `CPR`, `DECXCPR`, `DA1`, `DA2`, `DECRQM`, or `XTWINOPS 18t`).
@@ -751,14 +836,33 @@ final class VirtualTerminal implements TerminalHandler {
   Color? _osc10Override;
   Color? _osc11Override;
   Color? _osc12Override;
+  final List<_ColorStackEntry> _colorStack = [];
+  _PendingOsc5522Write? _pendingOsc5522Write;
   TerminalBrightness _colorScheme;
   bool _colorSchemeReporting = false;
+  bool _inBandWindowResize = false;
+
+  /// Whether in-band window resize notifications (`DECSET 2048`) are enabled.
+  bool get inBandWindowResize => _inBandWindowResize;
 
   /// Callback invoked when an `OSC 9` or `OSC 99` desktop notification is received.
   void Function(String title, String message)? onNotification;
 
   /// Callback invoked with full Kitty `OSC 99` metadata (`id`, `a=report`, `c=1`).
   void Function(Osc99Notification notification)? onOsc99Notification;
+
+  /// Callback invoked when the active `OSC 22` mouse cursor shape changes.
+  void Function(String? shape)? onMouseCursorChanged;
+
+  static const int _maxPointerShapeStackDepth = 64;
+  static const int _maxOsc22QueryTokens = 64;
+  static const int _maxOsc99IdLength = 128;
+  static final RegExp _osc22ValidShapeRegex = RegExp(r'^[a-z0-9_-]{1,64}$');
+  final List<String?> _pointerShapeStack = [];
+
+  /// Active `OSC 22` mouse cursor shape name (e.g. `'pointer'`), or `null` for default.
+  String? get mouseCursorShape =>
+      _pointerShapeStack.isEmpty ? null : _pointerShapeStack.last;
 
   /// Callback invoked when the terminal receives a `BEL` (`0x07`) control character.
   void Function()? onBell;
@@ -779,26 +883,140 @@ final class VirtualTerminal implements TerminalHandler {
 
   static final RegExp _osc99UnsafeIdChars = RegExp(r'[^a-zA-Z0-9_.\-]');
 
+  static String _sanitizeOsc99Id(String id) {
+    final cleaned = id.replaceAll(_osc99UnsafeIdChars, '');
+    return cleaned.length <= _maxOsc99IdLength
+        ? cleaned
+        : cleaned.substring(0, _maxOsc99IdLength);
+  }
+
   /// Emits a Kitty `OSC 99` activation event reply (`\x1b]99;i=<id>;\x1b\\`) via [onReply].
   void reportNotificationActivated(String id) {
-    final safeId = id.replaceAll(_osc99UnsafeIdChars, '');
-    onReply?.call('\x1b]99;i=$safeId;\x1b\\');
+    final safeId = _sanitizeOsc99Id(id);
+    _emitReply('\x1b]99;i=$safeId;\x1b\\');
   }
 
   /// Emits a Kitty `OSC 99` close event reply (`\x1b]99;i=<id>:p=close;\x1b\\`) via [onReply].
   void reportNotificationClosed(String id) {
-    final safeId = id.replaceAll(_osc99UnsafeIdChars, '');
-    onReply?.call('\x1b]99;i=$safeId:p=close;\x1b\\');
+    final safeId = _sanitizeOsc99Id(id);
+    _emitReply('\x1b]99;i=$safeId:p=close;\x1b\\');
   }
 
   final Map<String, _PendingOsc99> _pendingOsc99 = {};
 
-  late final KittyApcHandler _kittyApcHandler = KittyApcHandler(
-    registry: imageRegistry,
-    onReply: (reply) => onReply?.call(reply),
-    onPlaceVirtual: _placeVirtualImage,
-    cellPixelSize: () => (_cellPixelWidth, _cellPixelHeight),
-  );
+  bool _allowLocalKittyMedia;
+  bool _allowLocalKittyShm;
+  bool _allowLocalKittyFiles;
+  bool _disposed = false;
+  bool _drainingReplyQueue = false;
+  int _clipboardReadEpoch = 0;
+  final Queue<_ReplyQueueEntry> _replyQueue = Queue<_ReplyQueueEntry>();
+  KittyApcHandler? _kittyApcHandlerInstance;
+
+  void _emitReply(String reply) {
+    if (_disposed) return;
+    if (_drainingReplyQueue || _replyQueue.isNotEmpty) {
+      if (_replyQueue.length < _maxQueuedReplies) {
+        _replyQueue.addLast(_ReplyQueueEntry.ready(reply));
+      }
+      return;
+    }
+    onReply?.call(reply);
+  }
+
+  _ReplyQueueEntry? _enqueuePendingAsyncReply() {
+    if (_replyQueue.length >= _maxQueuedReplies) return null;
+    final entry = _ReplyQueueEntry.pending();
+    _replyQueue.addLast(entry);
+    return entry;
+  }
+
+  void _finishAsyncReplySlot(_ReplyQueueEntry? slot, List<String> replies) {
+    if (slot != null) {
+      slot.replies = replies;
+      slot.ready = true;
+      _drainReplyQueue();
+      return;
+    }
+    for (final reply in replies) {
+      _emitReply(reply);
+    }
+  }
+
+  void _drainReplyQueue() {
+    if (_drainingReplyQueue) return;
+    _drainingReplyQueue = true;
+    try {
+      while (!_disposed && _replyQueue.isNotEmpty && _replyQueue.first.ready) {
+        final entry = _replyQueue.removeFirst();
+        final replies = entry.replies;
+        if (replies == null) continue;
+        for (final reply in replies) {
+          if (_disposed) return;
+          onReply?.call(reply);
+        }
+      }
+    } finally {
+      _drainingReplyQueue = false;
+    }
+  }
+
+  /// Whether local Kitty Graphics Protocol transmission media (`t=t` temp files
+  /// and, unless [allowLocalKittyShm] overrides it, `t=s` POSIX shared memory)
+  /// are permitted on this terminal.
+  ///
+  /// Defaults to `false` so untrusted or remote PTY streams cannot read or
+  /// unlink local temp/shared-memory files unless explicitly opted in.
+  bool get allowLocalKittyMedia => _allowLocalKittyMedia;
+
+  /// Updates whether local temp-file (`t=t`) transmission is permitted at runtime.
+  set allowLocalKittyMedia(bool value) {
+    _allowLocalKittyMedia = value;
+    _kittyApcHandlerInstance?.allowLocalMedia = value;
+  }
+
+  /// Whether POSIX shared-memory (`t=s`) transmission is permitted.
+  ///
+  /// Defaults to [allowLocalKittyMedia]. Pass `allowLocalKittyMedia: true` with
+  /// `allowLocalKittyShm: false` to allow only `t=t` temp files.
+  bool get allowLocalKittyShm => _allowLocalKittyShm;
+
+  /// Updates whether POSIX shared-memory (`t=s`) transmission is permitted at runtime.
+  set allowLocalKittyShm(bool value) {
+    _allowLocalKittyShm = value;
+    _kittyApcHandlerInstance?.allowLocalShm = value;
+  }
+
+  /// Whether local regular-file (`t=f`, non-unlinking) Kitty Graphics
+  /// transmission is permitted on this terminal.
+  ///
+  /// Defaults to `false` so untrusted or remote PTY streams cannot read local
+  /// filesystem files unless explicitly opted in.
+  bool get allowLocalKittyFiles => _allowLocalKittyFiles;
+
+  /// Updates whether local regular-file (`t=f`) transmission is permitted at runtime.
+  set allowLocalKittyFiles(bool value) {
+    _allowLocalKittyFiles = value;
+    _kittyApcHandlerInstance?.allowLocalFiles = value;
+  }
+
+  KittyApcHandler get _kittyApcHandler =>
+      _kittyApcHandlerInstance ??= KittyApcHandler(
+        registry: imageRegistry,
+        onReply: _emitReply,
+        onPlaceVirtual: _placeVirtualImage,
+        onClearPlacements: _clearKittyPlacements,
+        cellPixelSize: () => (_cellPixelWidth, _cellPixelHeight),
+        cursorPosition: () => (cursorX, cursorY),
+        viewportSize: () => (width, height),
+        isAltScreen: () => _usingAltScreen,
+        resolvePendingWrap: _resolvePendingWrapBeforeWrite,
+        onAdvanceCursor: _advanceCursorForKittyPlacement,
+        onClearPlacementsAt: _clearKittyPlacementsAt,
+        allowLocalMedia: _allowLocalKittyMedia,
+        allowLocalShm: _allowLocalKittyShm,
+        allowLocalFiles: _allowLocalKittyFiles,
+      );
 
   late final AudioApcHandler _audioApcHandler = AudioApcHandler(
     onAudioEvent: (event) => onAudioEvent?.call(event),
@@ -823,11 +1041,22 @@ final class VirtualTerminal implements TerminalHandler {
     Duration? syncSafetyTimeout = _defaultSyncSafetyTimeout,
     this.onReply,
     this.onNotification,
+    this.onMouseCursorChanged,
     this.onBell,
     this.onAudioEvent,
     this.onShaderEvent,
     this.shaderCapabilitiesProvider,
-  }) : width = math.max(1, width),
+    bool allowLocalKittyMedia = false,
+    bool? allowLocalKittyShm,
+    bool allowLocalKittyFiles = false,
+    this.allowClipboardWrite = true,
+    this.allowClipboardRead = false,
+    this.onClipboardRead,
+    this.canReadClipboard,
+  }) : _allowLocalKittyMedia = allowLocalKittyMedia,
+       _allowLocalKittyShm = allowLocalKittyShm ?? allowLocalKittyMedia,
+       _allowLocalKittyFiles = allowLocalKittyFiles,
+       width = math.max(1, width),
        _colorScheme =
            colorScheme ?? theme?.brightness ?? TerminalBrightness.dark,
        height = math.max(1, height),
@@ -862,7 +1091,13 @@ final class VirtualTerminal implements TerminalHandler {
     }
   }
 
-  void _placeVirtualImage(int cols, int rows, int imageId, bool advanceCursor) {
+  void _placeVirtualImage(
+    int cols,
+    int rows,
+    int imageId,
+    bool advanceCursor,
+    int placementId,
+  ) {
     if (advanceCursor) {
       _resolvePendingWrapBeforeWrite();
     }
@@ -876,6 +1111,7 @@ final class VirtualTerminal implements TerminalHandler {
     final totalRows = math.max(1, math.min(rows, kittyDiacritics.length));
     final fgArgb = 0xFF00_0000 | (maskedId & 0xFF_FFFF);
     final imageIdMsb = (maskedId >>> 24) & 0xFF;
+    final ulArgb = _kittyDirectPlacementTag | (placementId & 0xFF_FFFF);
 
     if (!advanceCursor) {
       final startY = cursorY.clamp(0, height - 1);
@@ -888,6 +1124,7 @@ final class VirtualTerminal implements TerminalHandler {
           validCols,
           fgArgb,
           imageIdMsb,
+          ulArgb,
         );
       }
       return;
@@ -912,12 +1149,185 @@ final class VirtualTerminal implements TerminalHandler {
           break;
         }
       }
-      _writeKittyImageRow(startX, y, r, validCols, fgArgb, imageIdMsb);
+      _writeKittyImageRow(startX, y, r, validCols, fgArgb, imageIdMsb, ulArgb);
     }
 
     cursorY = y;
     cursorX = startX;
     _advanceCursorAfterPrint(validCols);
+  }
+
+  static const int _kittyDirectPlacementTag = 0xFE00_0000;
+
+  static bool _matchesClearUnderline(
+    int cellUnderline,
+    int? placementId,
+    bool directOnly,
+  ) {
+    final isDirect = (cellUnderline & 0xFF00_0000) == _kittyDirectPlacementTag;
+    if (directOnly && !isDirect) return false;
+    if (placementId == null) return true;
+    final masked = placementId & 0xFF_FFFF;
+    if (directOnly) return cellUnderline == (_kittyDirectPlacementTag | masked);
+    return cellUnderline == (_kittyDirectPlacementTag | masked) ||
+        (placementId > 0 && cellUnderline == (0xFF00_0000 | masked));
+  }
+
+  void _advanceCursorForKittyPlacement(int cols, int rows) {
+    if (cols <= 0 || rows <= 0) return;
+    _resolvePendingWrapBeforeWrite();
+    final startX = cursorX.clamp(0, width - 1);
+    final validCols = math.min(cols, width - startX);
+    var y = cursorY.clamp(0, height - 1);
+    final extraRows = rows - 1;
+    if (extraRows > 0) {
+      if (y <= _scrollBottom) {
+        final room = _scrollBottom - y;
+        if (extraRows <= room) {
+          y += extraRows;
+        } else {
+          _scrollRegion(
+            _scrollTop,
+            _scrollBottom,
+            extraRows - room,
+            up: true,
+            evictTop: _scrollTop == 0,
+          );
+          y = _scrollBottom;
+        }
+      } else {
+        y = math.min(height - 1, y + extraRows);
+      }
+    }
+    cursorY = y;
+    cursorX = startX;
+    _advanceCursorAfterPrint(validCols);
+  }
+
+  void _clearKittyPlacementsAt({int? col, int? row, int? zIndex}) {
+    if (zIndex != null && zIndex != 0) return;
+    if (col != null && (col < 0 || col >= width)) return;
+    if (row != null && (row < 0 || row >= height)) return;
+    if (col == null && row == null) {
+      _clearKittyPlacements(null, directOnly: true);
+      return;
+    }
+    final active = buffer;
+    final matches = _collectDirectPlacementsAt(active, col: col, row: row);
+    if (matches.isEmpty) return;
+    _clearMatchingDirectPlacements(active, matches);
+  }
+
+  Set<(int imageId, int underline)> _collectDirectPlacementsAt(
+    Buffer active, {
+    int? col,
+    int? row,
+  }) {
+    final matches = <(int, int)>{};
+    final startY = row ?? 0;
+    final endY = row != null ? row + 1 : height;
+    final startX = col ?? 0;
+    final endX = col != null ? col + 1 : width;
+    for (var y = startY; y < endY; y++) {
+      final rowBase = y * width;
+      for (var x = startX; x < endX; x++) {
+        final key = _directPlacementKeyAt(active, rowBase + x, x, y);
+        if (key != null) matches.add(key);
+      }
+    }
+    return matches;
+  }
+
+  (int imageId, int underline)? _directPlacementKeyAt(
+    Buffer active,
+    int cellIdx,
+    int x,
+    int y,
+  ) {
+    if (!Modifier.has(
+      active.attributes[cellIdx * 3 + 2],
+      Modifier.kittyPlaceholder,
+    )) {
+      return null;
+    }
+    final ul = active.getUnderlineColorAt(cellIdx);
+    if ((ul & 0xFF00_0000) != _kittyDirectPlacementTag) return null;
+    final cellId = extractKittyCellImageId(
+      active.getCharacter(x, y),
+      active.attributes[cellIdx * 3],
+    );
+    return (cellId, ul);
+  }
+
+  void _clearMatchingDirectPlacements(
+    Buffer active,
+    Set<(int imageId, int underline)> matches,
+  ) {
+    for (var y = 0; y < height; y++) {
+      final rowBase = y * width;
+      for (var x = 0; x < width; x++) {
+        final cellIdx = rowBase + x;
+        final key = _directPlacementKeyAt(active, cellIdx, x, y);
+        if (key != null && matches.contains(key)) {
+          _resetSplitCell(active, cellIdx);
+        }
+      }
+    }
+  }
+
+  void _clearKittyPlacements(
+    int? imageId, {
+    int? placementId,
+    bool directOnly = false,
+  }) {
+    final active = buffer;
+    for (var y = 0; y < height; y++) {
+      _clearKittyPlacementsInRow(active, y, imageId, placementId, directOnly);
+    }
+  }
+
+  void _clearKittyPlacementsInRow(
+    Buffer active,
+    int y,
+    int? imageId,
+    int? placementId,
+    bool directOnly,
+  ) {
+    var activeImageId = 0;
+    var activeUnderline = 0;
+    final rowBase = y * width;
+    for (var x = 0; x < width; x++) {
+      final cellIdx = rowBase + x;
+      if (!Modifier.has(
+        active.attributes[cellIdx * 3 + 2],
+        Modifier.kittyPlaceholder,
+      )) {
+        activeImageId = 0;
+        activeUnderline = 0;
+        continue;
+      }
+      final cellChar = active.getCharacter(x, y);
+      final cellFg = active.attributes[cellIdx * 3];
+      final cellUnderline = active.getUnderlineColor(x, y);
+      final inherits =
+          activeImageId != 0 &&
+          cellUnderline == activeUnderline &&
+          (cellChar == kittyPlaceholderChar ||
+              (cellChar.length == 3 &&
+                  cellChar.startsWith(kittyPlaceholderChar))) &&
+          extractKittyCellImageId(cellChar, cellFg) ==
+              (activeImageId & 0xFFFFFF);
+      final cellId = inherits
+          ? activeImageId
+          : extractKittyCellImageId(cellChar, cellFg);
+      activeImageId = cellId;
+      activeUnderline = cellUnderline;
+      final matchesId = imageId == null || cellId == imageId;
+      if (matchesId &&
+          _matchesClearUnderline(cellUnderline, placementId, directOnly)) {
+        _resetSplitCell(active, cellIdx);
+      }
+    }
   }
 
   void _writeKittyImageRow(
@@ -927,7 +1337,9 @@ final class VirtualTerminal implements TerminalHandler {
     int validCols,
     int fgArgb,
     int imageIdMsb,
+    int underlineColor,
   ) {
+    _clearOverlappingTextSizing(buffer, startX, y, validCols);
     for (var c = 0; c < validCols; c++) {
       buffer.setAttributes(
         startX + c,
@@ -936,7 +1348,7 @@ final class VirtualTerminal implements TerminalHandler {
         fg: fgArgb,
         bg: 0,
         modifiers: Modifier.kittyPlaceholder,
-        underlineColor: 0,
+        underlineColor: underlineColor,
         uri: '',
         blend: false,
       );
@@ -971,9 +1383,15 @@ final class VirtualTerminal implements TerminalHandler {
 
   /// Disposes of resources.
   void dispose() {
+    _disposed = true;
+    _clipboardReadEpoch++;
+    _replyQueue.clear();
     _syncSafetyTimer?.cancel();
     _syncSafetyTimer = null;
     _pendingOsc99.clear();
+    _pendingOsc5522Write = null;
+    _colorStack.clear();
+    _pointerShapeStack.clear();
     _kittyApcHandler.reset();
     _audioApcHandler.reset();
     _primaryShaderState.reset();
@@ -1067,6 +1485,7 @@ final class VirtualTerminal implements TerminalHandler {
     sgrMouseMode = false;
     sgrPixelsMouseMode = false;
     _focusReporting = false;
+    _inBandWindowResize = false;
     _cursorShape = .defaultShape;
     bracketedPasteMode = false;
     _applicationCursorKeys = false;
@@ -1077,6 +1496,12 @@ final class VirtualTerminal implements TerminalHandler {
     _syncSafetyTimer?.cancel();
     _syncSafetyTimer = null;
     _pendingOsc99.clear();
+    _pendingOsc5522Write = null;
+    final previousCursorShape = mouseCursorShape;
+    _pointerShapeStack.clear();
+    if (previousCursorShape != null) {
+      onMouseCursorChanged?.call(null);
+    }
     _graphemeClusterMode = false;
     _primaryKittyKbFlags = 0;
     _primaryKittyKbStack.clear();
@@ -1085,10 +1510,13 @@ final class VirtualTerminal implements TerminalHandler {
     _scrollTop = 0;
     _scrollBottom = height - 1;
     if (fullReset) {
+      _clipboardReadEpoch++;
+      _replyQueue.clear();
       _osc4Overrides.clear();
       _osc10Override = null;
       _osc11Override = null;
       _osc12Override = null;
+      _colorStack.clear();
       _colorSchemeReporting = false;
       _resetFullScreenState();
     } else {
@@ -1122,6 +1550,8 @@ final class VirtualTerminal implements TerminalHandler {
     _primaryWrapped.fillRange(0, height, false);
     _scrollback.clear();
     _viewportOffset = 0;
+    imageRegistry.activeAltScreen = false;
+    imageRegistry.viewportScrollOffset = 0;
     _promptLineIndices.clear();
     _fillRowsWithEraseAttributes(_primaryBuffer, 0, height);
     _syncBufferShaderMetadata(
@@ -1152,30 +1582,46 @@ final class VirtualTerminal implements TerminalHandler {
   }
 
   /// Resizes the virtual terminal (both primary and active alternate buffers)
-  /// to [newWidth] by [newHeight].
-  void resize(int newWidth, int newHeight) {
-    _clearLastPrintedCell();
+  /// to [newWidth] by [newHeight], optionally updating cell pixel dimensions
+  /// atomically so `DECSET 2048` emits a single resize notification.
+  void resize(
+    int newWidth,
+    int newHeight, {
+    int? cellPixelWidth,
+    int? cellPixelHeight,
+  }) {
     final clampedWidth = math.max(1, newWidth);
     final clampedHeight = math.max(1, newHeight);
-    if (clampedWidth == width && clampedHeight == height) return;
+    final nextCellW = cellPixelWidth != null
+        ? math.max(1, cellPixelWidth)
+        : _cellPixelWidth;
+    final nextCellH = cellPixelHeight != null
+        ? math.max(1, cellPixelHeight)
+        : _cellPixelHeight;
+    final gridChanged = clampedWidth != width || clampedHeight != height;
+    final cellChanged =
+        nextCellW != _cellPixelWidth || nextCellH != _cellPixelHeight;
+    if (!gridChanged && !cellChanged) return;
+    if (!gridChanged) {
+      setCellPixelSize(nextCellW, nextCellH);
+      return;
+    }
+    _cellPixelWidth = nextCellW;
+    _cellPixelHeight = nextCellH;
+    _clearLastPrintedCell();
     final oldWidth = width;
     final oldHeight = height;
     _evictOverflowBeforeShrink(clampedHeight);
     final shrunkHorizontally = clampedWidth < width;
-    _primaryBuffer.resize(clampedWidth, clampedHeight);
-    _primaryBuffer.registerKittyRegistry(
-      Rect(0, 0, clampedWidth, clampedHeight),
-      imageRegistry,
+    _resizeBuffer(
+      _primaryBuffer,
+      clampedWidth,
+      clampedHeight,
+      shrunkHorizontally,
     );
-    if (shrunkHorizontally) _healRightEdgeWideGraphemes(_primaryBuffer);
     final alt = _altBuffer;
     if (alt != null) {
-      alt.resize(clampedWidth, clampedHeight);
-      alt.registerKittyRegistry(
-        Rect(0, 0, clampedWidth, clampedHeight),
-        imageRegistry,
-      );
-      if (shrunkHorizontally) _healRightEdgeWideGraphemes(alt);
+      _resizeBuffer(alt, clampedWidth, clampedHeight, shrunkHorizontally);
     }
     final nextWrapped = List<bool>.filled(clampedHeight, false);
     final copyWrapped = math.min(_primaryWrapped.length, clampedHeight);
@@ -1189,6 +1635,7 @@ final class VirtualTerminal implements TerminalHandler {
     cursorX = cursorX.clamp(0, width - 1);
     cursorY = cursorY.clamp(0, height - 1);
     _viewportOffset = _viewportOffset.clamp(0, _scrollback.retainedLines);
+    imageRegistry.viewportScrollOffset = _usingAltScreen ? 0 : _viewportOffset;
     _resizeShaderState(_primaryShaderState, oldWidth, oldHeight, width, height);
     if (_altShaderState case final altShader?) {
       _resizeShaderState(altShader, oldWidth, oldHeight, width, height);
@@ -1201,6 +1648,27 @@ final class VirtualTerminal implements TerminalHandler {
     if (alt != null && _altShaderState != null) {
       _syncBufferShaderMetadata(alt, _altShaderState!, hideOverlays: false);
     }
+    if (_inBandWindowResize) {
+      _replyWindowResize();
+    }
+    if (cellChanged) {
+      _notifyListeners();
+    }
+  }
+
+  void _resizeBuffer(
+    Buffer buffer,
+    int newWidth,
+    int newHeight,
+    bool shrunkHorizontally,
+  ) {
+    buffer.resize(newWidth, newHeight);
+    buffer.registerKittyRegistry(
+      Rect(0, 0, newWidth, newHeight),
+      imageRegistry,
+    );
+    if (shrunkHorizontally) _healRightEdgeWideGraphemes(buffer);
+    if (buffer.hasTextSizing) _healClippedTextSizing(buffer);
   }
 
   void _resizeTabStops(int newWidth) {
@@ -1227,6 +1695,11 @@ final class VirtualTerminal implements TerminalHandler {
     _copyCellSpan(_primaryBuffer, 0, evictCount * width, clampedHeight * width);
     _primaryWrapped.setRange(0, clampedHeight, _primaryWrapped, evictCount);
     _shiftShaderStateRows(_primaryShaderState, 0, height - 1, -evictCount);
+    imageRegistry.shiftDirectPlacements(
+      -evictCount,
+      altScreen: false,
+      evictAboveRow: -_scrollback.maxLines,
+    );
     _savedPrimary = (
       x: _savedPrimary.x,
       y: math.max(0, _savedPrimary.y.clamp(0, height - 1) - evictCount),
@@ -1257,6 +1730,7 @@ final class VirtualTerminal implements TerminalHandler {
     final codes = buf.glyphCodes;
     for (var cell = rowStart; cell < rowEnd; cell++) {
       if (codes[cell] != GlyphCellList.spaceCode) return true;
+      if (buf.getTextSizingAt(cell) != KittyTextSizing.none) return true;
       final attrIdx = cell * 3;
       if (buf.attributes[attrIdx + 1] != 0 ||
           (buf.attributes[attrIdx + 2] & ~Modifier.transparent) != 0) {
@@ -1292,6 +1766,77 @@ final class VirtualTerminal implements TerminalHandler {
         ? Modifier.transparent
         : Modifier.none;
     buf.clearCellAuxRange(cellIdx, cellIdx + 1);
+  }
+
+  void _healClippedTextSizing(Buffer buf) {
+    final w = buf.width;
+    final h = buf.height;
+    for (var y = 0; y < h; y++) {
+      final rowBase = y * w;
+      for (var x = 0; x < w; x++) {
+        final bits = buf.getTextSizingAt(rowBase + x);
+        if (bits == KittyTextSizing.none) continue;
+        final ts = KittyTextSizing(bits);
+        final anchorX = x - ts.originDx;
+        final anchorY = y - ts.originDy;
+        if (anchorX < 0 ||
+            anchorY < 0 ||
+            anchorX + ts.boxCols > w ||
+            anchorY + ts.boxRows > h) {
+          _clearTextSizingBox(buf, anchorX, anchorY, ts.boxCols, ts.boxRows);
+        }
+      }
+    }
+  }
+
+  void _clearOverlappingTextSizing(
+    Buffer active,
+    int startX,
+    int y,
+    int count,
+  ) {
+    if (!active.hasTextSizing || count <= 0 || y < 0 || y >= active.height) {
+      return;
+    }
+    final endX = math.min(active.width, startX + count);
+    final rowBase = y * active.width;
+    for (var x = math.max(0, startX); x < endX; x++) {
+      final bits = active.getTextSizingAt(rowBase + x);
+      if (bits == KittyTextSizing.none) continue;
+      final ts = KittyTextSizing(bits);
+      _clearTextSizingBox(
+        active,
+        x - ts.originDx,
+        y - ts.originDy,
+        ts.boxCols,
+        ts.boxRows,
+      );
+    }
+  }
+
+  void _clearTextSizingBox(
+    Buffer active,
+    int anchorX,
+    int anchorY,
+    int boxCols,
+    int boxRows,
+  ) {
+    final minX = math.max(0, anchorX);
+    final maxX = math.min(active.width, anchorX + boxCols);
+    final minY = math.max(0, anchorY);
+    final maxY = math.min(active.height, anchorY + boxRows);
+    for (var cy = minY; cy < maxY; cy++) {
+      final rowBase = cy * active.width;
+      for (var cx = minX; cx < maxX; cx++) {
+        final idx = rowBase + cx;
+        final bits = active.getTextSizingAt(idx);
+        if (bits == KittyTextSizing.none) continue;
+        final cTs = KittyTextSizing(bits);
+        if (cx - cTs.originDx == anchorX && cy - cTs.originDy == anchorY) {
+          _resetSplitCell(active, idx);
+        }
+      }
+    }
   }
 
   void _clearSplitWideEdges(
@@ -1353,6 +1898,7 @@ final class VirtualTerminal implements TerminalHandler {
     if (startX >= endX || y < 0 || y >= height) return;
     final active = buffer;
     final rowOffset = y * width;
+    _clearOverlappingTextSizing(active, startX, y, endX - startX);
     _clearSplitWideEdges(active, rowOffset, startX, endX);
     final startCell = rowOffset + startX;
     final endCell = rowOffset + endX;
@@ -1393,6 +1939,7 @@ final class VirtualTerminal implements TerminalHandler {
           _scrollback.clear();
           _viewportOffset = 0;
           _promptLineIndices.clear();
+          _purgeScrollbackDirectPlacements();
           _syncPrimaryShaderOverlays();
         }
     }
@@ -1465,6 +2012,14 @@ final class VirtualTerminal implements TerminalHandler {
     _evictTopRowsToScrollback(top, shift, up: up, evictTop: evictTop);
     final keepRows = regionRows - shift;
     final active = buffer;
+    _clearScrollBoundaryTextSizing(
+      active,
+      top,
+      bottom,
+      shift,
+      up: up,
+      evictTop: evictTop,
+    );
     if (keepRows > 0) {
       final dstRow = up ? top : top + shift;
       final srcRow = up ? top + shift : top;
@@ -1482,8 +2037,145 @@ final class VirtualTerminal implements TerminalHandler {
     final fillEnd = up ? bottom + 1 : top + shift;
     _fillRowsWithEraseAttributes(active, fillStart, fillEnd);
     _clearWrappedRange(fillStart, fillEnd);
-    _shiftShaderStateRows(_activeShaderState, top, bottom, up ? -shift : shift);
+    final deltaRows = up ? -shift : shift;
+    _shiftShaderStateRows(_activeShaderState, top, bottom, deltaRows);
     _syncActiveBufferShaderMetadata();
+    _shiftKittyDirectPlacements(top, bottom, deltaRows, evictTop: evictTop);
+  }
+
+  void _clearScrollBoundaryTextSizing(
+    Buffer active,
+    int top,
+    int bottom,
+    int shift, {
+    required bool up,
+    required bool evictTop,
+  }) {
+    if (!active.hasTextSizing) return;
+    final preserveTopEviction = evictTop && up && !_usingAltScreen && top == 0;
+    if (top > 0) {
+      _clearStraddlingTextSizingRow(
+        active,
+        top,
+        minAnchorY: top,
+        maxEndY: height,
+      );
+    }
+    if (bottom + 1 < height) {
+      _clearStraddlingTextSizingRow(
+        active,
+        bottom,
+        minAnchorY: 0,
+        maxEndY: bottom + 1,
+      );
+    }
+    if (up) {
+      if (!preserveTopEviction) {
+        for (var r = top; r < top + shift; r++) {
+          _clearOverlappingTextSizing(active, 0, r, width);
+        }
+      }
+    } else {
+      for (var r = bottom - shift + 1; r <= bottom; r++) {
+        _clearOverlappingTextSizing(active, 0, r, width);
+      }
+    }
+  }
+
+  void _clearStraddlingTextSizingRow(
+    Buffer active,
+    int row, {
+    required int minAnchorY,
+    required int maxEndY,
+  }) {
+    final rowBase = row * active.width;
+    for (var x = 0; x < active.width; x++) {
+      final bits = active.getTextSizingAt(rowBase + x);
+      if (bits == KittyTextSizing.none) continue;
+      final ts = KittyTextSizing(bits);
+      final anchorY = row - ts.originDy;
+      if (anchorY < minAnchorY || anchorY + ts.boxRows > maxEndY) {
+        _clearTextSizingBox(
+          active,
+          x - ts.originDx,
+          anchorY,
+          ts.boxCols,
+          ts.boxRows,
+        );
+      }
+    }
+  }
+
+  void _shiftKittyDirectPlacements(
+    int top,
+    int bottom,
+    int deltaRows, {
+    required bool evictTop,
+  }) {
+    final scrollsIntoScrollback =
+        evictTop && deltaRows < 0 && !_usingAltScreen && top == 0;
+    if (deltaRows > 0) {
+      _evictPlacementsShiftedPastBottom(top, bottom, deltaRows);
+    }
+    imageRegistry.shiftDirectPlacements(
+      deltaRows,
+      altScreen: _usingAltScreen,
+      minRow: scrollsIntoScrollback ? null : top,
+      maxRow: bottom,
+      evictAboveRow: deltaRows < 0
+          ? (scrollsIntoScrollback ? -_scrollback.maxLines : top)
+          : null,
+    );
+  }
+
+  void _evictPlacementsShiftedPastBottom(int top, int bottom, int deltaRows) {
+    final evicted = <(int, int)>{};
+    for (final p in imageRegistry.allPlacements) {
+      if (p.isVirtual || p.isRelative || p.isAltScreen != _usingAltScreen) {
+        continue;
+      }
+      if (p.gridRow >= top &&
+          p.gridRow <= bottom &&
+          p.gridRow + deltaRows > bottom) {
+        evicted.add((p.imageId & 0xFFFFFFFF, p.placementId & 0xFFFFFFFF));
+      }
+    }
+    if (evicted.isNotEmpty) _removePlacementsWithCascade(evicted);
+  }
+
+  void _purgeScrollbackDirectPlacements() {
+    final evicted = <(int, int)>{};
+    for (final p in imageRegistry.allPlacements) {
+      if (p.isVirtual || p.isRelative || p.isAltScreen) continue;
+      if (p.gridRow + p.rows <= 0) {
+        evicted.add((p.imageId & 0xFFFFFFFF, p.placementId & 0xFFFFFFFF));
+      }
+    }
+    if (evicted.isNotEmpty) _removePlacementsWithCascade(evicted);
+  }
+
+  void _removePlacementsWithCascade(Set<(int, int)> initial) {
+    var frontier = initial;
+    while (frontier.isNotEmpty) {
+      final batch = frontier;
+      imageRegistry.removePlacementsWhere(
+        (p) => batch.contains((
+          p.imageId & 0xFFFFFFFF,
+          p.placementId & 0xFFFFFFFF,
+        )),
+      );
+      final children = <(int, int)>{};
+      for (final p in imageRegistry.allPlacements) {
+        if (p.isRelative &&
+            batch.contains((
+              p.parentImageId & 0xFFFFFFFF,
+              p.parentPlacementId & 0xFFFFFFFF,
+            ))) {
+          children.add((p.imageId & 0xFFFFFFFF, p.placementId & 0xFFFFFFFF));
+        }
+      }
+      frontier = children;
+    }
   }
 
   void _evictTopRowsToScrollback(
@@ -1570,6 +2262,12 @@ final class VirtualTerminal implements TerminalHandler {
     final startCell = startRow * width;
     final endCell = endRowExclusive * width;
     if (startCell >= endCell) return;
+    if (buf.hasTextSizing) {
+      if (startRow > 0) _clearOverlappingTextSizing(buf, 0, startRow, width);
+      if (endRowExclusive < height) {
+        _clearOverlappingTextSizing(buf, 0, endRowExclusive - 1, width);
+      }
+    }
     buf.glyphCellList.fillCodeRange(
       startCell,
       endCell,
@@ -1733,6 +2431,7 @@ final class VirtualTerminal implements TerminalHandler {
     String? uri,
   ) {
     final rowOffset = y * width;
+    _clearOverlappingTextSizing(active, startX, y, count);
     _clearSplitWideEdges(active, rowOffset, startX, startX + count);
     final cells = active.glyphCellList;
     final attrs = active.attributes;
@@ -1796,6 +2495,7 @@ final class VirtualTerminal implements TerminalHandler {
     if (_insertMode) _insertBlankChars(1);
     final printedX = cursorX;
     final printedY = cursorY;
+    _clearOverlappingTextSizing(buffer, printedX, printedY, 1);
     buffer.setAttributes(
       printedX,
       printedY,
@@ -1855,6 +2555,7 @@ final class VirtualTerminal implements TerminalHandler {
     final uri = active.getUri(prevX, prevY) ?? '';
     if (prevX + 1 < width) {
       if (_insertMode) _insertBlankChars(1);
+      _clearOverlappingTextSizing(active, prevX, prevY, 2);
       active.setAttributes(
         prevX,
         prevY,
@@ -1873,6 +2574,7 @@ final class VirtualTerminal implements TerminalHandler {
     final padMod = (transparentBackground && bg == 0)
         ? (mod | Modifier.transparent)
         : mod;
+    _clearOverlappingTextSizing(active, prevX, prevY, 1);
     active.setAttributes(
       prevX,
       prevY,
@@ -1892,6 +2594,7 @@ final class VirtualTerminal implements TerminalHandler {
     if (_insertMode) _insertBlankChars(2);
     final wrappedX = cursorX;
     final wrappedY = cursorY;
+    _clearOverlappingTextSizing(active, wrappedX, wrappedY, 2);
     active.setAttributes(
       wrappedX,
       wrappedY,
@@ -1964,6 +2667,7 @@ final class VirtualTerminal implements TerminalHandler {
     bool bgTransparent,
   ) {
     if (cursorX == width - 1) {
+      _clearOverlappingTextSizing(buffer, cursorX, cursorY, 1);
       buffer.setAttributes(
         cursorX,
         cursorY,
@@ -1982,6 +2686,7 @@ final class VirtualTerminal implements TerminalHandler {
     if (_insertMode) _insertBlankChars(2);
     final printedX = cursorX;
     final printedY = cursorY;
+    _clearOverlappingTextSizing(buffer, printedX, printedY, 2);
     buffer.setAttributes(
       printedX,
       printedY,
@@ -2067,7 +2772,7 @@ final class VirtualTerminal implements TerminalHandler {
 
   void _replyColorScheme() {
     final mode = _colorScheme == .light ? 2 : 1;
-    onReply?.call('\x1b[?997;${mode}n');
+    _emitReply('\x1b[?997;${mode}n');
   }
 
   void _applyDecPrivateModeParam(int param, bool enable) {
@@ -2113,7 +2818,18 @@ final class VirtualTerminal implements TerminalHandler {
         _graphemeClusterMode = enable;
       case 2031:
         _colorSchemeReporting = enable;
+      case 2048:
+        _inBandWindowResize = enable;
+        if (enable) {
+          _replyWindowResize();
+        }
     }
+  }
+
+  void _replyWindowResize() {
+    _emitReply(
+      '\x1b[48;$height;$width;${height * _cellPixelHeight};${width * _cellPixelWidth}t',
+    );
   }
 
   void _switchAlternateScreen(bool enable, {required bool saveRestoreCursor}) {
@@ -2123,6 +2839,8 @@ final class VirtualTerminal implements TerminalHandler {
       _altBuffer = _newBuffer(width, height);
       _altShaderState = _ScreenShaderState(_handleShaderEvent);
       _usingAltScreen = true;
+      imageRegistry.activeAltScreen = true;
+      imageRegistry.viewportScrollOffset = 0;
       _scrollTop = 0;
       _scrollBottom = height - 1;
       _audioApcHandler.reset();
@@ -2136,6 +2854,9 @@ final class VirtualTerminal implements TerminalHandler {
     }
     if (!enable && _usingAltScreen) {
       _usingAltScreen = false;
+      imageRegistry.clearPlacements(altScreen: true);
+      imageRegistry.activeAltScreen = false;
+      imageRegistry.viewportScrollOffset = _viewportOffset;
       _altBuffer?.shaderRegions.clear();
       _altBuffer?.clearCellTransforms();
       _altBuffer = null;
@@ -2224,7 +2945,7 @@ final class VirtualTerminal implements TerminalHandler {
   ) {
     switch ((intermediate, command)) {
       case ('?', 'u'):
-        onReply?.call('\x1b[?${kittyKeyboardFlags}u');
+        _emitReply('\x1b[?${kittyKeyboardFlags}u');
       case ('>', 'u'):
         _markDirty();
         _pushKittyKeyboard(params);
@@ -2240,10 +2961,10 @@ final class VirtualTerminal implements TerminalHandler {
         _markDirty();
         _resetState(fullReset: false);
       case ('>', 'c'):
-        if (_isZeroOrEmptyParam(params)) onReply?.call('\x1b[>1;10;0c');
+        if (_isZeroOrEmptyParam(params)) _emitReply('\x1b[>1;10;0c');
       case ('>', 'q'):
         if (_isZeroOrEmptyParam(params)) {
-          onReply?.call('\x1bP>|termui(0.8.3)\x1b\\');
+          _emitReply('\x1bP>|termui(0.8.3)\x1b\\');
         }
       case (r'?$', 'p'):
         _replyDecrqm(params, decPrivate: true);
@@ -2252,6 +2973,10 @@ final class VirtualTerminal implements TerminalHandler {
       case (' ', 'q'):
         _markDirty();
         _setCursorShape(params);
+      case ('#', 'P'):
+        _pushColorStack(params);
+      case ('#', 'Q'):
+        _popColorStack(params);
     }
   }
 
@@ -2320,10 +3045,10 @@ final class VirtualTerminal implements TerminalHandler {
   bool _tryHandleQueryCsi(String command, List<int> params) {
     switch (command) {
       case 'c':
-        if (_isZeroOrEmptyParam(params)) onReply?.call('\x1b[?62;22c');
+        if (_isZeroOrEmptyParam(params)) _emitReply('\x1b[?62;22c');
       case 'n':
         if (params.length == 1 && params[0] == 5) {
-          onReply?.call('\x1b[0n');
+          _emitReply('\x1b[0n');
         } else if (params.length == 1 && params[0] == 6) {
           _replyCursorPosition(extended: false);
         }
@@ -2340,13 +3065,13 @@ final class VirtualTerminal implements TerminalHandler {
     final op = params[0];
     final target = params.length > 1 ? params[1] : 0;
     if (op == 14 && params.length == 1) {
-      onReply?.call(
+      _emitReply(
         '\x1b[4;${height * _cellPixelHeight};${width * _cellPixelWidth}t',
       );
     } else if (op == 16 && params.length == 1) {
-      onReply?.call('\x1b[6;$_cellPixelHeight;${_cellPixelWidth}t');
+      _emitReply('\x1b[6;$_cellPixelHeight;${_cellPixelWidth}t');
     } else if (op == 18 && params.length == 1) {
-      onReply?.call('\x1b[8;$height;${width}t');
+      _emitReply('\x1b[8;$height;${width}t');
     } else if (op == 22) {
       _pushTitleStack(target);
     } else if (op == 23) {
@@ -2380,24 +3105,22 @@ final class VirtualTerminal implements TerminalHandler {
   }
 
   void _replyCursorPosition({required bool extended}) {
-    final reply = onReply;
-    if (reply == null) return;
+    if (onReply == null) return;
     final row = _originMode
         ? cursorY.clamp(_scrollTop, _scrollBottom) - _scrollTop + 1
         : cursorY.clamp(0, height - 1) + 1;
     final col = cursorX.clamp(0, width - 1) + 1;
-    reply(extended ? '\x1b[?$row;$col;1R' : '\x1b[$row;${col}R');
+    _emitReply(extended ? '\x1b[?$row;$col;1R' : '\x1b[$row;${col}R');
   }
 
   void _replyDecrqm(List<int> params, {required bool decPrivate}) {
-    final reply = onReply;
-    if (reply == null || params.length != 1) return;
+    if (onReply == null || params.length != 1) return;
     final mode = params[0];
     final pm = decPrivate
         ? _decPrivateModeStatus(mode)
         : (mode == 4 ? (_insertMode ? 1 : 2) : 0);
     final prefix = decPrivate ? '?' : '';
-    reply('\x1b[$prefix$mode;$pm\$y');
+    _emitReply('\x1b[$prefix$mode;$pm\$y');
   }
 
   int _decPrivateModeStatus(int mode) {
@@ -2420,6 +3143,7 @@ final class VirtualTerminal implements TerminalHandler {
       2026 => synchronizedOutput,
       2027 => _graphemeClusterMode,
       2031 => _colorSchemeReporting,
+      2048 => _inBandWindowResize,
       _ => null,
     };
     if (enabled == null) return 0;
@@ -2606,6 +3330,7 @@ final class VirtualTerminal implements TerminalHandler {
   void _deleteChars(int count) {
     _clampPendingWrap();
     final active = buffer;
+    _clearOverlappingTextSizing(active, cursorX, cursorY, width - cursorX);
     final rowBase = cursorY * width;
     final codes = active.glyphCodes;
     if (cursorX > 0 &&
@@ -2626,6 +3351,7 @@ final class VirtualTerminal implements TerminalHandler {
   void _insertBlankChars(int count) {
     _clampPendingWrap();
     final active = buffer;
+    _clearOverlappingTextSizing(active, cursorX, cursorY, width - cursorX);
     final rowBase = cursorY * width;
     if (cursorX > 0 &&
         active.glyphCodes[rowBase + cursorX] ==
@@ -2849,6 +3575,152 @@ final class VirtualTerminal implements TerminalHandler {
     _kittyApcHandler.handleApc(payload);
   }
 
+  @override
+  void dcs(String payload) {
+    _clearLastPrintedCell();
+    if (payload.startsWith('+q')) {
+      _handleXtgettcap(payload.substring(2));
+    } else if (payload.startsWith(r'$q')) {
+      _handleDecrqss(payload.substring(2));
+    }
+  }
+
+  void _handleXtgettcap(String body) {
+    if (onReply == null || body.isEmpty) return;
+    final tokens = body.split(';');
+    final limit = math.min(tokens.length, _maxXtgettcapQueries);
+    for (var i = 0; i < limit; i++) {
+      final token = tokens[i];
+      if (token.isEmpty) continue;
+      final capName = _decodeHexAscii(token);
+      if (capName == null) {
+        _emitReply('\x1bP0+r\x1b\\');
+        continue;
+      }
+      final value = _xtgettcapValues[capName];
+      if (value != null) {
+        _emitReply('\x1bP1+r$token=${_encodeHexAscii(value)}\x1b\\');
+      } else {
+        _emitReply('\x1bP0+r$token\x1b\\');
+      }
+    }
+  }
+
+  static int _hexNibble(int cu) {
+    if (cu >= 0x30 && cu <= 0x39) return cu - 0x30;
+    if (cu >= 0x41 && cu <= 0x46) return cu - 0x41 + 10;
+    if (cu >= 0x61 && cu <= 0x66) return cu - 0x61 + 10;
+    return -1;
+  }
+
+  static String? _decodeHexAscii(String hex) {
+    if (hex.isEmpty || hex.length.isOdd) return null;
+    final bytes = List<int>.filled(hex.length ~/ 2, 0);
+    for (var i = 0; i < bytes.length; i++) {
+      final hi = _hexNibble(hex.codeUnitAt(i * 2));
+      final lo = _hexNibble(hex.codeUnitAt(i * 2 + 1));
+      if (hi < 0 || lo < 0) return null;
+      bytes[i] = (hi << 4) | lo;
+    }
+    return String.fromCharCodes(bytes);
+  }
+
+  static String _encodeHexAscii(String text) {
+    final bytes = utf8.encode(text);
+    final sb = StringBuffer();
+    for (final b in bytes) {
+      sb.write(b.toRadixString(16).padLeft(2, '0'));
+    }
+    return sb.toString();
+  }
+
+  void _handleDecrqss(String query) {
+    if (onReply == null) return;
+    switch (query) {
+      case 'm':
+        _emitReply('\x1bP1\$r${_formatActiveSgr()}m\x1b\\');
+      case ' q':
+        _emitReply('\x1bP1\$r${_cursorShapeCode(_cursorShape)} q\x1b\\');
+      case 'r':
+        _emitReply('\x1bP1\$r${_scrollTop + 1};${_scrollBottom + 1}r\x1b\\');
+      default:
+        _emitReply('\x1bP0\$r\x1b\\');
+    }
+  }
+
+  static int _cursorShapeCode(TerminalCursorShape shape) => switch (shape) {
+    .defaultShape => 0,
+    .blinkingBlock => 1,
+    .steadyBlock => 2,
+    .blinkingUnderline => 3,
+    .steadyUnderline => 4,
+    .blinkingBar => 5,
+    .steadyBar => 6,
+  };
+
+  String _formatActiveSgr() {
+    final parts = <String>['0'];
+    _appendSgrModifiers(parts, _currentStyle.modifiers);
+    if (_currentStyle.foreground case final fg?) {
+      _appendSgrColor(parts, fg, 30, 90, 38);
+    }
+    if (_currentStyle.background case final bg?) {
+      _appendSgrColor(parts, bg, 40, 100, 48);
+    }
+    if (_currentStyle.underlineColor case final ul?) {
+      _appendSgrExtendedColor(parts, ul, 58);
+    }
+    return parts.join(';');
+  }
+
+  static void _appendSgrModifiers(List<String> parts, int mods) {
+    if (Modifier.has(mods, Modifier.bold)) parts.add('1');
+    if (Modifier.has(mods, Modifier.dim)) parts.add('2');
+    if (Modifier.has(mods, Modifier.italic)) parts.add('3');
+    final ulStyle = Modifier.getUnderlineStyle(mods);
+    if (ulStyle != UnderlineStyle.none) {
+      parts.add(ulStyle == UnderlineStyle.single ? '4' : '4:${ulStyle.index}');
+    }
+    if (Modifier.has(mods, Modifier.blink)) parts.add('5');
+    if (Modifier.has(mods, Modifier.reverse)) parts.add('7');
+    if (Modifier.has(mods, Modifier.hidden)) parts.add('8');
+    if (Modifier.has(mods, Modifier.crossedOut)) parts.add('9');
+    if (Modifier.has(mods, Modifier.overline)) parts.add('53');
+  }
+
+  static void _appendSgrColor(
+    List<String> parts,
+    Color color,
+    int base,
+    int brightBase,
+    int extCode,
+  ) {
+    if (color.isAnsiIndexed) {
+      final idx = color.ansiIndex;
+      if (idx < 8) {
+        parts.add('${base + idx}');
+      } else if (idx < 16) {
+        parts.add('${brightBase + idx - 8}');
+      } else {
+        parts.add('$extCode;5;$idx');
+      }
+      return;
+    }
+    parts.add('$extCode;2;${color.r};${color.g};${color.b}');
+  }
+
+  static void _appendSgrExtendedColor(
+    List<String> parts,
+    Color color,
+    int extCode,
+  ) {
+    if (color.isAnsiIndexed) {
+      parts.add('$extCode;5;${color.ansiIndex}');
+    } else {
+      parts.add('$extCode;2;${color.r};${color.g};${color.b}');
+    }
+  }
+
   void _handleShaderEvent(TerminalShaderApcEvent event) {
     switch (event) {
       case TerminalShaderQueryEvent():
@@ -2881,7 +3753,7 @@ final class VirtualTerminal implements TerminalHandler {
   void _replyShaderCapabilities() {
     final caps =
         shaderCapabilitiesProvider?.call() ?? defaultDisabledShaderCapabilities;
-    onReply?.call(
+    _emitReply(
       ShaderApcEncoder.encodeCapsReply(
         backend: caps.backend,
         glsl: caps.glsl,
@@ -2980,6 +3852,7 @@ final class VirtualTerminal implements TerminalHandler {
   }
 
   void _syncPrimaryShaderOverlays() {
+    imageRegistry.viewportScrollOffset = _usingAltScreen ? 0 : _viewportOffset;
     _syncBufferShaderMetadata(
       _primaryBuffer,
       _primaryShaderState,
@@ -3143,8 +4016,12 @@ final class VirtualTerminal implements TerminalHandler {
         _handleOsc9(payload);
       case 10 || 11 || 12:
         _handleDynamicColorOsc(command, payload);
+      case 22:
+        _handleOsc22(payload);
       case 52:
         _handleOsc52(payload);
+      case 66:
+        _handleOsc66(payload);
       case 99:
         _handleOsc99(payload);
       case 104:
@@ -3167,8 +4044,566 @@ final class VirtualTerminal implements TerminalHandler {
       case 133:
         _markDirty();
         _handleOsc133(payload);
+      case 5522:
+        _handleOsc5522(payload);
+      case 30001:
+        _pushColorStack();
+      case 30101:
+        _popColorStack();
       default:
         _handleOscUnknown(command, payload);
+    }
+  }
+
+  void _pushColorStack([List<int> params = const []]) {
+    if (params.isNotEmpty && !(params.length == 1 && params[0] == 0)) return;
+    if (_colorStack.length >= _maxColorStackDepth) {
+      _colorStack.removeAt(0);
+    }
+    _colorStack.add((
+      osc4Overrides: Map<int, Color>.of(_osc4Overrides),
+      osc10Override: _osc10Override,
+      osc11Override: _osc11Override,
+      osc12Override: _osc12Override,
+    ));
+  }
+
+  void _popColorStack([List<int> params = const []]) {
+    if (_colorStack.isEmpty) return;
+    final _ColorStackEntry entry;
+    if (params.isEmpty || params[0] == 0) {
+      entry = _colorStack.removeLast();
+    } else if (params[0] >= 1 && params[0] <= _colorStack.length) {
+      entry = _colorStack.removeAt(params[0] - 1);
+    } else {
+      return;
+    }
+    _osc4Overrides
+      ..clear()
+      ..addAll(entry.osc4Overrides);
+    _osc10Override = entry.osc10Override;
+    _osc11Override = entry.osc11Override;
+    _osc12Override = entry.osc12Override;
+    _markDirty();
+  }
+
+  void _handleOsc66(String payload) {
+    final semi = payload.indexOf(';');
+    if (semi < 0) return;
+    final meta = _parseOsc66Meta(payload.substring(0, semi));
+    if (meta == null) return;
+    final textPart = payload.substring(semi + 1);
+    if (textPart.isEmpty) return;
+    _markDirty();
+    if (meta.explicitWidth > 0) {
+      final sanitized = _sanitizeOsc66Text(textPart);
+      if (sanitized.isEmpty) return;
+      _writeOsc66Block(sanitized, meta, packedW: meta.explicitWidth);
+      return;
+    }
+    for (final g in textPart.characters) {
+      if (g.isEmpty || _containsControlCodeUnit(g)) continue;
+      final capped = _capGrapheme(g);
+      _writeOsc66Block(capped, meta, packedW: isWideGrapheme(capped) ? 2 : 0);
+    }
+  }
+
+  static bool _inRange(int value, int min, int max) =>
+      value >= min && value <= max;
+
+  static _Osc66Params? _parseOsc66Meta(String metaPart) {
+    final values = <String, int>{};
+    for (final entry in metaPart.split(':')) {
+      if (entry.isEmpty) continue;
+      final eq = entry.indexOf('=');
+      if (eq <= 0) return null;
+      final parsed = int.tryParse(entry.substring(eq + 1));
+      if (parsed == null) return null;
+      values[entry.substring(0, eq)] = parsed;
+    }
+    final scale = values['s'] ?? 1;
+    final explicitWidth = values['w'] ?? 0;
+    final numerator = values['n'] ?? 0;
+    final denominator = values['d'] ?? 0;
+    final vAlign = values['v'] ?? 0;
+    final hAlign = values['h'] ?? 0;
+    final validRanges =
+        _inRange(scale, 1, 7) &&
+        _inRange(explicitWidth, 0, 7) &&
+        _inRange(numerator, 0, 15) &&
+        _inRange(denominator, 0, 15) &&
+        _inRange(vAlign, 0, 2) &&
+        _inRange(hAlign, 0, 2) &&
+        (numerator == 0 || denominator > numerator);
+    if (!validRanges) return null;
+    return (
+      scale: scale,
+      explicitWidth: explicitWidth,
+      numerator: numerator,
+      denominator: numerator == 0 ? 0 : denominator,
+      vAlign: vAlign,
+      hAlign: hAlign,
+    );
+  }
+
+  static String _sanitizeOsc66Text(String raw) {
+    final sb = StringBuffer();
+    for (var i = 0; i < raw.length; i++) {
+      final cu = raw.codeUnitAt(i);
+      if (cu <= 0x1F || (cu >= 0x7F && cu <= 0x9F)) continue;
+      sb.writeCharCode(cu);
+    }
+    final cleaned = sb.toString();
+    if (cleaned.length <= _maxOsc66TextUnits) return cleaned;
+    final out = StringBuffer();
+    var units = 0;
+    for (final cluster in cleaned.characters) {
+      if (units + cluster.length > _maxOsc66TextUnits) break;
+      out.write(cluster);
+      units += cluster.length;
+    }
+    return out.toString();
+  }
+
+  int _osc66WrapStep() {
+    if (!buffer.hasTextSizing) return 1;
+    var maxRows = 1;
+    final rowBase = cursorY * width;
+    for (var x = 0; x < width; x++) {
+      final bits = buffer.getTextSizingAt(rowBase + x);
+      if (bits == KittyTextSizing.none) continue;
+      final ts = KittyTextSizing(bits);
+      final remaining = ts.boxRows - ts.originDy;
+      if (remaining > maxRows) maxRows = remaining;
+    }
+    return maxRows;
+  }
+
+  void _advanceLinesForOsc66(int lines, {required bool wrapped}) {
+    for (var i = 0; i < lines; i++) {
+      _wrappingNextIndexDown = wrapped && i == 0;
+      _indexDown();
+      _wrappingNextIndexDown = false;
+    }
+  }
+
+  void _writeOsc66Block(
+    String text,
+    _Osc66Params meta, {
+    required int packedW,
+  }) {
+    final boxCols = meta.scale * (packedW > 0 ? packedW : 1);
+    final boxRows = meta.scale;
+    if (cursorX >= width || (cursorX > 0 && cursorX + boxCols > width)) {
+      if (_autoWrap) {
+        final step = _osc66WrapStep();
+        cursorX = 0;
+        _advanceLinesForOsc66(step, wrapped: true);
+      } else if (cursorX >= width) {
+        cursorX = width - 1;
+      }
+    }
+    if (cursorY <= _scrollBottom) {
+      final overflow = (cursorY + boxRows) - (_scrollBottom + 1);
+      final scrollCount = math.min(overflow, cursorY - _scrollTop);
+      if (scrollCount > 0) {
+        _scrollRegion(
+          _scrollTop,
+          _scrollBottom,
+          scrollCount,
+          up: true,
+          evictTop: _scrollTop == 0,
+        );
+        cursorY -= scrollCount;
+      }
+    }
+    final startX = cursorX.clamp(0, width - 1);
+    final startY = cursorY.clamp(0, height - 1);
+    final maxRowEnd = startY <= _scrollBottom ? _scrollBottom + 1 : height;
+    final actualCols = math.min(boxCols, width - startX);
+    final actualRows = math.min(boxRows, maxRowEnd - startY);
+    if (actualCols <= 0 || actualRows <= 0) return;
+
+    _paintOsc66Cells(
+      text,
+      meta,
+      packedW: packedW,
+      startX: startX,
+      startY: startY,
+      actualCols: actualCols,
+      actualRows: actualRows,
+    );
+    cursorX = startX;
+    _advanceCursorAfterPrint(actualCols);
+  }
+
+  void _paintOsc66Cells(
+    String text,
+    _Osc66Params meta, {
+    required int packedW,
+    required int startX,
+    required int startY,
+    required int actualCols,
+    required int actualRows,
+  }) {
+    final active = buffer;
+    final (fgArg, bgArg, rawModArg, _) = _resolvePrintAttributes(text);
+    final modArg = rawModArg & ~Modifier.transparent;
+    final spaceMod = modArg;
+    final ulColor = _resolveOscColorArg(_currentStyle.underlineColor, null);
+    final uri = _activeUri;
+    for (var dy = 0; dy < actualRows; dy++) {
+      final y = startY + dy;
+      final rowOffset = y * width;
+      _clearOverlappingTextSizing(active, startX, y, actualCols);
+      _clearSplitWideEdges(active, rowOffset, startX, startX + actualCols);
+      for (var dx = 0; dx < actualCols; dx++) {
+        final idx = rowOffset + startX + dx;
+        final isCont = dx != 0 || dy != 0;
+        if (isCont) {
+          active.glyphCellList.setCodeAt(idx, GlyphCellList.spaceCode);
+        } else {
+          active.characters[idx] = text;
+        }
+        final attrIdx = idx * 3;
+        active.attributes[attrIdx] = fgArg;
+        active.attributes[attrIdx + 1] = bgArg;
+        active.attributes[attrIdx + 2] = isCont ? spaceMod : modArg;
+        active.setUnderlineColorAt(idx, ulColor);
+        active.setUriAt(idx, uri);
+        final bits = KittyTextSizing.pack(
+          scale: meta.scale,
+          explicitWidth: packedW,
+          numerator: meta.numerator,
+          denominator: meta.denominator,
+          vAlign: meta.vAlign,
+          hAlign: meta.hAlign,
+          isContinuation: isCont,
+          originDx: dx,
+          originDy: dy,
+        ).bits;
+        active.setTextSizingAt(idx, bits);
+      }
+    }
+  }
+
+  void _handleOsc5522(String payload) {
+    final semi = payload.indexOf(';');
+    final metaPart = semi < 0 ? payload : payload.substring(0, semi);
+    final bodyPart = semi < 0 ? '' : payload.substring(semi + 1);
+    final meta = _parseOsc5522Meta(metaPart);
+    switch (meta.type) {
+      case 'read':
+        _handleOsc5522Read(meta, bodyPart);
+      case 'write':
+        _handleOsc5522WriteStart(meta, bodyPart);
+      case 'wdata':
+        _handleOsc5522WriteData(meta, bodyPart);
+      default:
+        _replyOsc5522('write', 'EINVAL', meta.id);
+    }
+  }
+
+  static ({String type, String loc, String? mime, String id}) _parseOsc5522Meta(
+    String metaPart,
+  ) {
+    var type = '';
+    var loc = 'clipboard';
+    String? mime;
+    var id = '';
+    for (final entry in metaPart.split(':')) {
+      final eq = entry.indexOf('=');
+      if (eq <= 0) continue;
+      final k = entry.substring(0, eq).trim();
+      final v = entry.substring(eq + 1).trim();
+      switch (k) {
+        case 'type':
+          type = v;
+        case 'loc':
+          loc = v;
+        case 'mime':
+          mime = v;
+        case 'id':
+          id = v;
+      }
+    }
+    return (type: type, loc: loc, mime: mime, id: id);
+  }
+
+  static String? _resolveOsc5522Selection(String loc) => switch (loc) {
+    '' || 'clipboard' => 'c',
+    'primary' => 'p',
+    _ => null,
+  };
+
+  static String _formatOsc5522Reply(String type, String status, String id) {
+    final safeId = _sanitizeOsc99Id(id);
+    final idSuffix = safeId.isEmpty ? '' : ':id=$safeId';
+    return '\x1b]5522;type=$type:status=$status$idSuffix\x1b\\';
+  }
+
+  void _replyOsc5522(String type, String status, String id) {
+    _emitReply(_formatOsc5522Reply(type, status, id));
+  }
+
+  static const String _osc5522PlainTextMimeB64 = 'dGV4dC9wbGFpbg==';
+  static const int _osc5522DataChunkChars = 4096;
+
+  bool _isClipboardReadPermitted() {
+    if (!allowClipboardRead || onClipboardRead == null) return false;
+    return canReadClipboard?.call() ?? true;
+  }
+
+  static String? _validateOsc5522ReadMimes(String bodyPart) {
+    final trimmed = bodyPart.trim();
+    if (trimmed.isEmpty) return null;
+    var hasSupportedMime = false;
+    for (final token in trimmed.split(_whitespaceRegex)) {
+      if (token.isEmpty) continue;
+      final decoded = _decodeOsc5522Mime(token);
+      if (decoded == null) return 'EINVAL';
+      if (_isSupportedOsc5522Mime(decoded)) hasSupportedMime = true;
+    }
+    return hasSupportedMime ? null : 'ENOSYS';
+  }
+
+  static List<int> _encodeBoundedClipboardUtf8(String text, int maxBytes) {
+    final full = utf8.encode(text);
+    if (full.length <= maxBytes) return full;
+    var end = maxBytes;
+    while (end > 0 && (full[end] & 0xC0) == 0x80) {
+      end--;
+    }
+    return full.sublist(0, end);
+  }
+
+  List<String> _buildOsc5522ReadReplies(String id, String? text) {
+    final replies = <String>[_formatOsc5522Reply('read', 'OK', id)];
+    if (text != null && text.isNotEmpty) {
+      final safeId = _sanitizeOsc99Id(id);
+      final idSuffix = safeId.isEmpty ? '' : ':id=$safeId';
+      final encoded = base64Encode(
+        _encodeBoundedClipboardUtf8(text, _maxOsc5522DecodedBytes),
+      );
+      for (var i = 0; i < encoded.length; i += _osc5522DataChunkChars) {
+        final end = math.min(i + _osc5522DataChunkChars, encoded.length);
+        final chunk = encoded.substring(i, end);
+        replies.add(
+          '\x1b]5522;type=read:status=DATA:mime=$_osc5522PlainTextMimeB64'
+          '$idSuffix;$chunk\x1b\\',
+        );
+      }
+    }
+    replies.add(_formatOsc5522Reply('read', 'DONE', id));
+    return replies;
+  }
+
+  void _completeAsyncOsc5522Read({
+    required int epoch,
+    required _ReplyQueueEntry? slot,
+    required String selection,
+    required String id,
+    required String? text,
+    required bool failed,
+  }) {
+    if (_disposed || epoch != _clipboardReadEpoch) return;
+    if (!_isClipboardReadPermitted()) {
+      onClipboardReadBlocked?.call(selection);
+      _finishAsyncReplySlot(slot, [_formatOsc5522Reply('read', 'EPERM', id)]);
+      return;
+    }
+    final replies = failed
+        ? [_formatOsc5522Reply('read', 'EIO', id)]
+        : _buildOsc5522ReadReplies(id, text);
+    _finishAsyncReplySlot(slot, replies);
+  }
+
+  void _handleOsc5522Read(
+    ({String type, String loc, String? mime, String id}) meta,
+    String bodyPart,
+  ) {
+    final selection = _resolveOsc5522Selection(meta.loc);
+    if (selection == null) {
+      _replyOsc5522('read', 'ENOSYS', meta.id);
+      return;
+    }
+    if (!_isClipboardReadPermitted()) {
+      onClipboardReadBlocked?.call(selection);
+      _replyOsc5522('read', 'EPERM', meta.id);
+      return;
+    }
+    final mimeError = _validateOsc5522ReadMimes(bodyPart);
+    if (mimeError != null) {
+      _replyOsc5522('read', mimeError, meta.id);
+      return;
+    }
+    final reader = onClipboardRead!;
+    try {
+      final result = reader(selection);
+      if (result is Future<String?>) {
+        final epoch = _clipboardReadEpoch;
+        final slot = _enqueuePendingAsyncReply();
+        unawaited(
+          result.then(
+            (text) => _completeAsyncOsc5522Read(
+              epoch: epoch,
+              slot: slot,
+              selection: selection,
+              id: meta.id,
+              text: text,
+              failed: false,
+            ),
+            onError: (_, _) => _completeAsyncOsc5522Read(
+              epoch: epoch,
+              slot: slot,
+              selection: selection,
+              id: meta.id,
+              text: null,
+              failed: true,
+            ),
+          ),
+        );
+      } else {
+        for (final reply in _buildOsc5522ReadReplies(meta.id, result)) {
+          _emitReply(reply);
+        }
+      }
+    } on Object {
+      _replyOsc5522('read', 'EIO', meta.id);
+    }
+  }
+
+  void _handleOsc5522WriteStart(
+    ({String type, String loc, String? mime, String id}) meta,
+    String bodyPart,
+  ) {
+    _pendingOsc5522Write = null;
+    final selection = _resolveOsc5522Selection(meta.loc);
+    if (selection == null) {
+      _replyOsc5522('write', 'EINVAL', meta.id);
+      return;
+    }
+    if (meta.mime == null && bodyPart.isEmpty) {
+      _pendingOsc5522Write = _PendingOsc5522Write(
+        selection: selection,
+        id: meta.id,
+        denied: !allowClipboardWrite,
+      );
+      return;
+    }
+    if (!allowClipboardWrite) {
+      _replyOsc5522('write', 'EPERM', meta.id);
+      return;
+    }
+    final decodedMime = meta.mime != null
+        ? _decodeOsc5522Mime(meta.mime!)
+        : null;
+    if (decodedMime == null || !_isSupportedOsc5522Mime(decodedMime)) {
+      _replyOsc5522('write', 'EINVAL', meta.id);
+      return;
+    }
+    final bytes = _decodeOsc5522Data(bodyPart);
+    if (bytes == null || bytes.length > _maxOsc5522DecodedBytes) {
+      _replyOsc5522('write', 'EINVAL', meta.id);
+      return;
+    }
+    final text = utf8.decode(bytes, allowMalformed: true);
+    onClipboardWrite?.call(selection, text);
+    _replyOsc5522('write', 'DONE', meta.id);
+  }
+
+  void _handleOsc5522WriteData(
+    ({String type, String loc, String? mime, String id}) meta,
+    String bodyPart,
+  ) {
+    final pending = _pendingOsc5522Write;
+    if (pending == null) {
+      _replyOsc5522('write', 'EINVAL', meta.id);
+      return;
+    }
+    if (meta.mime == null && bodyPart.isEmpty) {
+      _finishOsc5522Write(pending);
+      return;
+    }
+    if (pending.denied || pending.failed) return;
+    if (meta.mime != null) {
+      final decodedMime = _decodeOsc5522Mime(meta.mime!);
+      if (decodedMime == null) {
+        pending.failed = true;
+        pending.textBytes.clear();
+        return;
+      }
+      pending.activeMime = _normalizeOsc5522Mime(decodedMime);
+    }
+    final activeMime = pending.activeMime;
+    if (activeMime == null) {
+      pending.failed = true;
+      pending.textBytes.clear();
+      return;
+    }
+    if (!_isSupportedOsc5522Mime(activeMime)) return;
+    if (pending.capturedMime == null) {
+      pending.capturedMime = activeMime;
+    } else if (pending.capturedMime != activeMime) {
+      return;
+    }
+    if (bodyPart.isEmpty) return;
+    final bytes = _decodeOsc5522Data(bodyPart);
+    if (bytes == null ||
+        pending.textBytes.length + bytes.length > _maxOsc5522DecodedBytes) {
+      pending.failed = true;
+      pending.textBytes.clear();
+      return;
+    }
+    pending.textBytes.add(bytes);
+  }
+
+  void _finishOsc5522Write(_PendingOsc5522Write pending) {
+    _pendingOsc5522Write = null;
+    if (pending.denied || !allowClipboardWrite) {
+      _replyOsc5522('write', 'EPERM', pending.id);
+      return;
+    }
+    if (pending.failed || pending.capturedMime == null) {
+      _replyOsc5522('write', 'EINVAL', pending.id);
+      return;
+    }
+    final text = utf8.decode(
+      pending.textBytes.takeBytes(),
+      allowMalformed: true,
+    );
+    onClipboardWrite?.call(pending.selection, text);
+    _replyOsc5522('write', 'DONE', pending.id);
+  }
+
+  static String? _decodeOsc5522Mime(String b64Mime) {
+    final cleaned = b64Mime.replaceAll(_whitespaceRegex, '');
+    if (cleaned.isEmpty || cleaned.length % 4 == 1) return null;
+    try {
+      final bytes = base64.decode(base64.normalize(cleaned));
+      return utf8.decode(bytes);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static String _normalizeOsc5522Mime(String mime) =>
+      mime.trim().toLowerCase().replaceAll(' ', '');
+
+  static bool _isSupportedOsc5522Mime(String mime) {
+    final normalized = _normalizeOsc5522Mime(mime);
+    return normalized == 'text/plain' ||
+        normalized == 'text/plain;charset=utf-8';
+  }
+
+  static Uint8List? _decodeOsc5522Data(String body) {
+    final cleaned = body.replaceAll(_whitespaceRegex, '');
+    if (cleaned.isEmpty) return Uint8List(0);
+    if (cleaned.length % 4 == 1) return null;
+    try {
+      return base64.decode(base64.normalize(cleaned));
+    } on FormatException {
+      return null;
     }
   }
 
@@ -3187,13 +4622,14 @@ final class VirtualTerminal implements TerminalHandler {
   /// Active terminal color scheme used for `CSI ? 996 n` and `DECSET 2031`.
   TerminalBrightness get colorScheme => _colorScheme;
 
-  /// Updates [colorScheme] and notifies subscribers if mode `2031` is enabled.
+  /// Updates [colorScheme] and notifies listeners (and subscribers if mode `2031` is enabled).
   void setColorScheme(TerminalBrightness scheme) {
     if (_colorScheme == scheme) return;
     _colorScheme = scheme;
     if (_colorSchemeReporting) {
       _replyColorScheme();
     }
+    _notifyListeners();
   }
 
   Color _resolveIndexedColor(int index) {
@@ -3233,7 +4669,7 @@ final class VirtualTerminal implements TerminalHandler {
       final spec = parts[i + 1].trim();
       if (spec == '?') {
         final color = _resolveIndexedColor(index);
-        onReply?.call('\x1b]4;$index;${_formatX11Rgb(color)}\x1b\\');
+        _emitReply('\x1b]4;$index;${_formatX11Rgb(color)}\x1b\\');
         continue;
       }
       final parsed = _parseX11Color(spec);
@@ -3272,7 +4708,7 @@ final class VirtualTerminal implements TerminalHandler {
       final spec = parts[i].trim();
       if (spec == '?') {
         final color = _effectiveDynamicColor(code);
-        onReply?.call('\x1b]$code;${_formatX11Rgb(color)}\x1b\\');
+        _emitReply('\x1b]$code;${_formatX11Rgb(color)}\x1b\\');
         continue;
       }
       final parsed = _parseX11Color(spec);
@@ -3336,6 +4772,91 @@ final class VirtualTerminal implements TerminalHandler {
     };
   }
 
+  void _handleOsc22(String payload) {
+    if (payload.startsWith('?')) {
+      _replyOsc22Query(payload.substring(1));
+      return;
+    }
+    final before = mouseCursorShape;
+    if (payload.startsWith('>')) {
+      _pushOsc22Shapes(payload.substring(1));
+    } else if (payload.startsWith('<')) {
+      if (_pointerShapeStack.isNotEmpty) {
+        _pointerShapeStack.removeLast();
+      }
+    } else {
+      final raw = payload.startsWith('=') ? payload.substring(1) : payload;
+      _setOsc22Shape(raw);
+    }
+    final after = mouseCursorShape;
+    if (after != before) {
+      _markDirty();
+      onMouseCursorChanged?.call(after);
+    }
+  }
+
+  void _replyOsc22Query(String queryBody) {
+    if (queryBody.isEmpty) {
+      _emitReply('\x1b]22;\x1b\\');
+      return;
+    }
+    final results = <String>[];
+    final tokens = queryBody.split(',');
+    final count = math.min(tokens.length, _maxOsc22QueryTokens);
+    for (var i = 0; i < count; i++) {
+      final token = tokens[i].trim();
+      if (token == '__current__') {
+        results.add(
+          mouseCursorShape ?? (_pointerShapeStack.isEmpty ? '0' : 'default'),
+        );
+      } else {
+        results.add(MousePointer.fromOsc22Name(token) != null ? '1' : '0');
+      }
+    }
+    _emitReply('\x1b]22;${results.join(',')}\x1b\\');
+  }
+
+  static ({bool valid, String? value}) _parseOsc22Shape(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed == 'default') {
+      return (valid: true, value: null);
+    }
+    if (!_osc22ValidShapeRegex.hasMatch(trimmed)) {
+      return (valid: false, value: null);
+    }
+    return (valid: true, value: trimmed);
+  }
+
+  void _pushOsc22Shapes(String namesPart) {
+    for (final raw in namesPart.split(',')) {
+      final parsed = _parseOsc22Shape(raw);
+      if (!parsed.valid) continue;
+      if (_pointerShapeStack.length >= _maxPointerShapeStackDepth) {
+        _pointerShapeStack.removeAt(0);
+      }
+      _pointerShapeStack.add(parsed.value);
+    }
+  }
+
+  void _setOsc22Shape(String raw) {
+    final parsed = _parseOsc22Shape(raw);
+    if (!parsed.valid) return;
+    final normalized = parsed.value;
+    if (normalized == null) {
+      if (_pointerShapeStack.length <= 1) {
+        _pointerShapeStack.clear();
+      } else {
+        _pointerShapeStack[_pointerShapeStack.length - 1] = null;
+      }
+      return;
+    }
+    if (_pointerShapeStack.isEmpty) {
+      _pointerShapeStack.add(normalized);
+    } else {
+      _pointerShapeStack[_pointerShapeStack.length - 1] = normalized;
+    }
+  }
+
   void _handleOsc99(String payload) {
     final semi = payload.indexOf(';');
     if (semi < 0) {
@@ -3357,6 +4878,14 @@ final class VirtualTerminal implements TerminalHandler {
 
   void _processKittyOsc99(String metaPart, String bodyPart) {
     final meta = _parseOsc99Meta(metaPart);
+    if (meta.payloadType == '?') {
+      final safeId = _sanitizeOsc99Id(meta.id);
+      final idPrefix = safeId.isEmpty ? '' : 'i=$safeId:';
+      _emitReply(
+        '\x1b]99;${idPrefix}p=?;a=report:c=1:p=title,body,close,?\x1b\\',
+      );
+      return;
+    }
     if (meta.payloadType == 'close') {
       _pendingOsc99.remove(meta.id);
       return;
@@ -3516,6 +5045,65 @@ final class VirtualTerminal implements TerminalHandler {
     return int.tryParse(token);
   }
 
+  static String? _formatOsc52ReadReply(String selection, String? text) {
+    if (text == null) return null;
+    final encoded = base64Encode(
+      _encodeBoundedClipboardUtf8(text, _maxOsc52DecodedBytes),
+    );
+    return '\x1b]52;$selection;$encoded\x1b\\';
+  }
+
+  void _completeAsyncOsc52Read({
+    required int epoch,
+    required _ReplyQueueEntry? slot,
+    required String selection,
+    required String? text,
+  }) {
+    if (_disposed || epoch != _clipboardReadEpoch) return;
+    if (!_isClipboardReadPermitted()) {
+      onClipboardReadBlocked?.call(selection);
+      _finishAsyncReplySlot(slot, const <String>[]);
+      return;
+    }
+    final reply = _formatOsc52ReadReply(selection, text);
+    _finishAsyncReplySlot(
+      slot,
+      reply == null ? const <String>[] : <String>[reply],
+    );
+  }
+
+  void _dispatchOsc52Read(String selection) {
+    final reader = onClipboardRead!;
+    try {
+      final result = reader(selection);
+      if (result is Future<String?>) {
+        final epoch = _clipboardReadEpoch;
+        final slot = _enqueuePendingAsyncReply();
+        unawaited(
+          result.then(
+            (text) => _completeAsyncOsc52Read(
+              epoch: epoch,
+              slot: slot,
+              selection: selection,
+              text: text,
+            ),
+            onError: (_, _) => _completeAsyncOsc52Read(
+              epoch: epoch,
+              slot: slot,
+              selection: selection,
+              text: null,
+            ),
+          ),
+        );
+      } else {
+        final reply = _formatOsc52ReadReply(selection, result);
+        if (reply != null) _emitReply(reply);
+      }
+    } on Object {
+      // Ignore host clipboard read errors.
+    }
+  }
+
   void _handleOsc52(String payload) {
     if (payload.length > _maxOsc52PayloadLength) return;
     final semi = payload.indexOf(';');
@@ -3524,9 +5112,15 @@ final class VirtualTerminal implements TerminalHandler {
     final selection = rawSelection.isEmpty ? 'c' : rawSelection;
     final body = payload.substring(semi + 1).trim();
     if (body == '?') {
-      onClipboardReadBlocked?.call(selection);
+      if (!_osc52ReadSelectionRegex.hasMatch(selection)) return;
+      if (!_isClipboardReadPermitted()) {
+        onClipboardReadBlocked?.call(selection);
+        return;
+      }
+      _dispatchOsc52Read(selection);
       return;
     }
+    if (!allowClipboardWrite) return;
     final writer = onClipboardWrite;
     if (writer == null) return;
     final text = _decodeOsc52Payload(body);
@@ -3621,4 +5215,13 @@ final class _ParserStringSink extends StringConversionSinkBase {
 
   @override
   void close() {}
+}
+
+final class _ReplyQueueEntry {
+  bool ready;
+  List<String>? replies;
+
+  _ReplyQueueEntry.pending() : ready = false;
+
+  _ReplyQueueEntry.ready(String reply) : ready = true, replies = [reply];
 }

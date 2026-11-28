@@ -1,3 +1,5 @@
+import 'dart:math' show min;
+
 import 'package:termui/termui.dart';
 
 /// A widget for displaying tabular columns of data with optional row selection.
@@ -5,9 +7,13 @@ import 'package:termui/termui.dart';
 /// ### Column Widths and Layout Alignment
 /// - Layout alignments are governed by [columnWidths], representing the physical
 ///   column span sizes in character cells.
-/// - Cell text content is truncated or space-padded to exactly fit the specified
-///   width of its column.
+/// - Plain-text cell content is sanitized to a single line and truncated or
+///   space-padded to fit its visible column width. Columns past the table's right
+///   edge are clipped.
 /// - Separate cells within the same row are separated by a space divider character.
+/// - [Widget] cells paint inside a clipped [Viewport] and register a selectable
+///   region on the [Buffer]. Plain-text cells write directly to the [Buffer]
+///   without registering per-cell selectable regions.
 ///
 /// ### Row Selection and Scrolling
 /// - Selected row index is tracked via [selectedRowIndex].
@@ -243,101 +249,111 @@ class TableElement extends Element {
       return;
     }
 
-    // 1. Render Headers
+    _paintHeader(buffer, offset, table, w);
+    buffer.writeString(offset.dx, offset.dy + 1, '─' * w, table.borderStyle);
+
+    final usableHeight = h - 2;
+    final visibleRows = min(
+      usableHeight,
+      table.rows.length - table.scrollOffset,
+    );
+    for (var r = 0; r < visibleRows; r++) {
+      final rowIdx = table.scrollOffset + r;
+      final currentStyle = rowIdx == table.selectedRowIndex
+          ? table.selectedRowStyle
+          : table.rowStyle;
+      _paintRow(
+        buffer,
+        offset,
+        table,
+        rowIdx,
+        offset.dy + 2 + r,
+        w,
+        currentStyle,
+      );
+    }
+  }
+
+  void _paintHeader(Buffer buffer, Offset offset, Table table, int width) {
     final headerSb = StringBuffer();
     for (var i = 0; i < table.headers.length; i++) {
-      final width = resolvedColumnWidths[i];
-      final text = table.headers[i];
-      final padded = padOrTruncate(text, width);
-      headerSb.write(padded);
+      final colWidth = resolvedColumnWidths[i];
+      final text = _sanitizeSingleLine(table.headers[i]);
+      headerSb.write(padOrTruncate(text, colWidth));
       if (i < table.headers.length - 1) headerSb.write(' ');
     }
 
-    final int columnsTotalWidth =
-        resolvedColumnWidths.fold<int>(0, (prev, val) => prev + val) +
-        (table.headers.isNotEmpty ? table.headers.length - 1 : 0);
-
-    String headerStr;
-    if (columnsTotalWidth <= w) {
-      if (columnsTotalWidth < w) {
-        headerSb.write(' ' * (w - columnsTotalWidth));
-      }
-      headerStr = headerSb.toString();
-    } else {
-      headerStr = padOrTruncate(headerSb.toString(), w);
+    if (totalContentWidth < width) {
+      headerSb.write(' ' * (width - totalContentWidth));
     }
+    final headerStr = totalContentWidth <= width
+        ? headerSb.toString()
+        : padOrTruncate(headerSb.toString(), width);
     buffer.writeString(offset.dx, offset.dy, headerStr, table.headerStyle);
+  }
 
-    // 2. Render Header Divider Line
-    final dividerChar = '─';
-    final divider = dividerChar * w;
-    buffer.writeString(offset.dx, offset.dy + 1, divider, table.borderStyle);
+  void _paintRow(
+    Buffer buffer,
+    Offset offset,
+    Table table,
+    int rowIdx,
+    int rowY,
+    int width,
+    Style currentStyle,
+  ) {
+    final rowData = table.rows[rowIdx];
+    final lastCol = table.headers.length - 1;
 
-    // 3. Render Rows
-    final usableHeight = h - 2;
-    for (var r = 0; r < usableHeight; r++) {
-      final rowIdx = table.scrollOffset + r;
-      if (rowIdx >= table.rows.length) break;
+    for (var c = 0; c <= lastCol; c++) {
+      final cellStartX = columnXOffsets[c];
+      if (cellStartX >= width) break;
 
-      final rowData = table.rows[rowIdx];
-      final isSelected = rowIdx == table.selectedRowIndex;
-      final currentStyle = isSelected ? table.selectedRowStyle : table.rowStyle;
+      final colWidth = resolvedColumnWidths[c];
+      final visibleWidth = min(colWidth, width - cellStartX);
+      final cellData = c < rowData.length ? rowData[c] : '';
+      final cellX = offset.dx + cellStartX;
 
-      int startX = 0;
-      for (var c = 0; c < table.headers.length; c++) {
-        final colWidth = resolvedColumnWidths[c];
-        final cellData = c < rowData.length ? rowData[c] : '';
-        final cellStartX = columnXOffsets[c];
-
-        final cellRect = Rect(
-          offset.dx + cellStartX,
-          offset.dy + 2 + r,
-          colWidth,
-          1,
-        );
-        final vp = Viewport(buffer, cellRect);
-
-        if (cellData case Widget _) {
-          vp.fillAttributes(
+      if (visibleWidth > 0 && cellData is Widget) {
+        final cellRect = Rect(cellX, rowY, visibleWidth, 1);
+        final vp = Viewport(buffer, cellRect)
+          ..fillAttributes(
             char: ' ',
             fg: currentStyle.foreground?.argb ?? 0,
             bg: currentStyle.background?.argb ?? 0,
             modifiers: currentStyle.modifiers,
           );
-          final cellEl = cellElements[rowIdx][c];
-          if (cellEl != null) {
-            cellEl.paint(vp, Offset.zero);
-          }
-        } else {
-          final cellText = '$cellData';
-          final padded = padOrTruncate(cellText, colWidth);
-          vp.writeString(0, 0, padded, currentStyle);
-        }
-
-        if (c < table.headers.length - 1) {
-          final sepX = cellStartX + colWidth;
-          if (sepX < w) {
-            buffer.writeString(
-              offset.dx + sepX,
-              offset.dy + 2 + r,
-              ' ',
-              currentStyle,
-            );
-          }
-        }
-
-        startX += colWidth + 1;
-      }
-
-      if (startX < w) {
-        final remainder = w - startX;
+        cellElements[rowIdx][c]?.paint(vp, Offset.zero);
+      } else if (visibleWidth > 0) {
+        final cellText = _sanitizeSingleLine('$cellData');
         buffer.writeString(
-          offset.dx + startX,
-          offset.dy + 2 + r,
-          ' ' * remainder,
+          cellX,
+          rowY,
+          padOrTruncate(cellText, visibleWidth),
           currentStyle,
         );
       }
+
+      final sepX = cellStartX + colWidth;
+      if (c < lastCol && sepX < width) {
+        buffer.writeString(offset.dx + sepX, rowY, ' ', currentStyle);
+      }
     }
+
+    if (totalContentWidth < width) {
+      buffer.writeString(
+        offset.dx + totalContentWidth,
+        rowY,
+        ' ' * (width - totalContentWidth),
+        currentStyle,
+      );
+    }
+  }
+
+  static String _sanitizeSingleLine(String text) {
+    if (!text.contains('\n') && !text.contains('\r')) return text;
+    return text
+        .replaceAll('\r\n', ' ')
+        .replaceAll('\r', ' ')
+        .replaceAll('\n', ' ');
   }
 }

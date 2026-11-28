@@ -1,15 +1,21 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_gpu/gpu.dart' as gpu;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:source_span/source_span.dart';
 import 'package:termui_flutter/src/rendering/builtin_shaders.dart';
+import 'package:termui_flutter/src/rendering/gpu_atlas_batch.dart';
 import 'package:termui_flutter/src/rendering/gpu_atlas_shaders.dart';
 import 'package:termui_flutter/src/rendering/impellerc_compiler_io.dart';
 import 'package:termui_flutter/src/rendering/impellerc_compiler_stub.dart'
     as stub;
 import 'package:termui_flutter/src/rendering/shader_backend.dart';
 import 'package:termui_flutter/src/rendering/shader_backend_gpu.dart';
+import 'package:termui_flutter/src/rendering/shader_diagnostic_parser.dart';
 import 'package:termui_flutter/src/rendering/shader_region_painter.dart';
 import 'package:termui_flutter/src/rendering/shader_spec.dart';
 import 'package:termui_flutter/src/rendering/shadertoy_glsl_shim.dart';
@@ -222,6 +228,310 @@ void main() {
         contains('without diagnostic output'),
       );
     });
+
+    test('parseImpellercDiagnostics extracts multi-error, warning, and info spans with shim clamping', () {
+      const userSource = '''
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  float mixVal = max(0.0, x);
+  vec4 col = unknownVar;
+  fragColor = col;
+}
+''';
+      const log = '''
+Compilation failed for bundled shader "TerminalShaderFragment".
+"TerminalShaderFragment": GLSL to SPIRV failed; Compilation error. 3 error(s) and 1 warning(s).
+TerminalShaderFragment:77: warning: 'x' : variable is not initialized
+TerminalShaderFragment:78: error: 'unknownVar' : undeclared identifier
+TerminalShaderFragment:78: error: '=' : cannot convert from ' temp float' to ' temp highp 4-component vector of float'
+TerminalShaderFragment:79:15: info: 'col' : value truncated
+TerminalShaderVertex:4: error: 'a_pos' : invalid location
+TerminalShaderFragment:50: error: preamble failure
+TerminalShaderFragment:120: error: epilogue failure
+''';
+      final diagnostics = parseImpellercDiagnostics(
+        log,
+        userSource: userSource,
+        shimPrefixLineCount: 75,
+      );
+      final sourceFile = SourceFile.fromString(userSource);
+      expect(diagnostics, hasLength(7));
+
+      // Whole-word match finds 'x', not 'mixVal' or 'max'.
+      expect(diagnostics[0].severity, ShaderDiagnosticSeverity.warning);
+      expect(diagnostics[0].origin, ShaderDiagnosticOrigin.compiler);
+      expect(diagnostics[0].line, 2);
+      expect(diagnostics[0].toSourceSpan(sourceFile)!.text, 'x');
+
+      // Quoted identifier token span.
+      expect(diagnostics[1].severity, ShaderDiagnosticSeverity.error);
+      expect(diagnostics[1].line, 3);
+      expect(diagnostics[1].toSourceSpan(sourceFile)!.text, 'unknownVar');
+
+      // Quoted operator token span.
+      expect(diagnostics[2].line, 3);
+      expect(diagnostics[2].toSourceSpan(sourceFile)!.text, '=');
+
+      // Explicit column + info severity.
+      expect(diagnostics[3].severity, ShaderDiagnosticSeverity.info);
+      expect(diagnostics[3].line, 4);
+      expect(diagnostics[3].column, 15);
+      expect(diagnostics[3].toSourceSpan(sourceFile)!.text, 'col');
+
+      // Vertex shader error does not subtract fragment shim prefix.
+      expect(diagnostics[4].line, 4);
+
+      // Preamble and epilogue errors clamp into [1, userLineCount].
+      expect(diagnostics[5].line, 1);
+      expect(diagnostics[6].line, 5);
+
+      // firstErrorDiagnostic skips leading warnings.
+      expect(firstErrorDiagnostic(diagnostics), equals(diagnostics[1]));
+      expect(
+        firstErrorDiagnostic(<ShaderDiagnostic>[diagnostics[0]]),
+        equals(diagnostics[0]),
+      );
+      expect(firstErrorDiagnostic(const <ShaderDiagnostic>[]), isNull);
+
+      // Empty/whitespace and unstructured fallback logs.
+      expect(
+        parseImpellercDiagnostics('  \n\t ', userSource: userSource),
+        isEmpty,
+      );
+      final fallback = parseImpellercDiagnostics(
+        'linker: error: undefined symbol',
+        userSource: userSource,
+      );
+      expect(fallback, hasLength(1));
+      expect(fallback.single.line, isNull);
+      expect(fallback.single.message, 'undefined symbol');
+      expect(
+        parseImpellercDiagnostics(
+          'plain failure\nsecond',
+          userSource: '',
+        ).single.message,
+        'plain failure',
+      );
+      // Empty userSource still subtracts offset and clamps low values to 1.
+      expect(
+        parseImpellercDiagnostics(
+          'ERROR: 0:10: syntax error',
+          userSource: '',
+          shimPrefixLineCount: 20,
+        ).single.line,
+        1,
+      );
+    });
+
+    test('parseWebGlDiagnostics parses ANGLE, Mesa, generic line, and link logs with token spans', () {
+      const userSource = '''
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  float unusedVar = 1.0;
+  fragColor = badToken + 1.0;
+}
+''';
+      final sourceFile = SourceFile.fromString(userSource);
+
+      // ANGLE multi-error/warning log with trailing NUL byte.
+      const angleLog =
+          "WARNING: 0:42: 'unusedVar' : unused variable\n"
+          "ERROR: 0:43: 'badToken' : undeclared identifier\n"
+          "ERROR: 0:43: '' : syntax error\u0000";
+      final angleDiags = parseWebGlDiagnostics(
+        angleLog,
+        userSource: userSource,
+        prefixLineOffset: 40,
+      );
+      expect(angleDiags, hasLength(3));
+      expect(angleDiags[0].severity, ShaderDiagnosticSeverity.warning);
+      expect(angleDiags[0].line, 2);
+      expect(angleDiags[0].toSourceSpan(sourceFile)!.text, 'unusedVar');
+      expect(angleDiags[1].severity, ShaderDiagnosticSeverity.error);
+      expect(angleDiags[1].line, 3);
+      expect(angleDiags[1].toSourceSpan(sourceFile)!.text, 'badToken');
+      expect(angleDiags[2].line, 3);
+      expect(angleDiags[2].column, isNull);
+
+      // Mesa multi-error/warning log with explicit 1-based columns.
+      const mesaLog =
+          "0:42(9): warning: unused variable 'unusedVar'\n"
+          "0:43(15): error: 'badToken' undeclared\n"
+          '0:43(24): error: invalid operator\n'
+          '0:43(15): preprocessor error: bad directive\n';
+      final mesaDiags = parseWebGlDiagnostics(
+        mesaLog,
+        userSource: userSource,
+        prefixLineOffset: 40,
+      );
+      expect(mesaDiags, hasLength(4));
+      expect(mesaDiags[0].severity, ShaderDiagnosticSeverity.warning);
+      expect(mesaDiags[0].line, 2);
+      expect(mesaDiags[0].column, 9);
+      expect(mesaDiags[0].toSourceSpan(sourceFile)!.text, 'unusedVar');
+      expect(mesaDiags[1].line, 3);
+      expect(mesaDiags[1].column, 15);
+      expect(mesaDiags[1].toSourceSpan(sourceFile)!.text, 'badToken');
+      expect(mesaDiags[2].column, 24);
+      expect(mesaDiags[2].length, 1);
+      expect(mesaDiags[3].severity, ShaderDiagnosticSeverity.error);
+      expect(mesaDiags[3].toSourceSpan(sourceFile)!.text, 'badToken');
+
+      // Generic line fallback with severities + link fallback + empty log.
+      const genericLog =
+          'WARNING: implicit cast on line 42\n'
+          'NOTE: check precision on line 43\n'
+          'ERROR: syntax error at line 99\n';
+      final genericDiags = parseWebGlDiagnostics(
+        genericLog,
+        userSource: userSource,
+        prefixLineOffset: 40,
+      );
+      expect(genericDiags, hasLength(3));
+      expect(genericDiags[0].severity, ShaderDiagnosticSeverity.warning);
+      expect(genericDiags[0].line, 2);
+      expect(genericDiags[1].severity, ShaderDiagnosticSeverity.info);
+      expect(genericDiags[1].line, 3);
+      expect(genericDiags[2].severity, ShaderDiagnosticSeverity.error);
+      expect(genericDiags[2].line, 4);
+
+      final linkDiag = parseWebGlDiagnostics(
+        'Fragment shader failed to link.\u0000',
+        userSource: userSource,
+        prefixLineOffset: 40,
+      );
+      expect(linkDiag, hasLength(1));
+      expect(linkDiag.single.line, isNull);
+      expect(linkDiag.single.message, 'Fragment shader failed to link.');
+      expect(
+        parseWebGlDiagnostics(
+          '\u0000  \n',
+          userSource: userSource,
+          prefixLineOffset: 40,
+        ),
+        isEmpty,
+      );
+
+      // Explicit column on empty line clamps safely.
+      expect(
+        resolveQuotedTokenSpan('', 'bad', explicitColumn: 5),
+        equals((column: 1, length: 1)),
+      );
+      expect(resolveQuotedTokenSpan('', "'foo'"), isNull);
+    });
+
+    test(
+      'avoids quadratic ReDoS on adversarial impellerc and Mesa log lines',
+      () {
+        final swNamedMulti = Stopwatch()..start();
+        parseImpellercDiagnostics('a.glsl' * 1600, userSource: '');
+        swNamedMulti.stop();
+        expect(swNamedMulti.elapsedMilliseconds, lessThan(200));
+
+        final swNamedSingle = Stopwatch()..start();
+        parseImpellercDiagnostics('${'a' * 16000}.glsl', userSource: '');
+        swNamedSingle.stop();
+        expect(swNamedSingle.elapsedMilliseconds, lessThan(200));
+
+        final swMesa = Stopwatch()..start();
+        parseWebGlDiagnostics(
+          '0:1${' ' * 16000}!',
+          userSource: '',
+          prefixLineOffset: 0,
+        );
+        swMesa.stop();
+        expect(swMesa.elapsedMilliseconds, lessThan(200));
+
+        // Delimiter-anchored named file pattern still matches colon- and
+        // whitespace-prefixed compiler lines as well as unprefixed lines.
+        final prefixed = parseImpellercDiagnostics(
+          'impellerc:foo.glsl:1:3: error: bad token',
+          userSource: 'float x = bad;',
+        );
+        expect(prefixed, hasLength(1));
+        expect(prefixed.single.line, equals(1));
+        expect(prefixed.single.column, equals(3));
+
+        // Mesa lines without explicit column still parse with trailing spaces.
+        final mesaNoCol = parseWebGlDiagnostics(
+          '0:12   : warning: precision hint',
+          userSource: '',
+          prefixLineOffset: 0,
+        );
+        expect(mesaNoCol, hasLength(1));
+        expect(mesaNoCol.single.line, equals(12));
+        expect(mesaNoCol.single.column, isNull);
+        expect(mesaNoCol.single.severity, ShaderDiagnosticSeverity.warning);
+      },
+    );
+
+    test('handles empty quotes before real quoted token and skips comments in token lookup', () {
+      const userSource =
+          'void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n'
+          '  fragColor = badToken + 1.0;\n'
+          '}\n';
+      final sourceFile = SourceFile.fromString(userSource);
+      final diags = parseWebGlDiagnostics(
+        "ERROR: 0:42: '' : syntax error, unexpected 'badToken'",
+        userSource: userSource,
+        prefixLineOffset: 40,
+      );
+      expect(diags, hasLength(1));
+      expect(diags.single.line, equals(2));
+      expect(diags.single.column, isNotNull);
+      expect(diags.single.toSourceSpan(sourceFile)!.text, equals('badToken'));
+
+      // Inline block comments and trailing line comments are masked before search.
+      const leadingCommentLine = '/* badToken */ fragColor = badToken;';
+      final leadingSpan = resolveQuotedTokenSpan(
+        leadingCommentLine,
+        "ERROR: 'badToken' : undeclared identifier",
+      );
+      expect(leadingSpan, isNotNull);
+      expect(leadingSpan!.column, equals(28));
+      expect(leadingSpan.length, equals('badToken'.length));
+
+      expect(
+        resolveQuotedTokenSpan(
+          'fragColor = vec4(1.0); // badToken',
+          "ERROR: 'badToken' : undeclared identifier",
+        ),
+        isNull,
+      );
+      expect(
+        resolveQuotedTokenSpan(
+          '/* unclosed badToken',
+          "ERROR: 'badToken' : undeclared identifier",
+        ),
+        isNull,
+      );
+    });
+
+    test(
+      'returns unmodifiable diagnostic lists from impellerc and WebGL parsers',
+      () {
+        final impParsed = parseImpellercDiagnostics(
+          'ERROR: TerminalShaderFragment:5: syntax error',
+          userSource: '',
+        );
+        final impFallback = parseImpellercDiagnostics(
+          'plain failure',
+          userSource: '',
+        );
+        final webParsed = parseWebGlDiagnostics(
+          'ERROR: 0:5: syntax error',
+          userSource: '',
+          prefixLineOffset: 0,
+        );
+        final webFallback = parseWebGlDiagnostics(
+          'Fragment shader failed to link.',
+          userSource: '',
+          prefixLineOffset: 0,
+        );
+        expect(() => impParsed.clear(), throwsUnsupportedError);
+        expect(() => impFallback.clear(), throwsUnsupportedError);
+        expect(() => webParsed.clear(), throwsUnsupportedError);
+        expect(() => webFallback.clear(), throwsUnsupportedError);
+      },
+    );
   });
 
   group('ImpellercCompiler executable and cache path resolution', () {
@@ -590,6 +900,53 @@ void main() {
     );
 
     test(
+      'emits GLSL ES 3.00 (#version 300 es) instead of #version 100 for const array initializers',
+      () async {
+        final cacheDir = Directory.systemTemp.createTempSync(
+          'termui_gles300_shader_cache_',
+        );
+        addTearDown(() => cacheDir.deleteSync(recursive: true));
+
+        final compiler = ImpellercCompiler(
+          impellercPathOverride: realImpellercPath,
+          cacheDirectoryPath: cacheDir.path,
+        );
+
+        const arrayInitShader = '''
+const vec2 kCorners[] = vec2[](
+  vec2(0.0, 0.0),
+  vec2(1.0, 0.0),
+  vec2(0.0, 1.0),
+  vec2(1.0, 1.0)
+);
+
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  vec2 uv = fragCoord / max(iResolution.xy, vec2(1.0));
+  vec2 c = kCorners[int(mod(iTime, 4.0))];
+  fragColor = vec4(uv, c.x, 1.0);
+}
+''';
+
+        final compiled = await compiler.compile(
+          arrayInitShader,
+          shaderId: 'northern_nested_circles_repro',
+        );
+        final bytes = compiled.bytes.buffer.asUint8List(
+          compiled.bytes.offsetInBytes,
+          compiled.bytes.lengthInBytes,
+        );
+        expect(ImpellercCompiler.isValidShaderBundleBytes(bytes), isTrue);
+
+        final bundleText = latin1.decode(bytes);
+        expect(bundleText, contains('#version 300 es'));
+        expect(bundleText, isNot(contains('#version 100')));
+      },
+      skip: realImpellercPath == null
+          ? 'impellerc binary not found in Flutter SDK cache'
+          : false,
+    );
+
+    test(
       'resolveSafeGpuColorFormat maps PixelFormat.unknown to b8g8r8a8UNormInt',
       () {
         expect(
@@ -612,6 +969,50 @@ void main() {
         );
       },
     );
+
+    test('filterHealthyShaderPasses preserves healthy lists without copying and drops failed handles', () {
+      final uniforms = TerminalShaderUniforms(width: 640, height: 480);
+      final ShaderPassInvocation healthy = (
+        handle: const _FakeHandle('bg:healthy'),
+        uniforms: uniforms,
+        prevFrameKey: null,
+      );
+      final ShaderPassInvocation broken = (
+        handle: const _FakeHandle('bg:broken'),
+        uniforms: uniforms,
+        prevFrameKey: null,
+      );
+
+      const empty = <ShaderPassInvocation>[];
+      expect(
+        identical(
+          FlutterGpuShaderBackend.filterHealthyShaderPasses(empty),
+          empty,
+        ),
+        isTrue,
+      );
+
+      final allHealthy = <ShaderPassInvocation>[healthy];
+      expect(
+        identical(
+          FlutterGpuShaderBackend.filterHealthyShaderPasses(allHealthy),
+          allHealthy,
+        ),
+        isTrue,
+      );
+
+      final filtered = FlutterGpuShaderBackend.filterHealthyShaderPasses(
+        <ShaderPassInvocation>[healthy, broken],
+        isFailed: (h) => h.id == 'bg:broken',
+      );
+      expect(filtered.map((p) => p.handle.id), equals(<String>['bg:healthy']));
+
+      final allBroken = FlutterGpuShaderBackend.filterHealthyShaderPasses(
+        <ShaderPassInvocation>[broken],
+        isFailed: (h) => h.id == 'bg:broken',
+      );
+      expect(allBroken, isEmpty);
+    });
 
     test(
       'compiles GpuAtlasShaders instanced Impeller bundle via real impellerc into valid IPSB FlatBuffer',
@@ -837,9 +1238,41 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
                   (e) => e.compilerLog,
                   'compilerLog',
                   contains('TerminalShaderFragment'),
-                ),
+                )
+                .having((e) => e.diagnostics, 'diagnostics', isNotEmpty),
           ),
         );
+
+        // Multi-error shader produces multiple span-annotated ShaderDiagnostics.
+        const multiBrokenShader = '''
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  vec4 a = undeclared_one;
+  vec4 b = undeclared_two;
+  fragColor = a + b;
+}
+''';
+        ShaderCompileException? multiError;
+        try {
+          await compiler.compile(multiBrokenShader, shaderId: 'multi.glsl');
+        } on ShaderCompileException catch (error) {
+          multiError = error;
+        }
+        expect(multiError, isNotNull);
+        expect(multiError!.lineNumber, 2);
+        expect(multiError.message, contains('undeclared_one'));
+        expect(multiError.diagnostics.length, greaterThanOrEqualTo(2));
+
+        final sourceFile = SourceFile.fromString(multiBrokenShader);
+        final firstIdent = multiError.diagnostics.firstWhere(
+          (d) => d.message.contains('undeclared_one'),
+        );
+        final secondIdent = multiError.diagnostics.firstWhere(
+          (d) => d.message.contains('undeclared_two'),
+        );
+        expect(firstIdent.line, 2);
+        expect(firstIdent.toSourceSpan(sourceFile)!.text, 'undeclared_one');
+        expect(secondIdent.line, 3);
+        expect(secondIdent.toSourceSpan(sourceFile)!.text, 'undeclared_two');
       },
       skip: realImpellercPath == null
           ? 'impellerc binary not found in Flutter SDK cache'
@@ -930,6 +1363,23 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           'TerminalShaderFragment:4:',
         ),
         isNull,
+      );
+      const paritySource = 'void mainImage() {\n  fragColor = badVar;\n}\n';
+      const parityLog =
+          "TerminalShaderFragment:12: error: 'badVar' : undeclared identifier\n";
+      expect(
+        stub.ImpellercCompiler.parseDiagnostics(
+          parityLog,
+          userSource: paritySource,
+          shimPrefixLineCount: 10,
+        ),
+        equals(
+          ImpellercCompiler.parseDiagnostics(
+            parityLog,
+            userSource: paritySource,
+            shimPrefixLineCount: 10,
+          ),
+        ),
       );
       expect(stub.ImpellercCompiler.formatCompilerError(' err '), 'err');
       expect(
@@ -1318,6 +1768,240 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             ),
         throwsRangeError,
       );
+    });
+
+    test('KittyTextureUploadCache uploads raw RGBA synchronously, evicts replaced slots, and enforces LRU capacity', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      Future<ui.Image> makeImage(int w, int h, int seed) {
+        final pixels = Uint8List(w * h * 4);
+        for (var i = 0; i < pixels.length; i += 4) {
+          pixels[i] = seed & 0xFF;
+          pixels[i + 1] = 100;
+          pixels[i + 2] = 200;
+          pixels[i + 3] = 255;
+        }
+        final c = Completer<ui.Image>();
+        ui.decodeImageFromPixels(
+          pixels,
+          w,
+          h,
+          ui.PixelFormat.rgba8888,
+          c.complete,
+        );
+        return c.future;
+      }
+
+      GpuKittyQuad makeQuad(
+        ui.Image image, {
+        Uint8List? rawRgbaPixels,
+        Object? cacheSlot,
+      }) => GpuKittyQuad(
+        image: image,
+        rawRgbaPixels: rawRgbaPixels,
+        cacheSlot: cacheSlot,
+        dstX: 0,
+        dstY: 0,
+        dstWidth: image.width.toDouble(),
+        dstHeight: image.height.toDouble(),
+        u0: 0,
+        v0: 0,
+        u1: 1,
+        v1: 1,
+      );
+
+      final img1 = await makeImage(2, 2, 10);
+      final img2 = await makeImage(2, 2, 20);
+      final img3 = await makeImage(2, 2, 30);
+      final img4 = await makeImage(2, 2, 40);
+      addTearDown(() {
+        img1.dispose();
+        img2.dispose();
+        img3.dispose();
+        img4.dispose();
+      });
+
+      // Rejects non-positive initialCapacity with RangeError.
+      expect(
+        () => KittyTextureUploadCache<String>(initialCapacity: 0),
+        throwsRangeError,
+      );
+      expect(
+        () => KittyTextureUploadCache<String>(initialCapacity: -1),
+        throwsRangeError,
+      );
+
+      final cache = KittyTextureUploadCache<String>(initialCapacity: 2);
+      var uploadCount = 0;
+      String? upload(int w, int h, ByteData bytes) {
+        uploadCount++;
+        return 'tex_${uploadCount}_${w}x${h}_${bytes.lengthInBytes}';
+      }
+
+      // Empty quad list resolves immediately without uploading.
+      expect(
+        cache.resolveQuads(const <GpuKittyQuad>[], uploadRawRgba: upload),
+        isEmpty,
+      );
+
+      // Cache miss with valid RGBA32 buffer uploads synchronously and caches.
+      final raw1 = Uint8List.fromList(List<int>.filled(16, 11));
+      final first = cache.resolveQuads(<GpuKittyQuad>[
+        makeQuad(img1, rawRgbaPixels: raw1, cacheSlot: ('reg', 1)),
+      ], uploadRawRgba: upload);
+      expect(first, equals(<String>['tex_1_2x2_16']));
+      expect(cache.length, equals(1));
+      expect(cache.contains(img1), isTrue);
+
+      // Cache hit reuses texture without re-uploading.
+      final hit = cache.resolveQuads(<GpuKittyQuad>[
+        makeQuad(img1, rawRgbaPixels: raw1, cacheSlot: ('reg', 1)),
+      ], uploadRawRgba: upload);
+      expect(hit, equals(<String>['tex_1_2x2_16']));
+      expect(uploadCount, equals(1));
+
+      // Replacing the same cacheSlot evicts the superseded image immediately.
+      final raw2 = Uint8List.fromList(List<int>.filled(16, 22));
+      final replaced = cache.resolveQuads(<GpuKittyQuad>[
+        makeQuad(img2, rawRgbaPixels: raw2, cacheSlot: ('reg', 1)),
+      ], uploadRawRgba: upload);
+      expect(replaced, equals(<String>['tex_2_2x2_16']));
+      expect(cache.length, equals(1));
+      expect(cache.contains(img1), isFalse);
+      expect(cache.contains(img2), isTrue);
+
+      // Primed textures without an initial slot bind cacheSlot on cache hit
+      // so replacing that slot later evicts the primed texture.
+      cache.store(img3, 'primed_png_v1');
+      expect(
+        cache.resolveQuads(<GpuKittyQuad>[
+          makeQuad(img3, cacheSlot: ('reg', 99)),
+        ], uploadRawRgba: upload),
+        equals(<String>['primed_png_v1']),
+      );
+      cache.store(img4, 'primed_png_v2');
+      expect(
+        cache.resolveQuads(<GpuKittyQuad>[
+          makeQuad(img4, cacheSlot: ('reg', 99)),
+        ], uploadRawRgba: upload),
+        equals(<String>['primed_png_v2']),
+      );
+      expect(cache.contains(img3), isFalse);
+      expect(cache.contains(img4), isTrue);
+
+      // Distinct slots beyond initialCapacity evict oldest LRU entry.
+      cache.clear();
+      cache.store(img2, 'manual_2', cacheSlot: ('reg', 1));
+      cache.store(img3, 'manual_3', cacheSlot: ('reg', 2));
+      expect(cache.length, equals(2));
+      expect(
+        cache.resolveQuads(<GpuKittyQuad>[
+          makeQuad(img2, cacheSlot: ('reg', 1)),
+        ], uploadRawRgba: upload),
+        equals(<String>['manual_2']),
+      );
+      cache.store(img4, 'manual_4', cacheSlot: ('reg', 3));
+      expect(cache.length, equals(2));
+      expect(cache.contains(img3), isFalse);
+      expect(cache.contains(img2), isTrue);
+      expect(cache.contains(img4), isTrue);
+
+      // Unuploadable misses do not prematurely inflate capacity.
+      cache.clear();
+      expect(cache.length, equals(0));
+      expect(cache.capacity, equals(2));
+      expect(
+        cache.resolveQuads(<GpuKittyQuad>[
+          makeQuad(img1),
+          makeQuad(img2),
+          makeQuad(img3),
+        ], uploadRawRgba: upload),
+        isNull,
+      );
+      expect(cache.capacity, equals(2));
+
+      // Single frame referencing more distinct images than capacity expands it.
+      final raw3 = Uint8List.fromList(List<int>.filled(16, 33));
+      final raw4 = Uint8List.fromList(List<int>.filled(16, 44));
+      final expanded = cache.resolveQuads(<GpuKittyQuad>[
+        makeQuad(img1, rawRgbaPixels: raw1, cacheSlot: ('reg', 10)),
+        makeQuad(img3, rawRgbaPixels: raw3, cacheSlot: ('reg', 11)),
+        makeQuad(img4, rawRgbaPixels: raw4, cacheSlot: ('reg', 12)),
+      ], uploadRawRgba: upload);
+      expect(expanded, hasLength(3));
+      expect(cache.capacity, equals(3));
+
+      // Short buffer or failed upload returns null.
+      cache.clear();
+      expect(
+        cache.resolveQuads(<GpuKittyQuad>[
+          makeQuad(img1, rawRgbaPixels: Uint8List(4)),
+        ], uploadRawRgba: upload),
+        isNull,
+      );
+      expect(
+        cache.resolveQuads(<GpuKittyQuad>[
+          makeQuad(img1, rawRgbaPixels: raw1),
+        ], uploadRawRgba: (_, _, _) => null),
+        isNull,
+      );
+
+      // Full cache: an uncached miss preceding an already-cached LRU PNG quad
+      // must NOT self-evict the later cached quad in the same frame.
+      cache.clear();
+      cache.store(img1, 'lru_png', cacheSlot: ('reg', 1));
+      cache.store(img2, 'mru_other', cacheSlot: ('reg', 2));
+      final sameFrame = cache.resolveQuads(<GpuKittyQuad>[
+        makeQuad(img3, rawRgbaPixels: raw3, cacheSlot: ('reg', 3)),
+        makeQuad(img1, cacheSlot: ('reg', 1)),
+      ], uploadRawRgba: upload);
+      expect(sameFrame, isNotNull);
+      expect(sameFrame![1], equals('lru_png'));
+      expect(cache.contains(img1), isTrue);
+      expect(cache.contains(img3), isTrue);
+      expect(cache.contains(img2), isFalse);
+
+      // Straight RGBA pixels with alpha < 255 are premultiplied before upload,
+      // while fully opaque pixels pass through unchanged without mutating input.
+      cache.clear();
+      ByteData? uploadedBytes;
+      final translucent = Uint8List.fromList(<int>[
+        200, 100, 50, 128, // ~50% alpha -> premul ~100, 50, 25, 128
+        255, 0, 255, 0, // 0% alpha -> 0, 0, 0, 0
+        10, 20, 30, 255, // 100% alpha -> unchanged
+        255, 255, 255, 255,
+      ]);
+      final translucentRes = cache.resolveQuads(
+        <GpuKittyQuad>[makeQuad(img1, rawRgbaPixels: translucent)],
+        uploadRawRgba: (_, _, bytes) {
+          uploadedBytes = bytes;
+          return 'premul_tex';
+        },
+      );
+      expect(translucentRes, equals(<String>['premul_tex']));
+      final premulView = uploadedBytes!.buffer.asUint8List(
+        uploadedBytes!.offsetInBytes,
+        uploadedBytes!.lengthInBytes,
+      );
+      expect(
+        premulView.sublist(0, 12),
+        equals(<int>[100, 50, 25, 128, 0, 0, 0, 0, 10, 20, 30, 255]),
+      );
+      // Caller's input buffer must not be mutated in place.
+      expect(translucent.sublist(0, 4), equals(<int>[200, 100, 50, 128]));
+
+      final opaque = Uint8List.fromList(List<int>.filled(16, 255));
+      ByteData? opaqueUploaded;
+      cache.resolveQuads(
+        <GpuKittyQuad>[makeQuad(img2, rawRgbaPixels: opaque)],
+        uploadRawRgba: (_, _, bytes) {
+          opaqueUploaded = bytes;
+          return 'opaque_tex';
+        },
+      );
+      expect(opaqueUploaded!.lengthInBytes, equals(16));
+      opaque[0] = 42;
+      expect(opaqueUploaded!.getUint8(0), equals(42));
     });
   });
 }

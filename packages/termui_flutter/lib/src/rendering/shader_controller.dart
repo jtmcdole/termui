@@ -36,6 +36,9 @@ final class TerminalShaderController extends ChangeNotifier {
   final Map<String, ShadertoyGlslAnalysis> _analyses =
       <String, ShadertoyGlslAnalysis>{};
   final Map<String, String> _compiledSources = <String, String>{};
+  final Map<String, ShaderCompileException> _passErrors =
+      <String, ShaderCompileException>{};
+  final Map<String, int> _passGenerations = <String, int>{};
   final List<ui.Image> _pendingImageDisposals = <ui.Image>[];
 
   TerminalShaderConfig _activeConfig = TerminalShaderConfig.empty;
@@ -96,6 +99,14 @@ final class TerminalShaderController extends ChangeNotifier {
   /// compile or reload.
   ShaderCompileException? get lastCompileError => _lastCompileError;
 
+  /// Unmodifiable map of pass IDs to their most recent compilation errors.
+  Map<String, ShaderCompileException> get passCompileErrors =>
+      Map<String, ShaderCompileException>.unmodifiable(_passErrors);
+
+  /// Returns the most recent compilation error for pass [id], or `null` when
+  /// pass [id] compiled cleanly or is not active.
+  ShaderCompileException? compileErrorForPass(String id) => _passErrors[id];
+
   /// Active decoded wallpaper [ui.Image] managed by this controller, if any.
   ui.Image? get wallpaperImage => _wallpaperImage;
 
@@ -123,6 +134,9 @@ final class TerminalShaderController extends ChangeNotifier {
 
   /// Returns the compiled handle for pass [id], or `null` if not compiled.
   CompiledShaderHandle? handleForPass(String id) => _handles[id];
+
+  /// Monotonic compile/reload revision for pass [id], or `0` if not compiled.
+  int passGenerationFor(String id) => _passGenerations[id] ?? 0;
 
   /// Returns the static GLSL analysis for pass [id], or `null` if unavailable.
   ShadertoyGlslAnalysis? analysisForPass(String id) => _analyses[id];
@@ -207,10 +221,11 @@ final class TerminalShaderController extends ChangeNotifier {
   /// Clears [wallpaperImage] and disposes the previous image post-frame.
   void clearWallpaperImage() => setWallpaperImage(null);
 
-  /// Clears any recorded [lastCompileError] diagnostic.
+  /// Clears any recorded [lastCompileError] and [passCompileErrors] diagnostics.
   void clearLastCompileError() {
-    if (_disposed || _lastCompileError == null) return;
+    if (_disposed || (_lastCompileError == null && _passErrors.isEmpty)) return;
     _lastCompileError = null;
+    _passErrors.clear();
     notifyListeners();
   }
 
@@ -219,12 +234,13 @@ final class TerminalShaderController extends ChangeNotifier {
   void reportRuntimeError(ShaderCompileException error) {
     if (_disposed) return;
     final current = _lastCompileError;
-    if (current != null &&
-        current.shaderId == error.shaderId &&
-        current.message == error.message) {
+    final existingPassError = _passErrors[error.shaderId];
+    if (_isSameError(current, error) &&
+        _isSameError(existingPassError, error)) {
       return;
     }
     _lastCompileError = error;
+    _passErrors[error.shaderId] = error;
     final scheduler = SchedulerBinding.instance;
     if (scheduler.schedulerPhase == SchedulerPhase.persistentCallbacks) {
       scheduler.addPostFrameCallback((_) {
@@ -236,6 +252,17 @@ final class TerminalShaderController extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  static bool _isSameError(
+    ShaderCompileException? existing,
+    ShaderCompileException next,
+  ) =>
+      existing != null &&
+      existing.shaderId == next.shaderId &&
+      existing.message == next.message &&
+      existing.lineNumber == next.lineNumber &&
+      existing.compilerLog == next.compilerLog &&
+      listEquals(existing.diagnostics, next.diagnostics);
 
   Future<void> _enqueue(Future<void> Function() action) {
     if (_disposed) return Future<void>.value();
@@ -262,6 +289,8 @@ final class TerminalShaderController extends ChangeNotifier {
     _disposeAllHandles();
     _analyses.clear();
     _compiledSources.clear();
+    _passErrors.clear();
+    _passGenerations.clear();
     final oldBackend = _backend;
     _backend = _backendFactory(override);
     oldBackend.dispose();
@@ -302,6 +331,12 @@ final class TerminalShaderController extends ChangeNotifier {
         sourceLoader: _lastSourceLoader,
         forceReload: forceReload,
       );
+      if (_disposed) return;
+      if (error != null) {
+        _passErrors[spec.id] = error;
+      } else {
+        _passErrors.remove(spec.id);
+      }
       firstError ??= error;
     }
 
@@ -333,9 +368,13 @@ final class TerminalShaderController extends ChangeNotifier {
       _handles.remove(id)?.dispose();
       _analyses.remove(id);
       _compiledSources.remove(id);
+      _passErrors.remove(id);
+      _passGenerations.remove(id);
     }
     _analyses.removeWhere((id, _) => !activeIds.contains(id));
     _compiledSources.removeWhere((id, _) => !activeIds.contains(id));
+    _passErrors.removeWhere((id, _) => !activeIds.contains(id));
+    _passGenerations.removeWhere((id, _) => !activeIds.contains(id));
   }
 
   Future<ShaderCompileException?> _syncSinglePass(
@@ -351,7 +390,7 @@ final class TerminalShaderController extends ChangeNotifier {
       if (existing != null &&
           !forceReload &&
           _compiledSources[spec.id] == source) {
-        return null;
+        return _passErrors[spec.id];
       }
 
       final analysis = ShadertoyGlslShim.analyze(source, shaderId: spec.id);
@@ -402,6 +441,7 @@ final class TerminalShaderController extends ChangeNotifier {
       if (_disposed || !identical(activeBackend, _backend)) return;
       _analyses[spec.id] = analysis;
       _compiledSources[spec.id] = source;
+      _passGenerations[spec.id] = (_passGenerations[spec.id] ?? 0) + 1;
       return;
     }
 
@@ -417,6 +457,7 @@ final class TerminalShaderController extends ChangeNotifier {
     _handles[spec.id] = handle;
     _analyses[spec.id] = analysis;
     _compiledSources[spec.id] = source;
+    _passGenerations[spec.id] = (_passGenerations[spec.id] ?? 0) + 1;
   }
 
   void _swapWallpaperImage(ui.Image? nextImage) {
@@ -469,6 +510,8 @@ final class TerminalShaderController extends ChangeNotifier {
     _disposeAllHandles();
     _analyses.clear();
     _compiledSources.clear();
+    _passErrors.clear();
+    _passGenerations.clear();
     _backend.dispose();
     _wallpaperImage?.dispose();
     _wallpaperImage = null;
