@@ -120,7 +120,15 @@ final class SessionRegistry {
   CasterPeer registerCasterPeer({
     required StreamSink<Uint8List> sink,
     Future<void> Function(int code, String reason)? closeWithCode,
+    int protocolVersion = BufferFrameCodec.protocolVersion,
+    bool? supportsShaderFrames,
   }) {
+    if (!BufferFrameCodec.isSupportedProtocolVersion(protocolVersion)) {
+      throw UnsupportedProtocolVersionException(protocolVersion);
+    }
+    final resolvedShaderFrames =
+        protocolVersion >= BufferFrameCodec.protocolVersion &&
+        (supportsShaderFrames ?? true);
     late final CasterPeer peer;
     final pump = _BoundedPeerPump(
       sink: sink,
@@ -130,7 +138,11 @@ final class SessionRegistry {
       onEvict: () => detachCasterPeer(peer),
       onDrained: () => _flushPendingCasterControl(peer),
     );
-    peer = CasterPeer._(pump);
+    peer = CasterPeer._(
+      pump,
+      protocolVersion: protocolVersion,
+      supportsShaderFrames: resolvedShaderFrames,
+    );
     _casters.add(peer);
     pump.start();
     return peer;
@@ -140,7 +152,15 @@ final class SessionRegistry {
   ClientPeer registerClientPeer({
     required StreamSink<Uint8List> sink,
     Future<void> Function(int code, String reason)? closeWithCode,
+    int protocolVersion = BufferFrameCodec.protocolVersion,
+    bool? supportsShaderFrames,
   }) {
+    if (!BufferFrameCodec.isSupportedProtocolVersion(protocolVersion)) {
+      throw UnsupportedProtocolVersionException(protocolVersion);
+    }
+    final resolvedShaderFrames =
+        protocolVersion >= BufferFrameCodec.protocolVersion &&
+        (supportsShaderFrames ?? true);
     late final ClientPeer peer;
     final pump = _BoundedPeerPump(
       sink: sink,
@@ -149,7 +169,11 @@ final class SessionRegistry {
       closeWithCode: closeWithCode,
       onEvict: () => detachClientPeer(peer),
     );
-    peer = ClientPeer._(pump);
+    peer = ClientPeer._(
+      pump,
+      protocolVersion: protocolVersion,
+      supportsShaderFrames: resolvedShaderFrames,
+    );
     _clients.add(peer);
     pump.start();
     return peer;
@@ -175,12 +199,15 @@ final class SessionRegistry {
       return true;
     }
     caster.sessionId = frame.sessionId;
+    final effectiveAllowSpawn =
+        caster.protocolVersion >= BufferFrameCodec.protocolVersion &&
+        frame.allowSpawn;
     final session = _LiveSession(
       id: frame.sessionId,
       initialTitle: frame.title,
       cols: frame.cols,
       rows: frame.rows,
-      allowSpawn: frame.allowSpawn,
+      allowSpawn: effectiveAllowSpawn,
       resumeToken: Uint8List.fromList(frame.resumeToken),
       caster: caster,
     );
@@ -212,7 +239,9 @@ final class SessionRegistry {
     newCaster.sessionId = session.id;
     session.cols = frame.cols;
     session.rows = frame.rows;
-    session.allowSpawn = frame.allowSpawn;
+    session.allowSpawn =
+        newCaster.protocolVersion >= BufferFrameCodec.protocolVersion &&
+        frame.allowSpawn;
     session.lastSeq = null;
     session.resetSentControlStateForTakeover();
 
@@ -414,6 +443,7 @@ final class SessionRegistry {
     if (!BufferFrameCodec.inspectRelayBellFrame(
       rawFrame,
       expectedSession: session.id,
+      expectedProtocolVersion: caster.protocolVersion,
     )) {
       return false;
     }
@@ -444,6 +474,7 @@ final class SessionRegistry {
     if (!BufferFrameCodec.inspectRelayAudioFrame(
       rawFrame,
       expectedSession: session.id,
+      expectedProtocolVersion: caster.protocolVersion,
     )) {
       return false;
     }
@@ -467,12 +498,14 @@ final class SessionRegistry {
 
   void _fanOutDroppable(_LiveSession session, Uint8List encoded) {
     if (session.subscribers.isEmpty) return;
+    final frame = _VersionedRawFrame(encoded);
     for (final subscriber in [...session.subscribers]) {
+      final bytes = frame.forVersion(subscriber.protocolVersion);
       if (subscriber._drainAndCheckOutboundPressure() ||
-          !subscriber._pump.canFit(encoded.length)) {
+          !subscriber._pump.canFit(bytes.length)) {
         continue;
       }
-      subscriber._pump.enqueue(encoded);
+      subscriber._pump.enqueue(bytes);
     }
   }
 
@@ -485,6 +518,7 @@ final class SessionRegistry {
     if (!BufferFrameCodec.inspectRelayKittyChunkFrame(
       rawFrame,
       expectedSession: session.id,
+      expectedProtocolVersion: caster.protocolVersion,
     )) {
       return false;
     }
@@ -537,6 +571,7 @@ final class SessionRegistry {
     final info = BufferFrameCodec.inspectRelayBufferFrame(
       rawFrame,
       expectedSession: session.id,
+      expectedProtocolVersion: caster.protocolVersion,
     );
     if (info == null) return false;
 
@@ -563,9 +598,13 @@ final class SessionRegistry {
     final session = _lookupCasterSession(caster);
     if (session == null || frame.sessionId != session.id) return false;
     if (session.subscribers.isEmpty) return true;
-    final encoded = rawBytes ?? BufferFrameCodec.encode(frame);
+    final wireFrame = _VersionedRawFrame(
+      rawBytes ?? BufferFrameCodec.encode(frame),
+    );
     for (final subscriber in [...session.subscribers]) {
-      subscriber._pump.enqueue(encoded);
+      subscriber._pump.enqueue(
+        wireFrame.forVersion(subscriber.protocolVersion),
+      );
     }
     return true;
   }
@@ -591,15 +630,17 @@ final class SessionRegistry {
       subscriber._activeUploads.remove(sessionId);
     }
     if (_clients.isNotEmpty) {
-      final closedBytes = BufferFrameCodec.encode(
-        SessionClosedFrame(
-          sessionId: sessionId,
-          reason: reason,
-          exitCode: exitCode,
+      final closedFrame = _VersionedRawFrame(
+        BufferFrameCodec.encode(
+          SessionClosedFrame(
+            sessionId: sessionId,
+            reason: reason,
+            exitCode: exitCode,
+          ),
         ),
       );
       for (final client in [..._clients]) {
-        client._pump.enqueue(closedBytes);
+        client._pump.enqueue(closedFrame.forVersion(client.protocolVersion));
       }
     }
     _broadcastDirectory();
@@ -629,7 +670,11 @@ final class SessionRegistry {
     final wasEmpty = session.subscribers.isEmpty;
     final prevViewport = session.subscriberViewports[client];
     final added = session.subscribers.add(client);
-    final shaderOptInChanged = frame.shaderFrames
+    final wantsShaders =
+        client.supportsShaderFrames &&
+        client.protocolVersion >= BufferFrameCodec.protocolVersion &&
+        frame.shaderFrames;
+    final shaderOptInChanged = wantsShaders
         ? session.shaderSubscribers.add(client)
         : session.shaderSubscribers.remove(client);
     final newlyAwaitingKeyframe = session.awaitingKeyframe.add(client);
@@ -824,7 +869,13 @@ final class SessionRegistry {
   }) {
     final session = _sessions[frame.sessionId];
     if (session == null || !session.subscribers.contains(client)) return false;
-    final encoded = rawBytes ?? BufferFrameCodec.encode(frame);
+    final targetVersion = session.caster.protocolVersion;
+    final encoded = rawBytes != null
+        ? BufferFrameCodec.adaptWireVersion(
+            rawBytes,
+            protocolVersion: targetVersion,
+          )
+        : BufferFrameCodec.encode(frame, protocolVersion: targetVersion);
     if (session.caster._drainAndCheckOutboundPressure() ||
         !session.caster._pump.canFit(encoded.length)) {
       return false;
@@ -921,6 +972,7 @@ final class SessionRegistry {
     final inspected = BufferFrameCodec.inspectRelayScrollbackChunk(
       rawFrame,
       expectedSession: session.id,
+      expectedProtocolVersion: caster.protocolVersion,
     );
     if (inspected == null) return false;
     final pending = session.scrollbackRequests.remove(inspected.requestId);
@@ -933,6 +985,7 @@ final class SessionRegistry {
       rawFrame,
       requestIdOffset: inspected.requestIdOffset,
       newRequestId: pending.clientRequestId,
+      targetProtocolVersion: pending.client.protocolVersion,
       inPlace: rewriteInPlace,
     );
     pending.client._pump.enqueue(rewritten);
@@ -959,6 +1012,8 @@ final class SessionRegistry {
         rawBytes,
         expectedSession: session.id,
         newRequestId: pending.clientRequestId,
+        expectedProtocolVersion: caster.protocolVersion,
+        targetProtocolVersion: pending.client.protocolVersion,
       );
       if (rewritten != null) {
         pending.client._pump.enqueue(rewritten);
@@ -1243,8 +1298,11 @@ final class SessionRegistry {
     if (session.awaitingKeyframe.isEmpty) {
       session.pendingKeyframeSync = false;
     }
+    final wireFrame = _VersionedRawFrame(rawFrame);
     for (final subscriber in targets) {
-      subscriber._pump.enqueue(rawFrame);
+      subscriber._pump.enqueue(
+        wireFrame.forVersion(subscriber.protocolVersion),
+      );
     }
     if (dimsChanged) _broadcastDirectory();
   }
@@ -1263,17 +1321,19 @@ final class SessionRegistry {
         ? [...session.subscribers]
         : [...targets];
     if (recipients.isEmpty) return;
+    final wireFrame = _VersionedRawFrame(rawFrame);
     final shouldRequestKeyframe = session.awaitingKeyframe.isEmpty;
     var downgradedAny = false;
     for (final subscriber in recipients) {
       if (session.awaitingKeyframe.contains(subscriber)) continue;
+      final bytes = wireFrame.forVersion(subscriber.protocolVersion);
       if (subscriber._drainAndCheckOutboundPressure() ||
-          !subscriber._pump.canFit(rawFrame.length)) {
+          !subscriber._pump.canFit(bytes.length)) {
         session.awaitingKeyframe.add(subscriber);
         downgradedAny = true;
         continue;
       }
-      subscriber._pump.enqueue(rawFrame);
+      subscriber._pump.enqueue(bytes);
     }
     if (downgradedAny &&
         (shouldRequestKeyframe || session.pendingKeyframeSync)) {
@@ -1316,10 +1376,20 @@ final class SessionRegistry {
 
   void _broadcastDirectoryBytes({required bool droppable}) {
     if (_clients.isEmpty) return;
-    final bytes = BufferFrameCodec.encode(
-      SessionDirectoryFrame(sessions: sessions),
-    );
+    final directory = SessionDirectoryFrame(sessions: sessions);
+    Uint8List? v9Bytes;
+    Uint8List? v8Bytes;
     for (final client in [..._clients]) {
+      final bytes =
+          client.protocolVersion == BufferFrameCodec.legacyProtocolVersion
+          ? (v8Bytes ??= BufferFrameCodec.encode(
+              directory,
+              protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+            ))
+          : (v9Bytes ??= BufferFrameCodec.encode(
+              directory,
+              protocolVersion: BufferFrameCodec.protocolVersion,
+            ));
       if (droppable &&
           (client._drainAndCheckOutboundPressure() ||
               !client._pump.canFit(bytes.length))) {
@@ -1330,14 +1400,41 @@ final class SessionRegistry {
   }
 }
 
+final class _VersionedRawFrame {
+  final Uint8List _source;
+  Uint8List? _alternate;
+
+  _VersionedRawFrame(this._source);
+
+  Uint8List forVersion(int protocolVersion) {
+    if (_source.isEmpty || _source[0] == protocolVersion) {
+      return _source;
+    }
+    return _alternate ??= BufferFrameCodec.adaptWireVersion(
+      _source,
+      protocolVersion: protocolVersion,
+    );
+  }
+}
+
 /// Authenticated caster handle managed by [SessionRegistry].
 final class CasterPeer {
   final _BoundedPeerPump _pump;
 
+  /// Negotiated binary wire protocol version (`8` or `9`) for this caster.
+  final int protocolVersion;
+
+  /// Whether this caster negotiated `0x1C` shader frame support.
+  final bool supportsShaderFrames;
+
   /// Registered session identifier once `RegisterSessionFrame` succeeds.
   SessionId? sessionId;
 
-  CasterPeer._(this._pump);
+  CasterPeer._(
+    this._pump, {
+    required this.protocolVersion,
+    required this.supportsShaderFrames,
+  });
 
   /// Number of outbound frames currently buffered waiting for socket drain.
   int get queuedFrames => _pump.queuedFrames;
@@ -1347,22 +1444,35 @@ final class CasterPeer {
 
   bool _drainAndCheckOutboundPressure() => _pump.drainAndCheckHighWaterMark();
 
-  /// Encodes and enqueues [message] to this caster.
+  /// Encodes and enqueues [message] to this caster using its negotiated [protocolVersion].
   void sendMessage(CastMessage message) {
-    _pump.enqueue(BufferFrameCodec.encode(message));
+    _pump.enqueue(
+      BufferFrameCodec.encode(message, protocolVersion: protocolVersion),
+    );
   }
 }
 
 /// Authenticated viewer client handle managed by [SessionRegistry].
 final class ClientPeer {
   final _BoundedPeerPump _pump;
+
+  /// Negotiated binary wire protocol version (`8` or `9`) for this client.
+  final int protocolVersion;
+
+  /// Whether this client negotiated `0x1C` shader frame support.
+  final bool supportsShaderFrames;
+
   final Set<SessionId> _subscriptions = {};
   final Map<SessionId, int> _inFlightScrollback = {};
   final Map<SessionId, int> _activeUploads = {};
   final Queue<DateTime> _renameTimestamps = Queue<DateTime>();
   final Queue<DateTime> _spawnTimestamps = Queue<DateTime>();
 
-  ClientPeer._(this._pump);
+  ClientPeer._(
+    this._pump, {
+    required this.protocolVersion,
+    required this.supportsShaderFrames,
+  });
 
   bool _drainAndCheckOutboundPressure() => _pump.drainAndCheckHighWaterMark();
 
@@ -1422,9 +1532,11 @@ final class ClientPeer {
     _activeUploads[sessionId] = current - 1;
   }
 
-  /// Encodes and enqueues [message] to this client.
+  /// Encodes and enqueues [message] to this client using its negotiated [protocolVersion].
   void sendMessage(CastMessage message) {
-    _pump.enqueue(BufferFrameCodec.encode(message));
+    _pump.enqueue(
+      BufferFrameCodec.encode(message, protocolVersion: protocolVersion),
+    );
   }
 }
 

@@ -153,6 +153,8 @@ final class _RelayPeerSession {
   final void Function() onTerminated;
 
   _ConnPhase _phase = _ConnPhase.awaitingAuth;
+  int _peerProtocolVersion = BufferFrameCodec.protocolVersion;
+  bool _peerSupportsShaderFrames = false;
   StreamSubscription<Uint8List>? _sub;
   Timer? _authTimer;
   CasterPeer? _casterPeer;
@@ -212,18 +214,27 @@ final class _RelayPeerSession {
     if (_terminated || _phase != .awaitingAuth) return false;
     _authTimer?.cancel();
     _authTimer = null;
+    if (bytes.isNotEmpty &&
+        BufferFrameCodec.isSupportedProtocolVersion(bytes[0])) {
+      _peerProtocolVersion = bytes[0];
+    }
     try {
-      final decoded = BufferFrameCodec.decode(bytes);
-      if (decoded is! AuthFrame || decoded.role != role) {
+      final (:protocolVersion, :message) = BufferFrameCodec.decodeWithVersion(
+        bytes,
+      );
+      if (message is! AuthFrame || message.role != role) {
         unawaited(
           _rejectAndClose('auth_role', 'Expected ${role.name} AuthFrame'),
         );
         return false;
       }
-      if (!authenticator.verify(role, decoded.token)) {
+      if (!authenticator.verify(role, message.token)) {
         unawaited(_rejectAndClose('auth_failed', 'Invalid bearer token'));
         return false;
       }
+      _peerSupportsShaderFrames =
+          protocolVersion >= BufferFrameCodec.protocolVersion &&
+          message.shaderFrames;
       return true;
     } on FormatException catch (e) {
       unawaited(_rejectAndClose('bad_auth', e.message));
@@ -234,20 +245,28 @@ final class _RelayPeerSession {
   void _onAuthenticated() {
     if (_terminated) return;
     isAuthenticated = true;
+    final negotiatedShaderFrames =
+        _peerProtocolVersion >= BufferFrameCodec.protocolVersion &&
+        enableShaderFrames &&
+        _peerSupportsShaderFrames;
     final accepted = AuthAcceptedFrame(
       role: role,
-      shaderFrames: enableShaderFrames,
+      shaderFrames: negotiatedShaderFrames,
     );
     if (role == .caster) {
       _casterPeer = registry.registerCasterPeer(
         sink: channel.sink,
         closeWithCode: closeWithCode,
+        protocolVersion: _peerProtocolVersion,
+        supportsShaderFrames: negotiatedShaderFrames,
       )..sendMessage(accepted);
     } else {
       _clientPeer =
           registry.registerClientPeer(
               sink: channel.sink,
               closeWithCode: closeWithCode,
+              protocolVersion: _peerProtocolVersion,
+              supportsShaderFrames: negotiatedShaderFrames,
             )
             ..sendMessage(accepted)
             ..sendMessage(SessionDirectoryFrame(sessions: registry.sessions));
@@ -274,7 +293,10 @@ final class _RelayPeerSession {
     // Fast zero-allocation path for BufferSnapshotFrame (0x09), BufferDeltaFrame (0x0A),
     // ScrollbackChunkFrame (0x11), BellFrame (0x18), AudioFrame (0x19), and KittyImageChunkFrame (0x1B).
     if (_tryForwardRawCasterFrame(caster, rawBytes)) return;
-    switch (BufferFrameCodec.decode(rawBytes)) {
+    switch (BufferFrameCodec.decode(
+      rawBytes,
+      expectedProtocolVersion: _peerProtocolVersion,
+    )) {
       case RegisterSessionFrame frame:
         registry.registerSession(caster, frame);
       case SessionClosedFrame(:final exitCode, :final reason):
@@ -303,8 +325,7 @@ final class _RelayPeerSession {
   }
 
   bool _tryForwardRawCasterFrame(CasterPeer caster, Uint8List rawBytes) {
-    if (rawBytes.length < 2 ||
-        rawBytes[0] != BufferFrameCodec.protocolVersion) {
+    if (rawBytes.length < 2 || rawBytes[0] != _peerProtocolVersion) {
       return false;
     }
     return switch (rawBytes[1]) {
@@ -338,7 +359,10 @@ final class _RelayPeerSession {
   }
 
   bool _handleCasterShaderBytes(CasterPeer caster, Uint8List rawBytes) {
-    if (!enableShaderFrames) {
+    if (_peerProtocolVersion < BufferFrameCodec.protocolVersion) {
+      return false;
+    }
+    if (!enableShaderFrames || !caster.supportsShaderFrames) {
       if (rawBytes.length > BufferFrameCodec.maxShaderFrameBytes) {
         throw const ProtocolFormatException('Oversized caster shader frame');
       }
@@ -358,7 +382,10 @@ final class _RelayPeerSession {
   void _dispatchClientFrame(Uint8List rawBytes) {
     final client = _clientPeer;
     if (client == null) return;
-    switch (BufferFrameCodec.decode(rawBytes)) {
+    switch (BufferFrameCodec.decode(
+      rawBytes,
+      expectedProtocolVersion: _peerProtocolVersion,
+    )) {
       case SubscribeSessionFrame frame:
         registry.subscribeClient(client, frame);
       case UnsubscribeSessionFrame(:final sessionId):
@@ -411,7 +438,10 @@ final class _RelayPeerSession {
     unawaited(sub?.cancel());
     try {
       channel.sink.add(
-        BufferFrameCodec.encode(ErrorFrame(code: code, message: message)),
+        BufferFrameCodec.encode(
+          ErrorFrame(code: code, message: message),
+          protocolVersion: _peerProtocolVersion,
+        ),
       );
     } on Object catch (_) {}
     final closer = closeWithCode;

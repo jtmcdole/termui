@@ -382,6 +382,74 @@ void main() {
         ),
       ).throws<FormatException>();
     });
+
+    test(
+      'connects with v9 AuthFrame shaderFrames capability advertisement and preserves enableShaderFrames in copyWithEndpoint',
+      () async {
+        final sentRaw = <Uint8List>[];
+        final pipe = StreamChannelController<Uint8List>();
+        final sub = pipe.foreign.stream.listen(sentRaw.add);
+        addTearDown(sub.cancel);
+
+        final transport = WsClientTransport(
+          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+          token: 'viewer-tok',
+          channelFactory: () async => pipe.local,
+        );
+        await transport.connect();
+        await pumpEventQueue();
+
+        final decoded = BufferFrameCodec.decodeWithVersion(sentRaw.single);
+        check(decoded.protocolVersion).equals(BufferFrameCodec.protocolVersion);
+        final auth = decoded.message as AuthFrame;
+        check(auth.role).equals(CastRole.client);
+        check(auth.token).equals('viewer-tok');
+        check(auth.shaderFrames).isTrue();
+
+        // Receiving a v8 frame on a v9 client transport closes the channel.
+        final disconnected = Completer<void>();
+        final discSub = transport.disconnects.listen((_) {
+          if (!disconnected.isCompleted) disconnected.complete();
+        });
+        addTearDown(discSub.cancel);
+        pipe.foreign.sink.add(
+          BufferFrameCodec.encode(
+            const AuthAcceptedFrame(role: .client),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        await disconnected.future.timeout(const Duration(seconds: 2));
+        await transport.close();
+
+        // enableShaderFrames: false is preserved across copyWithEndpoint.
+        final disabledSent = <Uint8List>[];
+        final disabledPipe = StreamChannelController<Uint8List>();
+        addTearDown(
+          disabledPipe.foreign.stream.listen(disabledSent.add).cancel,
+        );
+        final disabled =
+            WsClientTransport(
+              serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+              token: 't1',
+              enableShaderFrames: false,
+              channelFactory: () async => disabledPipe.local,
+            ).copyWithEndpoint((
+              serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+              token: 't2',
+            ));
+        check(disabled.enableShaderFrames).isFalse();
+        await disabled.connect();
+        await pumpEventQueue();
+        final decodedOff = BufferFrameCodec.decodeWithVersion(
+          disabledSent.single,
+        );
+        check(
+          decodedOff.protocolVersion,
+        ).equals(BufferFrameCodec.protocolVersion);
+        check((decodedOff.message as AuthFrame).shaderFrames).isFalse();
+        await disabled.close();
+      },
+    );
   });
 }
 

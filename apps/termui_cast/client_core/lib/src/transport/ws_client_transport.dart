@@ -21,6 +21,9 @@ final class WsClientTransport {
   /// Bearer token sent inside the initial binary `AuthFrame`.
   final String token;
 
+  /// Whether this transport advertises capability-negotiated `0x1C` shader frames in `AuthFrame`.
+  final bool enableShaderFrames;
+
   /// Optional Cloud Run IAP bearer token provider (`dart:io` `wss://` only).
   final IapTokenProvider? iapTokenProvider;
 
@@ -44,6 +47,7 @@ final class WsClientTransport {
   factory WsClientTransport({
     Uri? serverUri,
     String token = '',
+    bool enableShaderFrames = true,
     IapTokenProvider? iapTokenProvider,
     ClientChannelFactory? channelFactory,
   }) {
@@ -56,6 +60,7 @@ final class WsClientTransport {
     return WsClientTransport._(
       serverUri: resolvedUri,
       token: token,
+      enableShaderFrames: enableShaderFrames,
       iapTokenProvider: iapTokenProvider,
       customChannelFactory: channelFactory,
       channelFactory:
@@ -70,6 +75,7 @@ final class WsClientTransport {
   WsClientTransport._({
     required this.serverUri,
     required this.token,
+    required this.enableShaderFrames,
     required this.iapTokenProvider,
     required ClientChannelFactory? customChannelFactory,
     required ClientChannelFactory channelFactory,
@@ -114,6 +120,7 @@ final class WsClientTransport {
     return WsClientTransport._(
       serverUri: resolvedUri,
       token: endpoint.token,
+      enableShaderFrames: enableShaderFrames,
       iapTokenProvider: nextIapProvider,
       customChannelFactory: customFactory,
       channelFactory:
@@ -181,13 +188,18 @@ final class WsClientTransport {
       onError: (Object _) => _handleChannelClosed(),
       onDone: _handleChannelClosed,
     );
-    send(AuthFrame(role: .client, token: token));
+    send(
+      AuthFrame(role: .client, token: token, shaderFrames: enableShaderFrames),
+    );
   }
 
   void _onRawFrame(Uint8List raw) {
     if (_closed) return;
     try {
-      final decoded = BufferFrameCodec.decode(raw);
+      final decoded = BufferFrameCodec.decode(
+        raw,
+        expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+      );
       _rxBytes += raw.length;
       _messages.add(decoded);
     } on CorruptAudioFrameException catch (_) {
