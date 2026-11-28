@@ -1711,71 +1711,84 @@ final class _KttyMatrixScrollPanelState extends State<_KttyMatrixScrollPanel>
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildRowsViewport({
+    required List<KttyCapabilityEntry> entries,
+    required int effectiveOffset,
+    required int viewportRows,
+    required bool showScrollbar,
+  }) {
+    final visible = entries.skip(effectiveOffset).take(viewportRows);
+    final rowsColumn = Column([
+      for (final entry in visible)
+        KttyProbeDashboard._buildCapabilityRow(entry),
+    ]);
+    if (!showScrollbar) return rowsColumn;
+    return Row([
+      Expanded(child: rowsColumn),
+      SizedBox(
+        width: 1,
+        child: _KttyVerticalScrollBar(
+          totalItems: entries.length,
+          viewportRows: viewportRows,
+          scrollOffset: effectiveOffset,
+        ),
+      ),
+    ]);
+  }
+
+  Widget _buildConstrainedPanel(BoxConstraints constraints) {
     final entries = widget.entries;
     final mux = widget.multiplexerDiagnostics;
     final hasMuxWarning = mux != null && mux.hints.isNotEmpty;
+    final w = constraints.maxWidth;
+    final h = constraints.maxHeight;
+    final titleRows = h >= 1 ? 1 : 0;
+    final bannerRows = hasMuxWarning && h >= 2 ? 1 : 0;
+    final rowsTopY = titleRows + bannerRows;
+    final viewportRows = math.max(0, h - rowsTopY);
+    final maxOffset = math.max(0, entries.length - viewportRows);
+    final rawOffset = _localFallbackOffset ?? widget.scrollOffset;
+    final effectiveOffset = rawOffset.clamp(0, maxOffset);
+    final isScrollable = entries.length > viewportRows && viewportRows > 0;
+    final showScrollbar = isScrollable && w >= 2;
 
+    _lastWidth = w;
+    _lastHeight = h;
+    _lastRowsTopY = rowsTopY;
+    _lastViewportRows = viewportRows;
+    _lastTotalRows = entries.length;
+    _lastEffectiveOffset = effectiveOffset;
+    _reportMetricsIfChanged(viewportRows, entries.length);
+
+    return Column([
+      if (titleRows == 1)
+        _buildTitleRow(
+          maxWidth: w,
+          isScrollable: isScrollable,
+          effectiveOffset: effectiveOffset,
+          visibleCount: math.min(
+            viewportRows,
+            entries.length - effectiveOffset,
+          ),
+          totalCount: entries.length,
+        ),
+      if (bannerRows == 1) KttyProbeDashboard._buildMultiplexerBanner(mux!),
+      if (viewportRows > 0)
+        Expanded(
+          child: _buildRowsViewport(
+            entries: entries,
+            effectiveOffset: effectiveOffset,
+            viewportRows: viewportRows,
+            showScrollbar: showScrollbar,
+          ),
+        ),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return LayoutBuilder(
-      builder: (context, constraints) {
-        final w = constraints.maxWidth;
-        final h = constraints.maxHeight;
-        final titleRows = h >= 1 ? 1 : 0;
-        final bannerRows = hasMuxWarning && h >= 2 ? 1 : 0;
-        final rowsTopY = titleRows + bannerRows;
-        final viewportRows = math.max(0, h - rowsTopY);
-        final maxOffset = math.max(0, entries.length - viewportRows);
-        final rawOffset = _localFallbackOffset ?? widget.scrollOffset;
-        final effectiveOffset = rawOffset.clamp(0, maxOffset);
-        final isScrollable = entries.length > viewportRows && viewportRows > 0;
-        final showScrollbar = isScrollable && w >= 2;
-        final visible = entries.skip(effectiveOffset).take(viewportRows);
-
-        _lastWidth = w;
-        _lastHeight = h;
-        _lastRowsTopY = rowsTopY;
-        _lastViewportRows = viewportRows;
-        _lastTotalRows = entries.length;
-        _lastEffectiveOffset = effectiveOffset;
-        _reportMetricsIfChanged(viewportRows, entries.length);
-
-        final rowsColumn = Column([
-          for (final entry in visible)
-            KttyProbeDashboard._buildCapabilityRow(entry),
-        ]);
-
-        return Column([
-          if (titleRows == 1)
-            _buildTitleRow(
-              maxWidth: w,
-              isScrollable: isScrollable,
-              effectiveOffset: effectiveOffset,
-              visibleCount: math.min(
-                viewportRows,
-                entries.length - effectiveOffset,
-              ),
-              totalCount: entries.length,
-            ),
-          if (bannerRows == 1) KttyProbeDashboard._buildMultiplexerBanner(mux!),
-          if (viewportRows > 0)
-            Expanded(
-              child: showScrollbar
-                  ? Row([
-                      Expanded(child: rowsColumn),
-                      SizedBox(
-                        width: 1,
-                        child: _KttyVerticalScrollBar(
-                          totalItems: entries.length,
-                          viewportRows: viewportRows,
-                          scrollOffset: effectiveOffset,
-                        ),
-                      ),
-                    ])
-                  : rowsColumn,
-            ),
-        ]);
-      },
+      builder: (context, constraints) => _buildConstrainedPanel(constraints),
     );
   }
 }

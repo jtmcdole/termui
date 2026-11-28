@@ -618,6 +618,40 @@ void main() {
         expect(tallText, contains('Primary DA Sentinel'));
         expect(tallText, isNot(contains('/$totalEntries')));
         expect(tallText, isNot(contains('░')));
+
+        // Narrow width (inner width 6 <= range label length) omits range badge cleanly.
+        final narrowBuf = _renderDashboard(
+          KttyProbeViewState(
+            report: report,
+            activeTab: .matrix,
+            requestedKeyboardFlags: 11,
+            sgrPixelsEnabled: true,
+            showOcclusion: false,
+            keyLog: const [],
+            lastActionMessage: 'Ready',
+          ),
+          width: 10,
+          height: 10,
+        );
+        expect(_bufferToText(narrowBuf), isNot(contains('/$totalEntries')));
+
+        // 1-row matrix viewport (height=7 -> body=4, border=2, title=1 -> 1 row) renders thumb safely.
+        final singleRowBuf = _renderDashboard(
+          KttyProbeViewState(
+            report: KttyProbeReport()..resetForNewProbe(),
+            activeTab: .matrix,
+            requestedKeyboardFlags: 11,
+            sgrPixelsEnabled: true,
+            showOcclusion: false,
+            keyLog: const [],
+            lastActionMessage: 'Ready',
+          ),
+          width: 40,
+          height: 7,
+        );
+        final singleRowText = _bufferToText(singleRowBuf);
+        expect(singleRowText, contains('1-1/$totalEntries'));
+        expect(singleRowText, contains('█'));
       },
     );
   });
