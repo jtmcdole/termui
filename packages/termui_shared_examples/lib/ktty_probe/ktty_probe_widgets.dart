@@ -76,12 +76,12 @@ final class KttyProbeActions {
   /// Invoked when mouse hover enters or leaves an `OSC 22` cursor swatch chip.
   final void Function(String? shape)? onHoverCursorShape;
 
-  /// Updates the vertical scroll offset of the Capability Matrix.
-  final void Function(int offset)? onMatrixScrollChanged;
-
-  /// Passively reports the Capability Matrix viewport height and row count.
-  final void Function(int viewportRows, int totalRows)?
-  onMatrixViewportMeasured;
+  /// Invoked when the user scrolls the Capability Matrix via mouse wheel or
+  /// scrollbar interaction with the requested clamped 0-based top row index.
+  ///
+  /// When `null`, pointer scrolling is ignored and
+  /// [KttyProbeViewState.matrixScrollOffset] remains unchanged.
+  final void Function(int rowOffset)? onScrollMatrix;
 
   /// Exits the KTTY Probe program cleanly.
   final void Function() onQuit;
@@ -101,8 +101,7 @@ final class KttyProbeActions {
     this.onExportReport,
     this.onCopyReport,
     this.onHoverCursorShape,
-    this.onMatrixScrollChanged,
-    this.onMatrixViewportMeasured,
+    this.onScrollMatrix,
     required this.onQuit,
   });
 }
@@ -136,7 +135,10 @@ final class KttyProbeViewState {
   /// Currently hovered `OSC 22` cursor swatch shape, or `null` when idle.
   final String? hoveredCursorShape;
 
-  /// Top visible row index of the Capability Matrix viewport.
+  /// Zero-based top visible row index of the Capability Matrix viewport.
+  ///
+  /// Must be non-negative. Values exceeding the maximum scrollable offset for
+  /// the current viewport height are clamped at render time.
   final int matrixScrollOffset;
 
   /// Creates a [KttyProbeViewState].
@@ -151,7 +153,10 @@ final class KttyProbeViewState {
     this.deleteModeLabel,
     this.hoveredCursorShape,
     this.matrixScrollOffset = 0,
-  });
+  }) : assert(
+         matrixScrollOffset >= 0,
+         'matrixScrollOffset must be non-negative',
+       );
 }
 
 /// Widget that paints a [KittyImageData] (including `format: 100` PNG or 32-bit
@@ -869,11 +874,19 @@ final class KttyProbeDashboard extends StatelessWidget {
   /// User interaction callbacks.
   final KttyProbeActions actions;
 
+  /// Optional layout-phase observer invoked synchronously during layout when
+  /// the Capability Matrix visible row capacity changes.
+  ///
+  /// Must be passive: do not call `setState` or trigger synchronous rebuilds
+  /// from inside this callback.
+  final void Function(int viewportRows)? onMatrixViewportRowsMeasured;
+
   /// Creates a [KttyProbeDashboard].
   const KttyProbeDashboard({
     super.key,
     required this.state,
     required this.actions,
+    this.onMatrixViewportRowsMeasured,
   });
 
   @override
@@ -1022,8 +1035,8 @@ final class KttyProbeDashboard extends StatelessWidget {
           entries: entries,
           multiplexerDiagnostics: mux,
           scrollOffset: state.matrixScrollOffset,
-          onScrollChanged: actions.onMatrixScrollChanged,
-          onViewportMeasured: actions.onMatrixViewportMeasured,
+          onScrollMatrix: actions.onScrollMatrix,
+          onViewportRowsMeasured: onMatrixViewportRowsMeasured,
         ),
       ),
     );
@@ -1549,16 +1562,16 @@ final class _KttyMatrixScrollPanel extends StatefulWidget {
   final List<KttyCapabilityEntry> entries;
   final KttyMultiplexerDiagnostics? multiplexerDiagnostics;
   final int scrollOffset;
-  final void Function(int offset)? onScrollChanged;
-  final void Function(int viewportRows, int totalRows)? onViewportMeasured;
+  final void Function(int rowOffset)? onScrollMatrix;
+  final void Function(int viewportRows)? onViewportRowsMeasured;
 
   const _KttyMatrixScrollPanel({
     required this.title,
     required this.entries,
     required this.multiplexerDiagnostics,
     required this.scrollOffset,
-    this.onScrollChanged,
-    this.onViewportMeasured,
+    this.onScrollMatrix,
+    this.onViewportRowsMeasured,
   });
 
   @override
@@ -1576,41 +1589,22 @@ final class _KttyMatrixScrollPanelState extends State<_KttyMatrixScrollPanel>
   int _lastTotalRows = 0;
   int _lastEffectiveOffset = 0;
   int? _reportedViewportRows;
-  int? _reportedTotalRows;
-  int? _localFallbackOffset;
   bool _draggingScrollbar = false;
 
   int get _maxScrollOffset => math.max(0, _lastTotalRows - _lastViewportRows);
 
-  @override
-  void didUpdateWidget(_KttyMatrixScrollPanel oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.scrollOffset != widget.scrollOffset) {
-      _localFallbackOffset = null;
-    }
-  }
-
-  void _reportMetricsIfChanged(int viewportRows, int totalRows) {
-    if (_reportedViewportRows == viewportRows &&
-        _reportedTotalRows == totalRows) {
-      return;
-    }
+  void _reportViewportRowsIfChanged(int viewportRows) {
+    if (_reportedViewportRows == viewportRows) return;
     _reportedViewportRows = viewportRows;
-    _reportedTotalRows = totalRows;
-    widget.onViewportMeasured?.call(viewportRows, totalRows);
+    widget.onViewportRowsMeasured?.call(viewportRows);
   }
 
   void _applyScrollOffset(int nextOffset) {
+    final callback = widget.onScrollMatrix;
+    if (callback == null) return;
     final clamped = nextOffset.clamp(0, _maxScrollOffset);
     if (clamped == _lastEffectiveOffset) return;
-    final callback = widget.onScrollChanged;
-    if (callback != null) {
-      callback(clamped);
-    } else if (mounted) {
-      setState(() {
-        _localFallbackOffset = clamped;
-      });
-    }
+    callback(clamped);
   }
 
   int _offsetForTrackY(int trackY) {
@@ -1747,8 +1741,7 @@ final class _KttyMatrixScrollPanelState extends State<_KttyMatrixScrollPanel>
     final rowsTopY = titleRows + bannerRows;
     final viewportRows = math.max(0, h - rowsTopY);
     final maxOffset = math.max(0, entries.length - viewportRows);
-    final rawOffset = _localFallbackOffset ?? widget.scrollOffset;
-    final effectiveOffset = rawOffset.clamp(0, maxOffset);
+    final effectiveOffset = widget.scrollOffset.clamp(0, maxOffset);
     final isScrollable = entries.length > viewportRows && viewportRows > 0;
     final showScrollbar = isScrollable && w >= 2;
 
@@ -1758,7 +1751,7 @@ final class _KttyMatrixScrollPanelState extends State<_KttyMatrixScrollPanel>
     _lastViewportRows = viewportRows;
     _lastTotalRows = entries.length;
     _lastEffectiveOffset = effectiveOffset;
-    _reportMetricsIfChanged(viewportRows, entries.length);
+    _reportViewportRowsIfChanged(viewportRows);
 
     return Column([
       if (titleRows == 1)
