@@ -384,4 +384,272 @@ void main() {
       expect(buffer.getCharacter(6, 0), equals(' '));
     });
   });
+
+  group('Contrast fallback, Color.ansi, and compact mode (#458)', () {
+    test(
+      'dark-on-dark fallback uses Colors.white instead of fg == bg on CharmColors.charple',
+      () {
+        final btn = InkwellButton(
+          text: 'OK',
+          onPressed: () {},
+          textStyle: const Style(foreground: Colors.black),
+        );
+
+        final tree = ElementWidget(btn);
+        final buffer = Buffer.blank(8, 4);
+
+        tree.layout(BoxConstraints.tight(const Size(8, 4)));
+        tree.paint(buffer, Offset.zero);
+
+        // bodyWidth = 7, textLen = 2 -> textX = 2, textY = 1.
+        expect(buffer.getCharacter(2, 1), equals('O'));
+        expect(buffer.getBackground(2, 1), equals(CharmColors.charple.argb));
+        expect(buffer.getForeground(2, 1), equals(Colors.white.argb));
+        expect(
+          buffer.getForeground(2, 1),
+          isNot(equals(buffer.getBackground(2, 1))),
+        );
+      },
+    );
+
+    test(
+      'Color.ansi(15) and ANSI-256 indices classify luminance accurately for contrast and highlight',
+      () {
+        // 1) Bright ANSI foreground on dark background keeps Color.ansi(15).
+        final ansiFgOnDark = InkwellButton(
+          text: 'Hi',
+          onPressed: () {},
+          color1: Colors.black,
+          textStyle: const Style(foreground: Color.ansi(15)),
+        );
+        final darkTree = ElementWidget(ansiFgOnDark);
+        final darkBuffer = Buffer.blank(8, 4);
+        darkTree.layout(BoxConstraints.tight(const Size(8, 4)));
+        darkTree.paint(darkBuffer, Offset.zero);
+
+        expect(darkBuffer.getCharacter(2, 1), equals('H'));
+        expect(
+          darkBuffer.getForeground(2, 1),
+          equals(const Color.ansi(15).argb),
+        );
+
+        // 2) Bright ANSI foreground on white background falls back to black.
+        final ansiFgOnLight = InkwellButton(
+          text: 'Hi',
+          onPressed: () {},
+          color1: Colors.white,
+          textStyle: const Style(foreground: Color.ansi(15)),
+        );
+        final lightTree = ElementWidget(ansiFgOnLight);
+        final lightBuffer = Buffer.blank(8, 4);
+        lightTree.layout(BoxConstraints.tight(const Size(8, 4)));
+        lightTree.paint(lightBuffer, Offset.zero);
+
+        expect(lightBuffer.getCharacter(2, 1), equals('H'));
+        expect(lightBuffer.getForeground(2, 1), equals(Colors.black.argb));
+
+        // 3) Bright ANSI background with white text falls back to black.
+        final ansiBgWithWhiteFg = InkwellButton(
+          text: 'Hi',
+          onPressed: () {},
+          color1: const Color.ansi(15),
+          textStyle: const Style(foreground: Colors.white),
+        );
+        final ansiBgTree = ElementWidget(ansiBgWithWhiteFg);
+        final ansiBgBuffer = Buffer.blank(8, 4);
+        ansiBgTree.layout(BoxConstraints.tight(const Size(8, 4)));
+        ansiBgTree.paint(ansiBgBuffer, Offset.zero);
+
+        expect(ansiBgBuffer.getCharacter(2, 1), equals('H'));
+        expect(
+          ansiBgBuffer.getBackground(2, 1),
+          equals(const Color.ansi(15).argb),
+        );
+        expect(ansiBgBuffer.getForeground(2, 1), equals(Colors.black.argb));
+
+        // 4) Hover highlight on Color.ansi(15) darkens white rather than
+        // lightening raw sentinel bytes (1, 0, 15).
+        ansiBgWithWhiteFg.handleMouseEvent(
+          const MouseEvent(
+            x: 1,
+            y: 1,
+            button: MouseButton.none,
+            type: MouseEventType.move,
+          ),
+          1,
+          1,
+        );
+        ansiBgTree.layout(BoxConstraints.tight(const Size(8, 4)));
+        ansiBgTree.paint(ansiBgBuffer, Offset.zero);
+
+        expect(
+          ansiBgBuffer.getBackground(0, 0),
+          equals(const Color(215, 215, 215).argb),
+        );
+
+        // 5) ANSI-256 bright cube (231 = #FFFFFF) vs dark gray (232 = #080808).
+        final ansi256LightOnLight = InkwellButton(
+          text: 'Hi',
+          onPressed: () {},
+          color1: const Color.ansi(231),
+          textStyle: const Style(foreground: Color.ansi(231)),
+        );
+        final ansi256Tree = ElementWidget(ansi256LightOnLight);
+        final ansi256Buffer = Buffer.blank(8, 4);
+        ansi256Tree.layout(BoxConstraints.tight(const Size(8, 4)));
+        ansi256Tree.paint(ansi256Buffer, Offset.zero);
+        expect(ansi256Buffer.getForeground(2, 1), equals(Colors.black.argb));
+
+        final ansi256DarkOnDark = InkwellButton(
+          text: 'Hi',
+          onPressed: () {},
+          color1: const Color.ansi(232),
+          textStyle: const Style(foreground: Color.ansi(232)),
+        );
+        final ansi256DarkTree = ElementWidget(ansi256DarkOnDark);
+        final ansi256DarkBuffer = Buffer.blank(8, 4);
+        ansi256DarkTree.layout(BoxConstraints.tight(const Size(8, 4)));
+        ansi256DarkTree.paint(ansi256DarkBuffer, Offset.zero);
+        expect(
+          ansi256DarkBuffer.getForeground(2, 1),
+          equals(Colors.white.argb),
+        );
+      },
+    );
+
+    test('contrast evaluates against widget.textStyle.background override', () {
+      // Dark button body, but textStyle overrides cell background to white.
+      final whiteBgOverride = InkwellButton(
+        text: 'Hi',
+        onPressed: () {},
+        color1: Colors.black,
+        textStyle: const Style(
+          foreground: Colors.white,
+          background: Colors.white,
+        ),
+      );
+      final whiteTree = ElementWidget(whiteBgOverride);
+      final whiteBuffer = Buffer.blank(8, 4);
+      whiteTree.layout(BoxConstraints.tight(const Size(8, 4)));
+      whiteTree.paint(whiteBuffer, Offset.zero);
+
+      expect(whiteBuffer.getCharacter(2, 1), equals('H'));
+      expect(whiteBuffer.getBackground(2, 1), equals(Colors.white.argb));
+      expect(whiteBuffer.getForeground(2, 1), equals(Colors.black.argb));
+
+      // Light button body, but textStyle overrides cell background to black.
+      final blackBgOverride = InkwellButton(
+        text: 'Hi',
+        onPressed: () {},
+        color1: Colors.white,
+        textStyle: const Style(
+          foreground: Colors.white,
+          background: Colors.black,
+        ),
+      );
+      final blackTree = ElementWidget(blackBgOverride);
+      final blackBuffer = Buffer.blank(8, 4);
+      blackTree.layout(BoxConstraints.tight(const Size(8, 4)));
+      blackTree.paint(blackBuffer, Offset.zero);
+
+      expect(blackBuffer.getCharacter(2, 1), equals('H'));
+      expect(blackBuffer.getBackground(2, 1), equals(Colors.black.argb));
+      expect(blackBuffer.getForeground(2, 1), equals(Colors.white.argb));
+    });
+
+    test(
+      'compact mode adjusts foreground contrast on light and dark backgrounds',
+      () {
+        // H == 1 light-on-light falls back to black.
+        final lightCompact = InkwellButton(
+          text: 'OK',
+          onPressed: () {},
+          color1: Colors.white,
+          textStyle: const Style(foreground: Colors.white),
+        );
+        final lightTree = ElementWidget(lightCompact);
+        final lightBuffer = Buffer.blank(6, 1);
+        lightTree.layout(BoxConstraints.tight(const Size(6, 1)));
+        lightTree.paint(lightBuffer, Offset.zero);
+
+        expect(lightBuffer.getCharacter(2, 0), equals('O'));
+        expect(lightBuffer.getBackground(2, 0), equals(Colors.white.argb));
+        expect(lightBuffer.getForeground(2, 0), equals(Colors.black.argb));
+
+        // W == 1 dark-on-dark falls back to white and skips overflowing wide glyph.
+        final narrowCompact = InkwellButton(
+          text: 'X',
+          onPressed: () {},
+          color1: CharmColors.charple,
+          textStyle: const Style(foreground: Colors.black),
+        );
+        final narrowTree = ElementWidget(narrowCompact);
+        final narrowBuffer = Buffer.blank(3, 3);
+        narrowTree.layout(BoxConstraints.tight(const Size(1, 3)));
+        narrowTree.paint(narrowBuffer, Offset.zero);
+
+        expect(narrowBuffer.getCharacter(0, 1), equals('X'));
+        expect(
+          narrowBuffer.getBackground(0, 1),
+          equals(CharmColors.charple.argb),
+        );
+        expect(narrowBuffer.getForeground(0, 1), equals(Colors.white.argb));
+      },
+    );
+
+    test(
+      'compact mode preserves per-cell ripple background and per-cell contrast',
+      () {
+        fakeAsync((async) {
+          final rippleCompact = InkwellButton(
+            text: 'ABCDEF',
+            onPressed: () {},
+            color1: Colors.black,
+            color2: Colors.white,
+            textStyle: const Style(foreground: Colors.white),
+          );
+          final rippleTree = ElementWidget(rippleCompact);
+          final rippleBuffer = Buffer.blank(10, 1);
+
+          rippleTree.layout(BoxConstraints.tight(const Size(10, 1)));
+          rippleTree.paint(rippleBuffer, Offset.zero);
+
+          rippleCompact.handleMouseEvent(
+            const MouseEvent(
+              x: 0,
+              y: 0,
+              button: MouseButton.left,
+              type: MouseEventType.press,
+            ),
+            0,
+            0,
+          );
+
+          async.elapse(const Duration(milliseconds: 100));
+
+          rippleTree.layout(BoxConstraints.tight(const Size(10, 1)));
+          rippleTree.paint(rippleBuffer, Offset.zero);
+
+          // Label 'ABCDEF' spans x = 2..7; ripple wave at t=100ms covers x<=4.
+          // Pressing also focuses the button, so baseline highlight bg is
+          // Color(40, 40, 40) while cells inside the ripple blend toward white.
+          const focusedBaseBg = Color(40, 40, 40);
+          expect(rippleBuffer.getCharacter(2, 0), equals('A'));
+          expect(
+            rippleBuffer.getBackground(2, 0),
+            isNot(equals(focusedBaseBg.argb)),
+          );
+          expect(rippleBuffer.getForeground(2, 0), equals(Colors.black.argb));
+
+          expect(rippleBuffer.getCharacter(7, 0), equals('F'));
+          expect(rippleBuffer.getBackground(7, 0), equals(focusedBaseBg.argb));
+          expect(
+            rippleBuffer.getBackground(7, 0),
+            isNot(equals(rippleBuffer.getBackground(2, 0))),
+          );
+          expect(rippleBuffer.getForeground(7, 0), equals(Colors.white.argb));
+        });
+      },
+    );
+  });
 }
