@@ -156,7 +156,7 @@ class Text extends Widget {
     final sb = StringBuffer();
     var currentWidth = 0;
     for (final char in text.characters) {
-      final w = isWideGrapheme(char) ? 2 : 1;
+      final w = graphemeWidth(char);
       if (currentWidth + w > maxWidth) break;
       sb.write(char);
       currentWidth += w;
@@ -219,8 +219,8 @@ class Text extends Widget {
     var takeWidth = 0;
 
     for (final char in word.characters) {
-      final w = isWideGrapheme(char) ? 2 : 1;
-      if (takeWidth > 0 && takeWidth + w > maxWidth) {
+      final w = graphemeWidth(char);
+      if (w > 0 && takeWidth > 0 && takeWidth + w > maxWidth) {
         lines.add(chunk.toString());
         chunk.clear();
         takeWidth = 0;
