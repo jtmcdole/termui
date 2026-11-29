@@ -2003,5 +2003,92 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       opaque[0] = 42;
       expect(opaqueUploaded!.getUint8(0), equals(42));
     });
+
+    test('KittyTextureUploadCache enforces maxBytes budget', () async {
+      // Budget of 32 bytes fits at most 2 x (2x2 RGBA = 16 bytes) textures.
+      final cache = KittyTextureUploadCache<String>(
+        initialCapacity: 8,
+        maxBytes: 32,
+      );
+      var uploads = 0;
+      String upload(int w, int h, ByteData bytes) {
+        uploads++;
+        return 'raw_${uploads}_${w}x$h';
+      }
+
+      Future<ui.Image> makeImg() async {
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawRect(
+          const ui.Rect.fromLTWH(0, 0, 2, 2),
+          ui.Paint()..color = const ui.Color(0xFFFFFFFF),
+        );
+        final picture = recorder.endRecording();
+        final img = await picture.toImage(2, 2);
+        picture.dispose();
+        addTearDown(img.dispose);
+        return img;
+      }
+
+      GpuKittyQuad makeQuad(ui.Image img, Object slot) => GpuKittyQuad(
+        image: img,
+        rawRgbaPixels: Uint8List(16)..fillRange(0, 16, 255),
+        cacheSlot: slot,
+        dstX: 0,
+        dstY: 0,
+        dstWidth: 10,
+        dstHeight: 10,
+        u0: 0,
+        v0: 0,
+        u1: 1,
+        v1: 1,
+      );
+
+      final img1 = await makeImg();
+      final img2 = await makeImg();
+      final img3 = await makeImg();
+      final t1 = cache.resolveQuads(<GpuKittyQuad>[
+        makeQuad(img1, 's1'),
+      ], uploadRawRgba: upload);
+      expect(t1, equals(<String>['raw_1_2x2']));
+      // Repeat hit must reuse cached texture without re-uploading.
+      expect(
+        cache.resolveQuads(<GpuKittyQuad>[
+          makeQuad(img1, 's1'),
+        ], uploadRawRgba: upload),
+        equals(<String>['raw_1_2x2']),
+      );
+      expect(uploads, equals(1));
+
+      final t2 = cache.resolveQuads(<GpuKittyQuad>[
+        makeQuad(img2, 's2'),
+      ], uploadRawRgba: upload);
+      expect(t2, equals(<String>['raw_2_2x2']));
+      expect(cache.length, equals(2));
+      expect(cache.cachedBytes, equals(32));
+
+      // Third 16-byte texture exceeds 32-byte budget and evicts img1.
+      final t3 = cache.resolveQuads(<GpuKittyQuad>[
+        makeQuad(img3, 's3'),
+      ], uploadRawRgba: upload);
+      expect(t3, equals(<String>['raw_3_2x2']));
+      expect(cache.length, equals(2));
+      expect(cache.cachedBytes, equals(32));
+      expect(cache.contains(img1), isFalse);
+      expect(cache.contains(img2), isTrue);
+      expect(cache.contains(img3), isTrue);
+
+      // Direct store() without explicit byteSize (used by async priming)
+      // still charges width * height * 4 against maxBytes, and clear() resets it.
+      cache.store(img1, 'primed_1');
+      expect(cache.length, equals(2));
+      expect(cache.cachedBytes, equals(32));
+      expect(cache.contains(img2), isFalse);
+      expect(cache.contains(img3), isTrue);
+      expect(cache.contains(img1), isTrue);
+
+      cache.clear();
+      expect(cache.length, equals(0));
+      expect(cache.cachedBytes, equals(0));
+    });
   });
 }

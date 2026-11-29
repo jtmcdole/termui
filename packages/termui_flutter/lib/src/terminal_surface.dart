@@ -3689,6 +3689,7 @@ final class _TerminalComposingOverlayPainter extends CustomPainter {
 
 final class _KittyGpuImageCache {
   static const int _maxKittyGpuImages = 64;
+  static const int _maxKittyGpuBytes = 64 * 1024 * 1024;
   static const List<int> _pngMagic = [
     0x89,
     0x50,
@@ -3705,15 +3706,23 @@ final class _KittyGpuImageCache {
   final Map<KittyImageData, Uint8List> decodedRgbaPixels = {};
   final Map<(KittyImageRegistry, int), ui.Image> imagesById = {};
   final Map<(KittyImageRegistry, int), KittyImageData> _dataBySlot = {};
+  final Map<KittyImageData, KittyImageRegistry> _registryByData =
+      Map<KittyImageData, KittyImageRegistry>.identity();
+  final Map<KittyImageRegistry, int> _lastPrunedRevision =
+      Map<KittyImageRegistry, int>.identity();
   final Set<KittyImageData> _decoding = Set.identity();
   Set<KittyImageData> get decodingImages => _decoding;
   final List<ui.Image> _pendingDisposals = <ui.Image>[];
+  int _cachedGpuBytes = 0;
   bool _postFrameDisposalScheduled = false;
   bool _disposed = false;
 
   _KittyGpuImageCache({required this.onDecoded});
 
+  static int _imageByteSize(ui.Image image) => image.width * image.height * 4;
+
   void ensureForBuffer(Buffer buffer) {
+    _pruneUnregisteredImages();
     _ensureRegistriesPlacementsAndAnimations(buffer);
     if (!buffer.hasKittyImages) return;
     final width = buffer.width;
@@ -3864,27 +3873,33 @@ final class _KittyGpuImageCache {
       _decoding.remove(data);
       return;
     }
-    final cpuDecoded = await decodeKittyPngToRgbaAsync(data.rgbaPixels);
-    if (_disposed) {
-      _decoding.remove(data);
-      return;
-    }
-    if (cpuDecoded != null &&
-        cpuDecoded.width == data.pixelWidth &&
-        cpuDecoded.height == data.pixelHeight) {
-      ui.decodeImageFromPixels(
-        cpuDecoded.rgba,
-        cpuDecoded.width,
-        cpuDecoded.height,
-        ui.PixelFormat.rgba8888,
-        (decoded) => _onImageDecoded(
-          registry,
-          data,
-          decoded,
-          decodedRgba: cpuDecoded.rgba,
-        ),
-      );
-      return;
+    // Only Windows requires CPU-decoded straight RGBA buffers for host-visible
+    // flutter_gpu texture uploads. Linux, macOS, and Web wrap ui.Image directly
+    // (or upload from WebGL2), so decode via native C++ instantiateImageCodec
+    // to avoid Isolate.run overhead and duplicate decodedRgbaPixels retention.
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      final cpuDecoded = await decodeKittyPngToRgbaAsync(data.rgbaPixels);
+      if (_disposed) {
+        _decoding.remove(data);
+        return;
+      }
+      if (cpuDecoded != null &&
+          cpuDecoded.width == data.pixelWidth &&
+          cpuDecoded.height == data.pixelHeight) {
+        ui.decodeImageFromPixels(
+          cpuDecoded.rgba,
+          cpuDecoded.width,
+          cpuDecoded.height,
+          ui.PixelFormat.rgba8888,
+          (decoded) => _onImageDecoded(
+            registry,
+            data,
+            decoded,
+            decodedRgba: cpuDecoded.rgba,
+          ),
+        );
+        return;
+      }
     }
     ui.Codec? codec;
     try {
@@ -3925,14 +3940,55 @@ final class _KittyGpuImageCache {
     _pendingDisposals.clear();
   }
 
-  void _evictOldest() {
-    final oldestKey = images.keys.first;
-    final evicted = images.remove(oldestKey);
-    decodedRgbaPixels.remove(oldestKey);
+  void _removeCachedImage(KittyImageData key) {
+    final evicted = images.remove(key);
+    decodedRgbaPixels.remove(key);
+    _registryByData.remove(key);
     if (evicted == null) return;
+    _cachedGpuBytes = math.max(0, _cachedGpuBytes - _imageByteSize(evicted));
     imagesById.removeWhere((_, img) => identical(img, evicted));
-    _dataBySlot.removeWhere((_, cached) => cached == oldestKey);
+    _dataBySlot.removeWhere((_, cached) => cached == key);
     _scheduleImageDisposal(evicted);
+  }
+
+  void _evictOldest() {
+    _removeCachedImage(images.keys.first);
+  }
+
+  void _pruneUnregisteredImages() {
+    if (_lastPrunedRevision.isEmpty) return;
+    List<KittyImageRegistry>? dirtyRegistries;
+    for (final MapEntry(key: registry, value: lastRev)
+        in _lastPrunedRevision.entries) {
+      if (registry.revision != lastRev) {
+        (dirtyRegistries ??= <KittyImageRegistry>[]).add(registry);
+      }
+    }
+    if (dirtyRegistries == null) return;
+    for (final registry in dirtyRegistries) {
+      _pruneRegistry(registry);
+    }
+  }
+
+  void _pruneRegistry(KittyImageRegistry registry) {
+    final staleKeys = <KittyImageData>[];
+    var remainingForRegistry = 0;
+    for (final MapEntry(key: data, value: owner) in _registryByData.entries) {
+      if (!identical(owner, registry)) continue;
+      if (_isLiveImageData(registry, data)) {
+        remainingForRegistry++;
+        continue;
+      }
+      staleKeys.add(data);
+    }
+    for (final data in staleKeys) {
+      _removeCachedImage(data);
+    }
+    if (remainingForRegistry == 0) {
+      _lastPrunedRevision.remove(registry);
+    } else {
+      _lastPrunedRevision[registry] = registry.revision;
+    }
   }
 
   static bool _isLiveImageData(
@@ -3981,17 +4037,21 @@ final class _KittyGpuImageCache {
     if (previousData != null &&
         !identical(previousData, data) &&
         !_isLiveImageData(registry, previousData)) {
-      final superseded = images.remove(previousData);
-      decodedRgbaPixels.remove(previousData);
-      if (superseded != null && !identical(superseded, decoded)) {
-        _scheduleImageDisposal(superseded);
-      }
+      _removeCachedImage(previousData);
     }
-    while (images.length >= _maxKittyGpuImages && !images.containsKey(data)) {
+    final newBytes = _imageByteSize(decoded);
+    while (images.isNotEmpty &&
+        !images.containsKey(data) &&
+        (images.length >= _maxKittyGpuImages ||
+            _cachedGpuBytes + newBytes > _maxKittyGpuBytes)) {
       _evictOldest();
     }
     final old = images[data];
+    if (old != null) {
+      _cachedGpuBytes = math.max(0, _cachedGpuBytes - _imageByteSize(old));
+    }
     images[data] = decoded;
+    _cachedGpuBytes += newBytes;
     if (decodedRgba != null) {
       decodedRgbaPixels[data] = decodedRgba;
     } else {
@@ -3999,6 +4059,8 @@ final class _KittyGpuImageCache {
     }
     imagesById[slot] = decoded;
     _dataBySlot[slot] = data;
+    _registryByData[data] = registry;
+    _lastPrunedRevision[registry] = registry.revision;
     if (old != null && !identical(old, decoded)) {
       _scheduleImageDisposal(old);
     }
@@ -4010,6 +4072,9 @@ final class _KittyGpuImageCache {
     imagesById.clear();
     decodedRgbaPixels.clear();
     _dataBySlot.clear();
+    _registryByData.clear();
+    _lastPrunedRevision.clear();
+    _cachedGpuBytes = 0;
     for (final image in images.values) {
       image.dispose();
     }
