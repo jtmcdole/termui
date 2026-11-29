@@ -2624,8 +2624,8 @@ final class _KittyStateSync {
       p.imageId <= 0xFFFFFFFF &&
       p.placementId >= 0 &&
       p.placementId <= 0xFFFFFFFF &&
-      p.gridCol >= 0 &&
-      p.gridCol <= 0xFFFF &&
+      p.gridCol >= -0x80000000 &&
+      p.gridCol <= 0x7FFFFFFF &&
       p.gridRow >= -0x80000000 &&
       p.gridRow <= 0x7FFFFFFF &&
       p.cols >= 1 &&
