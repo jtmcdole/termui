@@ -119,6 +119,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   TargetPlatform get _platform =>
       widget.platformOverride ?? defaultTargetPlatform;
   bool get _isWeb => widget.isWebOverride ?? kIsWeb;
+  List<String> get _fallbackFontFamilies =>
+      resolveCastFallbackFontFamilies(platform: _platform, isWeb: _isWeb);
 
   double _resolvedFontSize(BuildContext context) {
     final baseFontSize = widget.workspace.preferences.effectiveFontSize(
@@ -243,7 +245,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         fontSize: _resolvedFontSize(context),
         devicePixelRatio: _resolveDevicePixelRatio() ?? 1.0,
         fontFamily: castPrimaryFontFamily,
-        fontFamilyFallback: castFallbackFontFamilies,
+        fontFamilyFallback: _fallbackFontFamilies,
       )..addListener(_onAtlasChanged);
       _atlasController = ctrl;
       unawaited(ctrl.ensureInitialized());
@@ -805,7 +807,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                   metaKeyPolicy: _shortcutDispatcher.resolveMetaKeyPolicy(),
                   fontSize: fontSize,
                   fontFamily: castPrimaryFontFamily,
-                  fontFamilyFallback: castFallbackFontFamilies,
+                  fontFamilyFallback: _fallbackFontFamilies,
                   backgroundColor: surfaceBg,
                   foregroundColor: fgColor,
                   backgroundOpacity: editorPane.previewBackgroundOpacity,
@@ -1082,7 +1084,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               metaKeyPolicy: _shortcutDispatcher.resolveMetaKeyPolicy(),
               fontSize: fontSize,
               fontFamily: castPrimaryFontFamily,
-              fontFamilyFallback: castFallbackFontFamilies,
+              fontFamilyFallback: _fallbackFontFamilies,
               backgroundColor: bgColor,
               foregroundColor: fgColor,
               backgroundOpacity: widget.workspace.backgroundOpacity,
