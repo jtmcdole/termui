@@ -42,6 +42,10 @@ class TestPlatform implements WidgetBookPlatform {
 }
 
 void main() {
+  setUp(() {
+    FocusManager.instance.setPrimaryFocus(null);
+  });
+
   test('WidgetBook scrolls off screen bug verification', () async {
     final tester = TerminalTester(size: Point(120, 40));
     final platform = TestPlatform();
