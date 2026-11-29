@@ -1743,8 +1743,8 @@ final class CastKittyAnimationClear extends CastKittyStatePayload {
 
 /// Upserts `1 .. 1024` [KittyPlacement] records (wire kind = `3`).
 final class CastKittyPlacementUpsert extends CastKittyStatePayload {
-  /// Placement records to upsert (signed `int32` for `gridRow`, `zIndex`,
-  /// `relCols`, and `relRows`).
+  /// Placement records to upsert (signed `int32` for `gridCol`, `gridRow`,
+  /// `zIndex`, `relCols`, and `relRows`).
   final List<KittyPlacement> placements;
 
   /// Creates a Kitty placement upsert payload.

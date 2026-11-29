@@ -1287,6 +1287,11 @@ void _validateKittyChunkFormatAndSizes({
 }) {
   if (format == 32) {
     final expected = pixelWidth * pixelHeight * 4;
+    if (expected > BufferFrameCodec.maxKittyImageBytes) {
+      throw ProtocolFormatException(
+        'RGBA32 Kitty totalDecodedBytes exceeds ${BufferFrameCodec.maxKittyImageBytes}: $expected',
+      );
+    }
     if (totalDecodedBytes != expected) {
       throw ProtocolFormatException(
         'RGBA32 Kitty totalDecodedBytes $totalDecodedBytes != $expected',
@@ -1660,7 +1665,7 @@ void _encodeKittyAnimationClear(
 void _validateKittyPlacement(KittyPlacement p) {
   _checkPositiveUint32(p.imageId, 'kittyPlacement.imageId');
   _checkUint32(p.placementId, 'kittyPlacement.placementId');
-  _checkUint16(p.gridCol, 'kittyPlacement.gridCol');
+  _checkInt32(p.gridCol, 'kittyPlacement.gridCol');
   _checkInt32(p.gridRow, 'kittyPlacement.gridRow');
   if (p.cols <= 0 ||
       p.cols > _maxKittyImageGridSpan ||
@@ -1723,7 +1728,7 @@ void _encodeKittyPlacement(_FrameWriter writer, KittyPlacement p) {
     ..writeUint32(p.imageId)
     ..writeUint32(p.placementId)
     ..writeUint8(flags)
-    ..writeUint16(p.gridCol)
+    ..writeInt32(p.gridCol)
     ..writeInt32(p.gridRow)
     ..writeUint16(p.cols)
     ..writeUint16(p.rows)
@@ -1792,6 +1797,11 @@ KittyStateFrame _decodeKittyStateFrame(_FrameReader reader) {
       _kittyStateKindPlacementRemove => _decodeKittyPlacementRemove(reader),
       _ => throw ProtocolFormatException('Unknown KittyStateFrame kind: $kind'),
     };
+    if (!reader.isAtEnd) {
+      throw const ProtocolFormatException(
+        'Trailing bytes after KittyStateFrame',
+      );
+    }
     return KittyStateFrame(sessionId: sessionId, payload: payload);
   } on ProtocolFormatException catch (e) {
     throw CorruptSessionFrameException(sessionId, e.message);
@@ -1969,7 +1979,7 @@ KittyPlacement _readValidatedKittyPlacement(_FrameReader reader) {
     placementId: placementId,
     isVirtual: (flags & _kittyPlacementFlagVirtual) != 0,
     isAltScreen: (flags & _kittyPlacementFlagAltScreen) != 0,
-    gridCol: reader.readUint16(),
+    gridCol: reader.readInt32(),
     gridRow: reader.readInt32(),
     cols: reader.readUint16(),
     rows: reader.readUint16(),

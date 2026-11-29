@@ -94,7 +94,7 @@ void main() {
                 placementId: 0,
                 isVirtual: false,
                 isAltScreen: false,
-                gridCol: 3,
+                gridCol: 70000,
                 gridRow: -12,
                 cols: 6,
                 rows: 4,
@@ -115,7 +115,7 @@ void main() {
                 placementId: 99,
                 isVirtual: true,
                 isAltScreen: true,
-                gridCol: 0,
+                gridCol: -2,
                 gridRow: 5,
                 cols: 2,
                 rows: 2,
@@ -346,9 +346,10 @@ void main() {
 
         // Trailing byte.
         final withTrailing = Uint8List.fromList([...clearWire, 0xFF]);
-        check(
-          () => BufferFrameCodec.decode(withTrailing),
-        ).throws<ProtocolFormatException>();
+        check(() => BufferFrameCodec.decode(withTrailing))
+            .throws<CorruptSessionFrameException>()
+            .has((e) => e.sessionId, 'sessionId')
+            .equals(sessionId);
         check(
           () => BufferFrameCodec.inspectRelayKittyStateFrame(
             withTrailing,
@@ -432,6 +433,164 @@ void main() {
           ),
         ),
       ).throws<ProtocolFormatException>();
+
+      // Oversized deflateRaw RGBA32 (> 16 MiB decoded) rejected on encode, decode, and inspect.
+      const oversizedDecodedBytes = 2049 * 2048 * 4;
+      check(
+        () => BufferFrameCodec.encode(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 1,
+              frameNumber: 1,
+              pixelWidth: 2049,
+              pixelHeight: 2048,
+              gridCols: 1,
+              gridRows: 1,
+              format: 32,
+              encoding: .deflateRaw,
+              totalDecodedBytes: oversizedDecodedBytes,
+              totalWireBytes: 4,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: Uint8List(4),
+            ),
+          ),
+        ),
+      ).throws<ProtocolFormatException>();
+
+      final validDeflateWire = BufferFrameCodec.encode(
+        KittyStateFrame(
+          sessionId: sessionId,
+          payload: CastKittyAnimationFrameChunk(
+            imageId: 1,
+            frameNumber: 1,
+            pixelWidth: 1,
+            pixelHeight: 1,
+            gridCols: 1,
+            gridRows: 1,
+            format: 32,
+            encoding: .deflateRaw,
+            totalDecodedBytes: 4,
+            totalWireBytes: 4,
+            chunkIndex: 0,
+            chunkCount: 1,
+            data: Uint8List(4),
+          ),
+        ),
+      );
+      // From the end: data(4) + dataLen(4) + chunkCount(2) + chunkIndex(2) +
+      // totalWireBytes(4) + totalDecodedBytes(4) + encoding(1) + format(1) +
+      // gridRows(2) + gridCols(2) + pixelHeight(2) + pixelWidth(2) = 30 bytes.
+      final oversizedDeflateWire = Uint8List.fromList(validDeflateWire);
+      final deflateView = ByteData.sublistView(oversizedDeflateWire);
+      final pixelWidthOffset = oversizedDeflateWire.length - 30;
+      deflateView
+        ..setUint16(pixelWidthOffset, 2049, .big)
+        ..setUint16(pixelWidthOffset + 2, 2048, .big)
+        ..setUint32(pixelWidthOffset + 10, oversizedDecodedBytes, .big);
+      check(
+        () => BufferFrameCodec.decode(oversizedDeflateWire),
+      ).throws<CorruptSessionFrameException>();
+      check(
+        () => BufferFrameCodec.inspectRelayKittyStateFrame(
+          oversizedDeflateWire,
+          expectedSession: sessionId,
+        ),
+      ).throws<CorruptSessionFrameException>();
+
+      // PNG IHDR negative tests on 0x1E animation frame chunk (encode, decode, inspect).
+      check(
+        () => BufferFrameCodec.encode(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 1,
+              frameNumber: 1,
+              pixelWidth: 4,
+              pixelHeight: 3,
+              gridCols: 1,
+              gridRows: 1,
+              format: 100,
+              encoding: .raw,
+              totalDecodedBytes: 32,
+              totalWireBytes: 32,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: _minimalPngBytes(5, 3),
+            ),
+          ),
+        ),
+      ).throws<ProtocolFormatException>();
+      check(
+        () => BufferFrameCodec.encode(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 1,
+              frameNumber: 1,
+              pixelWidth: 4,
+              pixelHeight: 3,
+              gridCols: 1,
+              gridRows: 1,
+              format: 100,
+              encoding: .raw,
+              totalDecodedBytes: 32,
+              totalWireBytes: 32,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: Uint8List(32),
+            ),
+          ),
+        ),
+      ).throws<ProtocolFormatException>();
+
+      final validPngWire = BufferFrameCodec.encode(
+        KittyStateFrame(
+          sessionId: sessionId,
+          payload: CastKittyAnimationFrameChunk(
+            imageId: 1,
+            frameNumber: 1,
+            pixelWidth: 4,
+            pixelHeight: 3,
+            gridCols: 1,
+            gridRows: 1,
+            format: 100,
+            encoding: .raw,
+            totalDecodedBytes: 32,
+            totalWireBytes: 32,
+            chunkIndex: 0,
+            chunkCount: 1,
+            data: _minimalPngBytes(4, 3),
+          ),
+        ),
+      );
+      final pngDataStart = validPngWire.length - 32;
+      final badPngIhdrWire = Uint8List.fromList(validPngWire);
+      ByteData.sublistView(
+        badPngIhdrWire,
+      ).setUint32(pngDataStart + 16, 9, .big);
+      check(
+        () => BufferFrameCodec.decode(badPngIhdrWire),
+      ).throws<CorruptSessionFrameException>();
+      check(
+        () => BufferFrameCodec.inspectRelayKittyStateFrame(
+          badPngIhdrWire,
+          expectedSession: sessionId,
+        ),
+      ).throws<CorruptSessionFrameException>();
+
+      final badPngMagicWire = Uint8List.fromList(validPngWire);
+      badPngMagicWire[pngDataStart] = 0x00;
+      check(
+        () => BufferFrameCodec.decode(badPngMagicWire),
+      ).throws<CorruptSessionFrameException>();
+      check(
+        () => BufferFrameCodec.inspectRelayKittyStateFrame(
+          badPngMagicWire,
+          expectedSession: sessionId,
+        ),
+      ).throws<CorruptSessionFrameException>();
 
       // Invalid playback imageId, currentFrameNumber, flags, and mode byte.
       check(
@@ -517,18 +676,25 @@ void main() {
           ),
         ),
       ).throws<ProtocolFormatException>();
-      check(
-        () => BufferFrameCodec.encode(
-          const KittyStateFrame(
-            sessionId: sessionId,
-            payload: CastKittyPlacementUpsert(
-              placements: [
-                KittyPlacement(imageId: 1, cols: 1, rows: 1, gridCol: -1),
-              ],
+      for (final badGridCol in [0x80000000, -0x80000001]) {
+        check(
+          () => BufferFrameCodec.encode(
+            KittyStateFrame(
+              sessionId: sessionId,
+              payload: CastKittyPlacementUpsert(
+                placements: [
+                  KittyPlacement(
+                    imageId: 1,
+                    cols: 1,
+                    rows: 1,
+                    gridCol: badGridCol,
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-      ).throws<ProtocolFormatException>();
+        ).throws<ProtocolFormatException>();
+      }
 
       final validUpsert = BufferFrameCodec.encode(
         const KittyStateFrame(
@@ -539,8 +705,8 @@ void main() {
         ),
       );
       final badUpsertFlags = Uint8List.fromList(validUpsert);
-      // 51 bytes per placement; flags byte is at offset +8 within the placement record.
-      badUpsertFlags[badUpsertFlags.length - 51 + 8] = 0x80;
+      // 53 bytes per placement; flags byte is at offset +8 within the placement record.
+      badUpsertFlags[badUpsertFlags.length - 53 + 8] = 0x80;
       check(
         () => BufferFrameCodec.decode(badUpsertFlags),
       ).throws<CorruptSessionFrameException>();
