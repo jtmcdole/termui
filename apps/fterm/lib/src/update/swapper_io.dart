@@ -281,10 +281,15 @@ Future<int> _executeWindowsSwapFlow(
     return 1;
   }
   final List<String> unionEntries;
+  final List<StagedCompanionUpdate> stagedCompanions;
   try {
     unionEntries = mergeUpdateManifests(
       existing: _readOptionalManifest(opts.targetDir),
       incoming: readOrSynthesizeBundleManifest(opts.stagedDir),
+    );
+    stagedCompanions = _discoverWindowsStagedCompanions(
+      stagedDir: opts.stagedDir,
+      targetDir: opts.targetDir,
     );
   } on Object {
     return 1;
@@ -306,10 +311,6 @@ Future<int> _executeWindowsSwapFlow(
     return 1;
   }
 
-  final stagedCompanions = _discoverWindowsStagedCompanions(
-    stagedDir: opts.stagedDir,
-    targetDir: opts.targetDir,
-  );
   final AppliedCompanionSwaps appliedCompanions;
   try {
     appliedCompanions = await performWindowsCompanionSwaps(
@@ -586,32 +587,24 @@ Future<AppliedCompanionSwaps> performWindowsCompanionSwaps(
   int retryAttempts = 8,
   Duration retryDelay = const Duration(milliseconds: 150),
 }) async {
-  for (final companion in companions) {
-    _assertNoSymlinkedTargetParents(
-      companion.targetRootPath,
-      companion.swapEntries,
-    );
-  }
+  final validated = _validateCompanionSwaps(companions);
   final applied = <_AppliedCompanionRecord>[];
-  for (final companion in companions) {
+  for (final (:staged, :entries) in validated) {
     final stagedOk = _stageWindowsNewCopies(
-      companion.stagedPayloadPath,
-      companion.targetRootPath,
-      companion.swapEntries,
+      staged.stagedPayloadPath,
+      staged.targetRootPath,
+      entries,
     );
     final completed = stagedOk
         ? await _swapWindowsNewIntoTarget(
-            targetDir: companion.targetRootPath,
-            entries: companion.swapEntries,
+            targetDir: staged.targetRootPath,
+            entries: entries,
             retryAttempts: retryAttempts,
             retryDelay: retryDelay,
           )
         : null;
     if (completed == null) {
-      _deleteWindowsNewCopiesQuietly(
-        companion.targetRootPath,
-        companion.swapEntries,
-      );
+      _deleteWindowsNewCopiesQuietly(staged.targetRootPath, entries);
       await rollbackWindowsCompanionSwaps(
         AppliedCompanionSwaps._(applied),
         retryAttempts: retryAttempts,
@@ -619,14 +612,12 @@ Future<AppliedCompanionSwaps> performWindowsCompanionSwaps(
       );
       throw UpdateException(
         stagedOk
-            ? 'Failed swapping ${companion.binary.displayName}; close running '
-                  '${companion.binary.displayName} processes and retry.'
-            : 'Failed staging ${companion.binary.displayName} update files.',
+            ? 'Failed swapping ${staged.binary.displayName}; close running '
+                  '${staged.binary.displayName} processes and retry.'
+            : 'Failed staging ${staged.binary.displayName} update files.',
       );
     }
-    applied.add(
-      _AppliedCompanionRecord(staged: companion, completed: completed),
-    );
+    applied.add(_AppliedCompanionRecord(staged: staged, completed: completed));
   }
   return AppliedCompanionSwaps._(applied);
 }
@@ -652,39 +643,32 @@ Future<void> rollbackWindowsCompanionSwaps(
 AppliedCompanionSwaps performPosixCompanionSwaps(
   List<StagedCompanionUpdate> companions,
 ) {
-  for (final companion in companions) {
-    _assertNoSymlinkedTargetParents(
-      companion.targetRootPath,
-      companion.swapEntries,
-    );
-  }
+  final validated = _validateCompanionSwaps(companions);
   final applied = <_AppliedCompanionRecord>[];
-  for (final companion in companions) {
+  for (final (:staged, :entries) in validated) {
     final completed = <_SwappedEntry>[];
     try {
-      for (final rel in companion.swapEntries) {
+      for (final rel in entries) {
         completed.add(
           _swapSinglePosixEntry(
-            companion.stagedPayloadPath,
-            companion.targetRootPath,
+            staged.stagedPayloadPath,
+            staged.targetRootPath,
             rel,
           ),
         );
       }
       applied.add(
-        _AppliedCompanionRecord(staged: companion, completed: completed),
+        _AppliedCompanionRecord(staged: staged, completed: completed),
       );
     } on Object catch (e) {
       _rollbackPosixCompleted(
-        companion.stagedPayloadPath,
-        companion.targetRootPath,
+        staged.stagedPayloadPath,
+        staged.targetRootPath,
         completed,
       );
       rollbackPosixCompanionSwaps(AppliedCompanionSwaps._(applied));
       if (e is UpdateException) rethrow;
-      throw UpdateException(
-        'Failed swapping ${companion.binary.displayName}: $e',
-      );
+      throw UpdateException('Failed swapping ${staged.binary.displayName}: $e');
     }
   }
   return AppliedCompanionSwaps._(applied);
@@ -704,8 +688,9 @@ void rollbackPosixCompanionSwaps(AppliedCompanionSwaps swaps) {
 /// Best-effort removes `.fterm-bak` backup files created for [staged] during a
 /// standalone companion install/upgrade.
 void deleteCompanionBackupsQuietly(StagedCompanionUpdate staged) {
-  for (final rel in staged.swapEntries) {
+  for (final rawRel in staged.swapEntries) {
     try {
+      final rel = normalizeSafeRelativePath(rawRel);
       _deleteEntitySyncIfPresent(
         '${_joinRelPath(staged.targetRootPath, rel)}.fterm-bak',
       );
@@ -715,10 +700,27 @@ void deleteCompanionBackupsQuietly(StagedCompanionUpdate staged) {
   }
 }
 
-void _assertNoSymlinkedTargetParents(String targetRoot, List<String> entries) {
+List<({StagedCompanionUpdate staged, List<String> entries})>
+_validateCompanionSwaps(List<StagedCompanionUpdate> companions) => [
+  for (final companion in companions)
+    (
+      staged: companion,
+      entries: _validateAndNormalizeCompanionEntries(
+        companion.targetRootPath,
+        companion.swapEntries,
+      ),
+    ),
+];
+
+List<String> _validateAndNormalizeCompanionEntries(
+  String targetRoot,
+  List<String> entries,
+) {
+  final normalized = <String>[];
   final checked = <String>{};
   for (final rawRel in entries) {
     final rel = normalizeSafeRelativePath(rawRel);
+    normalized.add(rel);
     final segments = rel.split('/');
     var current = targetRoot;
     for (var i = 0; i < segments.length; i++) {
@@ -732,6 +734,7 @@ void _assertNoSymlinkedTargetParents(String targetRoot, List<String> entries) {
       }
     }
   }
+  return normalized;
 }
 
 /// Performs an in-process pure-Dart macOS `.app` bundle swap and optional
