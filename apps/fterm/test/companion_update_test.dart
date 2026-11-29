@@ -873,8 +873,8 @@ void main() {
         companions: {CompanionBinary.caster},
       );
       expect(
-        xattrTargets.any((t) => t.endsWith('companions/termui_cast')),
-        isTrue,
+        xattrTargets,
+        contains(endsWith(p.join('companions', 'termui_cast'))),
       );
 
       // Relaunch failure rolls back both fterm.app and bin/termui_cast!
