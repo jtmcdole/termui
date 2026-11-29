@@ -204,6 +204,135 @@ void main() {
         check(machine.state).equals(CasterLifecycleState.terminated);
       },
     );
+
+    test(
+      'checkIn cancels auth and backoff timers, discards deferred revision probes, and resets attempts across active states',
+      () {
+        fakeAsync((async) {
+          final authTimeouts = <int>[];
+          final backoffFired = <int>[];
+          final connectEpochs = <int>[];
+          final probeCompleters = <Completer<String?>>[];
+
+          final machine = CasterConnectionMachine(
+            random: Random(0),
+            baseDelay: const Duration(seconds: 5),
+            authTimeout: const Duration(seconds: 4),
+            revisionPollInterval: const Duration(seconds: 30),
+            revisionProber: () {
+              final c = Completer<String?>();
+              probeCompleters.add(c);
+              return c.future;
+            },
+            onConnectAttempt: connectEpochs.add,
+            onAuthTimeout: authTimeouts.add,
+            onBackoffFired: backoffFired.add,
+          );
+
+          // 1. checkIn from connecting cancels previous auth timer and bumps connectEpoch.
+          unawaited(machine.dispatch(.start));
+          async.flushMicrotasks();
+          check(connectEpochs).deepEquals([1]);
+          async.elapse(const Duration(seconds: 2));
+          unawaited(machine.dispatch(.checkIn));
+          async.flushMicrotasks();
+          check(connectEpochs).deepEquals([1, 2]);
+          async.elapse(const Duration(seconds: 2));
+          // Previous epoch 1's 4s auth timer would have fired at t=4s if not cancelled.
+          check(authTimeouts).isEmpty();
+
+          // 2. checkIn from streaming exits parallel regions, aborts active probe, and discards deferred .probeRequested.
+          unawaited(machine.dispatch(.connected));
+          async.flushMicrotasks();
+          check(machine.state).equals(CasterLifecycleState.streaming);
+          check(probeCompleters.length).equals(1);
+          check(machine.isRevisionProbeInFlight).isTrue();
+          unawaited(machine.dispatch(.probeRequested));
+          async.flushMicrotasks();
+          check(probeCompleters.length).equals(1);
+
+          unawaited(machine.dispatch(.checkIn));
+          async.flushMicrotasks();
+          check(machine.state).equals(CasterLifecycleState.connecting);
+          check(machine.connectEpoch).equals(3);
+          check(machine.isRevisionProbeInFlight).isFalse();
+          check(probeCompleters.length).equals(1);
+
+          // 3. checkIn from reconnectBackoff cancels backoff timer and resets reconnectAttempt.
+          unawaited(machine.dispatch(.connectionFailed));
+          async.flushMicrotasks();
+          check(machine.state).equals(CasterLifecycleState.reconnectBackoff);
+          check(machine.reconnectAttempt).equals(1);
+          check(machine.connectEpoch).equals(4);
+
+          unawaited(machine.dispatch(.checkIn));
+          async.flushMicrotasks();
+          check(machine.state).equals(CasterLifecycleState.connecting);
+          check(machine.reconnectAttempt).equals(0);
+          check(machine.connectEpoch).equals(5);
+
+          // Enter streaming so auth timer cancels, then verify old backoff timer never fires.
+          unawaited(machine.dispatch(.connected));
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 15));
+          async.flushMicrotasks();
+          check(backoffFired).isEmpty();
+          check(authTimeouts).isEmpty();
+
+          machine.dispose();
+        });
+      },
+    );
+
+    test(
+      'checkIn while streaming immediately aborts an in-flight blackholed HEAD revision probe',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final heldSockets = <Socket>[];
+        addTearDown(() async {
+          for (final s in heldSockets) {
+            s.destroy();
+          }
+          await server.close(force: true);
+        });
+
+        final headReceived = Completer<void>();
+        final headClosed = Completer<void>();
+        server.listen((req) async {
+          final rawSock = await req.response.detachSocket(writeHeaders: false);
+          heldSockets.add(rawSock);
+          if (!headReceived.isCompleted) headReceived.complete();
+          rawSock.listen(
+            (_) {},
+            onError: (Object _) {
+              if (!headClosed.isCompleted) headClosed.complete();
+            },
+            onDone: () {
+              if (!headClosed.isCompleted) headClosed.complete();
+            },
+          );
+        });
+
+        final machine = CasterConnectionMachine(
+          random: Random(0),
+          revisionPollInterval: const Duration(seconds: 60),
+          revisionProbeUri: Uri.parse(
+            'http://127.0.0.1:${server.port}/v1/caster',
+          ),
+        );
+        addTearDown(machine.dispose);
+
+        check(await machine.dispatch(.start)).isTrue();
+        check(await machine.dispatch(.connected)).isTrue();
+        await headReceived.future.timeout(const Duration(seconds: 3));
+        check(machine.isRevisionProbeInFlight).isTrue();
+
+        check(await machine.dispatch(.checkIn)).isTrue();
+        check(machine.state).equals(CasterLifecycleState.connecting);
+        check(machine.isRevisionProbeInFlight).isFalse();
+        await headClosed.future.timeout(const Duration(seconds: 2));
+      },
+    );
   });
 
   group('CasterService.checkIn FakeAsync behavior', () {
@@ -678,6 +807,98 @@ void main() {
       '0-viewer session resets backoff via SubscriberCountFrame(0), upload preserves queued overflow replies, and reconnect sends offline pending shellTitle',
       _verifyZeroViewerBackoffOverflowRepliesAndPendingTitle,
     );
+    test(
+      'stale channelOpener resolving or throwing after authTimeout moved service to reconnectBackoff closes sink without sending AuthFrame',
+      _verifyStaleDialAfterAuthTimeoutDiscardsChannel,
+    );
+  });
+}
+
+void _verifyStaleDialAfterAuthTimeoutDiscardsChannel() {
+  fakeAsync((async) {
+    final pty = _FakePtySession();
+    final logs = <String>[];
+    final pendingOpeners = <Completer<StreamChannel<Uint8List>>>[];
+
+    final service = CasterService(
+      config: _testConfig(sessionId: 'stale-dial-auth-timeout'),
+      pty: pty,
+      random: Random(0),
+      authTimeout: const Duration(seconds: 2),
+      baseReconnectDelay: const Duration(seconds: 5),
+      onLog: logs.add,
+      channelOpener: () {
+        final c = Completer<StreamChannel<Uint8List>>();
+        pendingOpeners.add(c);
+        return c.future;
+      },
+    );
+
+    // 1. Attempt 1 hangs in channelOpener until authTimeout moves service to reconnectBackoff.
+    unawaited(service.start());
+    async.flushMicrotasks();
+    check(pendingOpeners.length).equals(1);
+    check(service.stateMachine.state).equals(CasterLifecycleState.connecting);
+    final attempt1Epoch = service.stateMachine.connectEpoch;
+
+    async.elapse(const Duration(seconds: 2));
+    async.flushMicrotasks();
+    check(logs).any((l) => l.contains('Relay authentication timed out'));
+    check(
+      service.stateMachine.state,
+    ).equals(CasterLifecycleState.reconnectBackoff);
+    check(service.stateMachine.connectEpoch).isGreaterThan(attempt1Epoch);
+
+    // 2. Stale attempt 1 resolves during reconnectBackoff -> sink closed immediately, zero frames sent.
+    final staleCtrl = StreamChannelController<Uint8List>();
+    final staleFrames = <CastMessage>[];
+    staleCtrl.foreign.stream.listen((raw) {
+      staleFrames.add(BufferFrameCodec.decode(raw));
+    });
+    final staleSink = _CountingCloseSink(staleCtrl.local.sink);
+    pendingOpeners[0].complete(_TrackedSinkChannel(staleCtrl.local, staleSink));
+    async.flushMicrotasks();
+
+    check(staleSink.closeCalls).equals(1);
+    check(staleFrames).isEmpty();
+    check(
+      service.stateMachine.state,
+    ).equals(CasterLifecycleState.reconnectBackoff);
+
+    // 3. Backoff elapses -> attempt 2 hangs until authTimeout, then throws late -> ignored cleanly.
+    while (pendingOpeners.length < 2) {
+      async.elapse(const Duration(milliseconds: 250));
+      async.flushMicrotasks();
+    }
+    check(pendingOpeners.length).equals(2);
+    check(service.stateMachine.state).equals(CasterLifecycleState.connecting);
+
+    async.elapse(const Duration(seconds: 2));
+    async.flushMicrotasks();
+    check(
+      service.stateMachine.state,
+    ).equals(CasterLifecycleState.reconnectBackoff);
+
+    pendingOpeners[1].completeError(const SocketException('late dial error'));
+    async.flushMicrotasks();
+    check(logs.where((l) => l.contains('Connection attempt failed'))).isEmpty();
+    check(
+      service.stateMachine.state,
+    ).equals(CasterLifecycleState.reconnectBackoff);
+
+    // 4. Next backoff opens attempt 3 cleanly and transitions to streaming.
+    while (pendingOpeners.length < 3) {
+      async.elapse(const Duration(milliseconds: 250));
+      async.flushMicrotasks();
+    }
+    check(pendingOpeners.length).equals(3);
+    check(service.stateMachine.state).equals(CasterLifecycleState.connecting);
+    pendingOpeners[2].complete(_openAutoAuthChannel().clientChannel);
+    async.flushMicrotasks();
+    check(service.stateMachine.state).equals(CasterLifecycleState.streaming);
+
+    unawaited(service.stop());
+    async.flushMicrotasks();
   });
 }
 
