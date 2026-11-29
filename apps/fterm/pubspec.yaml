@@ -42,6 +42,7 @@ flutter:
     - fonts/LICENSE-SymbolsNerdFont.txt
     - fonts/OFL-CascadiaMonoPL.txt
     - fonts/OFL-NotoColorEmoji.txt
+    - fonts/NotoColorEmoji-COLRv1.ttf
     - assets/thanks/
     - web/favicon.svg
   fonts:
@@ -54,6 +55,3 @@ flutter:
     - family: Symbols Nerd Font Mono
       fonts:
         - asset: fonts/SymbolsNerdFontMono-Regular.ttf
-    - family: Noto Color Emoji
-      fonts:
-        - asset: fonts/NotoColorEmoji-COLRv1.ttf
