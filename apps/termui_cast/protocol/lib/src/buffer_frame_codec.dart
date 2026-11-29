@@ -94,6 +94,26 @@ const int _tagAudioWaveformReply = 0x1A;
 const int _tagKittyImageChunk = 0x1B;
 const int _tagShader = 0x1C;
 const int _tagSpawnSession = 0x1D;
+const int _tagKittyState = 0x1E;
+
+const int _kittyStateKindAnimationFrameChunk = 0;
+const int _kittyStateKindAnimationPlayback = 1;
+const int _kittyStateKindAnimationClear = 2;
+const int _kittyStateKindPlacementUpsert = 3;
+const int _kittyStateKindPlacementRemove = 4;
+
+const int _kittyPlaybackFlagHasFrame1Gap = 0x01;
+const int _kittyPlaybackFlagIsReplay = 0x02;
+const int _kittyPlaybackFlagsMask =
+    _kittyPlaybackFlagHasFrame1Gap | _kittyPlaybackFlagIsReplay;
+
+const int _kittyPlacementFlagVirtual = 0x01;
+const int _kittyPlacementFlagAltScreen = 0x02;
+const int _kittyPlacementFlagsMask =
+    _kittyPlacementFlagVirtual | _kittyPlacementFlagAltScreen;
+
+const int _kittyRemovalFlagClearAll = 0x01;
+const int _kittyRemovalFlagsMask = _kittyRemovalFlagClearAll;
 
 const int _capFlagShaderFrames = 0x01;
 const int _registerFlagAllowSpawn = 0x01;
@@ -235,10 +255,14 @@ SessionTitleValidation validateSessionTitle(String input) {
 /// Binary wire codec for [CastMessage] frames and 1D [Buffer] delta application.
 abstract final class BufferFrameCodec {
   /// Current binary wire protocol version byte.
-  static const int protocolVersion = 9;
+  static const int protocolVersion = 10;
 
   /// Legacy binary wire protocol version byte supported for backwards-compatible peers.
-  static const int legacyProtocolVersion = 8;
+  static const int legacyProtocolVersion = 9;
+
+  /// Minimum binary wire protocol version supporting shaders (`0x1C`),
+  /// capability flags (`shaderFrames`), and remote spawn (`0x1D`, `allowSpawn`).
+  static const int shaderProtocolVersion = 9;
 
   /// Returns `true` when [version] is either [protocolVersion] or [legacyProtocolVersion].
   static bool isSupportedProtocolVersion(int version) =>
@@ -278,6 +302,10 @@ abstract final class BufferFrameCodec {
 
   /// Maximum total wire frame bytes permitted for a `0x1C` [ShaderFrame] (`64 KiB`).
   static const int maxShaderFrameBytes = CastShaderPayload.maxWireBytes;
+
+  /// Maximum total wire frame bytes permitted for a `0x1E` [KittyStateFrame]
+  /// (`maxKittyChunkBytes + 1024`).
+  static const int maxKittyStateFrameBytes = maxKittyChunkBytes + 1024;
 
   /// Compresses raw Kitty image bytes with `deflate-raw` level 1.
   static Uint8List compressKittyBytes(Uint8List rawBytes) =>
@@ -347,8 +375,8 @@ abstract final class BufferFrameCodec {
 
   /// Encodes [message] into a discrete binary WebSocket frame using [protocolVersion].
   ///
-  /// Defaults to [BufferFrameCodec.protocolVersion] (`9`). Pass
-  /// [legacyProtocolVersion] (`8`) when targeting legacy v8 peers.
+  /// Defaults to [BufferFrameCodec.protocolVersion] (`10`). Pass
+  /// [legacyProtocolVersion] (`9`) when targeting legacy v9 peers.
   static Uint8List encode(
     CastMessage message, {
     int protocolVersion = BufferFrameCodec.protocolVersion,
@@ -453,11 +481,19 @@ abstract final class BufferFrameCodec {
         writer
           ..writeUint8(_tagSpawnSession)
           ..writeSessionId(sessionId);
+      case KittyStateFrame frame:
+        _requireV10Frame(protocolVersion, 'KittyStateFrame');
+        _encodeKittyStateFrame(writer, frame);
     }
     final bytes = writer.takeBytes();
     if (message is ShaderFrame && bytes.length > maxShaderFrameBytes) {
       throw ProtocolFormatException(
         'Encoded ShaderFrame exceeds $maxShaderFrameBytes bytes: ${bytes.length}',
+      );
+    }
+    if (message is KittyStateFrame && bytes.length > maxKittyStateFrameBytes) {
+      throw ProtocolFormatException(
+        'Encoded KittyStateFrame exceeds $maxKittyStateFrameBytes bytes: ${bytes.length}',
       );
     }
     if (bytes.length > maxFrameBytes) {
@@ -472,7 +508,7 @@ abstract final class BufferFrameCodec {
   ///
   /// When [expectedProtocolVersion] is provided, rejects frames whose leading
   /// wire-version byte does not match it. Otherwise accepts both
-  /// [protocolVersion] (`9`) and [legacyProtocolVersion] (`8`).
+  /// [protocolVersion] (`10`) and [legacyProtocolVersion] (`9`).
   static CastMessage decode(Uint8List frame, {int? expectedProtocolVersion}) =>
       _traceCodecSpan(
         _traceDecodeId,
@@ -731,9 +767,11 @@ abstract final class BufferFrameCodec {
   static bool inspectRelayShaderFrame(
     Uint8List frame, {
     required SessionId expectedSession,
+    int? expectedProtocolVersion,
   }) {
     if (frame.length < 2 ||
-        frame[0] != protocolVersion ||
+        !_matchesExpectedVersion(frame[0], expectedProtocolVersion) ||
+        frame[0] < shaderProtocolVersion ||
         frame[1] != _tagShader) {
       return false;
     }
@@ -749,6 +787,41 @@ abstract final class BufferFrameCodec {
       _decodeShaderPayload(reader);
       if (!reader.isAtEnd) {
         throw const ProtocolFormatException('Trailing bytes after ShaderFrame');
+      }
+    } on ProtocolFormatException catch (e) {
+      throw CorruptSessionFrameException(sessionId, e.message);
+    }
+    return true;
+  }
+
+  /// Validates the header, `<= maxKittyStateFrameBytes` byte budget, and typed
+  /// payload bounds of a raw `0x1E` [KittyStateFrame] for [expectedSession]
+  /// without copying pixel buffers on the relay fast path.
+  static bool inspectRelayKittyStateFrame(
+    Uint8List frame, {
+    required SessionId expectedSession,
+    int expectedProtocolVersion = protocolVersion,
+  }) {
+    if (frame.length < 2 ||
+        expectedProtocolVersion != protocolVersion ||
+        frame[0] != expectedProtocolVersion ||
+        frame[1] != _tagKittyState) {
+      return false;
+    }
+    if (frame.length > maxKittyStateFrameBytes) {
+      throw ProtocolFormatException(
+        'Relay KittyStateFrame exceeds $maxKittyStateFrameBytes bytes: ${frame.length}',
+      );
+    }
+    final reader = _FrameReader(frame)..skip(2);
+    final sessionId = reader.readSessionId();
+    if (sessionId != expectedSession) return false;
+    try {
+      _inspectKittyStatePayload(reader);
+      if (!reader.isAtEnd) {
+        throw const ProtocolFormatException(
+          'Trailing bytes after KittyStateFrame',
+        );
       }
     } on ProtocolFormatException catch (e) {
       throw CorruptSessionFrameException(sessionId, e.message);
@@ -922,6 +995,7 @@ CastMessage _decodeByTag(
     _tagKittyImageChunk => _decodeKittyImageChunk(reader),
     _tagShader => _decodeShaderFrameForVersion(reader, protocolVersion),
     _tagSpawnSession => _decodeSpawnSessionForVersion(reader, protocolVersion),
+    _tagKittyState => _decodeKittyStateFrameForVersion(reader, protocolVersion),
     _ => throw ProtocolFormatException('Unknown frame tag: $tag'),
   };
 }
@@ -1431,6 +1505,573 @@ KittyImageChunkFrame _decodeKittyImageChunk(_FrameReader reader) {
   } on ProtocolFormatException catch (e) {
     throw CorruptSessionFrameException(sessionId, e.message);
   }
+}
+
+void _checkInt32(int value, String label) {
+  if (value < -0x80000000 || value > 0x7FFFFFFF) {
+    throw ProtocolFormatException('Out-of-range $label: $value');
+  }
+}
+
+void _checkUint16(int value, String label) {
+  if (value < 0 || value > 0xFFFF) {
+    throw ProtocolFormatException('Out-of-range $label: $value');
+  }
+}
+
+void _checkPositiveUint32(int value, String label) {
+  if (value <= 0 || value > 0xFFFFFFFF) {
+    throw ProtocolFormatException('Invalid $label: $value');
+  }
+}
+
+void _checkAnimationFrameNumber(int frameNumber) {
+  if (frameNumber < 1 ||
+      frameNumber > CastKittyStatePayload.maxKittyAnimationFrames) {
+    throw ProtocolFormatException(
+      'Invalid Kitty animation frameNumber: $frameNumber',
+    );
+  }
+}
+
+int _encodeKittyAnimationPlaybackMode(KittyAnimationPlayback mode) =>
+    switch (mode) {
+      .stopped => 0,
+      .loading => 1,
+      .running => 2,
+    };
+
+KittyAnimationPlayback _decodeKittyAnimationPlaybackMode(int raw) =>
+    switch (raw) {
+      0 => .stopped,
+      1 => .loading,
+      2 => .running,
+      _ => throw ProtocolFormatException(
+        'Invalid KittyAnimationPlayback byte: $raw',
+      ),
+    };
+
+void _encodeKittyStateFrame(_FrameWriter writer, KittyStateFrame frame) {
+  writer
+    ..writeUint8(_tagKittyState)
+    ..writeSessionId(frame.sessionId);
+  switch (frame.payload) {
+    case CastKittyAnimationFrameChunk chunk:
+      _encodeKittyAnimationFrameChunk(writer, chunk);
+    case CastKittyAnimationPlayback playback:
+      _encodeKittyAnimationPlayback(writer, playback);
+    case CastKittyAnimationClear clear:
+      _encodeKittyAnimationClear(writer, clear);
+    case CastKittyPlacementUpsert upsert:
+      _encodeKittyPlacementUpsert(writer, upsert);
+    case CastKittyPlacementRemove remove:
+      _encodeKittyPlacementRemove(writer, remove);
+  }
+}
+
+void _encodeKittyAnimationFrameChunk(
+  _FrameWriter writer,
+  CastKittyAnimationFrameChunk chunk,
+) {
+  _checkAnimationFrameNumber(chunk.frameNumber);
+  _checkInt32(chunk.gapMs, 'kittyAnimationFrame.gapMs');
+  _validateKittyChunkMetadata(
+    imageId: chunk.imageId,
+    version: chunk.version,
+    pixelWidth: chunk.pixelWidth,
+    pixelHeight: chunk.pixelHeight,
+    gridCols: chunk.gridCols,
+    gridRows: chunk.gridRows,
+    format: chunk.format,
+    encoding: chunk.encoding,
+    totalDecodedBytes: chunk.totalDecodedBytes,
+    totalWireBytes: chunk.totalWireBytes,
+    chunkIndex: chunk.chunkIndex,
+    chunkCount: chunk.chunkCount,
+    dataLength: chunk.data.length,
+  );
+  if (chunk.chunkIndex == 0 && chunk.format == 100 && chunk.encoding == .raw) {
+    _validatePngIhdrSlice(
+      chunk.data,
+      0,
+      chunk.data.length,
+      chunk.pixelWidth,
+      chunk.pixelHeight,
+    );
+  }
+  writer
+    ..writeUint8(_kittyStateKindAnimationFrameChunk)
+    ..writeUint32(chunk.imageId)
+    ..writeUint16(chunk.frameNumber)
+    ..writeInt32(chunk.gapMs)
+    ..writeUint32(chunk.version)
+    ..writeUint16(chunk.pixelWidth)
+    ..writeUint16(chunk.pixelHeight)
+    ..writeUint16(chunk.gridCols)
+    ..writeUint16(chunk.gridRows)
+    ..writeUint8(chunk.format)
+    ..writeUint8(chunk.encoding.code)
+    ..writeUint32(chunk.totalDecodedBytes)
+    ..writeUint32(chunk.totalWireBytes)
+    ..writeUint16(chunk.chunkIndex)
+    ..writeUint16(chunk.chunkCount)
+    ..writeBytes32(chunk.data);
+}
+
+void _encodeKittyAnimationPlayback(
+  _FrameWriter writer,
+  CastKittyAnimationPlayback playback,
+) {
+  _checkPositiveUint32(playback.imageId, 'kittyAnimationPlayback.imageId');
+  _checkUint32(playback.loopCount, 'kittyAnimationPlayback.loopCount');
+  _checkAnimationFrameNumber(playback.currentFrameNumber);
+  final frame1GapMs = playback.frame1GapMs;
+  if (frame1GapMs != null) {
+    _checkInt32(frame1GapMs, 'kittyAnimationPlayback.frame1GapMs');
+  }
+  final flags =
+      (frame1GapMs != null ? _kittyPlaybackFlagHasFrame1Gap : 0) |
+      (playback.isReplay ? _kittyPlaybackFlagIsReplay : 0);
+  writer
+    ..writeUint8(_kittyStateKindAnimationPlayback)
+    ..writeUint32(playback.imageId)
+    ..writeUint8(_encodeKittyAnimationPlaybackMode(playback.playback))
+    ..writeUint32(playback.loopCount)
+    ..writeUint16(playback.currentFrameNumber)
+    ..writeUint8(flags);
+  if (frame1GapMs != null) {
+    writer.writeInt32(frame1GapMs);
+  }
+}
+
+void _encodeKittyAnimationClear(
+  _FrameWriter writer,
+  CastKittyAnimationClear clear,
+) {
+  _checkUint32(clear.imageId, 'kittyAnimationClear.imageId');
+  writer
+    ..writeUint8(_kittyStateKindAnimationClear)
+    ..writeUint32(clear.imageId);
+}
+
+void _validateKittyPlacement(KittyPlacement p) {
+  _checkPositiveUint32(p.imageId, 'kittyPlacement.imageId');
+  _checkUint32(p.placementId, 'kittyPlacement.placementId');
+  _checkUint16(p.gridCol, 'kittyPlacement.gridCol');
+  _checkInt32(p.gridRow, 'kittyPlacement.gridRow');
+  if (p.cols <= 0 ||
+      p.cols > _maxKittyImageGridSpan ||
+      p.rows <= 0 ||
+      p.rows > _maxKittyImageGridSpan) {
+    throw ProtocolFormatException(
+      'Invalid Kitty placement grid span: ${p.cols}x${p.rows}',
+    );
+  }
+  _validateKittyPlacementCropAndOffsets(p);
+  _checkInt32(p.zIndex, 'kittyPlacement.zIndex');
+  _checkUint32(p.parentImageId, 'kittyPlacement.parentImageId');
+  _checkUint32(p.parentPlacementId, 'kittyPlacement.parentPlacementId');
+  _checkInt32(p.relCols, 'kittyPlacement.relCols');
+  _checkInt32(p.relRows, 'kittyPlacement.relRows');
+}
+
+void _validateKittyPlacementCropAndOffsets(KittyPlacement p) {
+  if (p.srcX < 0 ||
+      p.srcX > _maxKittyImageDimension ||
+      p.srcY < 0 ||
+      p.srcY > _maxKittyImageDimension ||
+      p.srcWidth < 0 ||
+      p.srcWidth > _maxKittyImageDimension ||
+      p.srcHeight < 0 ||
+      p.srcHeight > _maxKittyImageDimension) {
+    throw ProtocolFormatException(
+      'Invalid Kitty placement crop: (${p.srcX}, ${p.srcY}, ${p.srcWidth}, ${p.srcHeight})',
+    );
+  }
+  _checkUint16(p.cellOffsetX, 'kittyPlacement.cellOffsetX');
+  _checkUint16(p.cellOffsetY, 'kittyPlacement.cellOffsetY');
+}
+
+void _encodeKittyPlacementUpsert(
+  _FrameWriter writer,
+  CastKittyPlacementUpsert upsert,
+) {
+  final placements = upsert.placements;
+  if (placements.isEmpty ||
+      placements.length > CastKittyStatePayload.maxKittyPlacementsPerFrame) {
+    throw ProtocolFormatException(
+      'Invalid Kitty placement upsert count: ${placements.length}',
+    );
+  }
+  writer
+    ..writeUint8(_kittyStateKindPlacementUpsert)
+    ..writeUint16(placements.length);
+  for (final placement in placements) {
+    _encodeKittyPlacement(writer, placement);
+  }
+}
+
+void _encodeKittyPlacement(_FrameWriter writer, KittyPlacement p) {
+  _validateKittyPlacement(p);
+  final flags =
+      (p.isVirtual ? _kittyPlacementFlagVirtual : 0) |
+      (p.isAltScreen ? _kittyPlacementFlagAltScreen : 0);
+  writer
+    ..writeUint32(p.imageId)
+    ..writeUint32(p.placementId)
+    ..writeUint8(flags)
+    ..writeUint16(p.gridCol)
+    ..writeInt32(p.gridRow)
+    ..writeUint16(p.cols)
+    ..writeUint16(p.rows)
+    ..writeUint16(p.srcX)
+    ..writeUint16(p.srcY)
+    ..writeUint16(p.srcWidth)
+    ..writeUint16(p.srcHeight)
+    ..writeUint16(p.cellOffsetX)
+    ..writeUint16(p.cellOffsetY)
+    ..writeInt32(p.zIndex)
+    ..writeUint32(p.parentImageId)
+    ..writeUint32(p.parentPlacementId)
+    ..writeInt32(p.relCols)
+    ..writeInt32(p.relRows);
+}
+
+void _encodeKittyPlacementRemove(
+  _FrameWriter writer,
+  CastKittyPlacementRemove remove,
+) {
+  final removals = remove.removals;
+  if (remove.clearAll && removals.isNotEmpty) {
+    throw const ProtocolFormatException(
+      'CastKittyPlacementRemove cannot combine clearAll with explicit removals',
+    );
+  }
+  if (!remove.clearAll &&
+      (removals.isEmpty ||
+          removals.length > CastKittyStatePayload.maxKittyPlacementsPerFrame)) {
+    throw ProtocolFormatException(
+      'Invalid Kitty placement removal count: ${removals.length}',
+    );
+  }
+  writer
+    ..writeUint8(_kittyStateKindPlacementRemove)
+    ..writeUint8(remove.clearAll ? _kittyRemovalFlagClearAll : 0)
+    ..writeUint16(removals.length);
+  for (final entry in removals) {
+    _checkPositiveUint32(entry.imageId, 'kittyPlacementRemove.imageId');
+    final placementId = entry.placementId;
+    if (placementId == null) {
+      writer
+        ..writeUint32(entry.imageId)
+        ..writeUint8(0);
+    } else {
+      _checkUint32(placementId, 'kittyPlacementRemove.placementId');
+      writer
+        ..writeUint32(entry.imageId)
+        ..writeUint8(1)
+        ..writeUint32(placementId);
+    }
+  }
+}
+
+KittyStateFrame _decodeKittyStateFrame(_FrameReader reader) {
+  final sessionId = reader.readSessionId();
+  try {
+    final kind = reader.readUint8();
+    final CastKittyStatePayload payload = switch (kind) {
+      _kittyStateKindAnimationFrameChunk => _decodeKittyAnimationFrameChunk(
+        reader,
+      ),
+      _kittyStateKindAnimationPlayback => _decodeKittyAnimationPlayback(reader),
+      _kittyStateKindAnimationClear => _decodeKittyAnimationClear(reader),
+      _kittyStateKindPlacementUpsert => _decodeKittyPlacementUpsert(reader),
+      _kittyStateKindPlacementRemove => _decodeKittyPlacementRemove(reader),
+      _ => throw ProtocolFormatException('Unknown KittyStateFrame kind: $kind'),
+    };
+    return KittyStateFrame(sessionId: sessionId, payload: payload);
+  } on ProtocolFormatException catch (e) {
+    throw CorruptSessionFrameException(sessionId, e.message);
+  }
+}
+
+void _inspectKittyStatePayload(_FrameReader reader) {
+  final kind = reader.readUint8();
+  switch (kind) {
+    case _kittyStateKindAnimationFrameChunk:
+      _readValidatedKittyAnimationFrameHeader(reader);
+    case _kittyStateKindAnimationPlayback:
+      _decodeKittyAnimationPlayback(reader);
+    case _kittyStateKindAnimationClear:
+      _decodeKittyAnimationClear(reader);
+    case _kittyStateKindPlacementUpsert:
+      _inspectKittyPlacementUpsert(reader);
+    case _kittyStateKindPlacementRemove:
+      _inspectKittyPlacementRemove(reader);
+    default:
+      throw ProtocolFormatException('Unknown KittyStateFrame kind: $kind');
+  }
+}
+
+({
+  int imageId,
+  int frameNumber,
+  int gapMs,
+  int version,
+  int pixelWidth,
+  int pixelHeight,
+  int gridCols,
+  int gridRows,
+  int format,
+  KittyChunkEncoding encoding,
+  int totalDecodedBytes,
+  int totalWireBytes,
+  int chunkIndex,
+  int chunkCount,
+  int dataOffset,
+  int dataLength,
+})
+_readValidatedKittyAnimationFrameHeader(_FrameReader reader) {
+  final imageId = reader.readUint32();
+  final frameNumber = reader.readUint16();
+  final gapMs = reader.readInt32();
+  final version = reader.readUint32();
+  final pixelWidth = reader.readUint16();
+  final pixelHeight = reader.readUint16();
+  final gridCols = reader.readUint16();
+  final gridRows = reader.readUint16();
+  final format = reader.readUint8();
+  final encoding = _decodeKittyChunkEncoding(reader.readUint8());
+  final totalDecodedBytes = reader.readUint32();
+  final totalWireBytes = reader.readUint32();
+  final chunkIndex = reader.readUint16();
+  final chunkCount = reader.readUint16();
+  final dataLength = reader.readUint32();
+  _checkAnimationFrameNumber(frameNumber);
+  _validateKittyChunkMetadata(
+    imageId: imageId,
+    version: version,
+    pixelWidth: pixelWidth,
+    pixelHeight: pixelHeight,
+    gridCols: gridCols,
+    gridRows: gridRows,
+    format: format,
+    encoding: encoding,
+    totalDecodedBytes: totalDecodedBytes,
+    totalWireBytes: totalWireBytes,
+    chunkIndex: chunkIndex,
+    chunkCount: chunkCount,
+    dataLength: dataLength,
+  );
+  reader._require(dataLength);
+  final dataOffset = reader._offset;
+  if (chunkIndex == 0 && format == 100 && encoding == .raw) {
+    _validatePngIhdrSlice(
+      reader._bytes,
+      dataOffset,
+      dataLength,
+      pixelWidth,
+      pixelHeight,
+    );
+  }
+  reader._offset += dataLength;
+  return (
+    imageId: imageId,
+    frameNumber: frameNumber,
+    gapMs: gapMs,
+    version: version,
+    pixelWidth: pixelWidth,
+    pixelHeight: pixelHeight,
+    gridCols: gridCols,
+    gridRows: gridRows,
+    format: format,
+    encoding: encoding,
+    totalDecodedBytes: totalDecodedBytes,
+    totalWireBytes: totalWireBytes,
+    chunkIndex: chunkIndex,
+    chunkCount: chunkCount,
+    dataOffset: dataOffset,
+    dataLength: dataLength,
+  );
+}
+
+CastKittyAnimationFrameChunk _decodeKittyAnimationFrameChunk(
+  _FrameReader reader,
+) {
+  final h = _readValidatedKittyAnimationFrameHeader(reader);
+  final data = Uint8List.fromList(
+    Uint8List.sublistView(
+      reader._bytes,
+      h.dataOffset,
+      h.dataOffset + h.dataLength,
+    ),
+  );
+  return CastKittyAnimationFrameChunk(
+    imageId: h.imageId,
+    frameNumber: h.frameNumber,
+    gapMs: h.gapMs,
+    version: h.version,
+    pixelWidth: h.pixelWidth,
+    pixelHeight: h.pixelHeight,
+    gridCols: h.gridCols,
+    gridRows: h.gridRows,
+    format: h.format,
+    encoding: h.encoding,
+    totalDecodedBytes: h.totalDecodedBytes,
+    totalWireBytes: h.totalWireBytes,
+    chunkIndex: h.chunkIndex,
+    chunkCount: h.chunkCount,
+    data: data,
+  );
+}
+
+CastKittyAnimationPlayback _decodeKittyAnimationPlayback(_FrameReader reader) {
+  final imageId = reader.readUint32();
+  _checkPositiveUint32(imageId, 'kittyAnimationPlayback.imageId');
+  final playback = _decodeKittyAnimationPlaybackMode(reader.readUint8());
+  final loopCount = reader.readUint32();
+  final currentFrameNumber = reader.readUint16();
+  _checkAnimationFrameNumber(currentFrameNumber);
+  final flags = reader.readUint8();
+  if ((flags & ~_kittyPlaybackFlagsMask) != 0) {
+    throw ProtocolFormatException(
+      'Invalid KittyAnimationPlayback flags byte: $flags',
+    );
+  }
+  final frame1GapMs = (flags & _kittyPlaybackFlagHasFrame1Gap) != 0
+      ? reader.readInt32()
+      : null;
+  return CastKittyAnimationPlayback(
+    imageId: imageId,
+    playback: playback,
+    loopCount: loopCount,
+    currentFrameNumber: currentFrameNumber,
+    frame1GapMs: frame1GapMs,
+    isReplay: (flags & _kittyPlaybackFlagIsReplay) != 0,
+  );
+}
+
+CastKittyAnimationClear _decodeKittyAnimationClear(_FrameReader reader) =>
+    CastKittyAnimationClear(imageId: reader.readUint32());
+
+KittyPlacement _readValidatedKittyPlacement(_FrameReader reader) {
+  final imageId = reader.readUint32();
+  final placementId = reader.readUint32();
+  final flags = reader.readUint8();
+  if ((flags & ~_kittyPlacementFlagsMask) != 0) {
+    throw ProtocolFormatException('Invalid KittyPlacement flags byte: $flags');
+  }
+  final placement = KittyPlacement(
+    imageId: imageId,
+    placementId: placementId,
+    isVirtual: (flags & _kittyPlacementFlagVirtual) != 0,
+    isAltScreen: (flags & _kittyPlacementFlagAltScreen) != 0,
+    gridCol: reader.readUint16(),
+    gridRow: reader.readInt32(),
+    cols: reader.readUint16(),
+    rows: reader.readUint16(),
+    srcX: reader.readUint16(),
+    srcY: reader.readUint16(),
+    srcWidth: reader.readUint16(),
+    srcHeight: reader.readUint16(),
+    cellOffsetX: reader.readUint16(),
+    cellOffsetY: reader.readUint16(),
+    zIndex: reader.readInt32(),
+    parentImageId: reader.readUint32(),
+    parentPlacementId: reader.readUint32(),
+    relCols: reader.readInt32(),
+    relRows: reader.readInt32(),
+  );
+  _validateKittyPlacement(placement);
+  return placement;
+}
+
+CastKittyPlacementUpsert _decodeKittyPlacementUpsert(_FrameReader reader) {
+  final count = reader.readUint16();
+  if (count == 0 || count > CastKittyStatePayload.maxKittyPlacementsPerFrame) {
+    throw ProtocolFormatException(
+      'Invalid Kitty placement upsert count: $count',
+    );
+  }
+  final placements = <KittyPlacement>[];
+  for (var i = 0; i < count; i++) {
+    placements.add(_readValidatedKittyPlacement(reader));
+  }
+  return CastKittyPlacementUpsert(placements: placements);
+}
+
+void _inspectKittyPlacementUpsert(_FrameReader reader) {
+  final count = reader.readUint16();
+  if (count == 0 || count > CastKittyStatePayload.maxKittyPlacementsPerFrame) {
+    throw ProtocolFormatException(
+      'Invalid Kitty placement upsert count: $count',
+    );
+  }
+  for (var i = 0; i < count; i++) {
+    _readValidatedKittyPlacement(reader);
+  }
+}
+
+CastKittyPlacementRemove _decodeKittyPlacementRemove(_FrameReader reader) {
+  final flags = reader.readUint8();
+  if ((flags & ~_kittyRemovalFlagsMask) != 0) {
+    throw ProtocolFormatException(
+      'Invalid KittyPlacementRemove flags byte: $flags',
+    );
+  }
+  final clearAll = (flags & _kittyRemovalFlagClearAll) != 0;
+  final count = reader.readUint16();
+  _validateKittyRemovalCounts(clearAll: clearAll, count: count);
+  final removals = <({int imageId, int? placementId})>[];
+  for (var i = 0; i < count; i++) {
+    removals.add(_readValidatedKittyRemovalEntry(reader));
+  }
+  return CastKittyPlacementRemove(clearAll: clearAll, removals: removals);
+}
+
+void _inspectKittyPlacementRemove(_FrameReader reader) {
+  final flags = reader.readUint8();
+  if ((flags & ~_kittyRemovalFlagsMask) != 0) {
+    throw ProtocolFormatException(
+      'Invalid KittyPlacementRemove flags byte: $flags',
+    );
+  }
+  final clearAll = (flags & _kittyRemovalFlagClearAll) != 0;
+  final count = reader.readUint16();
+  _validateKittyRemovalCounts(clearAll: clearAll, count: count);
+  for (var i = 0; i < count; i++) {
+    _readValidatedKittyRemovalEntry(reader);
+  }
+}
+
+void _validateKittyRemovalCounts({required bool clearAll, required int count}) {
+  if (clearAll && count > 0) {
+    throw const ProtocolFormatException(
+      'CastKittyPlacementRemove cannot combine clearAll with explicit removals',
+    );
+  }
+  if (!clearAll &&
+      (count == 0 ||
+          count > CastKittyStatePayload.maxKittyPlacementsPerFrame)) {
+    throw ProtocolFormatException(
+      'Invalid Kitty placement removal count: $count',
+    );
+  }
+}
+
+({int imageId, int? placementId}) _readValidatedKittyRemovalEntry(
+  _FrameReader reader,
+) {
+  final imageId = reader.readUint32();
+  _checkPositiveUint32(imageId, 'kittyPlacementRemove.imageId');
+  final hasPlacementId = reader.readUint8();
+  return switch (hasPlacementId) {
+    0 => (imageId: imageId, placementId: null),
+    1 => (imageId: imageId, placementId: reader.readUint32()),
+    _ => throw ProtocolFormatException(
+      'Invalid KittyPlacementRemove hasPlacementId byte: $hasPlacementId',
+    ),
+  };
 }
 
 void _writeToneAudio(_FrameWriter tail, CastToneAudioPayload tone) {
@@ -2385,6 +3026,14 @@ void _checkGridDims(int cols, int rows) {
 }
 
 void _requireV9Frame(int protocolVersion, String frameName) {
+  if (protocolVersion < BufferFrameCodec.shaderProtocolVersion) {
+    throw ProtocolFormatException(
+      '$frameName requires protocol v${BufferFrameCodec.shaderProtocolVersion}, got v$protocolVersion',
+    );
+  }
+}
+
+void _requireV10Frame(int protocolVersion, String frameName) {
   if (protocolVersion < BufferFrameCodec.protocolVersion) {
     throw ProtocolFormatException(
       '$frameName requires protocol v${BufferFrameCodec.protocolVersion}, got v$protocolVersion',
@@ -2401,7 +3050,7 @@ void _encodeAuth(
     ..writeUint8(_tagAuth)
     ..writeUint8(_encodeRole(frame.role))
     ..writeString16(frame.token, maxBytes: _maxTokenOrErrorBytes);
-  if (protocolVersion >= BufferFrameCodec.protocolVersion &&
+  if (protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
       frame.shaderFrames) {
     writer.writeUint8(_capFlagShaderFrames);
   }
@@ -2410,7 +3059,7 @@ void _encodeAuth(
 AuthFrame _decodeAuth(_FrameReader reader, {required int protocolVersion}) {
   final role = _decodeRole(reader.readUint8());
   final token = reader.readString16(maxBytes: _maxTokenOrErrorBytes);
-  final capFlags = protocolVersion >= BufferFrameCodec.protocolVersion
+  final capFlags = protocolVersion >= BufferFrameCodec.shaderProtocolVersion
       ? _readOptionalCapFlags(reader, 'AuthFrame')
       : 0;
   return AuthFrame(
@@ -2428,7 +3077,7 @@ void _encodeAuthAccepted(
   writer
     ..writeUint8(_tagAuthAccepted)
     ..writeUint8(_encodeRole(frame.role));
-  if (protocolVersion >= BufferFrameCodec.protocolVersion &&
+  if (protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
       frame.shaderFrames) {
     writer.writeUint8(_capFlagShaderFrames);
   }
@@ -2447,7 +3096,7 @@ void _encodeSubscribe(
     ..writeSessionId(frame.sessionId)
     ..writeUint16(frame.cols)
     ..writeUint16(frame.rows);
-  if (protocolVersion >= BufferFrameCodec.protocolVersion &&
+  if (protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
       frame.shaderFrames) {
     writer.writeUint8(_capFlagShaderFrames);
   }
@@ -2481,6 +3130,19 @@ SpawnSessionFrame _decodeSpawnSessionForVersion(
   return SpawnSessionFrame(sessionId: reader.readSessionId());
 }
 
+KittyStateFrame _decodeKittyStateFrameForVersion(
+  _FrameReader reader,
+  int protocolVersion,
+) {
+  _requireV10Frame(protocolVersion, 'KittyStateFrame');
+  if (reader._bytes.length > BufferFrameCodec.maxKittyStateFrameBytes) {
+    throw ProtocolFormatException(
+      'Incoming KittyStateFrame exceeds ${BufferFrameCodec.maxKittyStateFrameBytes} bytes: ${reader._bytes.length}',
+    );
+  }
+  return _decodeKittyStateFrame(reader);
+}
+
 void _encodeRegister(
   _FrameWriter writer,
   RegisterSessionFrame frame, {
@@ -2498,7 +3160,8 @@ void _encodeRegister(
       expectedLength: RegisterSessionFrame.resumeTokenByteLength,
       label: 'resumeToken',
     );
-  if (protocolVersion >= BufferFrameCodec.protocolVersion && frame.allowSpawn) {
+  if (protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
+      frame.allowSpawn) {
     writer.writeUint8(_registerFlagAllowSpawn);
   }
 }
@@ -2539,7 +3202,7 @@ AuthAcceptedFrame _decodeAuthAccepted(
   required int protocolVersion,
 }) {
   final role = _decodeRole(reader.readUint8());
-  final capFlags = protocolVersion >= BufferFrameCodec.protocolVersion
+  final capFlags = protocolVersion >= BufferFrameCodec.shaderProtocolVersion
       ? _readOptionalCapFlags(reader, 'AuthAcceptedFrame')
       : 0;
   return AuthAcceptedFrame(
@@ -2556,7 +3219,7 @@ SubscribeSessionFrame _decodeSubscribe(
   final cols = reader.readUint16();
   final rows = reader.readUint16();
   if (cols != 0 || rows != 0) _checkGridDims(cols, rows);
-  final capFlags = protocolVersion >= BufferFrameCodec.protocolVersion
+  final capFlags = protocolVersion >= BufferFrameCodec.shaderProtocolVersion
       ? _readOptionalCapFlags(reader, 'SubscribeSessionFrame')
       : 0;
   return SubscribeSessionFrame(
@@ -3012,7 +3675,8 @@ void _encodeDirectory(
   if (sessions.length > 4096) {
     throw ProtocolFormatException('Too many sessions: ${sessions.length}');
   }
-  final includeAllowSpawn = protocolVersion >= BufferFrameCodec.protocolVersion;
+  final includeAllowSpawn =
+      protocolVersion >= BufferFrameCodec.shaderProtocolVersion;
   writer
     ..writeUint8(_tagSessionDirectory)
     ..writeUint16(sessions.length);

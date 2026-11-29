@@ -65,6 +65,21 @@ String clampOsc8Uri(String raw) {
 /// Contiguous relative cell span `[start, start + length)` sharing an `OSC 8` `uri`.
 typedef UriRun = ({int start, int length, String uri});
 
+/// Wire byte encoding used by `KittyImageChunkFrame` (`0x1B`) and
+/// [CastKittyAnimationFrameChunk] (`0x1E`).
+enum KittyChunkEncoding {
+  /// Raw pixel bytes (`format == 32` RGBA8888 or `format == 100` PNG).
+  raw(0),
+
+  /// `deflate-raw` compressed payload bytes bounded to `totalDecodedBytes`.
+  deflateRaw(1);
+
+  /// Wire discriminant byte (`0` or `1`).
+  final int code;
+
+  const KittyChunkEncoding(this.code);
+}
+
 /// Wire payload synchronizing a single Kitty Graphics (`APC G`) image entry.
 final class KittyImagePayload {
   /// Wire header overhead in bytes excluding [bytes] (`4+2+2+2+2+4+1+4 = 21`).
@@ -1515,4 +1530,260 @@ final class CastResetShaderPayload extends CastShaderPayload {
 
   @override
   int get hashCode => target.hashCode;
+}
+
+bool _uint8ListsEqual(Uint8List? a, Uint8List? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null || a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+bool _listsEqual<T>(List<T> a, List<T> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// Wire-serializable Kitty Graphics animation or placement state update carried
+/// in `KittyStateFrame` (`0x1E`, protocol v10+).
+sealed class CastKittyStatePayload {
+  /// Maximum 1-based animation frame number permitted on the wire (`64`).
+  static const int maxKittyAnimationFrames = 64;
+
+  /// Maximum number of placements or removals carried in a single `0x1E` frame (`1024`).
+  static const int maxKittyPlacementsPerFrame = 1024;
+
+  /// Creates an immutable cast Kitty state payload.
+  const CastKittyStatePayload();
+}
+
+/// Chunked Kitty animation frame upsert (`a=f` / `a=c`, wire kind = `0`).
+final class CastKittyAnimationFrameChunk extends CastKittyStatePayload {
+  /// Positive 32-bit Kitty image identifier (`1 .. 0xFFFFFFFF`).
+  final int imageId;
+
+  /// 1-based animation frame number (`1 .. 64`).
+  final int frameNumber;
+
+  /// Signed frame delay in milliseconds (`< 0` gapless, `0` default, `> 0` ms).
+  final int gapMs;
+
+  /// Monotonic per-image mutation version counter (`uint32`).
+  final int version;
+
+  /// Frame width in pixels (`1 .. 8192`).
+  final int pixelWidth;
+
+  /// Frame height in pixels (`1 .. 8192`).
+  final int pixelHeight;
+
+  /// Target placement width in terminal columns (`1 .. 512`).
+  final int gridCols;
+
+  /// Target placement height in terminal rows (`1 .. 512`).
+  final int gridRows;
+
+  /// Pixel payload format (`32` = RGBA8888, `100` = PNG).
+  final int format;
+
+  /// Wire compression encoding applied to the full reassembled frame payload.
+  final KittyChunkEncoding encoding;
+
+  /// Uncompressed decoded byte length.
+  final int totalDecodedBytes;
+
+  /// Total concatenated wire payload bytes across all chunks (`1 .. 16 MiB`).
+  final int totalWireBytes;
+
+  /// Zero-indexed chunk ordinal (`0 .. chunkCount - 1`).
+  final int chunkIndex;
+
+  /// Total number of chunks composing this animation frame transfer (`1 .. 256`).
+  final int chunkCount;
+
+  /// Slice of the wire payload (`1 .. BufferFrameCodec.maxKittyChunkBytes`).
+  final Uint8List data;
+
+  /// Creates a chunked Kitty animation frame payload.
+  const CastKittyAnimationFrameChunk({
+    required this.imageId,
+    required this.frameNumber,
+    this.gapMs = 0,
+    this.version = 0,
+    required this.pixelWidth,
+    required this.pixelHeight,
+    required this.gridCols,
+    required this.gridRows,
+    this.format = 32,
+    this.encoding = .raw,
+    required this.totalDecodedBytes,
+    required this.totalWireBytes,
+    required this.chunkIndex,
+    required this.chunkCount,
+    required this.data,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CastKittyAnimationFrameChunk &&
+          other.imageId == imageId &&
+          other.frameNumber == frameNumber &&
+          other.gapMs == gapMs &&
+          other.version == version &&
+          other.pixelWidth == pixelWidth &&
+          other.pixelHeight == pixelHeight &&
+          other.gridCols == gridCols &&
+          other.gridRows == gridRows &&
+          other.format == format &&
+          other.encoding == encoding &&
+          other.totalDecodedBytes == totalDecodedBytes &&
+          other.totalWireBytes == totalWireBytes &&
+          other.chunkIndex == chunkIndex &&
+          other.chunkCount == chunkCount &&
+          _uint8ListsEqual(other.data, data);
+
+  @override
+  int get hashCode => Object.hashAll([
+    imageId,
+    frameNumber,
+    gapMs,
+    version,
+    pixelWidth,
+    pixelHeight,
+    gridCols,
+    gridRows,
+    format,
+    encoding,
+    totalDecodedBytes,
+    totalWireBytes,
+    chunkIndex,
+    chunkCount,
+    Object.hashAll(data),
+  ]);
+}
+
+/// Kitty animation playback state (`a=a`) and optional frame-1 gap override
+/// (wire kind = `1`).
+final class CastKittyAnimationPlayback extends CastKittyStatePayload {
+  /// Positive 32-bit Kitty image identifier (`1 .. 0xFFFFFFFF`).
+  final int imageId;
+
+  /// Active playback mode (`stopped`, `loading`, or `running`).
+  final KittyAnimationPlayback playback;
+
+  /// Maximum loop count (`0` = infinite; `> 0` = finite loop cap).
+  final int loopCount;
+
+  /// 1-based currently active animation frame number (`1 .. 64`).
+  final int currentFrameNumber;
+
+  /// Optional signed frame-1 delay override in milliseconds (`flags` bit 0).
+  final int? frame1GapMs;
+
+  /// Whether this update is a snapshot replay that must not jump already-running
+  /// viewers back to [currentFrameNumber] (`flags` bit 1).
+  final bool isReplay;
+
+  /// Creates a Kitty animation playback state payload.
+  const CastKittyAnimationPlayback({
+    required this.imageId,
+    required this.playback,
+    this.loopCount = 0,
+    this.currentFrameNumber = 1,
+    this.frame1GapMs,
+    this.isReplay = false,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CastKittyAnimationPlayback &&
+          other.imageId == imageId &&
+          other.playback == playback &&
+          other.loopCount == loopCount &&
+          other.currentFrameNumber == currentFrameNumber &&
+          other.frame1GapMs == frame1GapMs &&
+          other.isReplay == isReplay;
+
+  @override
+  int get hashCode => Object.hash(
+    imageId,
+    playback,
+    loopCount,
+    currentFrameNumber,
+    frame1GapMs,
+    isReplay,
+  );
+}
+
+/// Clears animation frames for [imageId], or all animations when [imageId] is `0`
+/// (wire kind = `2`).
+final class CastKittyAnimationClear extends CastKittyStatePayload {
+  /// Target 32-bit Kitty image ID (`0` clears all animations).
+  final int imageId;
+
+  /// Creates a Kitty animation clear payload.
+  const CastKittyAnimationClear({required this.imageId});
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CastKittyAnimationClear && other.imageId == imageId;
+
+  @override
+  int get hashCode => imageId.hashCode;
+}
+
+/// Upserts `1 .. 1024` [KittyPlacement] records (wire kind = `3`).
+final class CastKittyPlacementUpsert extends CastKittyStatePayload {
+  /// Placement records to upsert (signed `int32` for `gridRow`, `zIndex`,
+  /// `relCols`, and `relRows`).
+  final List<KittyPlacement> placements;
+
+  /// Creates a Kitty placement upsert payload.
+  const CastKittyPlacementUpsert({required this.placements});
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CastKittyPlacementUpsert &&
+          _listsEqual(other.placements, placements);
+
+  @override
+  int get hashCode => Object.hashAll(placements);
+}
+
+/// Removes Kitty placements (`clearAll` or explicit `(imageId, placementId)`
+/// pairs, wire kind = `4`).
+final class CastKittyPlacementRemove extends CastKittyStatePayload {
+  /// Whether to remove all active placements across all images.
+  final bool clearAll;
+
+  /// Explicit placement targets to remove when [clearAll] is `false`.
+  ///
+  /// When `placementId` is `null`, removes all placements for `imageId`.
+  final List<({int imageId, int? placementId})> removals;
+
+  /// Creates a Kitty placement removal payload.
+  const CastKittyPlacementRemove({
+    this.clearAll = false,
+    this.removals = const [],
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CastKittyPlacementRemove &&
+          other.clearAll == clearAll &&
+          _listsEqual(other.removals, removals);
+
+  @override
+  int get hashCode => Object.hash(clearAll, Object.hashAll(removals));
 }

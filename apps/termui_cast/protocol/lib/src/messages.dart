@@ -489,20 +489,6 @@ final class AudioWaveformReplyFrame extends CastMessage {
   });
 }
 
-/// Wire byte encoding used by [KittyImageChunkFrame].
-enum KittyChunkEncoding {
-  /// Raw pixel bytes (`format == 32` RGBA8888 or `format == 100` PNG).
-  raw(0),
-
-  /// `deflate-raw` compressed payload bytes bounded to [KittyImageChunkFrame.totalDecodedBytes].
-  deflateRaw(1);
-
-  /// Wire discriminant byte (`0` or `1`).
-  final int code;
-
-  const KittyChunkEncoding(this.code);
-}
-
 /// Bounded wire chunk transferring large Kitty Graphics (`APC G`) textures (`0x1B`).
 final class KittyImageChunkFrame extends CastMessage {
   /// Source session that owns this texture.
@@ -588,4 +574,18 @@ final class SpawnSessionFrame extends CastMessage {
 
   /// Creates a remote shell spawn request frame.
   const SpawnSessionFrame({required this.sessionId});
+}
+
+/// Synchronized Kitty Graphics animation and placement state frame (`0x1E`).
+///
+/// Requires protocol v10 (`BufferFrameCodec.protocolVersion`).
+final class KittyStateFrame extends CastMessage {
+  /// Source session that emitted this Kitty state update.
+  final SessionId sessionId;
+
+  /// Typed animation frame chunk, playback state, animation clear, or placement delta payload.
+  final CastKittyStatePayload payload;
+
+  /// Creates a Kitty state update frame.
+  const KittyStateFrame({required this.sessionId, required this.payload});
 }
