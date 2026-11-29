@@ -15,6 +15,7 @@ dependencies:
   ffi: ^2.2.0
   flutter:
     sdk: flutter
+  hierarchical_state_machine: ^2.4.0
   material_ui: ^1.3.0
   path: ^1.9.1
   source_span: ^1.10.0
