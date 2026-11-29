@@ -1594,6 +1594,12 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     }
 
     _bufferResourcesDirty = true;
+    if (buf != null && buf.hasKittyImages) {
+      // Kick off Kitty image decoding immediately instead of waiting for the
+      // next vsync BeginFrame/paint pass, saving a full 16.6 ms frame of
+      // pipeline latency during rapid image panning and animations.
+      _kittyCache.ensureForBuffer(buf);
+    }
     _syncCellTransformsAndRegions(buf, force: true);
     if (cursorMoved) {
       _scheduleGeometrySync();
@@ -3132,6 +3138,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     kittyImagesById: _kittyCache.imagesById,
     kittyDecodedRgba: _kittyCache.decodedRgbaPixels,
     kittyDecodingImages: _kittyCache.decodingImages,
+    kittyFallbackImages: _kittyCache.fallbackImagesByRegistry,
+    kittyFallbackRgba: _kittyCache.fallbackRgbaByRegistry,
     defaultForegroundArgb: widget.foregroundColor.toARGB32(),
     defaultBackgroundArgb: effectiveBgColor.toARGB32(),
     faintOpacity: widget.faintOpacity,
@@ -3797,6 +3805,14 @@ final class _KittyGpuImageCache {
       Map<KittyImageData, KittyImageRegistry>.identity();
   final Map<KittyImageRegistry, int> _lastPrunedRevision =
       Map<KittyImageRegistry, int>.identity();
+  final Map<KittyImageRegistry, KittyImageData> _inFlightRawByRegistry =
+      Map<KittyImageRegistry, KittyImageData>.identity();
+  final Map<KittyImageRegistry, List<KittyImageData>> _queuedRawByRegistry =
+      Map<KittyImageRegistry, List<KittyImageData>>.identity();
+  final Map<KittyImageRegistry, ui.Image> fallbackImagesByRegistry =
+      Map<KittyImageRegistry, ui.Image>.identity();
+  final Map<KittyImageRegistry, Uint8List> fallbackRgbaByRegistry =
+      Map<KittyImageRegistry, Uint8List>.identity();
   final Set<KittyImageData> _decoding = Set.identity();
   Set<KittyImageData> get decodingImages => _decoding;
   final List<ui.Image> _pendingDisposals = <ui.Image>[];
@@ -3917,15 +3933,117 @@ final class _KittyGpuImageCache {
       unawaited(_decodePngImage(registry, data));
       return;
     }
-    if (data.pixelWidth <= 0 || data.pixelHeight <= 0) return;
-    if (!_decoding.add(data)) return;
-    ui.decodeImageFromPixels(
-      data.rgbaPixels,
-      data.pixelWidth,
-      data.pixelHeight,
-      ui.PixelFormat.rgba8888,
-      (decoded) => _onImageDecoded(registry, data, decoded),
-    );
+    if (data.pixelWidth <= 0 ||
+        data.pixelHeight <= 0 ||
+        data.rgbaPixels.length < data.pixelWidth * data.pixelHeight * 4) {
+      return;
+    }
+    if (_decoding.contains(data)) return;
+    if (_inFlightRawByRegistry.containsKey(registry)) {
+      final queue = _queuedRawByRegistry[registry] ??= <KittyImageData>[];
+      queue.removeWhere((item) {
+        if (_isLiveImageData(registry, item)) return false;
+        _decoding.remove(item);
+        return true;
+      });
+      queue.add(data);
+      _decoding.add(data);
+      return;
+    }
+    _startRawDecode(registry, data);
+  }
+
+  void _startRawDecode(KittyImageRegistry registry, KittyImageData data) {
+    _inFlightRawByRegistry[registry] = data;
+    _decoding.add(data);
+    unawaited(_decodeRawImage(registry, data));
+  }
+
+  Future<void> _decodeRawImage(
+    KittyImageRegistry registry,
+    KittyImageData data,
+  ) async {
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
+    ui.Image? decoded;
+    try {
+      buffer = await ui.ImmutableBuffer.fromUint8List(data.rgbaPixels);
+      descriptor = ui.ImageDescriptor.raw(
+        buffer,
+        width: data.pixelWidth,
+        height: data.pixelHeight,
+        pixelFormat: ui.PixelFormat.rgba8888,
+      );
+      codec = await descriptor.instantiateCodec();
+      final frame = await codec.getNextFrame();
+      decoded = frame.image;
+    } on Object catch (_) {
+      _decoding.remove(data);
+      _advanceRawDecodeQueue(registry, data);
+      if (!_disposed) {
+        onDecoded();
+      }
+      return;
+    } finally {
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer?.dispose();
+    }
+    _onImageDecoded(registry, data, decoded);
+  }
+
+  void _setRegistryFallback(
+    KittyImageRegistry registry,
+    ui.Image image, {
+    Uint8List? rgbaPixels,
+  }) {
+    final prev = fallbackImagesByRegistry[registry];
+    fallbackImagesByRegistry[registry] = image;
+    if (rgbaPixels != null) {
+      fallbackRgbaByRegistry[registry] = rgbaPixels;
+    } else {
+      fallbackRgbaByRegistry.remove(registry);
+    }
+    if (prev != null && !identical(prev, image)) {
+      _scheduleImageDisposal(prev);
+    }
+  }
+
+  bool _clearRegistryFallback(KittyImageRegistry registry) {
+    final prev = fallbackImagesByRegistry.remove(registry);
+    fallbackRgbaByRegistry.remove(registry);
+    if (prev == null) return false;
+    _scheduleImageDisposal(prev);
+    return true;
+  }
+
+  static bool _isSingleReplacementRegistry(KittyImageRegistry registry) {
+    if (registry.registeredImageIds.length <= 1) return true;
+    final placements = registry.allPlacements;
+    if (placements.length <= 1) return false;
+    final first = placements.first;
+    for (final p in placements) {
+      if (p.gridCol != first.gridCol ||
+          p.gridRow != first.gridRow ||
+          p.cols != first.cols ||
+          p.rows != first.rows) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static Uint8List? _rgbaBytesForFallback(
+    KittyImageData data,
+    Uint8List? decodedRgba,
+  ) {
+    if (decodedRgba != null) return decodedRgba;
+    if (data.format == KittyImageData.formatRgba32 &&
+        data.rgbaPixels.length >= data.pixelWidth * data.pixelHeight * 4) {
+      return data.rgbaPixels;
+    }
+    return null;
   }
 
   static bool _isValidPngPayload(KittyImageData data) {
@@ -4032,6 +4150,7 @@ final class _KittyGpuImageCache {
     decodedRgbaPixels.remove(key);
     final owner = _registryByData.remove(key);
     if (owner != null &&
+        !fallbackImagesByRegistry.containsKey(owner) &&
         !_registryByData.values.any((reg) => identical(reg, owner))) {
       _lastPrunedRevision.remove(owner);
     }
@@ -4075,6 +4194,15 @@ final class _KittyGpuImageCache {
     for (final data in staleKeys) {
       _removeCachedImage(data);
     }
+    if (!registry.hasImages) {
+      _clearRegistryFallback(registry);
+      final queued = _queuedRawByRegistry.remove(registry);
+      if (queued != null) {
+        for (final item in queued) {
+          _decoding.remove(item);
+        }
+      }
+    }
     if (remainingForRegistry == 0) {
       _lastPrunedRevision.remove(registry);
     } else {
@@ -4108,6 +4236,55 @@ final class _KittyGpuImageCache {
         !identical(previousData, data);
   }
 
+  void _advanceRawDecodeQueue(
+    KittyImageRegistry registry,
+    KittyImageData completed,
+  ) {
+    if (!identical(_inFlightRawByRegistry[registry], completed)) return;
+    _inFlightRawByRegistry.remove(registry);
+    final queue = _queuedRawByRegistry[registry];
+    if (queue == null) return;
+    while (queue.isNotEmpty) {
+      final next = queue.removeLast();
+      if (!_disposed &&
+          !images.containsKey(next) &&
+          _isLiveImageData(registry, next)) {
+        if (queue.isEmpty) _queuedRawByRegistry.remove(registry);
+        _startRawDecode(registry, next);
+        return;
+      }
+      _decoding.remove(next);
+    }
+    _queuedRawByRegistry.remove(registry);
+  }
+
+  bool _canPublishFallback(KittyImageRegistry registry) =>
+      !kIsWeb &&
+      _inFlightRawByRegistry.containsKey(registry) &&
+      registry.hasImages &&
+      _isSingleReplacementRegistry(registry);
+
+  void _syncRegistryFallback(
+    KittyImageRegistry registry,
+    KittyImageData data,
+    ui.Image decoded, {
+    Uint8List? decodedRgba,
+  }) {
+    // Web requires async texture priming for new ui.Image identities; hold the
+    // previous output frame via hasPendingKittyDecode instead. Multi-image
+    // registries (e.g. thumbnail grids) also skip fallback to avoid flashing
+    // one image into unrelated same-sized slots.
+    if (_canPublishFallback(registry)) {
+      _setRegistryFallback(
+        registry,
+        decoded.clone(),
+        rgbaPixels: _rgbaBytesForFallback(data, decodedRgba),
+      );
+    } else {
+      _clearRegistryFallback(registry);
+    }
+  }
+
   void _onImageDecoded(
     KittyImageRegistry registry,
     KittyImageData data,
@@ -4115,6 +4292,7 @@ final class _KittyGpuImageCache {
     Uint8List? decodedRgba,
   }) {
     _decoding.remove(data);
+    _advanceRawDecodeQueue(registry, data);
     if (_disposed) {
       decoded.dispose();
       return;
@@ -4122,6 +4300,18 @@ final class _KittyGpuImageCache {
     final slot = (registry, data.imageId);
     final previousData = _dataBySlot[slot];
     if (_isStaleDecodedImage(registry, data, previousData)) {
+      if (_canPublishFallback(registry)) {
+        _setRegistryFallback(
+          registry,
+          decoded,
+          rgbaPixels: _rgbaBytesForFallback(data, decodedRgba),
+        );
+        onDecoded();
+        return;
+      }
+      if (_clearRegistryFallback(registry)) {
+        onDecoded();
+      }
       decoded.dispose();
       return;
     }
@@ -4157,6 +4347,7 @@ final class _KittyGpuImageCache {
     } else {
       _lastPrunedRevision[registry] = registry.revision;
     }
+    _syncRegistryFallback(registry, data, decoded, decodedRgba: decodedRgba);
     if (old != null && !identical(old, decoded)) {
       _scheduleImageDisposal(old);
     }
@@ -4170,6 +4361,13 @@ final class _KittyGpuImageCache {
     _dataBySlot.clear();
     _registryByData.clear();
     _lastPrunedRevision.clear();
+    _inFlightRawByRegistry.clear();
+    _queuedRawByRegistry.clear();
+    for (final fallback in fallbackImagesByRegistry.values) {
+      fallback.dispose();
+    }
+    fallbackImagesByRegistry.clear();
+    fallbackRgbaByRegistry.clear();
     _cachedGpuBytes = 0;
     for (final image in images.values) {
       image.dispose();

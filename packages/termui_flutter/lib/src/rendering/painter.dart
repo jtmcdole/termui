@@ -469,6 +469,15 @@ final class TuiAtlasPainter extends CustomPainter {
   /// currently in flight.
   final Set<KittyImageData> kittyDecodingImages;
 
+  /// Optional transient fallback GPU textures keyed by [KittyImageRegistry]
+  /// used to advance pan/zoom visuals when an in-flight decode finishes just
+  /// after a newer image ID replaced it.
+  final Map<KittyImageRegistry, ui.Image> kittyFallbackImages;
+
+  /// Matching RGBA32 byte buffers for [kittyFallbackImages], enabling
+  /// synchronous host-visible GPU uploads on Windows without priming fallback.
+  final Map<KittyImageRegistry, Uint8List> kittyFallbackRgba;
+
   /// Enables multi-cell ligatures. Defaults to false.
   final bool enableLigatures;
 
@@ -537,6 +546,8 @@ final class TuiAtlasPainter extends CustomPainter {
     this.kittyImagesById = const {},
     this.kittyDecodedRgba = const {},
     this.kittyDecodingImages = const {},
+    this.kittyFallbackImages = const {},
+    this.kittyFallbackRgba = const {},
     this.defaultForegroundArgb = 0xFFFFFFFF,
     this.defaultBackgroundArgb = 0xFF000000,
     this.faintOpacity = 140 / 255,
@@ -678,6 +689,8 @@ final class TuiAtlasPainter extends CustomPainter {
         kittyImagesById: kittyImagesById,
         kittyDecodedRgba: kittyDecodedRgba,
         kittyDecodingImages: kittyDecodingImages,
+        kittyFallbackImages: kittyFallbackImages,
+        kittyFallbackRgba: kittyFallbackRgba,
         activePtyCols: activePtyCols,
         activePtyRows: activePtyRows,
         outOfBoundsDimArgb: outOfBoundsDimColor?.toARGB32(),

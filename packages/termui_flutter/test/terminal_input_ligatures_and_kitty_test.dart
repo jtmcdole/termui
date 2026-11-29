@@ -2025,5 +2025,204 @@ void main() {
         expect(activePainter.kittyImages.containsKey(slowV2), isFalse);
       },
     );
+
+    testWidgets(
+      'TerminalSurface decodes all 3+ simultaneously visible raw RGBA Kitty images in one registry',
+      (tester) async {
+        final registry = KittyImageRegistry();
+        final terminal = FlutterTerminal();
+        addTearDown(terminal.dispose);
+        late void Function(Buffer) drawFrame;
+
+        await tester.pumpWidget(
+          _testApp(
+            home: SizedBox(
+              width: 400,
+              height: 200,
+              child: Terminal(
+                terminal: terminal,
+                onRun: (_, onDraw) async {
+                  drawFrame = onDraw;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final imagesData = <KittyImageData>[
+          for (var id = 1; id <= 3; id++)
+            KittyImageData(
+              imageId: id,
+              pixelWidth: 4,
+              pixelHeight: 4,
+              rgbaPixels: Uint8List(4 * 4 * 4)..fillRange(0, 64, id * 60),
+              gridCols: 2,
+              gridRows: 1,
+            ),
+        ];
+        final buf = Buffer(12, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 12, 4), registry);
+        for (var i = 0; i < imagesData.length; i++) {
+          final data = imagesData[i];
+          registry.registerImage(data);
+          buf.setAttributes(
+            i * 3,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000000 | data.imageId,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+        }
+        drawFrame(buf);
+        await tester.pump();
+
+        TuiAtlasPainter? readPainter() {
+          final finder = find.descendant(
+            of: find.byType(PrivateTuiView),
+            matching: find.byType(CustomPaint),
+          );
+          if (finder.evaluate().isEmpty) return null;
+          return tester.widget<CustomPaint>(finder).painter as TuiAtlasPainter?;
+        }
+
+        for (var attempt = 0; attempt < 150; attempt++) {
+          final painter = readPainter();
+          if (painter != null &&
+              imagesData.every(painter.kittyImages.containsKey)) {
+            break;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        final painter = readPainter()!;
+        for (final data in imagesData) {
+          expect(painter.kittyImages.containsKey(data), isTrue);
+        }
+        expect(painter.kittyFallbackImages, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'TerminalSurface coalesces rapid pan bursts LIFO, clears fallback on settle, and recovers from invalid raw buffers',
+      (tester) async {
+        final registry = KittyImageRegistry();
+        final terminal = FlutterTerminal();
+        addTearDown(terminal.dispose);
+        late void Function(Buffer) drawFrame;
+
+        await tester.pumpWidget(
+          _testApp(
+            home: SizedBox(
+              width: 400,
+              height: 200,
+              child: Terminal(
+                terminal: terminal,
+                onRun: (_, onDraw) async {
+                  drawFrame = onDraw;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        TuiAtlasPainter? readPainter() {
+          final finder = find.descendant(
+            of: find.byType(PrivateTuiView),
+            matching: find.byType(CustomPaint),
+          );
+          if (finder.evaluate().isEmpty) return null;
+          return tester.widget<CustomPaint>(finder).painter as TuiAtlasPainter?;
+        }
+
+        Buffer frameWith(KittyImageRegistry reg) =>
+            Buffer(12, 4)
+              ..registerKittyRegistry(const tui_geom.Rect(0, 0, 12, 4), reg);
+
+        // 1. Truncated raw RGBA buffer must NOT deadlock the registry queue;
+        //    a subsequent valid raw image in the same registry still decodes.
+        final truncated = KittyImageData(
+          imageId: 10,
+          pixelWidth: 8,
+          pixelHeight: 8,
+          rgbaPixels: Uint8List(4),
+          gridCols: 2,
+          gridRows: 1,
+        );
+        registry
+          ..registerImage(truncated)
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 10,
+              placementId: 1,
+              gridCol: 0,
+              gridRow: 0,
+              cols: 2,
+              rows: 1,
+              zIndex: 1,
+            ),
+          );
+        drawFrame(frameWith(registry));
+        await tester.pump();
+
+        // 2. Rapid burst of single-viewport pan frames (id=11..14) replacing
+        //    each other: intermediate superseded frames are dropped LIFO and
+        //    the final live frame (id=14) decodes and clears fallback on settle.
+        KittyImageData? finalFrame;
+        for (var id = 11; id <= 14; id++) {
+          registry.unregisterImage(id - 1);
+          final img = KittyImageData(
+            imageId: id,
+            pixelWidth: 8,
+            pixelHeight: 8,
+            rgbaPixels: Uint8List(8 * 8 * 4)..fillRange(0, 256, id * 15),
+            gridCols: 2,
+            gridRows: 1,
+          );
+          finalFrame = img;
+          registry
+            ..registerImage(img)
+            ..registerPlacement(
+              KittyPlacement(
+                imageId: id,
+                placementId: 1,
+                gridCol: 0,
+                gridRow: 0,
+                cols: 2,
+                rows: 1,
+                zIndex: 1,
+              ),
+            );
+          drawFrame(frameWith(registry));
+        }
+        await tester.pump();
+
+        for (var attempt = 0; attempt < 150; attempt++) {
+          final p = readPainter();
+          if (p != null &&
+              p.kittyImages.containsKey(finalFrame) &&
+              p.kittyFallbackImages.isEmpty) {
+            break;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await tester.pump();
+        }
+        await tester.pumpAndSettle();
+
+        final settled = readPainter()!;
+        expect(settled.kittyImages.containsKey(finalFrame), isTrue);
+        expect(settled.kittyImages.containsKey(truncated), isFalse);
+        expect(settled.kittyFallbackImages, isEmpty);
+        expect(settled.kittyFallbackRgba, isEmpty);
+      },
+    );
   });
 }
