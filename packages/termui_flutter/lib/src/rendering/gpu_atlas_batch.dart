@@ -1044,6 +1044,9 @@ final class GpuAtlasBatchBuilder {
     return true;
   }
 
+  static bool _isPendingAsyncPlaceholder(KittyImageData data) =>
+      data.rgbaPixels.isEmpty && data.pixelWidth > 0 && data.pixelHeight > 0;
+
   static ui.Image? _matchingFallbackImage(
     KittyImageRegistry registry,
     ui.Image? candidate,
@@ -1105,7 +1108,9 @@ final class GpuAtlasBatchBuilder {
       final data = item.imageData;
       final exactImage = kittyImages[data];
       final isDecoding =
-          exactImage == null && kittyDecodingImages.contains(data);
+          exactImage == null &&
+          (_isPendingAsyncPlaceholder(data) ||
+              kittyDecodingImages.contains(data));
       final transientFallback = isDecoding
           ? _matchingFallbackImage(
               item.registry,
@@ -1256,7 +1261,10 @@ final class GpuAtlasBatchBuilder {
     final runCols = endIdx - index;
 
     final exactImage = kittyImages[data];
-    final isDecoding = exactImage == null && kittyDecodingImages.contains(data);
+    final isDecoding =
+        exactImage == null &&
+        (_isPendingAsyncPlaceholder(data) ||
+            kittyDecodingImages.contains(data));
     final transientFallback = isDecoding
         ? _matchingFallbackImage(registry, kittyFallbackImages[registry], data)
         : null;

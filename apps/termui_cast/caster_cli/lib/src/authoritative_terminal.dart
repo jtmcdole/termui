@@ -1403,7 +1403,16 @@ final class AuthoritativeTerminal {
   void _pruneStaleKittyState(KittyImageRegistry registry) {
     _pruneMapByIdentity(registry, _skippedOversizedData);
     _pruneMapByIdentity(registry, _preparedChunkWire, (entry) => entry.data);
-    _pruneMapByIdentity(registry, _pendingKittyChunks, (entry) => entry.data);
+    if (_pendingKittyChunks.isEmpty) return;
+    for (final entry in [..._pendingKittyChunks.entries]) {
+      final expected = entry.value.data;
+      if (!identical(registry.lookupImage(entry.key), expected)) {
+        _pendingKittyChunks.remove(entry.key);
+        if (identical(_syncedKittyData[entry.key], expected)) {
+          _syncedKittyData.remove(entry.key);
+        }
+      }
+    }
   }
 
   static void _pruneMapByIdentity<V>(
@@ -1423,6 +1432,9 @@ final class AuthoritativeTerminal {
   }
 
   bool _acceptOrSkipKittyData(int id, KittyImageData data) {
+    // Pending async local-media placeholders have empty pixels until the worker
+    // completes; skip them quietly without caching or emitting a warning.
+    if (data.rgbaPixels.isEmpty) return false;
     if (identical(_skippedOversizedData[id], data)) return false;
     if (_canEncodeKittyImage(id, data)) return true;
     _skippedOversizedData[id] = data;

@@ -2224,5 +2224,142 @@ void main() {
         expect(settled.kittyFallbackRgba, isEmpty);
       },
     );
+
+    testWidgets(
+      'Async placeholder publishes latest ready fallback and clears it once registry empties',
+      (tester) async {
+        final registry = KittyImageRegistry();
+        final terminal = FlutterTerminal();
+        addTearDown(terminal.dispose);
+        late void Function(Buffer) drawFrame;
+        await tester.pumpWidget(
+          _testApp(
+            home: SizedBox(
+              width: 400,
+              height: 200,
+              child: Terminal(
+                terminal: terminal,
+                onRun: (_, onDraw) async {
+                  drawFrame = onDraw;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        TuiAtlasPainter? readPainter() {
+          final finder = find.descendant(
+            of: find.byType(PrivateTuiView),
+            matching: find.byType(CustomPaint),
+          );
+          if (finder.evaluate().isEmpty) return null;
+          return tester.widget<CustomPaint>(finder).painter as TuiAtlasPainter?;
+        }
+
+        // 1. Decode initial image A (id=1).
+        final imageA = KittyImageData(
+          imageId: 1,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: Uint8List(4 * 4 * 4)..fillRange(0, 64, 0xCC),
+          gridCols: 2,
+          gridRows: 1,
+        );
+        registry
+          ..registerImage(imageA)
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 1,
+              placementId: 1,
+              gridCol: 0,
+              gridRow: 0,
+              cols: 2,
+              rows: 1,
+              zIndex: 1,
+            ),
+          );
+        final buf1 = Buffer(12, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 12, 4), registry);
+        drawFrame(buf1);
+        await tester.pump();
+        for (var attempt = 0; attempt < 150; attempt++) {
+          final p = readPainter();
+          if (p != null && p.kittyImages.containsKey(imageA)) break;
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await tester.pump();
+        }
+        expect(readPainter()!.kittyImages.containsKey(imageA), isTrue);
+
+        // 2. Add empty-pixel async placeholder B (id=2) at the same bounds ->
+        //    live cached image A is cloned as fallback.
+        final placeholderB = KittyImageData(
+          imageId: 2,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: Uint8List(0),
+          gridCols: 2,
+          gridRows: 1,
+        );
+        registry
+          ..registerImage(placeholderB)
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 2,
+              placementId: 1,
+              gridCol: 0,
+              gridRow: 0,
+              cols: 2,
+              rows: 1,
+              zIndex: 1,
+            ),
+          );
+        final buf2 = Buffer(12, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 12, 4), registry);
+        drawFrame(buf2);
+        await tester.pump();
+        expect(readPainter()!.kittyFallbackImages, contains(registry));
+
+        // 3. Roll back placeholder B while A stays registered -> fallback must
+        //    be cleared immediately rather than leaked.
+        registry.unregisterImage(2);
+        final bufRollback = Buffer(12, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 12, 4), registry);
+        drawFrame(bufRollback);
+        await tester.pump();
+        expect(readPainter()!.kittyImages, contains(imageA));
+        expect(readPainter()!.kittyFallbackImages, isEmpty);
+
+        // 4. Same-ID overwrite of A (id=1) with an empty-pixel async
+        //    placeholder promotes A's cached texture before pruning A.
+        final sameIdPlaceholder = KittyImageData(
+          imageId: 1,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: Uint8List(0),
+          gridCols: 2,
+          gridRows: 1,
+          version: 2,
+        );
+        registry.registerImage(sameIdPlaceholder);
+        final buf3 = Buffer(12, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 12, 4), registry);
+        drawFrame(buf3);
+        await tester.pump();
+        expect(readPainter()!.kittyImages, isNot(contains(imageA)));
+        expect(readPainter()!.kittyFallbackImages, contains(registry));
+
+        // 5. Unregister id=1 (a=d / rollback -> registry.hasImages == false) ->
+        //    fallback must be cleared rather than leaked.
+        registry.unregisterImage(1);
+        final buf4 = Buffer(12, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 12, 4), registry);
+        drawFrame(buf4);
+        await tester.pump();
+        expect(readPainter()!.kittyFallbackImages, isEmpty);
+      },
+    );
   });
 }

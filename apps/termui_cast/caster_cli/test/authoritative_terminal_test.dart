@@ -2500,5 +2500,104 @@ void _defineAuthoritativeTracerTests() {
         check(decodedChild).equals(child);
       },
     );
+
+    test(
+      'skips 0-byte async placeholders silently, syncs on completion, and re-stages rolled-back chunked uploads',
+      () {
+        final rawVt = VirtualTerminal(width: 20, height: 6);
+        final logs = <String>[];
+        final auth = AuthoritativeTerminal.wrapping(
+          rawVt,
+          sessionId: const SessionId('async-placeholder-cast'),
+          onLog: logs.add,
+        );
+        addTearDown(() {
+          auth.dispose();
+          rawVt.dispose();
+        });
+        auth.takeSnapshot();
+        final registry = rawVt.imageRegistry;
+
+        // 1. Register a 0-byte async placeholder -> skipped quietly with no warning or upsert.
+        final placeholder = KittyImageData(
+          imageId: 91,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          rgbaPixels: Uint8List(0),
+          gridCols: 2,
+          gridRows: 1,
+        );
+        registry.registerImage(placeholder);
+        rawVt.writeString('a');
+        final frame1 = auth.takeNextFrame()! as BufferDeltaFrame;
+        check(frame1.delta.kittyUpserts).isNull();
+        check(auth.hasPendingKittyChunks).isFalse();
+        check(logs).isEmpty();
+
+        // 2. Replace with populated pixels -> emits inline upsert cleanly.
+        final completed = KittyImageData(
+          imageId: 91,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          rgbaPixels: Uint8List.fromList(List<int>.filled(16, 0xAB)),
+          gridCols: 2,
+          gridRows: 1,
+          version: 2,
+        );
+        registry.registerImage(completed);
+        rawVt.writeString('b');
+        final frame2 = auth.takeNextFrame()! as BufferDeltaFrame;
+        check(frame2.delta.kittyUpserts).isNotNull().length.equals(1);
+        check(frame2.delta.kittyUpserts!.single.imageId).equals(91);
+        check(
+          frame2.delta.kittyUpserts!.single.toImageData().rgbaPixels,
+        ).deepEquals(completed.rgbaPixels);
+
+        // 3. Stage a large chunked image (exceeding inline budget), drain only
+        //    the first chunk so _pendingKittyChunks[92] is still incomplete,
+        //    interrupt with a 0-byte placeholder, then roll back to dataA ->
+        //    dataA must be re-staged rather than skipped as already synced.
+        final dataA = KittyImageData(
+          imageId: 92,
+          pixelWidth: 1100,
+          pixelHeight: 1000,
+          rgbaPixels: Uint8List(1100 * 1000 * 4)
+            ..fillRange(0, 1100 * 1000 * 4, 7),
+          gridCols: 4,
+          gridRows: 2,
+        );
+        registry.registerImage(dataA);
+        rawVt.writeString('c');
+        auth.takeNextFrame();
+        check(auth.hasPendingKittyChunks).isTrue();
+        final firstChunk = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
+        check(firstChunk).isNotNull();
+        check(firstChunk!.imageId).equals(92);
+        check(auth.hasPendingKittyChunks).isTrue();
+
+        final interruptingPlaceholder = KittyImageData(
+          imageId: 92,
+          pixelWidth: 200,
+          pixelHeight: 200,
+          rgbaPixels: Uint8List(0),
+          gridCols: 4,
+          gridRows: 2,
+          version: 2,
+        );
+        registry.registerImage(interruptingPlaceholder);
+        rawVt.writeString('d');
+        auth.takeNextFrame();
+        check(auth.hasPendingKittyChunks).isFalse();
+
+        // Roll back to dataA -> must re-stage chunk frames for id=92.
+        registry.registerImage(dataA);
+        rawVt.writeString('e');
+        auth.takeNextFrame();
+        check(auth.hasPendingKittyChunks).isTrue();
+        final reStaged = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
+        check(reStaged).isNotNull();
+        check(reStaged!.imageId).equals(92);
+      },
+    );
   });
 }

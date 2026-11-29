@@ -896,6 +896,163 @@ void main() {
       );
       expect(gridBatch.hasPendingKittyDecode, isTrue);
       expect(gridBatch.kittyQuads, hasLength(1));
+
+      // 7. Empty-pixel placeholder from async local Kitty file read (t=t/t=s)
+      // behaves like an in-flight decode on both direct placements and U+10EEEE runs.
+      final asyncPlaceholder = KittyImageData(
+        imageId: 43,
+        pixelWidth: 8,
+        pixelHeight: 8,
+        rgbaPixels: Uint8List(0),
+        gridCols: 2,
+        gridRows: 1,
+      );
+      final asyncRegistry = KittyImageRegistry()
+        ..registerImage(asyncPlaceholder)
+        ..registerPlacement(
+          const KittyPlacement(
+            imageId: 43,
+            placementId: 1,
+            gridCol: 0,
+            gridRow: 0,
+            cols: 2,
+            rows: 1,
+            zIndex: 1,
+          ),
+        );
+      final asyncBuffer = Buffer(10, 4)
+        ..registerKittyRegistry(const tui_geo.Rect(0, 0, 10, 4), asyncRegistry);
+      final asyncPendingBatch = builder.build(
+        staged: emptyStaged,
+        buffer: asyncBuffer,
+        logicalSize: const ui.Size(80.0, 64.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 8.0,
+        cellHeight: 16.0,
+        atlasPhysWidth: 256.0,
+        atlasPhysHeight: 256.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 15,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+      );
+      expect(asyncPendingBatch.hasCanvasOnlyContent, isFalse);
+      expect(asyncPendingBatch.hasPendingKittyDecode, isTrue);
+      expect(asyncPendingBatch.kittyQuads, isEmpty);
+
+      final asyncFallbackBatch = builder.build(
+        staged: emptyStaged,
+        buffer: asyncBuffer,
+        logicalSize: const ui.Size(80.0, 64.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 8.0,
+        cellHeight: 16.0,
+        atlasPhysWidth: 256.0,
+        atlasPhysHeight: 256.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 16,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyFallbackImages: <KittyImageRegistry, ui.Image>{
+          asyncRegistry: fallbackImg,
+        },
+      );
+      expect(asyncFallbackBatch.hasCanvasOnlyContent, isFalse);
+      expect(asyncFallbackBatch.hasPendingKittyDecode, isFalse);
+      expect(asyncFallbackBatch.kittyQuads, hasLength(1));
+      expect(
+        identical(asyncFallbackBatch.kittyQuads.single.image, fallbackImg),
+        isTrue,
+      );
+
+      final uAsyncRegistry = KittyImageRegistry()
+        ..registerImage(asyncPlaceholder);
+      final uAsyncBuffer = Buffer(10, 4)
+        ..registerKittyRegistry(const tui_geo.Rect(0, 0, 10, 4), uAsyncRegistry)
+        ..setAttributes(
+          0,
+          0,
+          char: kittyPlaceholderCell(0, 0),
+          fg: 0xFF000000 | 43,
+          bg: 0xFF000000,
+          modifiers: Modifier.kittyPlaceholder,
+        )
+        ..setAttributes(
+          1,
+          0,
+          char: kittyPlaceholderCell(0, 1),
+          fg: 0xFF000000 | 43,
+          bg: 0xFF000000,
+          modifiers: Modifier.kittyPlaceholder,
+        );
+      final uAsyncStaged = StagingBufferSet()..ensureGridCapacity(4, 40);
+      uAsyncStaged.addFallbackCell(
+        char: kittyPlaceholderCell(0, 0),
+        gridCol: 0,
+        gridRow: 0,
+        modifiers: Modifier.kittyPlaceholder,
+        fgArgb: 0xFF000000 | 43,
+        bgArgb: 0xFF000000,
+        resolvedFg: 0xFF000000 | 43,
+        x: 0.0,
+        y: 0.0,
+        w: 8.0,
+        h: 16.0,
+      );
+      final uPendingBatch = builder.build(
+        staged: uAsyncStaged,
+        buffer: uAsyncBuffer,
+        logicalSize: const ui.Size(80.0, 64.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 8.0,
+        cellHeight: 16.0,
+        atlasPhysWidth: 256.0,
+        atlasPhysHeight: 256.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 17,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+      );
+      expect(uPendingBatch.hasCanvasOnlyContent, isFalse);
+      expect(uPendingBatch.hasPendingKittyDecode, isTrue);
+      expect(uPendingBatch.kittyQuads, isEmpty);
+
+      final uFallbackBatch = builder.build(
+        staged: uAsyncStaged,
+        buffer: uAsyncBuffer,
+        logicalSize: const ui.Size(80.0, 64.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 8.0,
+        cellHeight: 16.0,
+        atlasPhysWidth: 256.0,
+        atlasPhysHeight: 256.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 18,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyFallbackImages: <KittyImageRegistry, ui.Image>{
+          uAsyncRegistry: fallbackImg,
+        },
+      );
+      expect(uFallbackBatch.hasCanvasOnlyContent, isFalse);
+      expect(uFallbackBatch.hasPendingKittyDecode, isFalse);
+      expect(uFallbackBatch.kittyQuads, hasLength(1));
+      expect(
+        identical(uFallbackBatch.kittyQuads.single.image, fallbackImg),
+        isTrue,
+      );
     });
 
     test('reuses cached batch on unchanged generation and grows buffer cleanly beyond 256 instances', () {
