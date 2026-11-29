@@ -1044,8 +1044,9 @@ final class _PreviewPaneElement extends Element implements MouseEventHandler {
   @override
   void handleMouseEvent(term.MouseEvent event, int localX, int localY) {
     final w = widget as PreviewPaneWidget;
-    final actualWidth = size.width > 0 ? size.width : w.contentWidth;
-    final actualHeight = size.height > 0 ? size.height : w.contentHeight;
+    final hasLayout = constraints != null;
+    final actualWidth = hasLayout ? size.width : w.contentWidth;
+    final actualHeight = hasLayout ? size.height : w.contentHeight;
     final inBounds =
         localX >= 0 &&
         localX < actualWidth &&

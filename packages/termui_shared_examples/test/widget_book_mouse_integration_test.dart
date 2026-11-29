@@ -397,6 +397,7 @@ void main() {
             tester.mouseMove(
               grabCard.bounds.x + grabCard.bounds.width ~/ 2 + 1,
               grabCard.bounds.y + 1 + 1, // 1-based terminal Y on the label row
+              drag: false,
             );
             await tester.pump();
             expect(
@@ -413,6 +414,7 @@ void main() {
               aliasCard.bounds.x + aliasCard.bounds.width ~/ 2 + 1,
               aliasCard.bounds.y +
                   aliasCard.bounds.height, // 1-based bottom border row
+              drag: false,
             );
             await tester.pump();
             expect(
@@ -425,7 +427,11 @@ void main() {
 
             // 3. Sweep every card's top-left and bottom-right corner at 146x39.
             for (final card in cards) {
-              tester.mouseMove(card.bounds.x + 1, card.bounds.y + 1);
+              tester.mouseMove(
+                card.bounds.x + 1,
+                card.bounds.y + 1,
+                drag: false,
+              );
               await tester.pump();
               expect(
                 highlightedCardLabel(),
@@ -436,6 +442,7 @@ void main() {
               tester.mouseMove(
                 card.bounds.x + card.bounds.width,
                 card.bounds.y + card.bounds.height,
+                drag: false,
               );
               await tester.pump();
               expect(
@@ -445,6 +452,15 @@ void main() {
                     'Bottom-right corner of ${card.label} should hit itself',
               );
             }
+
+            // 4. Collapsing the terminal so the preview pane lays out to height 0
+            // must clear the hover cursor instead of falling back to stale contentHeight.
+            mockBackend.clearStdout();
+            runner.resize(40, 4);
+            await tester.pump();
+            tester.mouseMove(20, 4, drag: false);
+            await tester.pump();
+            expect(mockBackend.stdout, contains('\x1b]22;\x1b\\'));
 
             runner.abort();
           });
@@ -456,9 +472,9 @@ void main() {
   );
 
   test(
-    'WidgetBook MouseCursors hit testing covers flex remainder cells at 120x40',
+    'WidgetBook MouseCursors hit testing covers flex remainder cells at 121x40',
     () async {
-      final tester = TerminalTester(size: Point(120, 40));
+      final tester = TerminalTester(size: Point(121, 40));
       final platform = TestPlatform();
 
       Offset globalOrigin(Element element) {
@@ -485,12 +501,12 @@ void main() {
           widget: app,
           alternateScreen: true,
         );
-        runner.resize(120, 40);
+        runner.resize(121, 40);
 
         try {
           await tester.runPrompt(runner, () async {
             await tester.pump();
-            runner.resize(120, 40);
+            runner.resize(121, 40);
             find
                 .byType<WidgetBookApp>()
                 .apply(collectAllElements(tester.rootElement!))
@@ -547,7 +563,7 @@ void main() {
               return null;
             }
 
-            // At 120x40, preview pane is 88x36 (88 % 3 == 1, 36 % 7 == 1):
+            // At 121x40, preview pane is 88x36 (88 % 3 == 1, 36 % 7 == 1):
             // Col 2 absorbs +1 remainder column and Row 6 absorbs +1 remainder row.
             final allScrollBounds = cardBounds('[ ALL-SCROLL ]');
             final mockBackend = tester.terminal.backend as MockTerminalBackend;
@@ -557,6 +573,7 @@ void main() {
             tester.mouseMove(
               allScrollBounds.x + allScrollBounds.width,
               allScrollBounds.y + allScrollBounds.height,
+              drag: false,
             );
             await tester.pump();
 
