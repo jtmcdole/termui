@@ -728,6 +728,11 @@ class TerminalSelectionController implements TerminalListenable {
   /// trailing spaces at that wrap boundary are preserved. Partial-width block
   /// selections (whether starting after `minBound` or ending before `maxBound`)
   /// always keep `\n` between rows.
+  ///
+  /// When [isSoftHyphenCell] is provided, cells where it returns `true` for
+  /// `(col, virtualRow)` emit `U+00AD` instead of `'-'` in stream/line modes
+  /// and on full-width unwrapped block rows, while keeping the visible `'-'`
+  /// on block rows that retain a trailing `\n`.
   String extractVirtualText(
     VirtualLineLookup lookup, {
     required int cols,
@@ -1057,7 +1062,8 @@ class TerminalSelectionController implements TerminalListenable {
     final mods = buffer.getModifiers(x, y);
     if (Modifier.has(mods, Modifier.kittyPlaceholder)) return;
     if (!includeHidden && Modifier.has(mods, Modifier.hidden)) return;
-    final useSoftHyphen = replaceSoftHyphen && buffer.isSoftHyphenCell(x, y);
+    final useSoftHyphen =
+        replaceSoftHyphen && char == '-' && buffer.isSoftHyphenCell(x, y);
     sb.write(useSoftHyphen ? '\u00AD' : char);
     if (buffer.getCopySuffix(x, y) case final suffix?) {
       sb.write(suffix);

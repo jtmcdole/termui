@@ -424,7 +424,8 @@ class Text extends Widget {
 
     if (chunk.isEmpty) return null;
     if (takeWidth >= maxWidth) {
-      lines.add((text: '$chunk', endsWithSoftHyphen: false));
+      final trailingMark = _breakMarkFor(segment.breakAfter);
+      lines.add((text: '$chunk$trailingMark', endsWithSoftHyphen: false));
       return null;
     }
     return (text: '$chunk', width: takeWidth, breakAfter: segment.breakAfter);

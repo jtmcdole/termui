@@ -32,15 +32,31 @@ final class TextWrappingExample extends WidgetBookExample {
   static const String _wideSoftHyphenSample = '日本語\u00ADテキ\u00ADスト\u00AD折り返し';
 
   int _boxWidth = defaultBoxWidth;
+  final DiscreteScrollController _scrollController = DiscreteScrollController();
 
   /// Current inner column width of the wrapping preview boxes.
   int get boxWidth => _boxWidth;
 
+  /// Current vertical scroll offset for the preview card list.
+  int get scrollOffset => _scrollController.scrollOffset;
+
   @override
   bool handleKeyEvent(ui.KeyEvent event) {
+    final scrollDelta = switch (event.type) {
+      ui.KeyType.up => -1,
+      ui.KeyType.down => 1,
+      ui.KeyType.pageUp => -5,
+      ui.KeyType.pageDown => 5,
+      _ => 0,
+    };
+    if (scrollDelta != 0) {
+      _scrollController.jumpTo(_scrollController.scrollOffset + scrollDelta);
+      return true;
+    }
+
     final nextWidth = switch (event.key) {
-      '-' || '[' || 'h' => math.max(minBoxWidth, _boxWidth - 1),
-      '+' || '=' || ']' || 'l' => math.min(maxBoxWidth, _boxWidth + 1),
+      '-' || '[' => math.max(minBoxWidth, _boxWidth - 1),
+      '+' || '=' || ']' => math.min(maxBoxWidth, _boxWidth + 1),
       'r' || '0' => defaultBoxWidth,
       _ => null,
     };
@@ -50,10 +66,26 @@ final class TextWrappingExample extends WidgetBookExample {
   }
 
   @override
+  void handleMouseEvent(
+    ui.MouseEvent event,
+    int localX,
+    int localY,
+    int width,
+    int height,
+  ) {
+    if (event.button == ui.MouseButton.wheelDown) {
+      _scrollController.jumpTo(_scrollController.scrollOffset + 3);
+    } else if (event.button == ui.MouseButton.wheelUp) {
+      _scrollController.jumpTo(_scrollController.scrollOffset - 3);
+    }
+  }
+
+  @override
   Map<String, String> get helpBindings => const {
     '- / [': 'Shrink wrap box width (-1 col)',
     '+ / ]': 'Grow wrap box width (+1 col)',
     'r': 'Reset wrap box width to 16 cols',
+    'Up/Down': 'Scroll preview cards',
   };
 
   @override
@@ -147,6 +179,7 @@ final class TextWrappingExample extends WidgetBookExample {
       const SizedBox(height: 1),
       Expanded(
         child: SingleChildScrollView(
+          controller: _scrollController,
           childLength: totalCardRows,
           child: Column(cardWidgets),
         ),

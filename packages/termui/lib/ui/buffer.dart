@@ -739,6 +739,11 @@ class Buffer {
     _setUnderlineColorAt(dstIdx, source.getUnderlineColorAt(srcIdx));
     _setUriAt(dstIdx, source.getUriAt(srcIdx));
     _setTextSizingAt(dstIdx, source.getTextSizingAt(srcIdx));
+    _copyCopyMetaAt(source, dstIdx, srcIdx);
+  }
+
+  @pragma('vm:prefer-inline')
+  void _copyCopyMetaAt(Buffer source, int dstIdx, int srcIdx) {
     final srcSuffix = source._copySuffixes?[srcIdx];
     if (srcSuffix != null) {
       (_copySuffixes ??= <int, String>{})[dstIdx] = srcSuffix;
@@ -778,46 +783,64 @@ class Buffer {
     int srcStart,
     int count,
   ) {
-    _clearCopyMetaRange(dstStart, dstStart + count);
-    _copySuffixRangeFrom(source._copySuffixes, dstStart, srcStart, count);
-    _copySoftHyphenRangeFrom(
+    final copiedSuffixes = _collectSuffixRange(
+      source._copySuffixes,
+      dstStart,
+      srcStart,
+      count,
+    );
+    final copiedSoft = _collectSoftHyphenRange(
       source._softHyphenCells,
       dstStart,
       srcStart,
       count,
     );
+    _clearCopyMetaRange(dstStart, dstStart + count);
+    if (copiedSuffixes != null) {
+      final dst = _copySuffixes ??= <int, String>{};
+      for (final (dstIdx, value) in copiedSuffixes) {
+        dst[dstIdx] = value;
+      }
+    }
+    if (copiedSoft != null) {
+      (_softHyphenCells ??= <int>{}).addAll(copiedSoft);
+    }
   }
 
-  void _copySuffixRangeFrom(
+  static List<(int, String)>? _collectSuffixRange(
     Map<int, String>? srcSuffixes,
     int dstStart,
     int srcStart,
     int count,
   ) {
-    if (srcSuffixes == null || srcSuffixes.isEmpty) return;
+    if (srcSuffixes == null || srcSuffixes.isEmpty) return null;
     final srcEnd = srcStart + count;
     final delta = dstStart - srcStart;
+    List<(int, String)>? copied;
     for (final entry in srcSuffixes.entries) {
       if (entry.key >= srcStart && entry.key < srcEnd) {
-        (_copySuffixes ??= <int, String>{})[entry.key + delta] = entry.value;
+        (copied ??= []).add((entry.key + delta, entry.value));
       }
     }
+    return copied;
   }
 
-  void _copySoftHyphenRangeFrom(
+  static List<int>? _collectSoftHyphenRange(
     Set<int>? srcSoft,
     int dstStart,
     int srcStart,
     int count,
   ) {
-    if (srcSoft == null || srcSoft.isEmpty) return;
+    if (srcSoft == null || srcSoft.isEmpty) return null;
     final srcEnd = srcStart + count;
     final delta = dstStart - srcStart;
+    List<int>? copied;
     for (final idx in srcSoft) {
       if (idx >= srcStart && idx < srcEnd) {
-        (_softHyphenCells ??= <int>{}).add(idx + delta);
+        (copied ??= []).add(idx + delta);
       }
     }
+    return copied;
   }
 
   /// Copies `[srcStart, srcStart + count)` auxiliary attributes from [source] to `[dstStart, dstStart + count)`.
@@ -889,6 +912,7 @@ class Buffer {
     _writeUnderlineColorSlice(dstStart, count, underlineColors);
     _writeUriSlice(dstStart, count, uris);
     _writeTextSizingSlice(dstStart, count, textSizing);
+    _clearCopyMetaRange(dstStart, dstStart + count);
   }
 
   void _writeTextSizingSlice(int dstStart, int count, Uint32List? slice) {
@@ -1296,6 +1320,7 @@ class Buffer {
       if (ts != null) {
         ts.fillRange(rowOffset + startX, rowOffset + endX, 0);
       }
+      _clearCopyMetaRange(rowOffset + startX, rowOffset + endX);
     }
   }
 
@@ -1326,6 +1351,7 @@ class Buffer {
         _setUnderlineColorAt(idx, 0);
         _setUriAt(idx, null);
         _textSizing?[idx] = 0;
+        _clearCopyMetaAt(idx);
       }
     }
   }
@@ -1531,7 +1557,7 @@ class Buffer {
     }
   }
 
-  void _writeGraphemeAt(
+  bool _writeGraphemeAt(
     int currentX,
     int currentY,
     String char,
@@ -1544,7 +1570,7 @@ class Buffer {
     bool hasFg,
     bool hasBg,
   ) {
-    if (!isCellValid(currentX, currentY)) return;
+    if (!isCellValid(currentX, currentY)) return false;
     final idx = currentY * width + currentX;
     _clearOverwrittenWideChar(currentX, idx);
     if (isWide &&
@@ -1561,7 +1587,7 @@ class Buffer {
         hasFg,
         hasBg,
       );
-      return;
+      return false;
     }
     _writeStyledCellRaw(
       idx,
@@ -1574,7 +1600,7 @@ class Buffer {
       hasFg,
       hasBg,
     );
-    if (!isWide || currentX + 1 >= width) return;
+    if (!isWide || currentX + 1 >= width) return true;
     final nextIdx = idx + 1;
     if (_isWideCellAt(nextIdx) &&
         currentX + 2 < width &&
@@ -1592,6 +1618,7 @@ class Buffer {
       hasFg,
       hasBg,
     );
+    return true;
   }
 
   /// Writes styled [text] to the buffer starting at ([x], [y]).
@@ -1633,7 +1660,7 @@ class Buffer {
         }
         continue;
       }
-      _writeGraphemeAt(
+      final wroteGlyph = _writeGraphemeAt(
         currentX,
         currentY,
         char,
@@ -1646,7 +1673,7 @@ class Buffer {
         hasFg,
         hasBg,
       );
-      if (isCellValid(currentX, currentY)) {
+      if (wroteGlyph) {
         lastX = currentX;
         lastY = currentY;
       } else {
@@ -1895,6 +1922,13 @@ extension BufferTextSizing on Buffer {
         final ts = source.getTextSizing(x, y);
         if (ts != KittyTextSizing.none) {
           setTextSizing(dx + x, dy + y, ts);
+        }
+        final suffix = source.getCopySuffix(x, y);
+        if (suffix != null) {
+          setCopySuffix(dx + x, dy + y, suffix);
+        }
+        if (source.isSoftHyphenCell(x, y)) {
+          setSoftHyphenCell(dx + x, dy + y, true);
         }
       }
     }
@@ -2349,6 +2383,7 @@ class Compositor {
       target._setUnderlineColorAt(targetIdx, sourceUlColor);
       target._setUriAt(targetIdx, sourceUri);
       target._setTextSizingAt(targetIdx, sourceTextSizing);
+      target._copyCopyMetaAt(source, targetIdx, sourceIdx);
       masks.charWritten[word] |= maskBit;
       if ((sourceMods & Modifier.kittyPlaceholder) != 0) {
         target.attributes[targetAttrIdx] = sourceFg;
@@ -2363,6 +2398,7 @@ class Compositor {
       target._setUnderlineColorAt(targetIdx, sourceUlColor);
       target._setUriAt(targetIdx, sourceUri);
       target._setTextSizingAt(targetIdx, KittyTextSizing.none);
+      target._clearCopyMetaAt(targetIdx);
       masks.charWritten[word] |= maskBit;
       if (!fgOccluded && sourceFg == 0) {
         masks.fgWritten[word] |= maskBit;
@@ -2482,6 +2518,7 @@ class Compositor {
       );
       target._setUriAt(targetIdx, buf._uris?[sourceIdx]);
       target._setTextSizingAt(targetIdx, sourceTextSizing);
+      target._copyCopyMetaAt(buf, targetIdx, sourceIdx);
     }
 
     if (targetIsEmptyChar || (sourceMods & Modifier.kittyPlaceholder) == 0) {

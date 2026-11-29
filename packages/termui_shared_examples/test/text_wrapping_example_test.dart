@@ -79,11 +79,67 @@ void main() {
       );
       expect(example.boxWidth, equals(TextWrappingExample.defaultBoxWidth));
 
-      // Unhandled keys return false.
+      // Unhandled keys (including 'h' reserved for WidgetBookApp help) return false.
+      expect(
+        example.handleKeyEvent(ui.KeyEvent('h', ui.KeyType.character)),
+        isFalse,
+      );
       expect(
         example.handleKeyEvent(ui.KeyEvent('x', ui.KeyType.character)),
         isFalse,
       );
+    });
+
+    test('scrolls preview cards with arrow/page keys and mouse wheel', () {
+      final example = TextWrappingExample()..init();
+      // Layout inside a short viewport so cards exceed visible height.
+      final widget = example.build(focusDemoPane: true, width: 50, height: 18);
+      final element = widget.createElement()..mount(null);
+      element.layout(const BoxConstraints(maxWidth: 50, maxHeight: 18));
+      element.paint(Buffer.blank(50, 18), Offset.zero);
+
+      expect(example.scrollOffset, equals(0));
+      expect(example.handleKeyEvent(ui.KeyEvent('', ui.KeyType.down)), isTrue);
+      expect(example.scrollOffset, equals(1));
+      expect(
+        example.handleKeyEvent(ui.KeyEvent('', ui.KeyType.pageDown)),
+        isTrue,
+      );
+      expect(example.scrollOffset, equals(6));
+      expect(example.handleKeyEvent(ui.KeyEvent('', ui.KeyType.up)), isTrue);
+      expect(example.scrollOffset, equals(5));
+      expect(
+        example.handleKeyEvent(ui.KeyEvent('', ui.KeyType.pageUp)),
+        isTrue,
+      );
+      expect(example.scrollOffset, equals(0));
+
+      example.handleMouseEvent(
+        const ui.MouseEvent(
+          x: 0,
+          y: 0,
+          button: ui.MouseButton.wheelDown,
+          type: ui.MouseEventType.press,
+        ),
+        5,
+        5,
+        50,
+        18,
+      );
+      expect(example.scrollOffset, equals(3));
+      example.handleMouseEvent(
+        const ui.MouseEvent(
+          x: 0,
+          y: 0,
+          button: ui.MouseButton.wheelUp,
+          type: ui.MouseEventType.press,
+        ),
+        5,
+        5,
+        50,
+        18,
+      );
+      expect(example.scrollOffset, equals(0));
     });
   });
 }

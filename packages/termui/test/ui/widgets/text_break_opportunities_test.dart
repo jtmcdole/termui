@@ -93,10 +93,12 @@ void main() {
       final (_, rowsAt7) = _paintText(multi, maxWidth: 7, maxHeight: 3);
       expect(rowsAt7, equals(['inter-', 'na-', 'tional']));
 
-      // "super-" is width 6 > 5, so falls back to hard-chunking without overflow.
+      // "super-" is width 6 > 5, so falls back to hard-chunking without overflow
+      // while preserving U+00AD on copy.
       const tight = Text('super\u00ADcali', wrap: true);
-      final (_, rowsAt5) = _paintText(tight, maxWidth: 5, maxHeight: 2);
+      final (tightBuf, rowsAt5) = _paintText(tight, maxWidth: 5, maxHeight: 2);
       expect(rowsAt5, equals(['super', 'cali']));
+      expect(_copyAll(tightBuf), equals('super\u00AD\ncali'));
 
       // Oversized first segment ("super" width 5 > 4) chunks to "supe", then
       // tail "r" breaks cleanly at U+00AD ("r-") before "cali".
@@ -132,8 +134,9 @@ void main() {
       final (_, rowsAt3) = _paintText(wide, maxWidth: 3, maxHeight: 2);
       expect(rowsAt3, equals(['漢-', '字']));
 
-      final (_, rowsAt2) = _paintText(wide, maxWidth: 2, maxHeight: 2);
+      final (wideBufAt2, rowsAt2) = _paintText(wide, maxWidth: 2, maxHeight: 2);
       expect(rowsAt2, equals(['漢', '字']));
+      expect(_copyAll(wideBufAt2), equals('漢\u00AD\n字'));
 
       const aligned = Text(
         'ab\u00ADcde',
@@ -359,6 +362,142 @@ void main() {
         parent.resize(0, 0);
         expect(parent.getCopySuffix(1, 0), isNull);
         expect(parent.isSoftHyphenCell(2, 0), isFalse);
+      },
+    );
+
+    test(
+      'handles overlapping self-copy shifts in copyCellAuxRangeFrom without throwing',
+      () {
+        final buf = Buffer.blank(6, 3);
+        buf.setCopySuffix(1, 0, '\u200B');
+        buf.setSoftHyphenCell(2, 0, true);
+        buf.setCopySuffix(4, 1, '\u00AD');
+        buf.setSoftHyphenCell(5, 1, true);
+
+        // Shift rows 0..1 down by 1 row (overlapping range: src 0..12 -> dst 6..18).
+        buf.copyCellAuxRangeFrom(buf, 6, 0, 12);
+        expect(buf.getCopySuffix(1, 1), equals('\u200B'));
+        expect(buf.isSoftHyphenCell(2, 1), isTrue);
+        expect(buf.getCopySuffix(4, 2), equals('\u00AD'));
+        expect(buf.isSoftHyphenCell(5, 2), isTrue);
+        expect(buf.getCopySuffix(4, 1), isNull);
+        expect(buf.isSoftHyphenCell(5, 1), isFalse);
+
+        // Shift rows 1..2 back up by 1 row (overlapping range: src 6..18 -> dst 0..12).
+        buf.copyCellAuxRangeFrom(buf, 0, 6, 12);
+        expect(buf.getCopySuffix(1, 0), equals('\u200B'));
+        expect(buf.isSoftHyphenCell(2, 0), isTrue);
+        expect(buf.getCopySuffix(4, 1), equals('\u00AD'));
+        expect(buf.isSoftHyphenCell(5, 1), isTrue);
+        expect(buf.getCopySuffix(1, 1), isNull);
+        expect(buf.isSoftHyphenCell(2, 1), isFalse);
+      },
+    );
+
+    test(
+      'propagates copy metadata across Compositor, copyFrom(Viewport), and SingleChildScrollView',
+      () {
+        final (textBuf, _) = _paintText(
+          const Text('super\u00ADcali\nfoo\u200Bbar', wrap: true),
+          maxWidth: 6,
+          maxHeight: 3,
+        );
+
+        // Compositor: opaque layer preserves marks, higher opaque space clears them.
+        final composited = Buffer.blank(6, 3);
+        Compositor().composite(
+          target: composited,
+          layers: [LayeredBuffer(buffer: textBuf, x: 0, y: 0, zIndex: 0)],
+        );
+        expect(_copyAll(composited), equals('super\u00AD\ncali\nfoo\u200Bbar'));
+
+        // Higher layer with opaque background space over (5, 0) clears soft-hyphen bit.
+        final cover = Buffer.blank(6, 3);
+        cover.setCell(5, 0, ' ', 0, Colors.black.argb, Modifier.none);
+        final covered = Buffer.blank(6, 3);
+        Compositor().composite(
+          target: covered,
+          layers: [
+            LayeredBuffer(buffer: textBuf, x: 0, y: 0, zIndex: 0),
+            LayeredBuffer(buffer: cover, x: 0, y: 0, zIndex: 1),
+          ],
+        );
+        expect(covered.isSoftHyphenCell(5, 0), isFalse);
+
+        // Compositor translucent blend path (_blendOpaqueCell).
+        final glass = Buffer.blank(6, 3);
+        glass.fillRect(const Rect(0, 0, 6, 3), char: ' ', bg: 0x80141428);
+        final blended = Buffer.blank(6, 3);
+        Compositor().composite(
+          target: blended,
+          layers: [
+            LayeredBuffer(buffer: textBuf, x: 0, y: 0, zIndex: 0),
+            LayeredBuffer(buffer: glass, x: 0, y: 0, zIndex: 1),
+          ],
+        );
+        expect(blended.isSoftHyphenCell(5, 0), isTrue);
+        expect(blended.getCopySuffix(2, 2), equals('\u200B'));
+
+        // Buffer.copyFrom(Viewport) (_copyFromSlow).
+        final vp = Viewport(textBuf, const Rect(0, 0, 6, 3));
+        final slowTarget = Buffer.blank(6, 3)..copyFrom(vp);
+        expect(slowTarget.isSoftHyphenCell(5, 0), isTrue);
+        expect(slowTarget.getCopySuffix(2, 2), equals('\u200B'));
+
+        // SingleChildScrollView preserves copy metadata when blitting virtual buffer.
+        final scrollWidget = SingleChildScrollView(
+          childLength: 3,
+          child: const Text('super\u00ADcali\nfoo\u200Bbar', wrap: true),
+        );
+        final el = scrollWidget.createElement()..mount(null);
+        el.layout(const BoxConstraints(maxWidth: 6, maxHeight: 3));
+        final scrollBuf = Buffer.blank(6, 3);
+        el.paint(scrollBuf, Offset.zero);
+        expect(scrollBuf.isSoftHyphenCell(5, 0), isTrue);
+        expect(scrollBuf.getCopySuffix(2, 2), equals('\u200B'));
+        expect(_copyAll(scrollBuf), equals('super\u00AD\ncali\nfoo\u200Bbar'));
+      },
+    );
+
+    test(
+      'clears copy metadata on fillRect, Viewport.clear, drawCautionTape, and writeCellAuxSlices',
+      () {
+        final buf = Buffer.blank(6, 2);
+        buf.writeString(0, 0, 'foo\u200B', Style.empty);
+        buf.setSoftHyphenCell(3, 0, true);
+        final vp = Viewport(buf, const Rect(0, 0, 6, 2));
+        vp.clear();
+        expect(buf.getCopySuffix(2, 0), isNull);
+        expect(buf.isSoftHyphenCell(3, 0), isFalse);
+
+        buf.writeString(0, 0, 'foo\u200B', Style.empty);
+        buf.setSoftHyphenCell(3, 0, true);
+        buf.drawCautionTape(const Rect(0, 0, 6, 1), 0, 0);
+        expect(buf.getCopySuffix(2, 0), isNull);
+        expect(buf.isSoftHyphenCell(3, 0), isFalse);
+
+        buf.writeString(0, 0, 'foo\u200B', Style.empty);
+        buf.setSoftHyphenCell(3, 0, true);
+        buf.writeCellAuxSlices(0, 6);
+        expect(buf.getCopySuffix(2, 0), isNull);
+        expect(buf.isSoftHyphenCell(3, 0), isFalse);
+      },
+    );
+
+    test(
+      'does not attach trailing break marks to wide-glyph fallback spaces at right edge',
+      () {
+        final buf = Buffer.blank(3, 1);
+        buf.writeString(0, 0, 'ab漢\u200B', Style.empty);
+        expect(buf.getCharacter(2, 0), equals(' '));
+        expect(buf.getCopySuffix(2, 0), isNull);
+        expect(_copyAll(buf), equals('ab'));
+
+        final parent = Buffer.blank(5, 1);
+        final vp = Viewport(parent, const Rect(1, 0, 3, 1));
+        vp.writeString(0, 0, 'ab漢\u00AD', Style.empty);
+        expect(parent.getCharacter(3, 0), equals(' '));
+        expect(parent.getCopySuffix(3, 0), isNull);
       },
     );
   });

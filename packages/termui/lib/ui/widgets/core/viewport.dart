@@ -595,9 +595,20 @@ class Viewport implements Buffer {
         continue;
       }
       if (_isInBounds(currentX, currentY)) {
-        lastX = currentX;
-        lastY = currentY;
-        currentX += _writeCharInBounds(currentX, currentY, char, style);
+        final (advance, wroteGlyph) = _writeCharInBounds(
+          currentX,
+          currentY,
+          char,
+          style,
+        );
+        if (wroteGlyph) {
+          lastX = currentX;
+          lastY = currentY;
+        } else {
+          lastX = null;
+          lastY = null;
+        }
+        currentX += advance;
       } else {
         lastX = null;
         lastY = null;
@@ -634,7 +645,7 @@ class Viewport implements Buffer {
     }
   }
 
-  int _writeCharInBounds(int x, int y, String char, Style style) {
+  (int, bool) _writeCharInBounds(int x, int y, String char, Style style) {
     _clearOverwrittenWideChar(x, y);
     final isWide = isWideGrapheme(char);
     final fg = style.foreground?.argb ?? 0;
@@ -654,7 +665,7 @@ class Viewport implements Buffer {
         underlineColor: ulColor,
         uri: uri,
       );
-      return 1;
+      return (1, false);
     }
 
     parent.setAttributes(
@@ -667,7 +678,7 @@ class Viewport implements Buffer {
       underlineColor: ulColor,
       uri: uri,
     );
-    if (!isWide) return 1;
+    if (!isWide) return (1, true);
 
     if (x + 1 < bounds.width) {
       _clearNextWideFollower(x, y);
@@ -682,7 +693,7 @@ class Viewport implements Buffer {
         uri: uri,
       );
     }
-    return 2;
+    return (2, true);
   }
 }
 
