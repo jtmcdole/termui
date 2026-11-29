@@ -6,14 +6,13 @@ import 'package:termui/termui.dart';
 /// The two child widgets are separated by an interactive divider bar.
 ///
 /// ### Resizing Behavior via Divider Dragging
-/// - When a mouse press occurs on the divider's cell coordinates, the widget
-///   enters dragging mode.
+/// - When a left mouse press occurs on the divider's cell coordinates, the
+///   widget enters dragging mode. Non-left presses are ignored, and any release
+///   (including X10 [MouseButton.none]) ends dragging.
 /// - During a mouse drag event, the split pane recalculates the divider position
-///   based on the mouse coordinates.
-/// - It clamps the new position to respect the min/max limits of both children.
-/// - Finally, it dynamically mutates the constraints of [child1] and [child2]
-///   in place (e.g. updating a [LengthConstraint] or [PercentageConstraint]),
-///   causing the layout solver to adjust child viewports on subsequent frames.
+///   based on the mouse coordinates, clamps it to respect both children's
+///   min/max limits, mutates [constraint1] and [constraint2] in place, and
+///   re-layouts its children immediately so subsequent paints stay synchronized.
 ///
 /// ### Example Usage
 ///
@@ -79,6 +78,7 @@ class SplitPane extends Widget {
 
   int _dividerX = 0;
   bool _isDragging = false;
+  bool _limitsInitialized = false;
   int? _origMin1;
   int? _origMax1;
   int? _origMin2;
@@ -91,16 +91,15 @@ class SplitPane extends Widget {
   bool get isDragging => _isDragging;
 
   void _initLimits() {
-    if (_origMin1 != null) return;
-    final c1 = constraint1;
-    final c2 = constraint2;
-    if (c1 is MinMaxConstraint) {
-      _origMin1 = c1.min;
-      _origMax1 = c1.max;
+    if (_limitsInitialized) return;
+    _limitsInitialized = true;
+    if (constraint1 case MinMaxConstraint(:final min, :final max)) {
+      _origMin1 = min;
+      _origMax1 = max;
     }
-    if (c2 is MinMaxConstraint) {
-      _origMin2 = c2.min;
-      _origMax2 = c2.max;
+    if (constraint2 case MinMaxConstraint(:final min, :final max)) {
+      _origMin2 = min;
+      _origMax2 = max;
     }
   }
 
@@ -212,6 +211,35 @@ class SplitPaneElement extends Element implements MouseEventHandler {
     }
   }
 
+  ({int minPos, int maxPos}) _dividerBounds(SplitPane split, int totalSize) {
+    final maxIndex = totalSize - 1;
+    var minPos = split._origMin1 ?? 0;
+    var maxPos = split._origMax1 ?? maxIndex;
+    if (split._origMin2 case final min2?) {
+      maxPos = min(maxPos, maxIndex - min2);
+    }
+    if (split._origMax2 case final max2?) {
+      minPos = max(minPos, maxIndex - max2);
+    }
+    minPos = minPos.clamp(0, maxIndex);
+    maxPos = maxPos.clamp(0, maxIndex);
+    if (minPos > maxPos) minPos = maxPos;
+    return (minPos: minPos, maxPos: maxPos);
+  }
+
+  void _layoutChild(
+    Element? child,
+    Offset offset,
+    int mainAxisSize,
+    Size childSize,
+  ) {
+    if (child == null) return;
+    child.relativeOffset = offset;
+    if (mainAxisSize > 0) {
+      child.layout(BoxConstraints.tight(childSize));
+    }
+  }
+
   @override
   Size performLayout(BoxConstraints constraints) {
     final split = widget as SplitPane;
@@ -223,63 +251,37 @@ class SplitPaneElement extends Element implements MouseEventHandler {
         : constraints.maxHeight;
 
     split._initLimits();
-    final isHorizontal = split.direction == .horizontal;
+    final isHorizontal = split.direction == LayoutDirection.horizontal;
     final totalSize = isHorizontal ? w : h;
     if (totalSize <= 0) {
       split._dividerX = 0;
       return Size(w, h);
     }
 
-    final dividerPos = _clampDividerPos(
-      split,
-      totalSize,
-      _calculateDividerPos(totalSize),
-    );
+    final (:minPos, :maxPos) = _dividerBounds(split, totalSize);
+    final dividerPos = _calculateDividerPos(totalSize).clamp(minPos, maxPos);
     split._dividerX = dividerPos;
 
-    final secondSize = totalSize - dividerPos - 1;
-    _layoutPaneChild(
-      childElement1,
-      .zero,
-      isHorizontal ? Size(dividerPos, h) : Size(w, dividerPos),
-      dividerPos,
-    );
-    _layoutPaneChild(
-      childElement2,
-      isHorizontal ? Offset(dividerPos + 1, 0) : Offset(0, dividerPos + 1),
-      isHorizontal ? Size(secondSize, h) : Size(w, secondSize),
-      secondSize,
-    );
+    final child2Main = totalSize - dividerPos - 1;
+    if (isHorizontal) {
+      _layoutChild(childElement1, Offset.zero, dividerPos, Size(dividerPos, h));
+      _layoutChild(
+        childElement2,
+        Offset(dividerPos + 1, 0),
+        child2Main,
+        Size(child2Main, h),
+      );
+    } else {
+      _layoutChild(childElement1, Offset.zero, dividerPos, Size(w, dividerPos));
+      _layoutChild(
+        childElement2,
+        Offset(0, dividerPos + 1),
+        child2Main,
+        Size(w, child2Main),
+      );
+    }
 
     return constraints.constrain(Size(w, h));
-  }
-
-  static void _layoutPaneChild(
-    Element? child,
-    Offset offset,
-    Size paneSize,
-    int primaryExtent,
-  ) {
-    if (child == null) return;
-    child.relativeOffset = offset;
-    if (primaryExtent > 0) {
-      child.layout(.tight(paneSize));
-    }
-  }
-
-  static int _clampDividerPos(SplitPane split, int totalSize, int desired) {
-    var minW1 = split._origMin1 ?? 0;
-    var maxW1 = split._origMax1 ?? (totalSize - 1);
-    if (split._origMin2 != null) {
-      maxW1 = min(maxW1, totalSize - split._origMin2! - 1);
-    }
-    if (split._origMax2 != null) {
-      minW1 = max(minW1, totalSize - split._origMax2! - 1);
-    }
-    minW1 = minW1.clamp(0, totalSize - 1);
-    maxW1 = maxW1.clamp(0, totalSize - 1);
-    if (minW1 > maxW1) minW1 = maxW1;
-    return desired.clamp(minW1, maxW1);
   }
 
   @override
@@ -291,85 +293,77 @@ class SplitPaneElement extends Element implements MouseEventHandler {
     if (w <= 0 || h <= 0) return;
 
     final dividerPos = split._dividerX;
-    if (dividerPos > 0 && childElement1 != null) {
-      childElement1!.paint(buffer, offset + childElement1!.relativeOffset);
-    }
 
-    final fg = split.dividerStyle.foreground?.argb ?? 0;
-    final bg = split.dividerStyle.background?.argb ?? 0;
-    final isHorizontal = split.direction == .horizontal;
-    final length = isHorizontal ? h : w;
-    for (var i = 0; i < length; i++) {
-      buffer.setAttributes(
-        offset.dx + (isHorizontal ? dividerPos : i),
-        offset.dy + (isHorizontal ? i : dividerPos),
-        char: split.dividerChar,
-        fg: fg,
-        bg: bg,
-        modifiers: split.dividerStyle.modifiers,
-      );
-    }
+    if (split.direction == LayoutDirection.horizontal) {
+      if (dividerPos > 0 && childElement1 != null) {
+        childElement1!.paint(buffer, offset + childElement1!.relativeOffset);
+      }
 
-    final secondSize = (isHorizontal ? w : h) - dividerPos - 1;
-    if (secondSize > 0 && childElement2 != null) {
-      childElement2!.paint(buffer, offset + childElement2!.relativeOffset);
+      for (var y = 0; y < h; y++) {
+        buffer.setAttributes(
+          offset.dx + dividerPos,
+          offset.dy + y,
+          char: split.dividerChar,
+          fg: split.dividerStyle.foreground?.argb ?? 0,
+          bg: split.dividerStyle.background?.argb ?? 0,
+          modifiers: split.dividerStyle.modifiers,
+        );
+      }
+
+      final child2Width = w - dividerPos - 1;
+      if (child2Width > 0 && childElement2 != null) {
+        childElement2!.paint(buffer, offset + childElement2!.relativeOffset);
+      }
+    } else {
+      if (dividerPos > 0 && childElement1 != null) {
+        childElement1!.paint(buffer, offset + childElement1!.relativeOffset);
+      }
+
+      for (var x = 0; x < w; x++) {
+        buffer.setAttributes(
+          offset.dx + x,
+          offset.dy + dividerPos,
+          char: split.dividerChar,
+          fg: split.dividerStyle.foreground?.argb ?? 0,
+          bg: split.dividerStyle.background?.argb ?? 0,
+          modifiers: split.dividerStyle.modifiers,
+        );
+      }
+
+      final child2Height = h - dividerPos - 1;
+      if (child2Height > 0 && childElement2 != null) {
+        childElement2!.paint(buffer, offset + childElement2!.relativeOffset);
+      }
     }
   }
 
   int _calculateDividerPos(int totalSize) {
     final split = widget as SplitPane;
-    final c1 = split.constraint1;
-    final c2 = split.constraint2;
+    final available = totalSize - 1;
 
-    switch (c1) {
+    switch (split.constraint1) {
       case LengthConstraint(:final length):
-        return length.clamp(0, totalSize - 1);
+        return length.clamp(0, available);
       case PercentageConstraint(:final percentage):
-        return (totalSize * percentage / 100).round().clamp(0, totalSize - 1);
+        return (totalSize * percentage / 100).round().clamp(0, available);
       case FlexConstraint(:final flex):
-        final flex2 = switch (c2) {
-          FlexConstraint(:final flex) => flex,
+        final f1 = max(0, flex);
+        final f2 = switch (split.constraint2) {
+          FlexConstraint(:final flex) => max(0, flex),
           _ => 1,
         };
-        final sum = flex + flex2;
-        if (sum <= 0) return (totalSize / 2).floor();
-        return (totalSize * flex / sum).round().clamp(0, totalSize - 1);
+        final sum = f1 + f2;
+        if (sum <= 0) return (available / 2).floor();
+        return (available * f1 / sum).round().clamp(0, available);
       case MinMaxConstraint(:final min):
-        return min.clamp(0, totalSize - 1);
+        return min.clamp(0, available);
     }
   }
 
-  /// Intercepts mouse drag/press events over the divider.
-  @override
-  void handleMouseEvent(MouseEvent event, int localX, int localY) {
-    final split = widget as SplitPane;
-    final lastArea = split._lastArea;
-    if (lastArea == null) return;
-    split._initLimits();
-    final isHorizontal = split.direction == .horizontal;
-    final totalSize = isHorizontal ? lastArea.width : lastArea.height;
-    if (totalSize <= 0) return;
-
-    final mousePos = isHorizontal ? localX : localY;
-
-    switch (event.type) {
-      case .press:
-        if (mousePos == split._dividerX) split._isDragging = true;
-      case .release:
-        split._isDragging = false;
-      case .drag when split._isDragging:
-        final newDividerPos = _clampDividerPos(split, totalSize, mousePos);
-        _updateDraggedConstraints(split, totalSize, newDividerPos);
-        split._dividerX = newDividerPos;
-      default:
-        break;
-    }
-  }
-
-  static void _updateDraggedConstraints(
+  void _updateDraggedConstraints(
     SplitPane split,
-    int totalSize,
     int newDividerPos,
+    int totalSize,
   ) {
     final remaining = totalSize - newDividerPos - 1;
     switch (split.constraint1) {
@@ -384,13 +378,52 @@ class SplitPaneElement extends Element implements MouseEventHandler {
         split.constraint1 = FlexConstraint(newDividerPos);
         split.constraint2 = FlexConstraint(remaining);
       case MinMaxConstraint():
+        // MinMaxConstraint stores the dragged size in `min`, while original
+        // bounds live in `_origMin*`/`_origMax*` for clamping future drags.
+        final max1 = max(0, split._origMax1 ?? BoxConstraints.infinity);
+        final max2 = max(0, split._origMax2 ?? BoxConstraints.infinity);
         split.constraint1 = MinMaxConstraint(
-          min: newDividerPos,
-          max: split._origMax1 ?? 99999,
+          min: min(newDividerPos, max1),
+          max: max1,
         );
-        split.constraint2 = split.constraint2 is MinMaxConstraint
-            ? MinMaxConstraint(min: remaining, max: split._origMax2 ?? 99999)
-            : MinMaxConstraint(min: remaining);
+        split.constraint2 = MinMaxConstraint(
+          min: min(remaining, max2),
+          max: max2,
+        );
+    }
+  }
+
+  /// Intercepts mouse drag/press events over the divider.
+  @override
+  void handleMouseEvent(MouseEvent event, int localX, int localY) {
+    final split = widget as SplitPane;
+    final lastArea = split._lastArea;
+    if (lastArea == null) return;
+    split._initLimits();
+    final isHorizontal = split.direction == LayoutDirection.horizontal;
+    final totalSize = isHorizontal ? lastArea.width : lastArea.height;
+    if (totalSize <= 0) return;
+
+    final mousePos = isHorizontal ? localX : localY;
+
+    switch (event.type) {
+      case .press:
+        if (event.button == .left && mousePos == split._dividerX) {
+          split._isDragging = true;
+        }
+      case .release:
+        split._isDragging = false;
+      case .drag when split._isDragging:
+        final (:minPos, :maxPos) = _dividerBounds(split, totalSize);
+        final newDividerPos = mousePos.clamp(minPos, maxPos);
+        _updateDraggedConstraints(split, newDividerPos, totalSize);
+        layout(
+          constraints ??
+              BoxConstraints.tight(Size(lastArea.width, lastArea.height)),
+        );
+      case .drag:
+      case .move:
+        break;
     }
   }
 }

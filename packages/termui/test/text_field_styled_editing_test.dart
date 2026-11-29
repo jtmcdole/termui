@@ -9,9 +9,7 @@ import 'package:termui/ui/event.dart' as ev;
 import 'package:termui_test/termui_test.dart';
 import 'package:test/test.dart';
 
-String _rowText(Buffer buf, int y) => [
-  for (var x = 0; x < buf.width; x++) buf.getCharacter(x, y),
-].join().trimRight();
+import 'helpers/buffer_helpers.dart';
 
 class _RebuildableTextField extends StatefulWidget {
   final TextEditingController controller;
@@ -232,7 +230,10 @@ void main() {
                 await tester.pump();
                 // Cursor started at line 19, so top visible line is 16.
                 expect(controller.scrollOffset, equals(16));
-                expect(_rowText(runner.currentBuffer!, 0), equals('line_16'));
+                expect(
+                  bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                  equals('line_16'),
+                );
 
                 // Scroll manually to line 5 and verify rebuild preserves it.
                 final beforeCalls = listenerCalls;
@@ -244,7 +245,10 @@ void main() {
                 await tester.pump();
                 expect(controller.scrollOffset, equals(5));
                 expect(controller.horizontalScrollOffset, equals(2));
-                expect(_rowText(runner.currentBuffer!, 0), equals('ne_5'));
+                expect(
+                  bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                  equals('ne_5'),
+                );
               } finally {
                 runner.dispose();
               }
@@ -285,17 +289,26 @@ void main() {
             try {
               await tester.pump();
               expect(controller.scrollOffset, equals(0));
-              expect(_rowText(runner.currentBuffer!, 0), equals('row_0'));
+              expect(
+                bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                equals('row_0'),
+              );
 
               tester.mouseDown(2, 2, button: MouseButton.wheelDown);
               await tester.pump();
               expect(controller.scrollOffset, equals(3));
-              expect(_rowText(runner.currentBuffer!, 0), equals('row_3'));
+              expect(
+                bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                equals('row_3'),
+              );
 
               tester.mouseDown(2, 2, button: MouseButton.wheelUp);
               await tester.pump();
               expect(controller.scrollOffset, equals(0));
-              expect(_rowText(runner.currentBuffer!, 0), equals('row_0'));
+              expect(
+                bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                equals('row_0'),
+              );
             } finally {
               runner.dispose();
             }
@@ -895,8 +908,8 @@ void main() {
         final plainBuf = Buffer.blank(12, 2);
         plainEl.paint(plainBuf, Offset.zero);
         expect(plainBuf.getCharacter(5, 0), equals(' '));
-        expect(_rowText(plainBuf, 0), equals('first'));
-        expect(_rowText(plainBuf, 1), equals('second'));
+        expect(bufferRowText(plainBuf, 0, trimRight: true), equals('first'));
+        expect(bufferRowText(plainBuf, 1, trimRight: true), equals('second'));
 
         // Mouse selection on line 1 col 0..1 selects 's'.
         final consumer = findMouseConsumer(plainEl);
@@ -1152,7 +1165,7 @@ void main() {
         unfocusedEl.unmount();
 
         expect(controller.horizontalScrollOffset, equals(0));
-        expect(_rowText(buf, 0), equals('short'));
+        expect(bufferRowText(buf, 0, trimRight: true), equals('short'));
       },
     );
 

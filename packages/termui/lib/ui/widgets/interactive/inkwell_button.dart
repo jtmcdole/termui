@@ -233,183 +233,161 @@ class InkwellButtonState extends State<InkwellButton>
     final baseStyle = Style(background: effectiveBg);
 
     // Clear rendering area with transparent cells first
-    for (var y = 0; y < H; y++) {
-      for (var x = 0; x < W; x++) {
-        buffer.setAttributes(
-          x,
-          y,
-          char: ' ',
-          fg: 0,
-          bg: 0,
-          modifiers: Modifier.transparent,
-        );
-      }
+    buffer.fillRect(
+      Rect(0, 0, W, H),
+      char: ' ',
+      fg: 0,
+      bg: 0,
+      modifiers: Modifier.transparent,
+    );
+
+    final isCompact = W < 2 || H < 2;
+    final bodyWidth = isCompact ? W : W - 1;
+    final bodyHeight = isCompact ? H : H - 1;
+
+    // Draw shadow if hovering (and not pressed) in non-compact mode
+    if (!isCompact && _isHovered && !_isPressed) {
+      _paintHoverShadow(buffer, W, H);
     }
-
-    if (W < 2 || H < 2) {
-      // Fallback for extremely small sizes
-      for (var y = 0; y < H; y++) {
-        for (var x = 0; x < W; x++) {
-          buffer.setAttributes(
-            x,
-            y,
-            char: ' ',
-            fg: 0,
-            bg: effectiveBg.argb,
-            modifiers: Modifier.none,
-          );
-        }
-      }
-
-      // Delegate overlay drawing to the animation mixin
-      paintEffects(buffer, Rect(0, 0, W, H), baseStyle);
-
-      if (widget.text.isNotEmpty) {
-        final textLen = widget.text.characters.length;
-        final startX = max(0, (W - textLen) ~/ 2);
-
-        // Ensure text contrast against possibly animated background
-        final bgArgb = buffer.getBackground(startX, max(0, (H - 1) ~/ 2));
-        final bgColor = bgArgb != 0 ? Color.argb(bgArgb) : effectiveBg;
-
-        buffer.writeString(
-          startX,
-          max(0, (H - 1) ~/ 2),
-          widget.text,
-          widget.textStyle.merge(
-            Style(background: bgColor, foreground: effectiveFg),
-          ),
-        );
-      }
-      return;
-    }
-
-    // Body is always at (0, 0) in all states
-    const int bodyX = 0;
-    const int bodyY = 0;
-    final int bodyWidth = W - 1;
-    final int bodyHeight = H - 1;
-
-    // Draw shadow if hovering (and not pressed)
-    if (_isHovered && !_isPressed) {
-      final shadowStyle = const Style(
-        foreground: Color(64, 64, 64),
-        modifiers: Modifier.dim,
-      );
-      // Rightmost column W - 1 (from row 1 to H - 2) draws Right Half-Block '▐'
-      for (var y = 1; y < H - 1; y++) {
-        buffer.setAttributes(
-          W - 1,
-          y,
-          char: '▐',
-          fg: shadowStyle.foreground?.argb ?? 0,
-          bg: shadowStyle.background?.argb ?? 0,
-          modifiers: shadowStyle.modifiers,
-        );
-      }
-      // Bottom row H - 1 (from column 1 to W - 1) draws Lower Half-Block '▄'
-      for (var x = 1; x < W; x++) {
-        buffer.setAttributes(
-          x,
-          H - 1,
-          char: '▄',
-          fg: shadowStyle.foreground?.argb ?? 0,
-          bg: shadowStyle.background?.argb ?? 0,
-          modifiers: shadowStyle.modifiers,
-        );
-      }
-    }
-
-    // Draw body
-    final textChars = widget.text.characters.toList();
-    final textLen = textChars.length;
-    final textY = (bodyHeight - 1) ~/ 2;
-    final textX = (bodyWidth - textLen) ~/ 2;
 
     // Paint baseline button cells (only spaces first)
-    for (var by = 0; by < bodyHeight; by++) {
-      for (var bx = 0; bx < bodyWidth; bx++) {
-        buffer.setAttributes(
-          bodyX + bx,
-          bodyY + by,
-          char: ' ',
-          fg: baseStyle.foreground?.argb ?? 0,
-          bg: baseStyle.background?.argb ?? 0,
-          modifiers: baseStyle.modifiers,
-        );
-      }
-    }
+    final bodyRect = Rect(0, 0, bodyWidth, bodyHeight);
+    buffer.fillRect(
+      bodyRect,
+      char: ' ',
+      fg: baseStyle.foreground?.argb ?? 0,
+      bg: baseStyle.background?.argb ?? 0,
+      modifiers: baseStyle.modifiers,
+    );
 
     // Delegate overlay drawing to the animation mixin
-    paintEffects(buffer, Rect(bodyX, bodyY, bodyWidth, bodyHeight), baseStyle);
+    paintEffects(buffer, bodyRect, baseStyle);
 
-    // Precalculate foreground styling and luminance outside the loop
-    Style baseResolvedTextStyle = widget.textStyle.merge(
-      Style(foreground: effectiveFg),
+    // Draw the label on top, adjusting foreground per cell for contrast
+    _paintLabel(
+      buffer,
+      bodyWidth: bodyWidth,
+      bodyHeight: bodyHeight,
+      baseStyle: baseStyle,
+      effectiveFg: effectiveFg,
+      clampStartX: isCompact,
     );
-    double? baseFgLuminance;
-    if (baseResolvedTextStyle.foreground != null) {
-      final fgColor = baseResolvedTextStyle.foreground!;
-      baseFgLuminance =
-          0.299 * fgColor.r + 0.587 * fgColor.g + 0.114 * fgColor.b;
+  }
+
+  void _paintHoverShadow(Buffer buffer, int width, int height) {
+    const shadowStyle = Style(
+      foreground: Color(64, 64, 64),
+      modifiers: Modifier.dim,
+    );
+    final shadowFg = shadowStyle.foreground?.argb ?? 0;
+    final shadowBg = shadowStyle.background?.argb ?? 0;
+    // Rightmost column width - 1 (from row 1 to height - 2) draws '▐'
+    for (var y = 1; y < height - 1; y++) {
+      buffer.setAttributes(
+        width - 1,
+        y,
+        char: '▐',
+        fg: shadowFg,
+        bg: shadowBg,
+        modifiers: shadowStyle.modifiers,
+      );
     }
+    // Bottom row height - 1 (from column 1 to width - 1) draws '▄'
+    for (var x = 1; x < width; x++) {
+      buffer.setAttributes(
+        x,
+        height - 1,
+        char: '▄',
+        fg: shadowFg,
+        bg: shadowBg,
+        modifiers: shadowStyle.modifiers,
+      );
+    }
+  }
 
-    // Now draw the text on top, adjusting foreground for contrast
-    for (var i = 0; i < textLen; i++) {
-      final bx = textX + i;
-      final by = textY;
+  void _paintLabel(
+    Buffer buffer, {
+    required int bodyWidth,
+    required int bodyHeight,
+    required Style baseStyle,
+    required Color effectiveFg,
+    required bool clampStartX,
+  }) {
+    if (widget.text.isEmpty || bodyHeight <= 0) return;
 
-      String char = textChars[i];
-      if (bx >= 0 && bx < bodyWidth && by >= 0 && by < bodyHeight) {
-        final bgArgb = buffer.getBackground(bodyX + bx, bodyY + by);
-        final bgR = bgArgb != 0
-            ? (bgArgb >> 16) & 0xFF
-            : (baseStyle.background?.r ?? 0);
-        final bgG = bgArgb != 0
-            ? (bgArgb >> 8) & 0xFF
-            : (baseStyle.background?.g ?? 0);
-        final bgB = bgArgb != 0
-            ? bgArgb & 0xFF
-            : (baseStyle.background?.b ?? 0);
+    final textWidth = measureStringWidth(widget.text);
+    final textY = (bodyHeight - 1) ~/ 2;
+    final rawStartX = (bodyWidth - textWidth) ~/ 2;
+    var bx = clampStartX ? max(0, rawStartX) : rawStartX;
+    final baseFgLuminance = _luminance(effectiveFg.argb);
 
-        Style resolvedTextStyle = baseResolvedTextStyle;
-        if (baseFgLuminance != null) {
-          final bgLuminance = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
-          // Check if contrast is too low (e.g. both dark or both light)
-          final bothDark = baseFgLuminance < 110 && bgLuminance < 110;
-          final bothLight = baseFgLuminance >= 110 && bgLuminance >= 110;
-          if (bothDark) {
-            final fg =
-                (widget.color1.r < 50 &&
-                    widget.color1.g < 50 &&
-                    widget.color1.b < 50)
-                ? Colors.white
-                : widget.color1;
-            resolvedTextStyle = widget.textStyle.merge(Style(foreground: fg));
-          } else if (bothLight) {
-            resolvedTextStyle = widget.textStyle.merge(
-              const Style(foreground: Colors.black),
-            );
-          }
-        }
-
-        final oldModifiers = buffer.getModifiers(bodyX + bx, bodyY + by);
-        var mergedModifiers = oldModifiers | resolvedTextStyle.modifiers;
-        if ((resolvedTextStyle.modifiers & Modifier.transparent) == 0) {
-          mergedModifiers &= ~Modifier.transparent;
-        }
-        final oldFg = buffer.getForeground(bodyX + bx, bodyY + by);
-
-        buffer.setAttributes(
-          bodyX + bx,
-          bodyY + by,
-          char: char,
-          fg: resolvedTextStyle.foreground?.argb ?? oldFg,
-          bg: resolvedTextStyle.background?.argb ?? bgArgb,
-          modifiers: mergedModifiers,
+    for (final char in widget.text.characters) {
+      final charWidth = graphemeWidth(char);
+      if (charWidth <= 0) continue;
+      if (bx >= 0 && bx + charWidth <= bodyWidth) {
+        _paintLabelCell(
+          buffer,
+          bx,
+          textY,
+          char,
+          baseStyle,
+          effectiveFg,
+          baseFgLuminance,
         );
       }
+      bx += charWidth;
     }
+  }
+
+  void _paintLabelCell(
+    Buffer buffer,
+    int x,
+    int y,
+    String char,
+    Style baseStyle,
+    Color effectiveFg,
+    double baseFgLuminance,
+  ) {
+    final bgArgb = buffer.getBackground(x, y);
+    final cellBgArgb = widget.textStyle.background?.argb ?? bgArgb;
+    final effectiveBgArgb = cellBgArgb != 0
+        ? cellBgArgb
+        : (baseStyle.background?.argb ?? 0);
+    final fgArgb = _resolveContrastForeground(
+      effectiveFg.argb,
+      baseFgLuminance,
+      _luminance(effectiveBgArgb),
+    );
+
+    final textModifiers = widget.textStyle.modifiers;
+    var mergedModifiers = buffer.getModifiers(x, y) | textModifiers;
+    if ((textModifiers & Modifier.transparent) == 0) {
+      mergedModifiers &= ~Modifier.transparent;
+    }
+
+    buffer.setAttributes(
+      x,
+      y,
+      char: char,
+      fg: fgArgb,
+      bg: cellBgArgb,
+      modifiers: mergedModifiers,
+    );
+  }
+
+  static double _luminance(int argb) {
+    final resolved = TerminalColorTheme.legacyVga.resolvePackedColor(argb);
+    return 0.299 * resolved.r + 0.587 * resolved.g + 0.114 * resolved.b;
+  }
+
+  static int _resolveContrastForeground(
+    int fgArgb,
+    double fgLuminance,
+    double bgLuminance,
+  ) {
+    if (fgLuminance < 110 && bgLuminance < 110) return Colors.white.argb;
+    if (fgLuminance >= 110 && bgLuminance >= 110) return Colors.black.argb;
+    return fgArgb;
   }
 
   @override
@@ -457,21 +435,22 @@ class InkwellButtonState extends State<InkwellButton>
   }
 
   Color _computeHighlightColor(Color base) {
-    final luminance = 0.299 * base.r + 0.587 * base.g + 0.114 * base.b;
+    final resolved = TerminalColorTheme.legacyVga.resolvePackedColor(base.argb);
+    final luminance =
+        0.299 * resolved.r + 0.587 * resolved.g + 0.114 * resolved.b;
     // If the base color is light, darken it. Otherwise, lighten it.
     if (luminance > 128) {
       return Color(
-        max(0, base.r - 40),
-        max(0, base.g - 40),
-        max(0, base.b - 40),
-      );
-    } else {
-      return Color(
-        min(255, base.r + 40),
-        min(255, base.g + 40),
-        min(255, base.b + 40),
+        max(0, resolved.r - 40),
+        max(0, resolved.g - 40),
+        max(0, resolved.b - 40),
       );
     }
+    return Color(
+      min(255, resolved.r + 40),
+      min(255, resolved.g + 40),
+      min(255, resolved.b + 40),
+    );
   }
 }
 

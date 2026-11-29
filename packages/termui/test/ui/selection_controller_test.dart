@@ -344,6 +344,96 @@ void main() {
       );
 
       test(
+        'Buffer.registerSelectableRegion deduplicates in O(1), upgrades zIndex, and stays in sync across clear/clearMetadata',
+        () {
+          final buf = Buffer(80, 2000);
+          const r1 = Rect(0, 0, 20, 10);
+          const r2 = Rect(20, 0, 20, 10);
+
+          buf.registerSelectableRegion(r1, zIndex: 2);
+          buf.registerSelectableRegion(r2, zIndex: 1);
+          // Duplicate with lower zIndex keeps existing zIndex.
+          buf.registerSelectableRegion(r1, zIndex: 0);
+          expect(buf.selectableRegions, equals([r1, r2]));
+          expect(buf.selectableRegionZIndexAt(0), equals(2));
+          expect(buf.selectableRegionZIndexAt(1), equals(1));
+
+          // Duplicate with higher zIndex upgrades zIndex in place without duplicating.
+          buf.registerSelectableRegion(r1, zIndex: 7);
+          expect(buf.selectableRegions, equals([r1, r2]));
+          expect(buf.selectableRegionZIndexAt(0), equals(7));
+
+          // clearMetadata resets regions, zIndices, and dedup index together.
+          buf.clearMetadata();
+          expect(buf.selectableRegions, isEmpty);
+          buf.registerSelectableRegion(r1, zIndex: 1);
+          expect(buf.selectableRegions, equals([r1]));
+          expect(buf.selectableRegionZIndexAt(0), equals(1));
+
+          // clear resets regions, zIndices, and dedup index together.
+          buf.clear();
+          expect(buf.selectableRegions, isEmpty);
+          buf.registerSelectableRegion(r1, zIndex: 3);
+          expect(buf.selectableRegions, equals([r1]));
+          expect(buf.selectableRegionZIndexAt(0), equals(3));
+
+          // Many distinct and duplicate registrations remain deduplicated with accurate zIndices.
+          buf.clear();
+          const count = 2000;
+          for (var y = 0; y < count; y++) {
+            buf.registerSelectableRegion(Rect(0, y, 80, 1), zIndex: 1);
+          }
+          for (var y = 0; y < count; y++) {
+            buf.registerSelectableRegion(Rect(0, y, 80, 1), zIndex: y % 5);
+          }
+          expect(buf.selectableRegions.length, equals(count));
+          expect(buf.selectableRegionZIndexAt(0), equals(1));
+          expect(buf.selectableRegionZIndexAt(4), equals(4));
+        },
+      );
+
+      test(
+        'Viewport(registerSelectableRegion: false) clips writes without registering selectableRegions',
+        () {
+          final root = Buffer.blank(40, 10);
+          final clipOnly = Viewport(
+            root,
+            const Rect(2, 1, 6, 1),
+            registerSelectableRegion: false,
+          );
+          clipOnly.writeString(0, 0, 'ABCDEFGHIJ\nNEXT', const Style());
+
+          // Writes are still clipped to the viewport bounds.
+          expect(
+            [for (var x = 2; x < 8; x++) root.getCharacter(x, 1)].join(),
+            equals('ABCDEF'),
+          );
+          expect(root.getCharacter(8, 1), equals(' '));
+          expect(root.getCharacter(2, 2), equals(' '));
+
+          // Clip-only viewport did not register itself in selectableRegions.
+          expect(root.selectableRegions, isEmpty);
+
+          // Explicit nested registration through a clip-only viewport still
+          // clips and forwards to the parent.
+          clipOnly.registerSelectableRegion(const Rect(0, 0, 10, 5), zIndex: 3);
+          expect(root.selectableRegions, equals([const Rect(2, 1, 6, 1)]));
+          expect(root.selectableRegionZIndexAt(0), equals(3));
+
+          // Nested inside an outer selectable Viewport, a clip-only child
+          // preserves only the outer selectable region.
+          root.clear();
+          final outer = Viewport(root, const Rect(1, 1, 20, 6));
+          Viewport(
+            outer,
+            const Rect(0, 0, 20, 1),
+            registerSelectableRegion: false,
+          );
+          expect(root.selectableRegions, equals([const Rect(1, 1, 20, 6)]));
+        },
+      );
+
+      test(
         'Compositor propagates selectableRegions across layers and prioritizes higher-zIndex modals over occluded background panes',
         () {
           final bgLayer = Buffer.blank(80, 24);
@@ -492,7 +582,7 @@ void main() {
 
         controller.startSelection(0, 0, mode: SelectionMode.block);
         controller.updateSelection(4, 2);
-        expect(controller.extractText(buffer), equals('Hello\nSecre\nLine '));
+        expect(controller.extractText(buffer), equals('Hello\nSecre\nLine'));
 
         buffer.writeString(0, 3, 'AB[IMAGE]CD         ', const Style());
         for (var x = 2; x <= 8; x++) {
@@ -502,6 +592,48 @@ void main() {
         controller.updateSelection(10, 3);
         expect(controller.extractText(buffer), equals('ABCD'));
       });
+
+      test(
+        'block extraction trims trailing spaces while preserving leading indentation across direct and offset buffer paths',
+        () {
+          final indented = Buffer(20, 5);
+          indented.writeString(0, 0, '    alpha   ', const Style());
+          indented.writeString(0, 1, '      beta  ', const Style());
+          indented.writeString(0, 2, '            ', const Style());
+          indented.writeString(0, 3, '    gamma   ', const Style());
+
+          // Direct _extractBlockText path (topVirtualRow == 0, leftVirtualCol == 0).
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(11, 3, mode: SelectionMode.block);
+          expect(
+            controller.extractSelectedText(indented),
+            equals('    alpha\n      beta\n\n    gamma'),
+          );
+
+          // Offset _extractOffsetBufferText path with topVirtualRow != 0 (partial width).
+          controller
+            ..startSelection(0, 10, mode: SelectionMode.block)
+            ..updateSelection(11, 13, mode: SelectionMode.block);
+          expect(
+            controller.extractSelectedText(indented, topVirtualRow: 10),
+            equals('    alpha\n      beta\n\n    gamma'),
+          );
+
+          // Offset _extractOffsetBufferText path with leftVirtualCol != 0.
+          controller
+            ..startSelection(4, 5, mode: SelectionMode.block)
+            ..updateSelection(12, 8, mode: SelectionMode.block);
+          expect(
+            controller.extractSelectedText(
+              indented,
+              topVirtualRow: 5,
+              leftVirtualCol: 2,
+            ),
+            equals('  alpha\n    beta\n\n  gamma'),
+          );
+        },
+      );
     });
 
     group('Listeners and notifications', () {
@@ -797,21 +929,169 @@ void main() {
       );
 
       test(
-        'extractVirtualText preserves trailing spaces inside rectangular block selections',
+        'extractVirtualText trims trailing spaces in block mode and unwraps full-width soft-wrapped rows',
         () {
           final lines = <VirtualLineSlice>[
+            (isWrapped: false, characters: 'hello '.split(''), uris: null),
+            (isWrapped: true, characters: 'world '.split(''), uris: null),
+            (isWrapped: true, characters: 'again '.split(''), uris: null),
+            (isWrapped: false, characters: 'next  '.split(''), uris: null),
+          ];
+          VirtualLineSlice? lookup(int y) =>
+              y >= 0 && y < lines.length ? lines[y] : null;
+
+          // Full-width block selection unwraps soft-wrapped rows, preserves
+          // wrap-boundary spaces so words do not glue together, and trims
+          // trailing spaces on non-joined rows.
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(5, 3, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(lookup, cols: 6),
+            equals('hello world again\nnext'),
+          );
+
+          // Dragging past maxBound still unwraps soft-wrapped rows.
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(20, 1, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(lookup, cols: 6),
+            equals('hello world'),
+          );
+
+          // Selecting only row 0 trims its trailing space even though
+          // unselected row 1 has isWrapped == true.
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(5, 0, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(lookup, cols: 6),
+            equals('hello'),
+          );
+
+          // Non-zero left column (partial-width box starting after minBound)
+          // must NOT unwrap across soft-wrapped rows, because columns
+          // [minBound, rawStart) on a wrapped row hold continuation content.
+          final gutterLines = <VirtualLineSlice>[
+            (isWrapped: false, characters: '| hi  '.split(''), uris: null),
+            (isWrapped: true, characters: '| all '.split(''), uris: null),
+          ];
+          VirtualLineSlice? gutterLookup(int y) =>
+              y >= 0 && y < gutterLines.length ? gutterLines[y] : null;
+          controller
+            ..startSelection(2, 0, mode: SelectionMode.block)
+            ..updateSelection(5, 1, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(gutterLookup, cols: 6),
+            equals('hi\nall'),
+          );
+        },
+      );
+
+      test(
+        'extractVirtualText keeps newlines and trims trailing spaces for partial-width, non-wrapped, and region-clamped block selections',
+        () {
+          final wrappedLines = <VirtualLineSlice>[
+            (isWrapped: false, characters: 'ab    '.split(''), uris: null),
+            (isWrapped: true, characters: 'cd    '.split(''), uris: null),
+          ];
+          VirtualLineSlice? wrappedLookup(int y) =>
+              y >= 0 && y < wrappedLines.length ? wrappedLines[y] : null;
+
+          // Partial-width column selection (col 0..4 < maxBound 5) preserves
+          // newline even when next row isWrapped == true, and trims trailing spaces.
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(4, 1, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(wrappedLookup, cols: 6),
+            equals('ab\ncd'),
+          );
+
+          // Full-width block selection with isWrapped == false keeps newline
+          // and trims trailing spaces on every row.
+          final hardLines = <VirtualLineSlice>[
             (isWrapped: false, characters: 'ab   '.split(''), uris: null),
-            (isWrapped: true, characters: 'cd   '.split(''), uris: null),
+            (isWrapped: false, characters: 'cd   '.split(''), uris: null),
+          ];
+          VirtualLineSlice? hardLookup(int y) =>
+              y >= 0 && y < hardLines.length ? hardLines[y] : null;
+
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(4, 1, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(hardLookup, cols: 5),
+            equals('ab\ncd'),
+          );
+
+          // Sub-pane region keeps newlines even when outer PTY row isWrapped == true.
+          final splitLines = <VirtualLineSlice>[
+            (
+              isWrapped: false,
+              characters: 'L0  │Right0 '.split(''),
+              uris: null,
+            ),
+            (isWrapped: true, characters: 'L1  │Right1 '.split(''), uris: null),
+          ];
+          VirtualLineSlice? splitLookup(int y) =>
+              y >= 0 && y < splitLines.length ? splitLines[y] : null;
+
+          controller
+            ..startSelection(
+              0,
+              0,
+              mode: SelectionMode.block,
+              region: const SelectionRegion(
+                minCol: 0,
+                maxCol: 3,
+                minRow: 0,
+                maxRow: 1,
+              ),
+            )
+            ..updateSelection(3, 1, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(splitLookup, cols: 12),
+            equals('L0\nL1'),
+          );
+        },
+      );
+
+      test(
+        'extractVirtualText preserves leading indentation and trims only trailing ASCII spaces in block mode',
+        () {
+          final lines = <VirtualLineSlice>[
+            (
+              isWrapped: false,
+              characters: '    item 1  '.split(''),
+              uris: null,
+            ),
+            (
+              isWrapped: false,
+              characters: '      sub   '.split(''),
+              uris: null,
+            ),
+            (
+              isWrapped: false,
+              characters: '            '.split(''),
+              uris: null,
+            ),
+            (
+              isWrapped: false,
+              characters: '    nb\u00A0  '.split(''),
+              uris: null,
+            ),
           ];
           VirtualLineSlice? lookup(int y) =>
               y >= 0 && y < lines.length ? lines[y] : null;
 
           controller
             ..startSelection(0, 0, mode: SelectionMode.block)
-            ..updateSelection(4, 1, mode: SelectionMode.block);
+            ..updateSelection(11, 3, mode: SelectionMode.block);
           expect(
-            controller.extractVirtualText(lookup, cols: 5),
-            equals('ab   \ncd   '),
+            controller.extractVirtualText(lookup, cols: 12),
+            equals('    item 1\n      sub\n\n    nb\u00A0'),
           );
         },
       );

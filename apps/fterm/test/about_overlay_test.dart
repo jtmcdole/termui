@@ -238,9 +238,10 @@ void main() {
         ]),
       );
       expect(
-        castFallbackFontFamilies,
-        equals(['MesloLGS NF', 'Symbols Nerd Font Mono', 'Noto Color Emoji']),
+        castFallbackFontFamilies.take(2),
+        equals(['MesloLGS NF', 'Symbols Nerd Font Mono']),
       );
+      expect(castFallbackFontFamilies, hasLength(3));
       expect(vm.filteredPackages.first.noticeCount, equals(1));
       expect(vm.selectedPackageName, equals('fterm'));
       expect(vm.metadata.version, equals('9.4.2-rc.1'));

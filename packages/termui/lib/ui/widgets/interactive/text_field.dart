@@ -268,8 +268,14 @@ class TextEditingController {
   /// Sets the editing value, clamping out-of-bounds [TextSelection] fields to
   /// the valid bounds of [newValue].
   ///
+  /// For collapsed selections, `(cursorLine, cursorColumn)` and
+  /// `(baseOffset, extentOffset)` are reconciled: when `cursorLine` or
+  /// `cursorColumn` is non-zero, those coordinates are clamped and used to
+  /// derive the grapheme offset; otherwise the offset is clamped and used to
+  /// derive `(cursorLine, cursorColumn)`.
+  ///
   /// Listeners are notified and manual-scroll locks are cleared only when the
-  /// clamped value differs from the current [value].
+  /// normalized value differs from the current [value].
   set value(TextEditingValue newValue) {
     if (_value == newValue) return;
     final normalized = _normalizeValue(newValue);
@@ -282,15 +288,42 @@ class TextEditingController {
 
   static TextEditingValue _normalizeValue(TextEditingValue value) {
     final sel = value.selection;
+    if (sel.isCollapsed && sel.cursorLine == 0 && sel.cursorColumn == 0) {
+      if (sel.baseOffset == 0) return value;
+      if (sel.baseOffset < 0) {
+        return TextEditingValue(text: value.text);
+      }
+      final lines = value.lines;
+      final clampedOffset = sel.baseOffset.clamp(
+        0,
+        value.text.characters.length,
+      );
+      final pos = _lineColumnFromLines(lines, clampedOffset);
+      return TextEditingValue(
+        text: value.text,
+        selection: TextSelection.collapsed(
+          offset: clampedOffset,
+          line: pos.line,
+          column: pos.col,
+        ),
+      );
+    }
     final lines = value.lines;
     final clampedLine = sel.cursorLine.clamp(0, lines.length - 1);
     final clampedCol = sel.cursorColumn.clamp(
       0,
       _lineGraphemeCount(lines, clampedLine),
     );
-    final totalChars = value.text.characters.length;
-    final clampedBase = sel.baseOffset.clamp(0, totalChars);
-    final clampedExtent = sel.extentOffset.clamp(0, totalChars);
+    final int clampedBase;
+    final int clampedExtent;
+    if (sel.isCollapsed) {
+      clampedBase = _offsetFromLines(lines, clampedLine, clampedCol);
+      clampedExtent = clampedBase;
+    } else {
+      final totalChars = value.text.characters.length;
+      clampedBase = sel.baseOffset.clamp(0, totalChars);
+      clampedExtent = sel.extentOffset.clamp(0, totalChars);
+    }
     if (clampedLine == sel.cursorLine &&
         clampedCol == sel.cursorColumn &&
         clampedBase == sel.baseOffset &&
@@ -533,17 +566,26 @@ class TextEditingController {
     return offset + column.clamp(0, _lineGraphemeCount(lines, line));
   }
 
-  static ({int line, int col}) _lineColumnFromOffset(String text, int offset) {
-    final lines = text.split('\n');
+  static ({int line, int col}) _lineColumnFromOffset(String text, int offset) =>
+      _lineColumnFromLines(text.split('\n'), offset);
+
+  static ({int line, int col}) _lineColumnFromLines(
+    List<String> lines,
+    int offset,
+  ) {
     var remaining = offset;
-    for (var i = 0; i < lines.length; i++) {
+    for (var i = 0; i < lines.length - 1; i++) {
       final len = _lineGraphemeCount(lines, i);
-      if (remaining <= len || i == lines.length - 1) {
+      if (remaining <= len) {
         return (line: i, col: remaining.clamp(0, len));
       }
       remaining -= len + 1;
     }
-    return (line: 0, col: 0);
+    final lastIndex = lines.length - 1;
+    return (
+      line: lastIndex,
+      col: remaining.clamp(0, _lineGraphemeCount(lines, lastIndex)),
+    );
   }
 
   /// Undoes the last change.
@@ -696,6 +738,11 @@ class TextField extends StatefulWidget implements Focusable {
       controller.horizontalScrollOffset = value;
 
   /// Creates a [TextField].
+  ///
+  /// When [cursorPosition] is provided and [controller] is omitted, the initial
+  /// collapsed cursor is placed at that absolute grapheme offset (clamped to
+  /// the text bounds and reconciled to `(cursorLine, cursorColumn)`). The
+  /// [cursorPosition] getter returns [cursorColumn] on the current line.
   TextField({
     super.key,
     String initialText = '',
@@ -746,13 +793,9 @@ class TextField extends StatefulWidget implements Focusable {
     }
     if (cursorPosition != null && controller == null) {
       final text = value ?? initialText;
-      final clampedPos = cursorPosition.clamp(0, text.characters.length);
       this.controller.value = TextEditingValue(
         text: text,
-        selection: TextSelection.collapsed(
-          offset: clampedPos,
-          column: clampedPos,
-        ),
+        selection: TextSelection.collapsed(offset: cursorPosition),
       );
     }
   }

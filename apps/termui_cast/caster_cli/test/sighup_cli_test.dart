@@ -32,9 +32,16 @@ final class _ProxyLink {
   final Socket serverSock;
   final StreamSubscription<Uint8List> c2sSub;
   final StreamSubscription<Uint8List> s2cSub;
+  final Completer<void> clientClosed;
   bool blackholed = false;
 
-  _ProxyLink(this.clientSock, this.serverSock, this.c2sSub, this.s2cSub);
+  _ProxyLink(
+    this.clientSock,
+    this.serverSock,
+    this.c2sSub,
+    this.s2cSub,
+    this.clientClosed,
+  );
 
   void severUpstream() {
     if (blackholed) return;
@@ -57,6 +64,7 @@ final class _BlackholeTcpProxy {
   final int _targetPort;
   final List<_ProxyLink> _links = [];
   int wsConnectionCount = 0;
+  bool _blackholePreHupHeadProbes = true;
 
   _BlackholeTcpProxy._(this._listener, this._targetPort) {
     _listener.listen(_handleInbound);
@@ -72,24 +80,31 @@ final class _BlackholeTcpProxy {
   Future<void> _handleInbound(Socket clientSock) async {
     final serverSock = await Socket.connect('127.0.0.1', _targetPort);
     var firstChunk = true;
+    final clientClosed = Completer<void>();
     late final _ProxyLink link;
     final c2s = clientSock.listen(
       (chunk) {
         if (firstChunk) {
           firstChunk = false;
-          if (ascii
-              .decode(chunk, allowInvalid: true)
-              .toLowerCase()
-              .contains('upgrade: websocket')) {
+          final text = ascii.decode(chunk, allowInvalid: true);
+          if (text.toLowerCase().contains('upgrade: websocket')) {
             wsConnectionCount++;
+          } else if (_blackholePreHupHeadProbes && text.startsWith('HEAD ')) {
+            // Deterministically reproduce the #544 race where an in-flight
+            // pre-SIGHUP HEAD revision probe is blackholed before check-in.
+            link.severUpstream();
+            return;
           }
         }
         if (!link.blackholed) {
           serverSock.add(chunk);
         }
       },
-      onError: (Object _) {},
+      onError: (Object _) {
+        if (!clientClosed.isCompleted) clientClosed.complete();
+      },
       onDone: () {
+        if (!clientClosed.isCompleted) clientClosed.complete();
         if (!link.blackholed) {
           unawaited(serverSock.close().catchError((Object _) {}));
         }
@@ -100,17 +115,25 @@ final class _BlackholeTcpProxy {
       onError: (Object _) {},
       onDone: () => unawaited(clientSock.close().catchError((Object _) {})),
     );
-    link = _ProxyLink(clientSock, serverSock, c2s, s2c);
+    link = _ProxyLink(clientSock, serverSock, c2s, s2c, clientClosed);
     _links.add(link);
   }
 
   /// Severs all `proxy -> CastServer` sockets while keeping
   /// `termui_cast -> proxy` sockets open and blackholed until SIGHUP.
   void severUpstreamAndBlackholeClient() {
+    _blackholePreHupHeadProbes = false;
     for (final link in _links) {
       link.severUpstream();
     }
   }
+
+  /// Waits until `termui_cast` has closed its send side or destroyed every
+  /// blackholed client socket (pre-SIGHUP WebSocket and any in-flight HEAD probe).
+  Future<void> waitForBlackholedClientsClosed() => Future.wait(<Future<void>>[
+    for (final link in _links)
+      if (link.blackholed) link.clientClosed.future,
+  ]);
 
   Future<void> close() async {
     for (final link in _links) {
@@ -405,8 +428,22 @@ Future<void> _runSubprocessSighupProxyTest() async {
   );
   check(postHupSnap.characters.join()).contains('BEFORE_HUP');
 
-  // 4. Send input to verify child shell is still alive, then exit cleanly < 4000ms
-  // (below Dart's 5s WebSocket close timer so leaked timers fail fast).
+  // Wait for pre-SIGHUP blackholed socket(s) to finish tearing down before
+  // exiting the child shell, and bound the wait so a leaked 5s probe/close
+  // timer fails here instead of being absorbed before childExitedLogged.
+  final closeSw = Stopwatch()..start();
+  await proxy.waitForBlackholedClientsClosed().timeout(
+    const Duration(seconds: 5),
+  );
+  closeSw.stop();
+  check(
+    closeSw.elapsedMilliseconds,
+    because:
+        'Blackholed sockets must be aborted at checkIn, not by a 5s probe/close timer',
+  ).isLessThan(2000);
+
+  // 4. Send input to verify child shell is still alive, then exit cleanly
+  // (well below Dart's 5s WebSocket/HTTP close timers so leaked timers fail).
   viewer.sink.add(
     BufferFrameCodec.encode(
       InputFrame(
@@ -419,7 +456,7 @@ Future<void> _runSubprocessSighupProxyTest() async {
   final stopwatch = await childExitedLogged.future.timeout(
     const Duration(seconds: 5),
   );
-  final exitCode = await proc.exitCode.timeout(const Duration(seconds: 5));
+  final exitCode = await proc.exitCode.timeout(const Duration(seconds: 10));
   stopwatch.stop();
 
   check(exitCode).equals(0);

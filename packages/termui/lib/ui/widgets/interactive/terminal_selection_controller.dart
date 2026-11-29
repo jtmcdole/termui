@@ -629,6 +629,9 @@ class TerminalSelectionController implements TerminalListenable {
 
   /// Extracts the text contained in the current selection from [buffer].
   ///
+  /// For [SelectionMode.block], trailing ASCII spaces are trimmed on every row
+  /// while leading indentation is preserved.
+  ///
   /// If [includeHidden] is `true` (the default), characters styled with
   /// [Modifier.hidden] are included in the extracted text.
   String extractSelectedText(
@@ -706,31 +709,38 @@ class TerminalSelectionController implements TerminalListenable {
           colStart,
           colEnd,
           includeHidden,
-          trimTrailing: _mode != SelectionMode.block && colEnd >= maxBound,
+          trimTrailing: _mode == SelectionMode.block || colEnd >= maxBound,
         ),
     ];
     return lines.join('\n');
   }
 
   /// Extracts selected text across [lookup], joining soft-wrapped rows
-  /// (`isWrapped == true`) without `\n` unless [mode] is [SelectionMode.block].
+  /// (`isWrapped == true`) without `\n` when unconstrained by a sub-pane
+  /// [region].
+  ///
+  /// For [SelectionMode.block], trailing ASCII spaces are trimmed on every row
+  /// (preserving leading indentation), except when the box spans the full width
+  /// (`minBound..maxBound`) and continues onto a soft-wrapped next row
+  /// (`isWrapped == true`), in which case the rows are joined without `\n` and
+  /// trailing spaces at that wrap boundary are preserved. Partial-width block
+  /// selections (whether starting after `minBound` or ending before `maxBound`)
+  /// always keep `\n` between rows.
   String extractVirtualText(VirtualLineLookup lookup, {required int cols}) {
     final a = _anchor;
     final b = _focus;
     if (a == null || b == null || cols <= 0) return '';
 
     final r = _region;
-    final firstRow = r != null
-        ? max(min(a.row, b.row), r.minRow)
-        : min(a.row, b.row);
-    final lastRow = r != null
-        ? min(max(a.row, b.row), r.maxRow)
-        : max(a.row, b.row);
+    final (start, end) = _orderPoints(a, b);
+    final firstRow = max(start.row, r?.minRow ?? start.row);
+    final lastRow = min(end.row, r?.maxRow ?? end.row);
     if (firstRow > lastRow) return '';
 
-    final (start, end) = _orderPoints(a, b);
     final out = StringBuffer();
     var isFirstRow = true;
+    var prevVirtualY = firstRow - 1;
+    var prevUnwrapsNext = false;
 
     for (var virtualY = firstRow; virtualY <= lastRow; virtualY++) {
       final line = lookup(virtualY);
@@ -748,6 +758,13 @@ class TerminalSelectionController implements TerminalListenable {
         maxBound,
       );
       if (rawStart >= rowWidth || rawEnd < 0 || rawStart > rawEnd) continue;
+      final reachesRightEdge = rawEnd >= maxBound;
+      final unwrapsNext = _isFollowedBySoftWrap(
+        lookup,
+        virtualY,
+        lastRow: lastRow,
+        isFullWidth: rawStart <= minBound && reachesRightEdge,
+      );
       final rowText = _extractVirtualLineSlice(
         line.characters,
         rawStart,
@@ -755,26 +772,44 @@ class TerminalSelectionController implements TerminalListenable {
         minBound: minBound,
         maxBound: maxBound,
         stripTrailingSpaces:
-            _mode != SelectionMode.block &&
-            rawEnd >= maxBound &&
-            !_isFollowedBySoftWrap(lookup, virtualY),
+            !unwrapsNext && (_mode == SelectionMode.block || reachesRightEdge),
       );
-      if (!isFirstRow && _shouldInsertVirtualNewline(line)) {
+      if (!isFirstRow &&
+          _shouldInsertVirtualNewline(
+            line,
+            unwrapsFromPrev: prevUnwrapsNext && prevVirtualY == virtualY - 1,
+          )) {
         out.write('\n');
       }
       isFirstRow = false;
+      prevVirtualY = virtualY;
+      prevUnwrapsNext = unwrapsNext;
       out.write(rowText);
     }
     return '$out';
   }
 
-  bool _shouldInsertVirtualNewline(VirtualLineSlice line) =>
-      _mode == SelectionMode.block || _region != null || !line.isWrapped;
+  bool _shouldInsertVirtualNewline(
+    VirtualLineSlice line, {
+    required bool unwrapsFromPrev,
+  }) {
+    if (_region != null || !line.isWrapped) return true;
+    return _mode == SelectionMode.block && !unwrapsFromPrev;
+  }
 
-  bool _isFollowedBySoftWrap(VirtualLineLookup lookup, int virtualY) =>
-      _mode != SelectionMode.block &&
-      _region == null &&
-      (lookup(virtualY + 1)?.isWrapped ?? false);
+  bool _isFollowedBySoftWrap(
+    VirtualLineLookup lookup,
+    int virtualY, {
+    required int lastRow,
+    required bool isFullWidth,
+  }) {
+    if (_region != null) return false;
+    final nextWrapped = lookup(virtualY + 1)?.isWrapped ?? false;
+    if (_mode == SelectionMode.block) {
+      return isFullWidth && virtualY < lastRow && nextWrapped;
+    }
+    return nextWrapped;
+  }
 
   static String _extractVirtualLineSlice(
     List<String> chars,
@@ -850,7 +885,7 @@ class TerminalSelectionController implements TerminalListenable {
           minC,
           maxC,
           includeHidden,
-          trimTrailing: false,
+          trimTrailing: true,
         ),
     ];
     return lines.join('\n');
