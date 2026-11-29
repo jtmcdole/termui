@@ -120,6 +120,7 @@ final class AuthoritativeTerminal {
   void Function(String selection, String text)? _prevOnClipboardWrite;
   void Function(String selection)? _prevOnClipboardReadBlocked;
   final _ShaderSyncState _shaderSync = _ShaderSyncState();
+  final _KittyStateSync _kittyStateSync = _KittyStateSync();
 
   late int _shadowCols;
   late int _shadowRows;
@@ -153,6 +154,9 @@ final class AuthoritativeTerminal {
     int maxScrollbackLines = 5000,
     TerminalColorTheme initialTheme = TerminalColorTheme.termuiDark,
     TerminalShaderCapabilities shaderCapabilities = castShaderCapabilities,
+    bool allowLocalKittyMedia = false,
+    bool? allowLocalKittyShm,
+    bool allowLocalKittyFiles = false,
     this.onLog,
   }) : _ownsTerminal = true,
        _wireTerminalHooks = true,
@@ -167,6 +171,9 @@ final class AuthoritativeTerminal {
       emitIndexedColors: true,
       theme: initialTheme,
       shaderCapabilitiesProvider: () => _shaderCapabilities,
+      allowLocalKittyMedia: allowLocalKittyMedia,
+      allowLocalKittyShm: allowLocalKittyShm,
+      allowLocalKittyFiles: allowLocalKittyFiles,
     )..onReply = (reply) => onTerminalReply?.call(reply);
     _initShadowState(safeCols, safeRows);
     _terminal.addListener(markDirty);
@@ -456,10 +463,37 @@ final class AuthoritativeTerminal {
     return _pendingKittyChunks.isNotEmpty;
   }
 
+  /// Whether at least one `0x1E` Kitty animation/placement state frame is
+  /// waiting to be emitted.
+  bool get hasPendingKittyStateFrames {
+    _kittyStateSync.syncIfNeeded(_terminal.imageRegistry, onLog: onLog);
+    return _kittyStateSync.hasPending;
+  }
+
+  /// Pops and builds the next `0x1E` [KittyStateFrame] (animation frame chunk,
+  /// playback control, animation clear, or placement upsert/remove), or returns
+  /// `null` when no Kitty state updates are pending.
+  KittyStateFrame? takeNextKittyStateFrame({
+    int maxChunkBytes = BufferFrameCodec.maxKittyChunkBytes,
+  }) {
+    RangeError.checkValueInInterval(
+      maxChunkBytes,
+      1,
+      BufferFrameCodec.maxKittyChunkBytes,
+      'maxChunkBytes',
+    );
+    _kittyStateSync.syncIfNeeded(_terminal.imageRegistry, onLog: onLog);
+    return _kittyStateSync.takeNextFrame(
+      sessionId,
+      maxChunkBytes: maxChunkBytes,
+    );
+  }
+
   /// Marks a full [BufferSnapshot] keyframe pending for the next [takeNextFrame].
   void forceKeyframe() {
     _forceKeyframe = true;
     _pendingKittyChunks.clear();
+    _kittyStateSync.clearPending();
   }
 
   /// Underlying parsed `termui` [Buffer].
@@ -655,6 +689,11 @@ final class AuthoritativeTerminal {
     final kittyImages = _collectSnapshotKittyPayloads(
       cellSpanBytes: spanBytes,
       syncTracking: syncKittyTracking,
+    );
+    _kittyStateSync.stageReplay(
+      _terminal.imageRegistry,
+      syncTracking: syncKittyTracking,
+      onLog: onLog,
     );
     return BufferSnapshot(
       sessionId: sessionId,
@@ -1509,6 +1548,7 @@ final class AuthoritativeTerminal {
     _shaderListeners.clear();
     _clipboardListeners.clear();
     _shaderSync.clearAll();
+    _kittyStateSync.clearAll();
     _pendingKittyChunks.clear();
     _preparedChunkWire.clear();
     if (_ownsTerminal) {
@@ -2055,4 +2095,479 @@ final class _ShaderSyncState {
       );
     }
   }
+}
+
+typedef _SyncedAnimationFrame = ({KittyImageData data, int gapMs});
+
+final class _SyncedAnimation {
+  final Map<int, _SyncedAnimationFrame> frames;
+  final KittyAnimationPlayback playback;
+  final int loopCount;
+  final int currentFrameNumber;
+  final int? frame1GapMs;
+
+  const _SyncedAnimation({
+    required this.frames,
+    required this.playback,
+    required this.loopCount,
+    required this.currentFrameNumber,
+    required this.frame1GapMs,
+  });
+}
+
+sealed class _PendingKittyStateOp {
+  const _PendingKittyStateOp();
+}
+
+final class _ImmediateKittyStateOp extends _PendingKittyStateOp {
+  final CastKittyStatePayload payload;
+
+  const _ImmediateKittyStateOp(this.payload);
+}
+
+final class _ChunkedAnimationFrameOp extends _PendingKittyStateOp {
+  final int imageId;
+  final int frameNumber;
+  final int gapMs;
+  final KittyImageData data;
+  final KittyChunkEncoding encoding;
+  final Uint8List wireBytes;
+  final int totalDecodedBytes;
+  int? chunkStep;
+  int nextChunkIndex = 0;
+
+  _ChunkedAnimationFrameOp({
+    required this.imageId,
+    required this.frameNumber,
+    required this.gapMs,
+    required this.data,
+    required this.encoding,
+    required this.wireBytes,
+    required this.totalDecodedBytes,
+  });
+}
+
+final class _KittyStateSync {
+  int _lastRevision = -1;
+  final Map<int, _SyncedAnimation> _syncedAnimations =
+      <int, _SyncedAnimation>{};
+  final Map<(int, int), KittyPlacement> _syncedPlacements =
+      <(int, int), KittyPlacement>{};
+  final Queue<_PendingKittyStateOp> _pending = Queue<_PendingKittyStateOp>();
+
+  bool get hasPending => _pending.isNotEmpty;
+
+  void clearPending() => _pending.clear();
+
+  void clearAll() {
+    _pending.clear();
+    _syncedAnimations.clear();
+    _syncedPlacements.clear();
+    _lastRevision = -1;
+  }
+
+  void syncIfNeeded(
+    KittyImageRegistry registry, {
+    void Function(String message)? onLog,
+  }) {
+    final rev = registry.revision;
+    if (rev == _lastRevision) return;
+    _lastRevision = rev;
+    _diffPlacements(registry);
+    _diffAnimations(registry, onLog: onLog);
+  }
+
+  void stageReplay(
+    KittyImageRegistry registry, {
+    required bool syncTracking,
+    void Function(String message)? onLog,
+  }) {
+    _pending.clear();
+    if (syncTracking) {
+      _syncedPlacements.clear();
+      _syncedAnimations.clear();
+      _lastRevision = registry.revision;
+    }
+    final placements = <KittyPlacement>[];
+    for (final p in registry.allPlacements) {
+      if (!_canEncodeKittyPlacement(p)) continue;
+      placements.add(p);
+      if (syncTracking) {
+        _syncedPlacements[_placementKey(p)] = p;
+      }
+    }
+    if (placements.isNotEmpty) {
+      _enqueuePlacementUpserts(placements);
+    }
+    for (final id in registry.registeredImageIds) {
+      final anim = registry.lookupAnimation(id);
+      if (anim == null) continue;
+      _stageAnimationReplay(
+        id,
+        registry.lookupImage(id),
+        anim,
+        syncTracking: syncTracking,
+        onLog: onLog,
+      );
+    }
+  }
+
+  void _stageAnimationReplay(
+    int id,
+    KittyImageData? rootImage,
+    KittyAnimationState anim, {
+    required bool syncTracking,
+    void Function(String message)? onLog,
+  }) {
+    final syncedFrames = <int, _SyncedAnimationFrame>{};
+    for (final frame in anim.frames) {
+      if (!_isValidFrameNumber(frame.frameNumber)) continue;
+      syncedFrames[frame.frameNumber] = (
+        data: frame.imageData,
+        gapMs: frame.gapMs,
+      );
+      if (frame.frameNumber > 1 || !identical(frame.imageData, rootImage)) {
+        _enqueueAnimationFrame(id, frame, onLog: onLog);
+      }
+    }
+    final frame1GapMs = _frame1GapMs(anim);
+    if (syncTracking) {
+      _syncedAnimations[id] = _SyncedAnimation(
+        frames: syncedFrames,
+        playback: anim.playback,
+        loopCount: anim.loopCount,
+        currentFrameNumber: anim.currentFrameNumber,
+        frame1GapMs: frame1GapMs,
+      );
+    }
+    _pending.addLast(
+      _ImmediateKittyStateOp(
+        CastKittyAnimationPlayback(
+          imageId: id,
+          playback: anim.playback,
+          loopCount: anim.loopCount,
+          currentFrameNumber: anim.currentFrameNumber,
+          frame1GapMs: frame1GapMs,
+          isReplay: !syncTracking,
+        ),
+      ),
+    );
+  }
+
+  void _diffPlacements(KittyImageRegistry registry) {
+    final current = <(int, int), KittyPlacement>{};
+    for (final p in registry.allPlacements) {
+      if (_canEncodeKittyPlacement(p)) {
+        current[_placementKey(p)] = p;
+      }
+    }
+    if (current.isEmpty) {
+      if (_syncedPlacements.isNotEmpty) {
+        _syncedPlacements.clear();
+        _pending.addLast(
+          const _ImmediateKittyStateOp(
+            CastKittyPlacementRemove(clearAll: true),
+          ),
+        );
+      }
+      return;
+    }
+    final removals = <({int imageId, int? placementId})>[];
+    for (final key in [..._syncedPlacements.keys]) {
+      if (current.containsKey(key)) continue;
+      _syncedPlacements.remove(key);
+      removals.add((imageId: key.$1, placementId: key.$2));
+    }
+    if (removals.isNotEmpty) {
+      _enqueuePlacementRemovals(removals);
+    }
+    final upserts = <KittyPlacement>[];
+    for (final MapEntry(:key, :value) in current.entries) {
+      if (_syncedPlacements[key] == value) continue;
+      _syncedPlacements[key] = value;
+      upserts.add(value);
+    }
+    if (upserts.isNotEmpty) {
+      _enqueuePlacementUpserts(upserts);
+    }
+  }
+
+  void _diffAnimations(
+    KittyImageRegistry registry, {
+    void Function(String message)? onLog,
+  }) {
+    final active = <int, KittyAnimationState>{};
+    for (final id in registry.registeredImageIds) {
+      final anim = registry.lookupAnimation(id);
+      if (anim != null) {
+        active[id] = anim;
+      }
+    }
+    _emitRemovedAnimations(active);
+    for (final MapEntry(key: id, value: anim) in active.entries) {
+      _diffSingleAnimation(id, registry.lookupImage(id), anim, onLog: onLog);
+    }
+  }
+
+  void _emitRemovedAnimations(Map<int, KittyAnimationState> active) {
+    final removedIds = <int>[
+      for (final id in _syncedAnimations.keys)
+        if (!active.containsKey(id)) id,
+    ];
+    if (removedIds.isEmpty) return;
+    if (active.isEmpty && removedIds.length > 1) {
+      _syncedAnimations.clear();
+      _pending.addLast(
+        const _ImmediateKittyStateOp(CastKittyAnimationClear(imageId: 0)),
+      );
+      return;
+    }
+    for (final id in removedIds) {
+      _syncedAnimations.remove(id);
+      _pending.addLast(
+        _ImmediateKittyStateOp(CastKittyAnimationClear(imageId: id)),
+      );
+    }
+  }
+
+  void _diffSingleAnimation(
+    int id,
+    KittyImageData? rootImage,
+    KittyAnimationState anim, {
+    void Function(String message)? onLog,
+  }) {
+    final prev = _syncedAnimations[id];
+    final nextFrames = <int, _SyncedAnimationFrame>{};
+    for (final frame in anim.frames) {
+      if (!_isValidFrameNumber(frame.frameNumber)) continue;
+      nextFrames[frame.frameNumber] = (
+        data: frame.imageData,
+        gapMs: frame.gapMs,
+      );
+      if (_shouldEmitFrameChunk(
+        frame,
+        rootImage,
+        prev?.frames[frame.frameNumber],
+      )) {
+        _enqueueAnimationFrame(id, frame, onLog: onLog);
+      }
+    }
+    final frame1GapMs = _frame1GapMs(anim);
+    final playbackChanged =
+        prev == null ||
+        prev.playback != anim.playback ||
+        prev.loopCount != anim.loopCount ||
+        prev.currentFrameNumber != anim.currentFrameNumber ||
+        prev.frame1GapMs != frame1GapMs;
+    _syncedAnimations[id] = _SyncedAnimation(
+      frames: nextFrames,
+      playback: anim.playback,
+      loopCount: anim.loopCount,
+      currentFrameNumber: anim.currentFrameNumber,
+      frame1GapMs: frame1GapMs,
+    );
+    if (playbackChanged) {
+      _pending.addLast(
+        _ImmediateKittyStateOp(
+          CastKittyAnimationPlayback(
+            imageId: id,
+            playback: anim.playback,
+            loopCount: anim.loopCount,
+            currentFrameNumber: anim.currentFrameNumber,
+            frame1GapMs: frame1GapMs,
+            isReplay: false,
+          ),
+        ),
+      );
+    }
+  }
+
+  static bool _shouldEmitFrameChunk(
+    KittyAnimationFrame frame,
+    KittyImageData? rootImage,
+    _SyncedAnimationFrame? prevFrame,
+  ) {
+    if (frame.frameNumber == 1) {
+      if (identical(frame.imageData, rootImage)) return false;
+      return prevFrame == null || !identical(prevFrame.data, frame.imageData);
+    }
+    return prevFrame == null ||
+        !identical(prevFrame.data, frame.imageData) ||
+        prevFrame.gapMs != frame.gapMs;
+  }
+
+  void _enqueueAnimationFrame(
+    int imageId,
+    KittyAnimationFrame frame, {
+    void Function(String message)? onLog,
+  }) {
+    final data = frame.imageData;
+    if (!AuthoritativeTerminal._canEncodeKittyImage(imageId, data)) {
+      onLog?.call(
+        'Skipping Kitty animation frame id=$imageId r=${frame.frameNumber}: exceeds 16 MiB limit or invalid payload',
+      );
+      return;
+    }
+    final raw = data.rgbaPixels;
+    var encoding = KittyChunkEncoding.raw;
+    var wireBytes = raw;
+    if (data.format == 32) {
+      final compressed = BufferFrameCodec.compressKittyBytes(raw);
+      if (compressed.length < raw.length) {
+        encoding = KittyChunkEncoding.deflateRaw;
+        wireBytes = compressed;
+      }
+    }
+    _pending.addLast(
+      _ChunkedAnimationFrameOp(
+        imageId: imageId,
+        frameNumber: frame.frameNumber,
+        gapMs: frame.gapMs,
+        data: data,
+        encoding: encoding,
+        wireBytes: wireBytes,
+        totalDecodedBytes: raw.length,
+      ),
+    );
+  }
+
+  void _enqueuePlacementUpserts(List<KittyPlacement> placements) {
+    const maxBatch = CastKittyStatePayload.maxKittyPlacementsPerFrame;
+    for (var offset = 0; offset < placements.length; offset += maxBatch) {
+      final end = min(offset + maxBatch, placements.length);
+      _pending.addLast(
+        _ImmediateKittyStateOp(
+          CastKittyPlacementUpsert(placements: placements.sublist(offset, end)),
+        ),
+      );
+    }
+  }
+
+  void _enqueuePlacementRemovals(
+    List<({int imageId, int? placementId})> removals,
+  ) {
+    const maxBatch = CastKittyStatePayload.maxKittyPlacementsPerFrame;
+    for (var offset = 0; offset < removals.length; offset += maxBatch) {
+      final end = min(offset + maxBatch, removals.length);
+      _pending.addLast(
+        _ImmediateKittyStateOp(
+          CastKittyPlacementRemove(removals: removals.sublist(offset, end)),
+        ),
+      );
+    }
+  }
+
+  KittyStateFrame? takeNextFrame(
+    SessionId sessionId, {
+    required int maxChunkBytes,
+  }) {
+    if (_pending.isEmpty) return null;
+    return switch (_pending.first) {
+      _ImmediateKittyStateOp(:final payload) => _popImmediate(
+        sessionId,
+        payload,
+      ),
+      _ChunkedAnimationFrameOp op => _popChunkedAnimationFrame(
+        sessionId,
+        op,
+        maxChunkBytes: maxChunkBytes,
+      ),
+    };
+  }
+
+  KittyStateFrame _popImmediate(
+    SessionId sessionId,
+    CastKittyStatePayload payload,
+  ) {
+    _pending.removeFirst();
+    return KittyStateFrame(sessionId: sessionId, payload: payload);
+  }
+
+  KittyStateFrame _popChunkedAnimationFrame(
+    SessionId sessionId,
+    _ChunkedAnimationFrameOp op, {
+    required int maxChunkBytes,
+  }) {
+    final totalWire = op.wireBytes.length;
+    final minStepForCap =
+        (totalWire + _maxKittyChunkCount - 1) ~/ _maxKittyChunkCount;
+    final chunkStep = op.chunkStep ??= max(maxChunkBytes, minStepForCap);
+    final chunkCount = (totalWire + chunkStep - 1) ~/ chunkStep;
+    final index = op.nextChunkIndex;
+    final start = index * chunkStep;
+    final end = min(totalWire, start + chunkStep);
+    final slice = Uint8List.sublistView(op.wireBytes, start, end);
+    op.nextChunkIndex = index + 1;
+    if (op.nextChunkIndex >= chunkCount) {
+      _pending.removeFirst();
+    }
+    return KittyStateFrame(
+      sessionId: sessionId,
+      payload: CastKittyAnimationFrameChunk(
+        imageId: op.imageId,
+        frameNumber: op.frameNumber,
+        gapMs: op.gapMs,
+        version: op.data.version,
+        pixelWidth: op.data.pixelWidth,
+        pixelHeight: op.data.pixelHeight,
+        gridCols: op.data.gridCols,
+        gridRows: op.data.gridRows,
+        format: op.data.format,
+        encoding: op.encoding,
+        totalDecodedBytes: op.totalDecodedBytes,
+        totalWireBytes: totalWire,
+        chunkIndex: index,
+        chunkCount: chunkCount,
+        data: slice,
+      ),
+    );
+  }
+
+  static (int, int) _placementKey(KittyPlacement p) =>
+      (p.imageId & 0xFFFFFFFF, p.placementId & 0xFFFFFFFF);
+
+  static bool _isValidFrameNumber(int frameNumber) =>
+      frameNumber >= 1 &&
+      frameNumber <= CastKittyStatePayload.maxKittyAnimationFrames;
+
+  static int? _frame1GapMs(KittyAnimationState anim) {
+    final idx = anim.indexOfFrame(1);
+    return idx >= 0 ? anim.frames[idx].gapMs : null;
+  }
+
+  static bool _canEncodeKittyPlacement(KittyPlacement p) =>
+      p.imageId >= 1 &&
+      p.imageId <= 0xFFFFFFFF &&
+      p.placementId >= 0 &&
+      p.placementId <= 0xFFFFFFFF &&
+      p.gridCol >= 0 &&
+      p.gridCol <= 0xFFFF &&
+      p.gridRow >= -0x80000000 &&
+      p.gridRow <= 0x7FFFFFFF &&
+      p.cols >= 1 &&
+      p.cols <= _maxKittyGridSpan &&
+      p.rows >= 1 &&
+      p.rows <= _maxKittyGridSpan &&
+      p.srcX >= 0 &&
+      p.srcX <= _maxKittyDimension &&
+      p.srcY >= 0 &&
+      p.srcY <= _maxKittyDimension &&
+      p.srcWidth >= 0 &&
+      p.srcWidth <= _maxKittyDimension &&
+      p.srcHeight >= 0 &&
+      p.srcHeight <= _maxKittyDimension &&
+      p.cellOffsetX >= 0 &&
+      p.cellOffsetX <= 0xFFFF &&
+      p.cellOffsetY >= 0 &&
+      p.cellOffsetY <= 0xFFFF &&
+      p.zIndex >= -0x80000000 &&
+      p.zIndex <= 0x7FFFFFFF &&
+      p.parentImageId >= 0 &&
+      p.parentImageId <= 0xFFFFFFFF &&
+      p.parentPlacementId >= 0 &&
+      p.parentPlacementId <= 0xFFFFFFFF &&
+      p.relCols >= -0x80000000 &&
+      p.relCols <= 0x7FFFFFFF &&
+      p.relRows >= -0x80000000 &&
+      p.relRows <= 0x7FFFFFFF;
 }

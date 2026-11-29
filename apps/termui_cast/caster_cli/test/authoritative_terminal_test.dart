@@ -1635,4 +1635,461 @@ void _defineAuthoritativeTracerTests() {
       check(xformPayload.entries.single.row).equals(3);
     },
   );
+
+  group('Track 2B: Kitty local media flags & 0x1E state sync', () {
+    List<KittyStateFrame> drainKittyState(
+      AuthoritativeTerminal auth, {
+      int maxChunkBytes = BufferFrameCodec.maxKittyChunkBytes,
+    }) {
+      final out = <KittyStateFrame>[];
+      while (auth.hasPendingKittyStateFrames) {
+        final frame = auth.takeNextKittyStateFrame(
+          maxChunkBytes: maxChunkBytes,
+        );
+        if (frame == null) break;
+        // Verify every emitted frame round-trips cleanly through v10 codec.
+        final encoded = BufferFrameCodec.encode(frame);
+        final decoded = BufferFrameCodec.decode(encoded);
+        check(decoded).isA<KittyStateFrame>();
+        out.add(decoded as KittyStateFrame);
+      }
+      return out;
+    }
+
+    String encodeRgba(int r, int g, int b, int a, {int count = 4}) {
+      final bytes = Uint8List(count * 4);
+      for (var i = 0; i < count; i++) {
+        bytes[i * 4] = r;
+        bytes[i * 4 + 1] = g;
+        bytes[i * 4 + 2] = b;
+        bytes[i * 4 + 3] = a;
+      }
+      return base64Encode(bytes);
+    }
+
+    test(
+      'forwards allowLocalKittyMedia/Shm/Files to owned VirtualTerminal and leaves wrapping untouched',
+      () {
+        final tempDir = Directory.systemTemp.createTempSync(
+          'tty-graphics-protocol-track2b-',
+        );
+        addTearDown(() {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+        File createPayloadFile(String name) {
+          final file = File('${tempDir.path}/$name')
+            ..writeAsBytesSync(const [255, 0, 0, 255]);
+          return file;
+        }
+
+        final tempFile1 = createPayloadFile('tty-graphics-protocol-1.rgba');
+        final tempFile2 = createPayloadFile('tty-graphics-protocol-2.rgba');
+        final regFile = createPayloadFile('regular.rgba');
+        final b64Temp1 = base64Encode(utf8.encode(tempFile1.path));
+        final b64Temp2 = base64Encode(utf8.encode(tempFile2.path));
+        final b64Reg = base64Encode(utf8.encode(regFile.path));
+        final b64Shm = base64Encode(utf8.encode('/tty-graphics-protocol-shm'));
+
+        // Default AuthoritativeTerminal keeps all local Kitty media disabled.
+        final defaultReplies = <String>[];
+        final defaultAuth = AuthoritativeTerminal(
+          sessionId: const SessionId('kitty-media-default'),
+          initialCols: 20,
+          initialRows: 6,
+        )..onTerminalReply = defaultReplies.add;
+        addTearDown(defaultAuth.dispose);
+
+        defaultAuth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=q,t=t,i=1,f=32,s=1,v=1;$b64Temp1\x1b\\'
+            '\x1b_Ga=q,t=s,i=2,f=32,s=1,v=1;$b64Shm\x1b\\'
+            '\x1b_Ga=q,t=f,i=3,f=32,s=1,v=1;$b64Reg\x1b\\',
+          ),
+        );
+        check(defaultReplies).length.equals(3);
+        for (final reply in defaultReplies) {
+          check(reply).contains('EINVAL:unsupported transmission medium');
+        }
+
+        // Selective forwarding: temp-file enabled, shm disabled, regular file enabled.
+        final selectiveReplies = <String>[];
+        final selectiveAuth = AuthoritativeTerminal(
+          sessionId: const SessionId('kitty-media-selective'),
+          initialCols: 20,
+          initialRows: 6,
+          allowLocalKittyMedia: true,
+          allowLocalKittyShm: false,
+          allowLocalKittyFiles: true,
+        )..onTerminalReply = selectiveReplies.add;
+        addTearDown(selectiveAuth.dispose);
+
+        selectiveAuth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=q,t=t,i=1,f=32,s=1,v=1;$b64Temp2\x1b\\'
+            '\x1b_Ga=q,t=s,i=2,f=32,s=1,v=1;$b64Shm\x1b\\'
+            '\x1b_Ga=q,t=f,i=3,f=32,s=1,v=1;$b64Reg\x1b\\',
+          ),
+        );
+        check(selectiveReplies).length.equals(3);
+        check(selectiveReplies[0]).contains(';OK');
+        check(
+          selectiveReplies[1],
+        ).contains('EINVAL:unsupported transmission medium');
+        check(selectiveReplies[2]).contains(';OK');
+
+        // AuthoritativeTerminal.wrapping preserves host VirtualTerminal flags untouched.
+        final hostReplies = <String>[];
+        final hostVt = VirtualTerminal(
+          width: 20,
+          height: 6,
+          allowLocalKittyMedia: true,
+          allowLocalKittyShm: true,
+          allowLocalKittyFiles: true,
+          onReply: hostReplies.add,
+        );
+        addTearDown(hostVt.dispose);
+
+        final wrapped = AuthoritativeTerminal.wrapping(
+          hostVt,
+          sessionId: const SessionId('kitty-media-wrap'),
+        );
+        addTearDown(wrapped.dispose);
+
+        check(hostVt.allowLocalKittyMedia).isTrue();
+        check(hostVt.allowLocalKittyShm).isTrue();
+        check(hostVt.allowLocalKittyFiles).isTrue();
+        hostVt.write(
+          utf8.encode('\x1b_Ga=q,t=f,i=9,f=32,s=1,v=1;$b64Reg\x1b\\'),
+        );
+        check(hostReplies.single).contains(';OK');
+      },
+    );
+
+    test(
+      'AuthoritativeTerminal.wrapping captures pre-existing animations and placements independently of _lastImageRegistryRevision',
+      () {
+        final hostVt = VirtualTerminal(width: 20, height: 6);
+        addTearDown(hostVt.dispose);
+
+        final redB64 = encodeRgba(255, 0, 0, 255);
+        final greenB64 = encodeRgba(0, 255, 0, 255);
+        hostVt.write(
+          utf8.encode(
+            '\x1b_Ga=T,i=7,p=3,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b_Ga=f,i=7,r=2,f=32,s=2,v=2,z=80,q=2;$greenB64\x1b\\'
+            '\x1b_Ga=a,i=7,s=3,v=1,q=2;\x1b\\',
+          ),
+        );
+
+        final wrapped = AuthoritativeTerminal.wrapping(
+          hostVt,
+          sessionId: const SessionId('wrap-preexisting'),
+        );
+        addTearDown(wrapped.dispose);
+
+        // Even before takeSnapshot(), _KittyStateSync starts at revision -1
+        // and captures pre-existing placements and animations.
+        check(wrapped.hasPendingKittyStateFrames).isTrue();
+        final frames = drainKittyState(wrapped);
+        final payloads = [for (final f in frames) f.payload];
+
+        final upserts = [
+          for (final p in payloads)
+            if (p is CastKittyPlacementUpsert) ...p.placements,
+        ];
+        check(upserts).length.equals(1);
+        check(upserts.single.imageId).equals(7);
+        check(upserts.single.placementId).equals(3);
+
+        final animChunks = [
+          for (final p in payloads)
+            if (p is CastKittyAnimationFrameChunk) p,
+        ];
+        check(animChunks).length.equals(1);
+        check(animChunks.single.imageId).equals(7);
+        check(animChunks.single.frameNumber).equals(2);
+        check(animChunks.single.gapMs).equals(80);
+
+        final playbacks = [
+          for (final p in payloads)
+            if (p is CastKittyAnimationPlayback) p,
+        ];
+        check(playbacks).length.equals(1);
+        check(playbacks.single.imageId).equals(7);
+        check(playbacks.single.playback).equals(KittyAnimationPlayback.running);
+        check(playbacks.single.isReplay).isFalse();
+        check(wrapped.hasPendingKittyStateFrames).isFalse();
+      },
+    );
+
+    test(
+      'diffs a=f uploads, a=a playback/gap updates, a=c frame-1 composition divergence, and a=d clears',
+      () {
+        final auth = AuthoritativeTerminal(
+          sessionId: const SessionId('kitty-anim-diff'),
+          initialCols: 20,
+          initialRows: 6,
+        );
+        addTearDown(auth.dispose);
+        auth.takeSnapshot();
+        drainKittyState(auth);
+
+        final redB64 = encodeRgba(255, 0, 0, 255);
+        final blueB64 = encodeRgba(0, 0, 255, 255);
+
+        // Upload root image i=10 (a=t, no placement) and frame 2 (a=f, z=50).
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=t,i=10,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b_Ga=f,i=10,r=2,f=32,s=2,v=2,z=50,q=2;$blueB64\x1b\\',
+          ),
+        );
+        auth.takeNextFrame();
+        final step1 = [for (final f in drainKittyState(auth)) f.payload];
+        final frame2Chunk = step1
+            .whereType<CastKittyAnimationFrameChunk>()
+            .single;
+        check(frame2Chunk.imageId).equals(10);
+        check(frame2Chunk.frameNumber).equals(2);
+        check(frame2Chunk.gapMs).equals(50);
+        final initPlayback = step1
+            .whereType<CastKittyAnimationPlayback>()
+            .single;
+        check(initPlayback.playback).equals(KittyAnimationPlayback.stopped);
+        check(initPlayback.frame1GapMs).equals(0);
+
+        // Start playback with loopCount=2 (v=3 -> loopCount=2) and update frame 1 gap to 90ms.
+        auth.writeOutput(
+          utf8.encode('\x1b_Ga=a,i=10,s=3,v=3,r=1,z=90,q=2;\x1b\\'),
+        );
+        final step2 = [for (final f in drainKittyState(auth)) f.payload];
+        check(step2.whereType<CastKittyAnimationFrameChunk>()).isEmpty();
+        final startedPlayback = step2
+            .whereType<CastKittyAnimationPlayback>()
+            .single;
+        check(startedPlayback.playback).equals(KittyAnimationPlayback.running);
+        check(startedPlayback.loopCount).equals(2);
+        check(startedPlayback.frame1GapMs).equals(90);
+
+        // Update frame 2 gap only (a=a,r=2,z=140) -> re-emits frame 2 chunk with gapMs=140.
+        auth.writeOutput(utf8.encode('\x1b_Ga=a,i=10,r=2,z=140,q=2;\x1b\\'));
+        final step3 = [for (final f in drainKittyState(auth)) f.payload];
+        final gapUpdateChunk = step3
+            .whereType<CastKittyAnimationFrameChunk>()
+            .single;
+        check(gapUpdateChunk.frameNumber).equals(2);
+        check(gapUpdateChunk.gapMs).equals(140);
+
+        // Compose frame 2 onto frame 1 (a=c,r=2,c=1,C=1) -> frame 1 diverges from root
+        // and must be emitted as a frame-1 CastKittyAnimationFrameChunk.
+        auth.writeOutput(utf8.encode('\x1b_Ga=c,i=10,r=2,c=1,C=1,q=2;\x1b\\'));
+        final step4 = [for (final f in drainKittyState(auth)) f.payload];
+        final frame1Chunk = step4
+            .whereType<CastKittyAnimationFrameChunk>()
+            .single;
+        check(frame1Chunk.imageId).equals(10);
+        check(frame1Chunk.frameNumber).equals(1);
+        final decodedPixels = frame1Chunk.encoding == .deflateRaw
+            ? BufferFrameCodec.inflateKittyBytes(
+                frame1Chunk.data,
+                expectedBytes: frame1Chunk.totalDecodedBytes,
+              )
+            : frame1Chunk.data;
+        // Frame 1 now holds blue pixels copied from frame 2.
+        check(decodedPixels[0]).equals(0);
+        check(decodedPixels[2]).equals(255);
+
+        // Delete animation frames for i=10 (a=d,d=f,i=10) -> CastKittyAnimationClear(imageId: 10).
+        auth.writeOutput(utf8.encode('\x1b_Ga=d,d=f,i=10,q=2;\x1b\\'));
+        final step5 = [for (final f in drainKittyState(auth)) f.payload];
+        final cleared = step5.whereType<CastKittyAnimationClear>().single;
+        check(cleared.imageId).equals(10);
+
+        // Multiple animations cleared simultaneously -> CastKittyAnimationClear(imageId: 0).
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=t,i=11,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b_Ga=f,i=11,r=2,f=32,s=2,v=2,q=2;$blueB64\x1b\\'
+            '\x1b_Ga=t,i=12,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b_Ga=f,i=12,r=2,f=32,s=2,v=2,q=2;$blueB64\x1b\\',
+          ),
+        );
+        drainKittyState(auth);
+        auth.writeOutput(utf8.encode('\x1b_Ga=d,d=A,q=2;\x1b\\'));
+        final step6 = [for (final f in drainKittyState(auth)) f.payload];
+        final clearAll = step6.whereType<CastKittyAnimationClear>().single;
+        check(clearAll.imageId).equals(0);
+      },
+    );
+
+    test(
+      'chunks large animation frames with deflateRaw compression and respects maxChunkBytes',
+      () {
+        final auth = AuthoritativeTerminal(
+          sessionId: const SessionId('kitty-anim-chunk'),
+          initialCols: 20,
+          initialRows: 6,
+        );
+        addTearDown(auth.dispose);
+        auth.takeSnapshot();
+        drainKittyState(auth);
+
+        // Build a 64x64 RGBA frame with pseudo-random bytes so wire payload > 2048 bytes.
+        final rgba = Uint8List(64 * 64 * 4);
+        var seed = 0x2468ACE1;
+        for (var i = 0; i < rgba.length; i++) {
+          seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF;
+          rgba[i] = (seed >> 16) & 0xFF;
+        }
+        final rootB64 = base64Encode(Uint8List(64 * 64 * 4));
+        final frameB64 = base64Encode(rgba);
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=t,i=20,f=32,s=64,v=64,c=4,r=2,q=2;$rootB64\x1b\\'
+            '\x1b_Ga=f,i=20,r=2,X=1,f=32,s=64,v=64,z=33,q=2;$frameB64\x1b\\',
+          ),
+        );
+
+        final frames = drainKittyState(auth, maxChunkBytes: 2048);
+        final chunks = [
+          for (final f in frames)
+            if (f.payload is CastKittyAnimationFrameChunk)
+              f.payload as CastKittyAnimationFrameChunk,
+        ];
+        check(chunks.length).isGreaterThan(1);
+        final reassembled = BytesBuilder(copy: false);
+        for (var i = 0; i < chunks.length; i++) {
+          check(chunks[i].chunkIndex).equals(i);
+          check(chunks[i].chunkCount).equals(chunks.length);
+          check(chunks[i].data.length).isLessOrEqual(2048);
+          reassembled.add(chunks[i].data);
+        }
+        final wire = reassembled.takeBytes();
+        check(wire.length).equals(chunks.first.totalWireBytes);
+        final decoded = chunks.first.encoding == .deflateRaw
+            ? BufferFrameCodec.inflateKittyBytes(
+                wire,
+                expectedBytes: chunks.first.totalDecodedBytes,
+              )
+            : wire;
+        check(decoded).deepEquals(rgba);
+      },
+    );
+
+    test(
+      'syncs KittyPlacement add, scroll-shift (negative rows), individual removal, and clearAll',
+      () {
+        final auth = AuthoritativeTerminal(
+          sessionId: const SessionId('kitty-placements'),
+          initialCols: 20,
+          initialRows: 6,
+        );
+        addTearDown(auth.dispose);
+        auth.takeSnapshot();
+        drainKittyState(auth);
+
+        final redB64 = encodeRgba(255, 0, 0, 255);
+        // Upload image i=30 and create two placements: p=1 at row 0, p=2 at row 2 with crop & zIndex.
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=t,i=30,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b[1;1H\x1b_Ga=p,i=30,p=1,c=2,r=1,q=2;\x1b\\'
+            '\x1b[3;2H\x1b_Ga=p,i=30,p=2,c=2,r=2,x=1,y=0,w=1,h=2,z=-5,q=2;\x1b\\',
+          ),
+        );
+        final added = [for (final f in drainKittyState(auth)) f.payload];
+        final upserted = added.whereType<CastKittyPlacementUpsert>().single;
+        check(upserted.placements).length.equals(2);
+        final p2 = upserted.placements.firstWhere((p) => p.placementId == 2);
+        check(p2.gridRow).equals(2);
+        check(p2.gridCol).equals(1);
+        check(p2.srcX).equals(1);
+        check(p2.srcWidth).equals(1);
+        check(p2.zIndex).equals(-5);
+
+        // Scroll up by 1 row (CSI 1 S): p=1 shifts to negative row -1, p=2 shifts to row 1.
+        auth.writeOutput(utf8.encode('\x1b[1S'));
+        final shifted = [for (final f in drainKittyState(auth)) f.payload];
+        final shiftedUpsert = shifted
+            .whereType<CastKittyPlacementUpsert>()
+            .single;
+        final shiftedP1 = shiftedUpsert.placements.firstWhere(
+          (p) => p.placementId == 1,
+        );
+        final shiftedP2 = shiftedUpsert.placements.firstWhere(
+          (p) => p.placementId == 2,
+        );
+        check(shiftedP1.gridRow).equals(-1);
+        check(shiftedP2.gridRow).equals(1);
+
+        // Delete placement p=2 only -> explicit removal (imageId: 30, placementId: 2).
+        auth.writeOutput(utf8.encode('\x1b_Ga=d,d=i,i=30,p=2,q=2;\x1b\\'));
+        final removedOne = [for (final f in drainKittyState(auth)) f.payload];
+        final removePayload = removedOne
+            .whereType<CastKittyPlacementRemove>()
+            .single;
+        check(removePayload.clearAll).isFalse();
+        check(
+          removePayload.removals,
+        ).deepEquals([(imageId: 30, placementId: 2)]);
+
+        // Delete remaining placement -> clearAll: true.
+        auth.writeOutput(utf8.encode('\x1b_Ga=d,d=a,q=2;\x1b\\'));
+        final clearedAll = [for (final f in drainKittyState(auth)) f.payload];
+        final clearPayload = clearedAll
+            .whereType<CastKittyPlacementRemove>()
+            .single;
+        check(clearPayload.clearAll).isTrue();
+      },
+    );
+
+    test(
+      'stages full Kitty state replay in _buildSnapshot for takeSnapshot (isReplay: false) and snapshotCurrent (isReplay: true)',
+      () {
+        final auth = AuthoritativeTerminal(
+          sessionId: const SessionId('kitty-replay'),
+          initialCols: 20,
+          initialRows: 6,
+        );
+        addTearDown(auth.dispose);
+
+        final redB64 = encodeRgba(255, 0, 0, 255);
+        final greenB64 = encodeRgba(0, 255, 0, 255);
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=T,i=40,p=1,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b_Ga=f,i=40,r=2,f=32,s=2,v=2,z=60,q=2;$greenB64\x1b\\'
+            '\x1b_Ga=a,i=40,s=3,v=1,q=2;\x1b\\',
+          ),
+        );
+
+        // takeSnapshot() stages replay with isReplay: false.
+        auth.takeSnapshot();
+        final snap1 = [for (final f in drainKittyState(auth)) f.payload];
+        check(snap1.whereType<CastKittyPlacementUpsert>()).length.equals(1);
+        check(snap1.whereType<CastKittyAnimationFrameChunk>()).length.equals(1);
+        final pb1 = snap1.whereType<CastKittyAnimationPlayback>().single;
+        check(pb1.isReplay).isFalse();
+        check(pb1.playback).equals(KittyAnimationPlayback.running);
+
+        // snapshotCurrent() on clean terminal stages replay with isReplay: true.
+        check(auth.isDirty).isFalse();
+        auth.snapshotCurrent();
+        final snap2 = [for (final f in drainKittyState(auth)) f.payload];
+        check(snap2.whereType<CastKittyPlacementUpsert>()).length.equals(1);
+        check(snap2.whereType<CastKittyAnimationFrameChunk>()).length.equals(1);
+        final pb2 = snap2.whereType<CastKittyAnimationPlayback>().single;
+        check(pb2.isReplay).isTrue();
+        check(pb2.playback).equals(KittyAnimationPlayback.running);
+
+        // forceKeyframe() clears pending Kitty state frames until next takeSnapshot().
+        auth.snapshotCurrent();
+        check(auth.hasPendingKittyStateFrames).isTrue();
+        auth.forceKeyframe();
+        check(auth.hasPendingKittyStateFrames).isFalse();
+      },
+    );
+  });
 }

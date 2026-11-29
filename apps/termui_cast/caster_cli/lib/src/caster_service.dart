@@ -157,6 +157,15 @@ final class CasterConfig {
   /// Whether remote viewers may ask this caster to spawn additional shell PTYs.
   final bool allowSpawn;
 
+  /// Whether Kitty Graphics local temp-file (`t=t`) uploads are permitted.
+  final bool allowLocalKittyMedia;
+
+  /// Whether Kitty Graphics POSIX shared-memory (`t=s`) uploads are permitted.
+  final bool allowLocalKittyShm;
+
+  /// Whether Kitty Graphics local regular-file (`t=f`) uploads are permitted.
+  final bool allowLocalKittyFiles;
+
   /// Non-fatal startup configuration warnings to display to the user.
   final List<String> warnings;
 
@@ -182,6 +191,9 @@ final class CasterConfig {
     this.maxUploadBytes = FileUploadReceiver.defaultMaxUploadBytes,
     this.keepAliveOnHup = false,
     bool? allowSpawn,
+    this.allowLocalKittyMedia = true,
+    this.allowLocalKittyShm = true,
+    this.allowLocalKittyFiles = true,
     List<String> warnings = const <String>[],
     required List<String> command,
   }) : serverUri = serverUri ?? defaultServerUri,
@@ -514,6 +526,24 @@ final class CasterConfig {
             'Maximum size in bytes per uploaded file (or \$TERMUI_CAST_MAX_UPLOAD_BYTES).',
       )
       ..addFlag(
+        'kitty-temp-file',
+        defaultsTo: true,
+        help:
+            'Allow Kitty Graphics local temp-file (t=t) uploads (or \$TERMUI_CAST_KITTY_TEMP_FILE).',
+      )
+      ..addFlag(
+        'kitty-shm',
+        defaultsTo: true,
+        help:
+            'Allow Kitty Graphics POSIX shared-memory (t=s) uploads (or \$TERMUI_CAST_KITTY_SHM).',
+      )
+      ..addFlag(
+        'kitty-file',
+        defaultsTo: true,
+        help:
+            'Allow Kitty Graphics local regular-file (t=f) uploads (or \$TERMUI_CAST_KITTY_FILE).',
+      )
+      ..addFlag(
         'help',
         abbr: 'h',
         negatable: false,
@@ -629,6 +659,27 @@ final class CasterConfig {
       environment['TERMUI_CAST_MAX_UPLOAD_BYTES'],
       '--max-upload-bytes must be a valid integer.',
     );
+    final allowLocalKittyMedia = _resolveFlag(
+      results,
+      'kitty-temp-file',
+      'TERMUI_CAST_KITTY_TEMP_FILE',
+      environment['TERMUI_CAST_KITTY_TEMP_FILE'],
+      defaultValue: true,
+    );
+    final allowLocalKittyShm = _resolveFlag(
+      results,
+      'kitty-shm',
+      'TERMUI_CAST_KITTY_SHM',
+      environment['TERMUI_CAST_KITTY_SHM'],
+      defaultValue: true,
+    );
+    final allowLocalKittyFiles = _resolveFlag(
+      results,
+      'kitty-file',
+      'TERMUI_CAST_KITTY_FILE',
+      environment['TERMUI_CAST_KITTY_FILE'],
+      defaultValue: true,
+    );
 
     return CasterConfig(
       serverUri: parsedUri,
@@ -644,6 +695,9 @@ final class CasterConfig {
       downloadConPty: downloadConPty,
       keepAliveOnHup: keepAliveOnHup,
       allowSpawn: allowSpawn,
+      allowLocalKittyMedia: allowLocalKittyMedia,
+      allowLocalKittyShm: allowLocalKittyShm,
+      allowLocalKittyFiles: allowLocalKittyFiles,
       uploadEnabled: uploadEnabled,
       uploadDirPath: uploadDirPath,
       maxUploadBytes: maxUploadBytes,
@@ -936,6 +990,9 @@ final class CasterService {
            initialTheme: config.colorScheme == .light
                ? TerminalColorTheme.termuiLight
                : TerminalColorTheme.termuiDark,
+           allowLocalKittyMedia: config.allowLocalKittyMedia,
+           allowLocalKittyShm: config.allowLocalKittyShm,
+           allowLocalKittyFiles: config.allowLocalKittyFiles,
            onLog: onLog,
          ),
          routerSession: null,
@@ -1965,11 +2022,14 @@ final class CasterService {
     _cancelFrameTimers();
     if (terminal.needsKeyframe ||
         (_subscriberCount <= 1 &&
-            (terminal.isDirty || terminal.hasPendingShaderFrames))) {
+            (terminal.isDirty ||
+                terminal.hasPendingShaderFrames ||
+                terminal.hasPendingKittyStateFrames))) {
       _sendFrame(BufferSnapshotFrame(snapshot: terminal.takeSnapshot()));
       _sendShaderReplayFrames();
       if (!terminal.synchronizedOutput) {
         _drainKittyChunksTurn();
+        _drainKittyStateTurn();
       }
       _scheduleDirtyFlushIfSubscribed();
       return;
@@ -1982,6 +2042,7 @@ final class CasterService {
     _sendShaderReplayFrames();
     if (!terminal.synchronizedOutput) {
       _drainKittyChunksTurn();
+      _drainKittyStateTurn();
     }
     _scheduleDirtyFlushIfSubscribed();
   }
@@ -2117,6 +2178,7 @@ final class CasterService {
     _sendFrame(BufferSnapshotFrame(snapshot: snapshot));
     if (!terminal.synchronizedOutput) {
       _drainKittyChunksTurn();
+      _drainKittyStateTurn();
     }
     _flushPendingShellTitleIfReady();
     _scheduleDirtyFlushIfSubscribed();
@@ -2177,6 +2239,7 @@ final class CasterService {
         (!terminal.isDirty &&
             !_hasPendingShaderWork &&
             !terminal.hasPendingKittyChunks &&
+            !terminal.hasPendingKittyStateFrames &&
             !_hasPendingClipboard)) {
       return;
     }
@@ -2224,9 +2287,11 @@ final class CasterService {
       _flushPendingShaderFrames();
       _flushPendingClipboard();
       _drainKittyChunksTurn();
+      _drainKittyStateTurn();
       if (terminal.isDirty ||
           _hasPendingShaderWork ||
-          terminal.hasPendingKittyChunks) {
+          terminal.hasPendingKittyChunks ||
+          terminal.hasPendingKittyStateFrames) {
         _scheduleDirtyFlushIfSubscribed();
       }
     }
@@ -2267,6 +2332,27 @@ final class CasterService {
       );
       if (chunk == null) break;
       _sendFrame(chunk);
+    }
+  }
+
+  void _drainKittyStateTurn({int? maxFrames = _maxKittyChunksPerFlush}) {
+    if (terminal.hasPendingKittyChunks) return;
+    final halfOutboundBytes = maxOutboundBytes ~/ 2;
+    final chunkBudget = min(
+      BufferFrameCodec.maxKittyChunkBytes,
+      max(1, halfOutboundBytes),
+    );
+    for (var sent = 0; maxFrames == null || sent < maxFrames; sent++) {
+      if (_isOutboundPaused || terminal.hasPendingKittyChunks) break;
+      if (_outboundQueuedBytes > 0 &&
+          _outboundQueuedBytes + chunkBudget > halfOutboundBytes) {
+        break;
+      }
+      final frame = terminal.takeNextKittyStateFrame(
+        maxChunkBytes: chunkBudget,
+      );
+      if (frame == null) break;
+      _sendFrame(frame);
     }
   }
 
@@ -2554,6 +2640,7 @@ final class CasterService {
         _flushPendingShaderFrames();
         _flushPendingClipboard();
         _drainKittyChunksTurn(maxChunks: null);
+        _drainKittyStateTurn(maxFrames: null);
       }
       _sendFrame(
         SessionClosedFrame(

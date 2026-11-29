@@ -5650,6 +5650,326 @@ void _registerWaveformQueryReplyTest() {
       );
     },
   );
+
+  group('Track 2B: Kitty local media CLI flags & 0x1E drain ordering', () {
+    test(
+      'CasterConfig.fromArgs defaults local Kitty media flags to true and honors --no-kitty-* and env vars',
+      () {
+        final defaults = CasterConfig.fromArgs(const ['--', 'bash'])!;
+        check(defaults.allowLocalKittyMedia).isTrue();
+        check(defaults.allowLocalKittyShm).isTrue();
+        check(defaults.allowLocalKittyFiles).isTrue();
+
+        final cliOptOut = CasterConfig.fromArgs(const [
+          '--no-kitty-temp-file',
+          '--no-kitty-shm',
+          '--no-kitty-file',
+          '--',
+          'bash',
+        ])!;
+        check(cliOptOut.allowLocalKittyMedia).isFalse();
+        check(cliOptOut.allowLocalKittyShm).isFalse();
+        check(cliOptOut.allowLocalKittyFiles).isFalse();
+
+        final envOptOut = CasterConfig.fromArgs(
+          const ['--', 'bash'],
+          environment: const {
+            'TERMUI_CAST_KITTY_TEMP_FILE': '0',
+            'TERMUI_CAST_KITTY_SHM': 'false',
+            'TERMUI_CAST_KITTY_FILE': 'no',
+          },
+        )!;
+        check(envOptOut.allowLocalKittyMedia).isFalse();
+        check(envOptOut.allowLocalKittyShm).isFalse();
+        check(envOptOut.allowLocalKittyFiles).isFalse();
+
+        // Explicit CLI flag overrides env var.
+        final cliOverridesEnv = CasterConfig.fromArgs(
+          const ['--kitty-file', '--', 'bash'],
+          environment: const {
+            'TERMUI_CAST_KITTY_TEMP_FILE': '0',
+            'TERMUI_CAST_KITTY_SHM': '0',
+            'TERMUI_CAST_KITTY_FILE': '0',
+          },
+        )!;
+        check(cliOverridesEnv.allowLocalKittyMedia).isFalse();
+        check(cliOverridesEnv.allowLocalKittyShm).isFalse();
+        check(cliOverridesEnv.allowLocalKittyFiles).isTrue();
+      },
+    );
+
+    test(
+      'CasterSupervisor propagates local Kitty media flags to remotely spawned child configs',
+      () {
+        fakeAsync((async) {
+          final startedConfigs = <CasterConfig>[];
+          final channels = <StreamChannel<Uint8List>>[];
+          final primaryPty = _FakePtySession();
+          final childPty = _FakePtySession();
+
+          final primaryConfig = CasterConfig(
+            sessionId: const SessionId('sup-kitty-primary'),
+            title: 'shell',
+            allowSpawn: true,
+            allowLocalKittyMedia: false,
+            allowLocalKittyShm: true,
+            allowLocalKittyFiles: false,
+            command: const ['bash'],
+          );
+
+          final supervisor = CasterSupervisor(
+            primaryConfig: primaryConfig,
+            environment: const {'SHELL': '/bin/bash'},
+            isWindows: false,
+            ptyStarter: (config) async {
+              startedConfigs.add(config);
+              return startedConfigs.length == 1 ? primaryPty : childPty;
+            },
+            channelOpener: () async {
+              final pair = StreamChannelController<Uint8List>();
+              channels.add(pair.foreign);
+              return pair.local;
+            },
+          );
+
+          unawaited(supervisor.start());
+          async.flushMicrotasks();
+          check(channels).length.equals(1);
+
+          final primaryServer = channels.first;
+          primaryServer.sink.add(
+            BufferFrameCodec.encode(
+              const AuthAcceptedFrame(role: .caster, shaderFrames: true),
+            ),
+          );
+          primaryServer.sink.add(
+            BufferFrameCodec.encode(
+              const SubscriberCountFrame(
+                sessionId: SessionId('sup-kitty-primary'),
+                subscriberCount: 1,
+              ),
+            ),
+          );
+          primaryServer.sink.add(
+            BufferFrameCodec.encode(
+              const SpawnSessionFrame(
+                sessionId: SessionId('sup-kitty-primary'),
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+
+          check(startedConfigs).length.equals(2);
+          final childConfig = startedConfigs[1];
+          check(childConfig.allowLocalKittyMedia).isFalse();
+          check(childConfig.allowLocalKittyShm).isTrue();
+          check(childConfig.allowLocalKittyFiles).isFalse();
+
+          unawaited(supervisor.stop(killPty: true));
+          async.flushMicrotasks();
+        });
+      },
+    );
+
+    test(
+      'drains multi-tick 0x1B root chunks strictly before 0x1E state frames, replays 0x1E on resize/keyframe, and drains 0x1E before SessionClosedFrame',
+      () {
+        fakeAsync((async) {
+          const sessionId = SessionId('kitty-0x1e-ordering');
+          final pty = _FakePtySession();
+          late StreamChannel<Uint8List> serverSide;
+          final serverFrames = <CastMessage>[];
+          final service = CasterService(
+            config: CasterConfig(
+              sessionId: sessionId,
+              title: 'kitty-sync',
+              initialCols: 20,
+              initialRows: 6,
+              command: const ['sh'],
+            ),
+            pty: pty,
+            frameCoalesceInterval: const Duration(milliseconds: 5),
+            channelOpener: () async {
+              final pair = StreamChannelController<Uint8List>();
+              serverSide = pair.foreign;
+              return pair.local;
+            },
+          );
+
+          unawaited(service.start());
+          async.flushMicrotasks();
+          final sub = serverSide.stream.listen((raw) {
+            serverFrames.add(BufferFrameCodec.decode(raw));
+          });
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const AuthAcceptedFrame(role: .caster, shaderFrames: true),
+            ),
+          );
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const SubscriberCountFrame(
+                sessionId: sessionId,
+                subscriberCount: 1,
+              ),
+            ),
+          );
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const RequestKeyframeFrame(sessionId: sessionId),
+            ),
+          );
+          async.flushMicrotasks();
+          serverFrames.clear();
+
+          // Upload an incompressible >4 MiB root image (1600x1200 RGB24 o=z) so it
+          // requires >4 chunks (multi-tick 0x1B), PLUS a placement, frame 2, and a=a running.
+          final rgb = Uint8List(1600 * 1200 * 3);
+          var seed = 0x98765432;
+          for (var i = 0; i < rgb.length; i++) {
+            seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF;
+            rgb[i] = (seed >> 16) & 0xFF;
+          }
+          final rootB64 = base64Encode(zlib.encode(rgb));
+          final tx = StringBuffer();
+          for (var offset = 0; offset < rootB64.length; offset += 4096) {
+            final end = (offset + 4096).clamp(0, rootB64.length);
+            final more = end < rootB64.length ? 1 : 0;
+            final slice = rootB64.substring(offset, end);
+            if (offset == 0) {
+              tx.write(
+                '\x1b_Gi=501,p=1,a=T,f=24,o=z,s=1600,v=1200,c=4,r=2,q=2,m=$more;$slice\x1b\\',
+              );
+            } else {
+              tx.write('\x1b_Gm=$more;$slice\x1b\\');
+            }
+          }
+          final frame2B64 = base64Encode(Uint8List(16));
+          tx
+            ..write(
+              '\x1b_Gi=501,a=f,r=2,f=32,s=2,v=2,z=50,q=2;$frame2B64\x1b\\',
+            )
+            ..write('\x1b_Gi=501,a=a,s=3,v=1,q=2;\x1b\\');
+          pty.emitText('$tx');
+          async.flushMicrotasks();
+
+          // First flush emits 4 chunks of 0x1B and ZERO 0x1E frames.
+          async.elapse(const Duration(milliseconds: 5));
+          check(
+            serverFrames.whereType<KittyImageChunkFrame>().length,
+          ).equals(4);
+          check(serverFrames.whereType<KittyStateFrame>()).isEmpty();
+
+          // Drain remaining 0x1B and 0x1E frames across ticks.
+          for (var i = 0; i < 8; i++) {
+            async.elapse(const Duration(milliseconds: 5));
+          }
+          final lastChunkIdx = serverFrames.lastIndexWhere(
+            (f) => f is KittyImageChunkFrame,
+          );
+          final firstStateIdx = serverFrames.indexWhere(
+            (f) => f is KittyStateFrame,
+          );
+          check(lastChunkIdx).isGreaterOrEqual(0);
+          check(firstStateIdx).isGreaterThan(lastChunkIdx);
+
+          final statePayloads = [
+            for (final f in serverFrames.whereType<KittyStateFrame>())
+              f.payload,
+          ];
+          check(
+            statePayloads.whereType<CastKittyPlacementUpsert>(),
+          ).length.equals(1);
+          check(
+            statePayloads.whereType<CastKittyAnimationFrameChunk>(),
+          ).length.equals(1);
+          check(
+            statePayloads
+                .whereType<CastKittyAnimationPlayback>()
+                .single
+                .isReplay,
+          ).isFalse();
+
+          // Second viewer joins -> RequestKeyframeFrame uses snapshotCurrent (isReplay: true).
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const SubscriberCountFrame(
+                sessionId: sessionId,
+                subscriberCount: 2,
+              ),
+            ),
+          );
+          serverFrames.clear();
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const RequestKeyframeFrame(sessionId: sessionId),
+            ),
+          );
+          async.flushMicrotasks();
+          for (var i = 0; i < 8; i++) {
+            async.elapse(const Duration(milliseconds: 5));
+          }
+          final lateJoinPayloads = [
+            for (final f in serverFrames.whereType<KittyStateFrame>())
+              f.payload,
+          ];
+          check(
+            lateJoinPayloads
+                .whereType<CastKittyAnimationPlayback>()
+                .single
+                .isReplay,
+          ).isTrue();
+
+          // Resize triggers snapshot + full 0x1E replay (after 0x1B completes).
+          serverFrames.clear();
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const ResizeFrame(sessionId: sessionId, cols: 24, rows: 8),
+            ),
+          );
+          async.flushMicrotasks();
+          for (var i = 0; i < 8; i++) {
+            async.elapse(const Duration(milliseconds: 5));
+          }
+          check(serverFrames.whereType<BufferSnapshotFrame>().length).equals(1);
+          final resizePayloads = [
+            for (final f in serverFrames.whereType<KittyStateFrame>())
+              f.payload,
+          ];
+          check(
+            resizePayloads.whereType<CastKittyPlacementUpsert>(),
+          ).length.equals(1);
+          check(
+            resizePayloads.whereType<CastKittyAnimationFrameChunk>(),
+          ).length.equals(1);
+          check(
+            resizePayloads.whereType<CastKittyAnimationPlayback>(),
+          ).length.equals(1);
+
+          // Stage a fresh placement right before PTY exits -> _finishWithExitCode drains 0x1E
+          // strictly before SessionClosedFrame.
+          serverFrames.clear();
+          pty.emitText('\x1b_Gi=501,p=9,a=p,c=2,r=1,q=2;\x1b\\');
+          async.flushMicrotasks();
+          unawaited(pty.finish(0));
+          async.flushMicrotasks();
+          async.elapse(const Duration(milliseconds: 20));
+
+          final exitStateIdx = serverFrames.indexWhere(
+            (f) => f is KittyStateFrame,
+          );
+          final closedIdx = serverFrames.indexWhere(
+            (f) => f is SessionClosedFrame,
+          );
+          check(exitStateIdx).isGreaterOrEqual(0);
+          check(closedIdx).isGreaterThan(exitStateIdx);
+
+          unawaited(sub.cancel());
+          async.flushMicrotasks();
+        });
+      },
+    );
+  });
 }
 
 final class _OpenOutputFakePty implements PtySession {
