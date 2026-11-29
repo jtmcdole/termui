@@ -12,14 +12,21 @@ class Viewport implements Buffer {
   final Rect bounds;
 
   /// Creates a viewport wrapping [parent] constrained to [bounds].
-  Viewport(this.parent, Rect bounds)
+  ///
+  /// When [registerSelectableRegion] is `true` (the default) and [bounds] is
+  /// non-empty, [bounds] is registered on [parent] via
+  /// [Buffer.registerSelectableRegion]. Pass `false` for clip-only viewports
+  /// that should not clamp mouse text selection.
+  Viewport(this.parent, Rect bounds, {bool registerSelectableRegion = true})
     : bounds = Rect(
         bounds.x,
         bounds.y,
         max(0, bounds.width),
         max(0, bounds.height),
       ) {
-    if (this.bounds.width > 0 && this.bounds.height > 0) {
+    if (registerSelectableRegion &&
+        this.bounds.width > 0 &&
+        this.bounds.height > 0) {
       parent.registerSelectableRegion(this.bounds);
     }
   }
