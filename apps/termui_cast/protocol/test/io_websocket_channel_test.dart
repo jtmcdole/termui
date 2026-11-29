@@ -337,6 +337,11 @@ void main() {
       'close errors invoke onCloseTimeout, swallow callback errors, and resume mid-close pause',
       _verifyCloseErrorHandlingAndMidCloseResume,
     );
+
+    test(
+      'blackholed connectCastWebSocket cancels Dart 5s close timer deterministically in-process',
+      _verifyBlackholedCloseCancelsSdkCloseTimerInProcess,
+    );
   });
 }
 
@@ -1009,6 +1014,72 @@ Future<void> _verifyCloseErrorHandlingAndMidCloseResume() async {
     pauseOrderEvents.take(3),
   ).deepEquals(const ['pause', 'resume', 'destroy']);
   await pauseSub.cancel();
+}
+
+Future<void> _verifyBlackholedCloseCancelsSdkCloseTimerInProcess() async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final heldSockets = <Socket>[];
+  addTearDown(() async {
+    for (final s in heldSockets) {
+      s.destroy();
+    }
+    await server.close(force: true);
+  });
+  server.listen((req) async {
+    final key = req.headers.value('sec-websocket-key')!;
+    final accept = base64.encode(
+      sha1
+          .convert(utf8.encode('${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11'))
+          .bytes,
+    );
+    req.response
+      ..statusCode = HttpStatus.switchingProtocols
+      ..headers.add(HttpHeaders.connectionHeader, 'Upgrade')
+      ..headers.set(HttpHeaders.upgradeHeader, 'websocket')
+      ..headers.set('Sec-WebSocket-Accept', accept)
+      ..contentLength = 0;
+    final sock = await req.response.detachSocket();
+    heldSockets.add(sock);
+    sock.listen((_) {}, onError: (Object _) {});
+  });
+
+  final uri = Uri.parse('ws://127.0.0.1:${server.port}/ws');
+  final sdkCloseTimers = <Timer>[];
+
+  await runZoned(
+    () async {
+      // 1. sink.close() followed by sub.cancel() on a blackholed socket.
+      final chan1 = await connectCastWebSocket(uri);
+      final sub1 = chan1.stream.listen((_) {}, onError: (Object _) {});
+      final close1 = chan1.sink.close();
+      final cancel1 = sub1.cancel();
+      await [close1, cancel1].wait.timeout(const Duration(seconds: 3));
+
+      // 2. sub.cancel() before sink.close() on a paused blackholed socket.
+      final chan2 = await connectCastWebSocket(uri);
+      final sub2 = chan2.stream.listen((_) {}, onError: (Object _) {})..pause();
+      await sub2.cancel().timeout(const Duration(seconds: 3));
+      await chan2.sink.done.timeout(const Duration(seconds: 3));
+    },
+    zoneSpecification: ZoneSpecification(
+      createTimer: (self, parent, zone, duration, f) {
+        final timer = parent.createTimer(zone, duration, f);
+        if (duration == const Duration(seconds: 5)) {
+          sdkCloseTimers.add(timer);
+        }
+        return timer;
+      },
+    ),
+  );
+
+  check(sdkCloseTimers.length).isGreaterOrEqual(2);
+  for (final timer in sdkCloseTimers) {
+    check(
+      timer.isActive,
+      because:
+          'Dart SDK 5s WebSocket close timer must be cancelled on rawSocket.destroy()',
+    ).isFalse();
+  }
 }
 
 final class _FakePauseTrackingWebSocket extends Stream<Object?>
