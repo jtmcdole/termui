@@ -424,14 +424,23 @@ void main() {
         );
         expect(covered.isSoftHyphenCell(5, 0), isFalse);
 
-        // Compositor translucent blend path (_blendOpaqueCell).
+        // Compositor effect-layer path (_blendOpaqueCell) + translucent glass.
+        final effectLayer = Buffer.blank(6, 3)..copyFrom(textBuf);
+        effectLayer.addEffect(
+          RegisteredEffect(
+            const DimmerEffect(scalar: 0.5),
+            const Rect(0, 0, 6, 3),
+            0,
+            0,
+          ),
+        );
         final glass = Buffer.blank(6, 3);
         glass.fillRect(const Rect(0, 0, 6, 3), char: ' ', bg: 0x80141428);
         final blended = Buffer.blank(6, 3);
         Compositor().composite(
           target: blended,
           layers: [
-            LayeredBuffer(buffer: textBuf, x: 0, y: 0, zIndex: 0),
+            LayeredBuffer(buffer: effectLayer, x: 0, y: 0, zIndex: 0),
             LayeredBuffer(buffer: glass, x: 0, y: 0, zIndex: 1),
           ],
         );
