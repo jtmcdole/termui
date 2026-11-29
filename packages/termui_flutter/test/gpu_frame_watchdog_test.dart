@@ -1,3 +1,6 @@
+import 'dart:ui' show FrameTiming;
+
+import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:termui_flutter/termui_flutter.dart';
 
@@ -213,5 +216,216 @@ void main() {
       watchdog.setActiveCustomShaders(const <String>[], source: 'host');
       expect(watchdog.activeCustomShaderIds, isEmpty);
     });
+  });
+
+  group('GpuFrameWatchdog suspension and OS sleep-gap guard', () {
+    testWidgets(
+      'setSuspended cancels pending submissions, ignores samples while suspended, and resets warmup on resume',
+      (tester) async {
+        final quarantined = <String>[];
+        final watchdog = GpuFrameWatchdog(
+          slowFrameThreshold: const Duration(milliseconds: 33),
+          consecutiveSlowFrameLimit: 3,
+          completionTimeout: const Duration(seconds: 2),
+          warmupFrameCount: 3,
+          onShaderQuarantined: (id, _) => quarantined.add(id),
+        );
+        addTearDown(watchdog.dispose);
+
+        watchdog.setActiveCustomShaders(const <String>[
+          'host:bg',
+        ], source: 'host');
+        watchdog.setActiveBuiltinPresets(true);
+
+        // Drain initial warmup and build a partial slow streak + pending submission.
+        for (var i = 0; i < 3; i++) {
+          watchdog.recordShaderFrameDuration(
+            'host:bg',
+            const Duration(milliseconds: 10),
+          );
+        }
+        expect(watchdog.warmupFramesRemainingFor('host:bg'), equals(0));
+        watchdog.recordShaderFrameDuration(
+          'host:bg',
+          const Duration(milliseconds: 50),
+        );
+        watchdog.recordShaderFrameDuration(
+          'host:bg',
+          const Duration(milliseconds: 50),
+        );
+        expect(watchdog.consecutiveSlowFramesFor('host:bg'), equals(2));
+
+        final pendingToken = watchdog.beginCommandSubmission(const <String>[
+          'host:bg',
+        ]);
+        expect(pendingToken, isNonZero);
+        expect(watchdog.pendingSubmissionCount, equals(1));
+
+        // Suspend: cancels pending submissions, clears slow streaks, ignores work.
+        expect(watchdog.isSuspended, isFalse);
+        watchdog.setSuspended(true);
+        expect(watchdog.isSuspended, isTrue);
+        expect(watchdog.pendingSubmissionCount, equals(0));
+        expect(watchdog.consecutiveSlowFramesFor('host:bg'), equals(0));
+
+        // Redundant setSuspended(true) is a safe no-op.
+        watchdog.setSuspended(true);
+        expect(watchdog.isSuspended, isTrue);
+
+        // Submissions, completions, and slow timings are ignored while suspended.
+        expect(
+          watchdog.beginCommandSubmission(const <String>['host:bg']),
+          equals(0),
+        );
+        watchdog.completeCommandSubmission(pendingToken, success: false);
+        for (var i = 0; i < 5; i++) {
+          watchdog.recordShaderFrameDuration(
+            'host:bg',
+            const Duration(milliseconds: 80),
+          );
+          watchdog.recordFrameTiming(const Duration(milliseconds: 80));
+          watchdog.recordWebGlTimerQueryResult(80 * 1000 * 1000);
+          watchdog.recordPresetFrameDuration(const Duration(milliseconds: 80));
+          watchdog.handleFrameTimings(<FrameTiming>[
+            FrameTiming(
+              vsyncStart: 0,
+              buildStart: 0,
+              buildFinish: 1000,
+              rasterStart: 1000,
+              rasterFinish: 81000,
+              rasterFinishWallTime: 81000,
+            ),
+          ]);
+        }
+        await tester.pump(const Duration(seconds: 3));
+        expect(watchdog.isQuarantined('host:bg'), isFalse);
+        expect(watchdog.throttledPresetMaxFps, isNull);
+        expect(quarantined, isEmpty);
+
+        // Unsuspend: refreshes warmup grace window for wake-up frames.
+        watchdog.setSuspended(false);
+        expect(watchdog.isSuspended, isFalse);
+        expect(watchdog.warmupFramesRemainingFor('host:bg'), equals(3));
+
+        // 3 slow wake-up frames consume warmup without quarantining.
+        for (var i = 0; i < 3; i++) {
+          watchdog.recordShaderFrameDuration(
+            'host:bg',
+            const Duration(milliseconds: 60),
+          );
+        }
+        expect(watchdog.isQuarantined('host:bg'), isFalse);
+        expect(watchdog.warmupFramesRemainingFor('host:bg'), equals(0));
+
+        // Next 3 slow frames after warmup DO quarantine normally.
+        for (var i = 0; i < 3; i++) {
+          watchdog.recordShaderFrameDuration(
+            'host:bg',
+            const Duration(milliseconds: 60),
+          );
+        }
+        expect(watchdog.isQuarantined('host:bg'), isTrue);
+        expect(quarantined, equals(<String>['host:bg']));
+
+        // setSuspended after dispose is ignored.
+        watchdog.dispose();
+        watchdog.setSuspended(true);
+        expect(watchdog.isSuspended, isFalse);
+      },
+    );
+
+    testWidgets(
+      'OS sleep / clock-jump gap guard discards stale submissions and resets warmup instead of quarantining',
+      (tester) async {
+        var now = DateTime.utc(2026, 11, 28, 12);
+        await withClock(Clock(() => now), () async {
+          final quarantined = <String>[];
+          final watchdog = GpuFrameWatchdog(
+            completionTimeout: const Duration(seconds: 2),
+            warmupFrameCount: 4,
+            onShaderQuarantined: (id, _) => quarantined.add(id),
+          );
+          addTearDown(watchdog.dispose);
+
+          watchdog.setActiveCustomShaders(const <String>[
+            'host:idle',
+          ], source: 'host');
+          for (var i = 0; i < 4; i++) {
+            watchdog.recordShaderFrameDuration(
+              'host:idle',
+              const Duration(milliseconds: 8),
+            );
+          }
+          expect(watchdog.warmupFramesRemainingFor('host:idle'), equals(0));
+
+          final token = watchdog.beginCommandSubmission(const <String>[
+            'host:idle',
+          ]);
+          expect(token, isNonZero);
+          expect(watchdog.pendingSubmissionCount, equals(1));
+
+          // Simulate OS sleep / Windows screen lock: wall clock jumps 10s
+          // between consecutive 250ms sweep ticks.
+          now = now.add(const Duration(seconds: 10));
+          await tester.pump(const Duration(milliseconds: 250));
+
+          expect(watchdog.isQuarantined('host:idle'), isFalse);
+          expect(quarantined, isEmpty);
+          expect(watchdog.pendingSubmissionCount, equals(0));
+          expect(watchdog.warmupFramesRemainingFor('host:idle'), equals(4));
+
+          // Simulate backward NTP clock jump: also discards stale submission
+          // cleanly and resets warmup without quarantining.
+          for (var i = 0; i < 4; i++) {
+            watchdog.recordShaderFrameDuration(
+              'host:idle',
+              const Duration(milliseconds: 8),
+            );
+          }
+          expect(
+            watchdog.beginCommandSubmission(const <String>['host:idle']),
+            isNonZero,
+          );
+          now = now.subtract(const Duration(seconds: 5));
+          await tester.pump(const Duration(milliseconds: 250));
+          expect(watchdog.isQuarantined('host:idle'), isFalse);
+          expect(watchdog.pendingSubmissionCount, equals(0));
+          expect(watchdog.warmupFramesRemainingFor('host:idle'), equals(4));
+        });
+      },
+    );
+
+    testWidgets(
+      'live GPU command timeout still quarantines when sweep ticks advance normally without a sleep gap',
+      (tester) async {
+        var now = DateTime.utc(2026, 11, 28, 12);
+        await withClock(Clock(() => now), () async {
+          final quarantined = <String>[];
+          final watchdog = GpuFrameWatchdog(
+            completionTimeout: const Duration(seconds: 2),
+            onShaderQuarantined: (id, _) => quarantined.add(id),
+          );
+          addTearDown(watchdog.dispose);
+
+          watchdog.setActiveCustomShaders(const <String>[
+            'host:hang',
+          ], source: 'host');
+          final token = watchdog.beginCommandSubmission(const <String>[
+            'host:hang',
+          ]);
+          expect(token, isNonZero);
+
+          // Advance wall clock smoothly in 250ms sweep steps across 2 seconds.
+          for (var i = 0; i < 8; i++) {
+            now = now.add(const Duration(milliseconds: 250));
+            await tester.pump(const Duration(milliseconds: 250));
+          }
+
+          expect(watchdog.isQuarantined('host:hang'), isTrue);
+          expect(quarantined, equals(<String>['host:hang']));
+          expect(watchdog.pendingSubmissionCount, equals(0));
+        });
+      },
+    );
   });
 }

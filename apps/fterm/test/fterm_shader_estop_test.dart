@@ -2,12 +2,16 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:flutter/services.dart'
     show KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey, PhysicalKeyboardKey;
+import 'package:flutter/widgets.dart'
+    show AppLifecycleState, SizedBox, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
-import 'package:fterm/src/launch_config.dart';
+import 'package:fterm/src/file_drop_bridge.dart';
+import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/ui/fterm_shortcut_dispatcher.dart';
@@ -252,7 +256,7 @@ final class _FakeLocalHostDriver implements LocalHostDriver {
 }
 
 ({FtermWorkspaceController workspace, _FakeGpuBackend backend})
-_createWorkspace() {
+_createWorkspace({Clock? clock}) {
   final storage = _MemorySettingsStorage();
   final store = _FakeShaderProfileStore();
   final backend = _FakeGpuBackend();
@@ -271,10 +275,16 @@ _createWorkspace() {
     localHostDriver: _FakeLocalHostDriver(),
     audioController: FtermAudioController(),
     storage: storage,
+    clock: clock,
     shaderController: shaderController,
     shaderProfileStore: store,
   );
   return (workspace: workspace, backend: backend);
+}
+
+final class _NoopFileDropBridge implements FileDropBridge {
+  @override
+  void dispose() {}
 }
 
 void main() {
@@ -758,5 +768,376 @@ void main() {
       );
       expect(editor.controller.promptingSaveAs, isTrue);
     });
+  });
+
+  group('Issue #516: watchdog suspension and bounded auto-recovery', () {
+    void tripPaneForegroundWatchdog(FtermWorkspaceController ws) {
+      final pane = ws.panes.values.first;
+      final watchdog = pane.gpuFrameWatchdog;
+      const passId = 'foreground:custom_fg.glsl';
+      watchdog.setActiveCustomShaders(const <String>[passId], source: 'host');
+      final frames = watchdog.warmupFramesRemainingFor(passId) + 3;
+      for (var i = 0; i < frames; i++) {
+        watchdog.recordShaderFrameDuration(
+          passId,
+          const Duration(milliseconds: 55),
+        );
+      }
+    }
+
+    test('setWorkspaceVisible suspends and resumes all pane and editor watchdogs and initializes newly created panes suspended while hidden', () async {
+      final env = _createWorkspace();
+      final ws = env.workspace;
+      addTearDown(ws.dispose);
+
+      await ws.openLocalShellTab();
+      await ws.setForegroundShaderChain(const <String>['custom_fg.glsl']);
+      await ws.openShaderEditorTab();
+      final pane1 = ws.panes.values.first;
+      final editor1 = ws.editorPanes.values.first;
+
+      expect(pane1.gpuFrameWatchdog.isSuspended, isFalse);
+      expect(editor1.gpuFrameWatchdog.isSuspended, isFalse);
+
+      // Drain warmup so we can confirm resume refreshes it.
+      const passId = 'foreground:custom_fg.glsl';
+      pane1.gpuFrameWatchdog.setActiveCustomShaders(const <String>[
+        passId,
+      ], source: 'host');
+      final initialWarmup = pane1.gpuFrameWatchdog.warmupFramesRemainingFor(
+        passId,
+      );
+      expect(initialWarmup, greaterThan(0));
+      for (var i = 0; i < initialWarmup; i++) {
+        pane1.gpuFrameWatchdog.recordShaderFrameDuration(
+          passId,
+          const Duration(milliseconds: 8),
+        );
+      }
+      expect(pane1.gpuFrameWatchdog.warmupFramesRemainingFor(passId), 0);
+
+      // Hide workspace -> all watchdogs suspend; slow frames cannot trip E-Stop.
+      ws.setWorkspaceVisible(false);
+      expect(pane1.gpuFrameWatchdog.isSuspended, isTrue);
+      expect(editor1.gpuFrameWatchdog.isSuspended, isTrue);
+
+      // Newly opened panes and editors while hidden also start suspended.
+      await ws.openLocalShellTab();
+      await ws.openShaderEditorTab();
+      for (final pane in ws.panes.values) {
+        expect(pane.gpuFrameWatchdog.isSuspended, isTrue);
+      }
+      for (final editor in ws.editorPanes.values) {
+        expect(editor.gpuFrameWatchdog.isSuspended, isTrue);
+      }
+
+      for (var i = 0; i < 10; i++) {
+        pane1.gpuFrameWatchdog.recordShaderFrameDuration(
+          passId,
+          const Duration(milliseconds: 90),
+        );
+      }
+      expect(ws.shadersEmergencyStopped, isFalse);
+
+      // Show workspace -> all watchdogs unsuspend with refreshed warmup.
+      ws.setWorkspaceVisible(true);
+      for (final pane in ws.panes.values) {
+        expect(pane.gpuFrameWatchdog.isSuspended, isFalse);
+      }
+      for (final editor in ws.editorPanes.values) {
+        expect(editor.gpuFrameWatchdog.isSuspended, isFalse);
+      }
+      expect(
+        pane1.gpuFrameWatchdog.warmupFramesRemainingFor(passId),
+        equals(initialWarmup),
+      );
+    });
+
+    test('auto-recovers watchdog-triggered E-Stop on visibility and focus resume while never auto-resuming manual stops', () async {
+      var now = DateTime.utc(2026, 11, 28, 12);
+      final env = _createWorkspace(clock: Clock(() => now));
+      final ws = env.workspace;
+      addTearDown(ws.dispose);
+
+      await ws.openLocalShellTab();
+      await ws.setForegroundShaderChain(const <String>['custom_fg.glsl']);
+
+      // Watchdog trips E-Stop -> autoRecoverable is true.
+      tripPaneForegroundWatchdog(ws);
+      expect(ws.shadersEmergencyStopped, isTrue);
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isTrue);
+      expect(ws.activeShaderConfig.enabled, isFalse);
+
+      // Returning from hidden -> visible auto-recovers shaders.
+      ws.setWorkspaceVisible(false);
+      expect(ws.shadersEmergencyStopped, isTrue);
+      ws.setWorkspaceVisible(true);
+      expect(ws.shadersEmergencyStopped, isFalse);
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isFalse);
+      expect(ws.activeShaderConfig.enabled, isTrue);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        ws.shaderController.handleForPass('foreground:custom_fg.glsl'),
+        isNotNull,
+      );
+
+      // Watchdog trips while unfocused -> regaining focus auto-recovers.
+      now = now.add(const Duration(seconds: 5));
+      ws.setWindowFocused(false);
+      tripPaneForegroundWatchdog(ws);
+      expect(ws.shadersEmergencyStopped, isTrue);
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isTrue);
+
+      ws.setWindowFocused(true);
+      expect(ws.shadersEmergencyStopped, isFalse);
+      expect(ws.activeShaderConfig.enabled, isTrue);
+      await Future<void>.delayed(Duration.zero);
+
+      // Shader editor watchdog E-Stop is also auto-recoverable.
+      now = now.add(const Duration(seconds: 5));
+      await ws.openShaderEditorTab();
+      final editorPane = ws.focusedEditorPane!;
+      final draftId = editorPane.previewPassId;
+      editorPane.gpuFrameWatchdog.setActiveCustomShaders(<String>[
+        draftId,
+      ], source: 'host');
+      final draftFrames =
+          editorPane.gpuFrameWatchdog.warmupFramesRemainingFor(draftId) + 3;
+      ws.setWindowFocused(false);
+      for (var i = 0; i < draftFrames; i++) {
+        editorPane.gpuFrameWatchdog.recordShaderFrameDuration(
+          draftId,
+          const Duration(milliseconds: 70),
+        );
+      }
+      expect(ws.shadersEmergencyStopped, isTrue);
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isTrue);
+      ws.setWindowFocused(true);
+      expect(ws.shadersEmergencyStopped, isFalse);
+      await Future<void>.delayed(Duration.zero);
+
+      // Manual E-Stop MUST NEVER auto-resume on visibility or focus changes.
+      ws.triggerShaderEmergencyStop();
+      expect(ws.shadersEmergencyStopped, isTrue);
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isFalse);
+
+      // A late watchdog trigger while manually stopped cannot upgrade it.
+      ws.triggerShaderEmergencyStop(
+        reason: 'late watchdog',
+        autoRecoverable: true,
+      );
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isFalse);
+
+      ws.setWorkspaceVisible(false);
+      ws.setWorkspaceVisible(true);
+      ws.setWindowFocused(false);
+      ws.setWindowFocused(true);
+      expect(ws.tryAutoResumeShaders(), isFalse);
+      expect(ws.shadersEmergencyStopped, isTrue);
+
+      // Manual resume works cleanly.
+      await ws.resumeShadersFromEmergencyStop();
+      expect(ws.shadersEmergencyStopped, isFalse);
+
+      // Manual trigger downgrades an active auto-recoverable stop to manual.
+      tripPaneForegroundWatchdog(ws);
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isTrue);
+      ws.triggerShaderEmergencyStop();
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isFalse);
+      ws.setWindowFocused(false);
+      ws.setWindowFocused(true);
+      expect(ws.shadersEmergencyStopped, isTrue);
+    });
+
+    test('enforces max 3 auto-recoveries within 60 seconds, latches permanent stop on exhaustion, and clears history on manual resume', () async {
+      var now = DateTime.utc(2026, 11, 28, 12);
+      final env = _createWorkspace(clock: Clock(() => now));
+      final ws = env.workspace;
+      addTearDown(ws.dispose);
+
+      await ws.openLocalShellTab();
+      await ws.setForegroundShaderChain(const <String>['custom_fg.glsl']);
+
+      // 3 auto-recoveries within 60s all succeed.
+      for (var attempt = 1; attempt <= 3; attempt++) {
+        ws.setWindowFocused(false);
+        tripPaneForegroundWatchdog(ws);
+        expect(ws.shadersEmergencyStopped, isTrue);
+        expect(ws.isShaderEmergencyStopAutoRecoverable, isTrue);
+
+        ws.setWindowFocused(true);
+        expect(
+          ws.shadersEmergencyStopped,
+          isFalse,
+          reason: 'Auto-recovery attempt $attempt within budget must succeed',
+        );
+        await Future<void>.delayed(Duration.zero);
+        now = now.add(const Duration(seconds: 15));
+      }
+
+      // 4th failure within 60s (at t=45s) exhausts budget and latches permanent E-Stop.
+      ws.setWindowFocused(false);
+      tripPaneForegroundWatchdog(ws);
+      expect(ws.shadersEmergencyStopped, isTrue);
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isTrue);
+
+      ws.setWindowFocused(true);
+      expect(ws.shadersEmergencyStopped, isTrue);
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isFalse);
+
+      // Even after waiting > 60s, a permanently latched stop stays stopped
+      // until manually resumed.
+      now = now.add(const Duration(seconds: 120));
+      ws.setWorkspaceVisible(false);
+      ws.setWorkspaceVisible(true);
+      expect(ws.shadersEmergencyStopped, isTrue);
+      expect(ws.isShaderEmergencyStopAutoRecoverable, isFalse);
+
+      // Manual resume clears the auto-recovery history so future recoveries work.
+      await ws.resumeShadersFromEmergencyStop();
+      expect(ws.shadersEmergencyStopped, isFalse);
+
+      ws.setWindowFocused(false);
+      tripPaneForegroundWatchdog(ws);
+      ws.setWindowFocused(true);
+      expect(ws.shadersEmergencyStopped, isFalse);
+      await Future<void>.delayed(Duration.zero);
+
+      // Sliding window expiry: 2 more recoveries (total 3 in window), then
+      // advancing 60s expires the oldest entry so a 4th recovery succeeds.
+      now = now.add(const Duration(seconds: 10));
+      ws.setWindowFocused(false);
+      tripPaneForegroundWatchdog(ws);
+      ws.setWindowFocused(true);
+      expect(ws.shadersEmergencyStopped, isFalse);
+      await Future<void>.delayed(Duration.zero);
+
+      now = now.add(const Duration(seconds: 10));
+      ws.setWindowFocused(false);
+      tripPaneForegroundWatchdog(ws);
+      ws.setWindowFocused(true);
+      expect(ws.shadersEmergencyStopped, isFalse);
+      await Future<void>.delayed(Duration.zero);
+
+      // Advance past 60s from the first of those 3 retries (t+60s).
+      now = now.add(const Duration(seconds: 40));
+      ws.setWindowFocused(false);
+      tripPaneForegroundWatchdog(ws);
+      ws.setWindowFocused(true);
+      expect(ws.shadersEmergencyStopped, isFalse);
+    });
+
+    testWidgets(
+      'FtermApp lifecycle suspends watchdogs on hidden, auto-dismisses E-Stop pill on resumed, and keeps pill visible on manual stop or budget exhaustion',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const ui.Size(900, 560));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        var now = DateTime.utc(2026, 11, 28, 12);
+        FtermWorkspaceController? workspace;
+        final driver = _FakeLocalHostDriver();
+        addTearDown(driver.dispose);
+
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(promptForConnection: true),
+            localHostDriver: driver,
+            settingsStorage: _MemorySettingsStorage(),
+            clock: Clock(() => now),
+            resizeDebounce: Duration.zero,
+            showStartupSplashOverride: false,
+            fileDropBridgeFactory: ({
+              required onDragHoverChanged,
+              required onFilesDropped,
+            }) => _NoopFileDropBridge(),
+            onWorkspaceCreated: (ws) => workspace = ws,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final ws = workspace!;
+        expect(ws.panes, isNotEmpty);
+        final pane = ws.panes.values.first;
+        const pillKey = ValueKey('fterm-shader-estop-resume');
+
+        // Hidden suspends pane watchdog; resumed unsuspends it.
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        await tester.pump();
+        expect(pane.gpuFrameWatchdog.isSuspended, isTrue);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(pane.gpuFrameWatchdog.isSuspended, isFalse);
+
+        // Watchdog-triggered E-Stop while inactive shows pill, then resumed auto-clears it.
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        ws.triggerShaderEmergencyStop(
+          reason: 'GPU command buffer timed out',
+          autoRecoverable: true,
+        );
+        await tester.pump();
+        expect(find.byKey(pillKey), findsOneWidget);
+
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(ws.shadersEmergencyStopped, isFalse);
+        expect(find.byKey(pillKey), findsNothing);
+
+        // Manual E-Stop keeps pill visible across hidden -> resumed.
+        ws.triggerShaderEmergencyStop();
+        await tester.pump();
+        expect(find.byKey(pillKey), findsOneWidget);
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(ws.shadersEmergencyStopped, isTrue);
+        expect(find.byKey(pillKey), findsOneWidget);
+
+        // Tapping Resume pill manually resumes and resets budget.
+        await tester.tap(find.byKey(pillKey));
+        await tester.pump();
+        expect(ws.shadersEmergencyStopped, isFalse);
+        expect(find.byKey(pillKey), findsNothing);
+
+        // Exhaust 3-in-60s budget via AppLifecycleState.resumed -> 4th latches pill.
+        for (var i = 0; i < 3; i++) {
+          ws.triggerShaderEmergencyStop(
+            reason: 'shader hang #$i',
+            autoRecoverable: true,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pump();
+          expect(ws.shadersEmergencyStopped, isFalse);
+          now = now.add(const Duration(seconds: 10));
+        }
+
+        ws.triggerShaderEmergencyStop(
+          reason: 'shader hang #4',
+          autoRecoverable: true,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(ws.shadersEmergencyStopped, isTrue);
+        expect(ws.isShaderEmergencyStopAutoRecoverable, isFalse);
+        expect(find.byKey(pillKey), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 2));
+      },
+    );
   });
 }

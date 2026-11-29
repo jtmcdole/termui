@@ -37,6 +37,15 @@ final class GpuFrameWatchdog {
   /// Default GPU command-buffer completion deadline before tripping quarantine.
   static const Duration defaultCompletionTimeout = Duration(seconds: 2);
 
+  /// Minimum wall-clock jump between consecutive sweep ticks treated as an OS
+  /// sleep, screen-lock, or process-freeze gap rather than a live GPU hang.
+  ///
+  /// Note: a Dart UI-isolate stall longer than this threshold cannot be
+  /// distinguished from OS sleep and will also discard pending submissions;
+  /// sustained slow raster frames still quarantine via
+  /// [recordShaderFrameDuration].
+  static const Duration defaultSleepGapThreshold = Duration(seconds: 1);
+
   /// Default per-shader warmup frame count (`0` for deterministic unit tests).
   static const int defaultWarmupFrameCount = 0;
 
@@ -88,8 +97,10 @@ final class GpuFrameWatchdog {
       <int, _PendingGpuSubmission>{};
 
   Timer? _sweepTimer;
+  DateTime? _lastSweepAt;
   int _nextSubmissionToken = 1;
   bool _timingsAttached = false;
+  bool _suspended = false;
   bool _disposed = false;
   Duration? _lastRasterDuration;
   DateTime? _lastRasterAt;
@@ -165,8 +176,35 @@ final class GpuFrameWatchdog {
   double? get throttledPresetMaxFps =>
       _presetsThrottled ? defaultThrottledPresetFps : null;
 
+  /// Whether this watchdog is currently suspended (for example while the host
+  /// window is hidden or backgrounded).
+  bool get isSuspended => _suspended;
+
   /// Whether this watchdog has been disposed.
   bool get isDisposed => _disposed;
+
+  /// Suspends or resumes frame-timing and command-timeout monitoring.
+  ///
+  /// When [suspended] is `true`, cancels in-flight submission timers, resets
+  /// slow-frame streaks, and ignores incoming timing and submission samples so
+  /// OS backgrounding or screen locks cannot trip false shader quarantines.
+  /// When [suspended] transitions back to `false`, refreshes warmup grace
+  /// windows via [resetWarmup] for wake-up frames.
+  void setSuspended(bool suspended) {
+    if (_disposed || _suspended == suspended) return;
+    _suspended = suspended;
+    if (suspended) {
+      _cancelPendingSubmissions();
+      _consecutiveSlowFrames.clear();
+      _presetSlowStreak = 0;
+      _presetFastStreak = 0;
+      _lastRasterDuration = null;
+      _lastRasterAt = null;
+      return;
+    }
+    _consecutiveSlowFrames.clear();
+    resetWarmup();
+  }
 
   /// Updates whether built-in preset regions are currently active on this pane.
   ///
@@ -246,7 +284,7 @@ final class GpuFrameWatchdog {
   /// [TimingsCallback] handler recording each frame's `rasterDuration` against
   /// active custom CLI shaders and built-in preset throttling on this pane.
   void handleFrameTimings(List<FrameTiming> timings) {
-    if (_disposed || timings.isEmpty) return;
+    if (_disposed || _suspended || timings.isEmpty) return;
     final now = clock.now();
     for (final timing in timings) {
       final raster = timing.rasterDuration;
@@ -268,7 +306,7 @@ final class GpuFrameWatchdog {
   /// [throttledPresetMaxFps] down to [defaultThrottledPresetFps] until
   /// [defaultPresetRecoveryFrames] consecutive fast frames recover.
   void recordPresetFrameDuration(Duration duration) {
-    if (_disposed || !_hasActiveBuiltinPresets) return;
+    if (_disposed || _suspended || !_hasActiveBuiltinPresets) return;
     if (duration > slowFrameThreshold) {
       _presetFastStreak = 0;
       _presetSlowStreak++;
@@ -300,6 +338,7 @@ final class GpuFrameWatchdog {
   /// [slowFrameThreshold].
   void recordShaderFrameDuration(String shaderId, Duration duration) {
     if (_disposed ||
+        _suspended ||
         _isExempt(shaderId) ||
         !_activeCustomShaderIds.contains(shaderId) ||
         _quarantinedShaderIds.contains(shaderId)) {
@@ -334,7 +373,7 @@ final class GpuFrameWatchdog {
     Duration duration, {
     Iterable<String>? customShaderIds,
   }) {
-    if (_disposed) return;
+    if (_disposed || _suspended) return;
     final targets = _resolveTargetIds(customShaderIds);
     for (final id in targets) {
       recordShaderFrameDuration(id, duration);
@@ -350,7 +389,7 @@ final class GpuFrameWatchdog {
     Iterable<String>? customShaderIds,
     bool disjoint = false,
   }) {
-    if (_disposed || disjoint || elapsedNanoseconds < 0) return;
+    if (_disposed || _suspended || disjoint || elapsedNanoseconds < 0) return;
     final duration = Duration(microseconds: elapsedNanoseconds ~/ 1000);
     recordFrameTiming(duration, customShaderIds: customShaderIds);
   }
@@ -362,7 +401,7 @@ final class GpuFrameWatchdog {
   /// instead of allocating one `Timer` per frame. Returns `0` if no active
   /// non-exempt custom shader IDs are present.
   int beginCommandSubmission(Iterable<String> customShaderIds) {
-    if (_disposed) return 0;
+    if (_disposed || _suspended) return 0;
     final targets = <String>[
       for (final id in customShaderIds)
         if (!_isExempt(id) &&
@@ -395,7 +434,7 @@ final class GpuFrameWatchdog {
     final pending = _pendingSubmissions.remove(token);
     if (pending == null) return;
     _stopSweepTimerIfIdle();
-    if (_disposed) return;
+    if (_disposed || _suspended) return;
 
     if (!success) {
       for (final id in pending.shaderIds) {
@@ -504,8 +543,14 @@ final class GpuFrameWatchdog {
   }
 
   void _ensureSweepTimer() {
-    if (_sweepTimer != null || _disposed || _pendingSubmissions.isEmpty) return;
+    if (_sweepTimer != null ||
+        _disposed ||
+        _suspended ||
+        _pendingSubmissions.isEmpty) {
+      return;
+    }
     final intervalMs = completionTimeout.inMilliseconds.clamp(10, 250);
+    _lastSweepAt = clock.now();
     _sweepTimer = Timer.periodic(
       Duration(milliseconds: intervalMs),
       (_) => _sweepExpiredSubmissions(),
@@ -516,14 +561,26 @@ final class GpuFrameWatchdog {
     if (_pendingSubmissions.isNotEmpty) return;
     _sweepTimer?.cancel();
     _sweepTimer = null;
+    _lastSweepAt = null;
   }
 
+  bool _isClockJumpGap(Duration elapsed) =>
+      elapsed.isNegative || elapsed > defaultSleepGapThreshold;
+
   void _sweepExpiredSubmissions() {
-    if (_disposed || _pendingSubmissions.isEmpty) {
+    if (_disposed || _suspended || _pendingSubmissions.isEmpty) {
       _stopSweepTimerIfIdle();
       return;
     }
     final now = clock.now();
+    final lastSweep = _lastSweepAt;
+    _lastSweepAt = now;
+    if (lastSweep != null && _isClockJumpGap(now.difference(lastSweep))) {
+      _cancelPendingSubmissions();
+      _consecutiveSlowFrames.clear();
+      resetWarmup();
+      return;
+    }
     final expiredTokens = <int>[
       for (final entry in _pendingSubmissions.entries)
         if (!now.isBefore(entry.value.deadline)) entry.key,
@@ -545,6 +602,7 @@ final class GpuFrameWatchdog {
   void _cancelPendingSubmissions() {
     _sweepTimer?.cancel();
     _sweepTimer = null;
+    _lastSweepAt = null;
     _pendingSubmissions.clear();
   }
 
