@@ -335,5 +335,13 @@ class _ScrollViewRenderProxyElement extends Element {
       underlineColor: vUl != 0 ? vUl : buffer.getUnderlineColor(dstX, dstY),
       uri: vUri ?? buffer.getUri(dstX, dstY),
     );
+    if (char == virtualBuffer.getCharacter(srcX, srcY)) {
+      if (virtualBuffer.getCopySuffix(srcX, srcY) case final suffix?) {
+        buffer.setCopySuffix(dstX, dstY, suffix);
+      }
+      if (virtualBuffer.isSoftHyphenCell(srcX, srcY)) {
+        buffer.setSoftHyphenCell(dstX, dstY, true);
+      }
+    }
   }
 }

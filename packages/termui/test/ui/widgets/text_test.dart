@@ -124,9 +124,9 @@ void main() {
     );
 
     test(
-      'oversized-word wrapping treats format controls (U+200E, U+00AD) as width 0',
+      'oversized-word wrapping treats non-breaking format controls (U+200E, U+FEFF) as width 0',
       () {
-        const widget = Text('a\u200Eb\u00ADc\u200Ed\u00ADe', wrap: true);
+        const widget = Text('a\u200Eb\uFEFFc\u200Ed\uFEFFe', wrap: true);
 
         expect(widget.getIntrinsicHeight(4), equals(2));
 
@@ -136,7 +136,19 @@ void main() {
     );
 
     test(
-      'oversized-word wrapping after leading word preserves order and zero-width width',
+      'oversized-word wrapping breaks at soft hyphen (U+00AD) with format controls as width 0',
+      () {
+        const widget = Text('a\u200Eb\u00ADc\u200Ed\u00ADe', wrap: true);
+
+        expect(widget.getIntrinsicHeight(4), equals(2));
+
+        final rows = _renderTextRows(widget, maxWidth: 4, maxHeight: 4);
+        expect(rows.sublist(0, 2), equals(['ab-', 'cde']));
+      },
+    );
+
+    test(
+      'oversized-word wrapping after leading word packs at U+200B break opportunities',
       () {
         const widget = Text(
           'hi a\u200Bb\u200Bc\u200Bd\u200Be\u200Bf',
@@ -146,7 +158,19 @@ void main() {
         expect(widget.getIntrinsicHeight(4), equals(3));
 
         final rows = _renderTextRows(widget, maxWidth: 4, maxHeight: 5);
-        expect(rows.sublist(0, 3), equals(['hi', 'abcd', 'ef']));
+        expect(rows.sublist(0, 3), equals(['hi a', 'bcde', 'f']));
+
+        const nonBreaking = Text(
+          'hi a\u200Eb\u200Ec\u200Ed\u200Ee\u200Ef',
+          wrap: true,
+        );
+        expect(nonBreaking.getIntrinsicHeight(4), equals(3));
+        final nonBreakingRows = _renderTextRows(
+          nonBreaking,
+          maxWidth: 4,
+          maxHeight: 5,
+        );
+        expect(nonBreakingRows.sublist(0, 3), equals(['hi', 'abcd', 'ef']));
       },
     );
 

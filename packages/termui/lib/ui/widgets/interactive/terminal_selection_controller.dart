@@ -184,6 +184,7 @@ class TerminalSelectionController implements TerminalListenable {
     caseSensitive: false,
   );
   static final RegExp _urlStructureChar = RegExp(r'[/?=&#%]');
+  static final RegExp _urlBreakMarks = RegExp(r'[\u200B\u00AD]');
   static const int _standardHardWrapMinCol = 68;
 
   final List<void Function()> _listeners = [];
@@ -710,6 +711,7 @@ class TerminalSelectionController implements TerminalListenable {
           colEnd,
           includeHidden,
           trimTrailing: _mode == SelectionMode.block || colEnd >= maxBound,
+          replaceSoftHyphen: _mode != SelectionMode.block,
         ),
     ];
     return lines.join('\n');
@@ -726,7 +728,16 @@ class TerminalSelectionController implements TerminalListenable {
   /// trailing spaces at that wrap boundary are preserved. Partial-width block
   /// selections (whether starting after `minBound` or ending before `maxBound`)
   /// always keep `\n` between rows.
-  String extractVirtualText(VirtualLineLookup lookup, {required int cols}) {
+  ///
+  /// When [isSoftHyphenCell] is provided, cells where it returns `true` for
+  /// `(col, virtualRow)` emit `U+00AD` instead of `'-'` in stream/line modes
+  /// and on full-width unwrapped block rows, while keeping the visible `'-'`
+  /// on block rows that retain a trailing `\n`.
+  String extractVirtualText(
+    VirtualLineLookup lookup, {
+    required int cols,
+    bool Function(int col, int virtualRow)? isSoftHyphenCell,
+  }) {
     final a = _anchor;
     final b = _focus;
     if (a == null || b == null || cols <= 0) return '';
@@ -773,6 +784,10 @@ class TerminalSelectionController implements TerminalListenable {
         maxBound: maxBound,
         stripTrailingSpaces:
             !unwrapsNext && (_mode == SelectionMode.block || reachesRightEdge),
+        virtualRow: virtualY,
+        isSoftHyphenCell: (_mode != SelectionMode.block || unwrapsNext)
+            ? isSoftHyphenCell
+            : null,
       );
       if (!isFirstRow &&
           _shouldInsertVirtualNewline(
@@ -818,6 +833,8 @@ class TerminalSelectionController implements TerminalListenable {
     required int minBound,
     required int maxBound,
     required bool stripTrailingSpaces,
+    required int virtualRow,
+    bool Function(int col, int virtualRow)? isSoftHyphenCell,
   }) {
     final clampMin = max(0, minBound);
     if (clampMin > maxBound) return '';
@@ -833,16 +850,36 @@ class TerminalSelectionController implements TerminalListenable {
     );
     final rowBuf = StringBuffer();
     for (var x = colStart; x <= colEnd; x++) {
-      if (x >= chars.length) {
-        if (!stripTrailingSpaces) rowBuf.write(' ');
-        continue;
-      }
-      final cell = chars[x];
-      if (cell.isEmpty || cell.startsWith(kittyPlaceholderChar)) continue;
-      rowBuf.write(cell);
+      _appendVirtualCell(
+        rowBuf,
+        chars,
+        x,
+        virtualRow: virtualRow,
+        stripTrailingSpaces: stripTrailingSpaces,
+        isSoftHyphenCell: isSoftHyphenCell,
+      );
     }
     final text = '$rowBuf';
     return stripTrailingSpaces ? text.replaceFirst(_trailingSpaces, '') : text;
+  }
+
+  static void _appendVirtualCell(
+    StringBuffer rowBuf,
+    List<String> chars,
+    int x, {
+    required int virtualRow,
+    required bool stripTrailingSpaces,
+    required bool Function(int col, int virtualRow)? isSoftHyphenCell,
+  }) {
+    if (x >= chars.length) {
+      if (!stripTrailingSpaces) rowBuf.write(' ');
+      return;
+    }
+    final cell = chars[x];
+    if (cell.isEmpty || cell.startsWith(kittyPlaceholderChar)) return;
+    final useSoftHyphen =
+        isSoftHyphenCell != null && isSoftHyphenCell(x, virtualRow);
+    rowBuf.write(useSoftHyphen ? '\u00AD' : cell);
   }
 
   static (int, int) _snapVirtualBounds(
@@ -886,6 +923,7 @@ class TerminalSelectionController implements TerminalListenable {
           maxC,
           includeHidden,
           trimTrailing: true,
+          replaceSoftHyphen: false,
         ),
     ];
     return lines.join('\n');
@@ -912,6 +950,7 @@ class TerminalSelectionController implements TerminalListenable {
           maxC,
           includeHidden,
           trimTrailing: true,
+          replaceSoftHyphen: true,
         ),
     ];
     return lines.join('\n');
@@ -949,6 +988,7 @@ class TerminalSelectionController implements TerminalListenable {
           minCol: minBound,
           maxCol: maxBound,
           trimTrailing: col1 >= maxBound,
+          replaceSoftHyphen: true,
         ),
       );
     }
@@ -979,6 +1019,7 @@ class TerminalSelectionController implements TerminalListenable {
     int? minCol,
     int? maxCol,
     required bool trimTrailing,
+    required bool replaceSoftHyphen,
   }) {
     if (col0 > col1) return '';
     final sb = StringBuffer();
@@ -995,15 +1036,38 @@ class TerminalSelectionController implements TerminalListenable {
     );
 
     for (var x = startX; x <= endX; x++) {
-      final char = buffer.getCharacter(x, y);
-      if (char.isEmpty) continue;
-      final mods = buffer.getModifiers(x, y);
-      if (Modifier.has(mods, Modifier.kittyPlaceholder)) continue;
-      if (!includeHidden && Modifier.has(mods, Modifier.hidden)) continue;
-      sb.write(char);
+      _appendBufferCell(
+        sb,
+        buffer,
+        x,
+        y,
+        includeHidden: includeHidden,
+        replaceSoftHyphen: replaceSoftHyphen,
+      );
     }
     final result = '$sb';
     return trimTrailing ? result.replaceFirst(_trailingSpaces, '') : result;
+  }
+
+  static void _appendBufferCell(
+    StringBuffer sb,
+    Buffer buffer,
+    int x,
+    int y, {
+    required bool includeHidden,
+    required bool replaceSoftHyphen,
+  }) {
+    final char = buffer.getCharacter(x, y);
+    if (char.isEmpty) return;
+    final mods = buffer.getModifiers(x, y);
+    if (Modifier.has(mods, Modifier.kittyPlaceholder)) return;
+    if (!includeHidden && Modifier.has(mods, Modifier.hidden)) return;
+    final useSoftHyphen =
+        replaceSoftHyphen && char == '-' && buffer.isSoftHyphenCell(x, y);
+    sb.write(useSoftHyphen ? '\u00AD' : char);
+    if (buffer.getCopySuffix(x, y) case final suffix?) {
+      sb.write(suffix);
+    }
   }
 
   /// Resolves a hyperlink span at `([col], [virtualRow])` across soft-wrapped
@@ -1314,7 +1378,7 @@ class TerminalSelectionController implements TerminalListenable {
     if (token.isEmpty || _urlSchemePrefix.hasMatch(token)) return false;
     final core = _trimTrailingUrlPunctuation(token);
     if (core.isEmpty || core.contains('@')) return false;
-    if (prevLast == '/' && core.startsWith('/')) return false;
+    if (prevLast.startsWith('/') && core.startsWith('/')) return false;
     return _urlStructureChar.hasMatch(core);
   }
 
@@ -1518,7 +1582,8 @@ class TerminalSelectionController implements TerminalListenable {
   }
 
   static Uri? _parsePlainExternalUri(String raw) {
-    final uri = Uri.tryParse(raw);
+    final sanitized = raw.replaceAll(_urlBreakMarks, '');
+    final uri = Uri.tryParse(sanitized);
     if (uri == null) return null;
     return switch (uri.scheme.toLowerCase()) {
       'http' || 'https' when uri.hasAuthority && uri.host.isNotEmpty => uri,
@@ -1537,7 +1602,7 @@ class TerminalSelectionController implements TerminalListenable {
 
   static bool _shouldStripTrailingChar(String raw, int end) =>
       switch (raw[end - 1]) {
-        '.' || ',' || ';' || ':' || '!' || '?' => true,
+        '.' || ',' || ';' || ':' || '!' || '?' || '\u200B' || '\u00AD' => true,
         ')' => _countChar(raw, end, ')') > _countChar(raw, end, '('),
         ']' => _countChar(raw, end, ']') > _countChar(raw, end, '['),
         '}' => _countChar(raw, end, '}') > _countChar(raw, end, '{'),

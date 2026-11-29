@@ -2,6 +2,12 @@ import 'dart:math';
 import 'package:characters/characters.dart';
 import 'package:termui/termui.dart';
 
+enum _BreakKind { none, zwsp, softHyphen }
+
+typedef _WordSegment = ({String text, int width, _BreakKind breakAfter});
+
+typedef _WrappedLine = ({String text, bool endsWithSoftHyphen});
+
 /// Text alignments for TUI rendering.
 enum TextAlign {
   /// Align text to the left.
@@ -79,6 +85,11 @@ String padOrTruncate(String text, int width) {
 /// In compliance with terminal standards, it correctly measures string
 /// width using [measureStringWidth] which handles CJK (Chinese, Japanese, Korean)
 /// and Emoji characters that occupy two visual columns (wide characters).
+///
+/// When [wrap] is `true`, lines may also break at Unicode zero-width space
+/// (`U+200B`) and soft hyphen (`U+00AD`) opportunities. Breaking at `U+00AD`
+/// renders a trailing `'-'` within the line's column budget while preserving
+/// both marks for clipboard copy via [Buffer] copy metadata.
 ///
 /// ### Example Usage
 ///
@@ -164,18 +175,22 @@ class Text extends Widget {
     return sb.toString();
   }
 
-  List<String> _wrapText(String text, int maxWidth) {
-    if (maxWidth <= 0) return [];
-    final lines = <String>[];
+  List<_WrappedLine> _wrapText(String text, int maxWidth) {
+    if (maxWidth <= 0) return const [];
+    final lines = <_WrappedLine>[];
     for (final paragraph in text.split(_lineBreakPattern)) {
       _wrapParagraph(paragraph, maxWidth, lines);
     }
     return lines;
   }
 
-  void _wrapParagraph(String paragraph, int maxWidth, List<String> lines) {
+  void _wrapParagraph(
+    String paragraph,
+    int maxWidth,
+    List<_WrappedLine> lines,
+  ) {
     if (paragraph.isEmpty) {
-      lines.add('');
+      lines.add(const (text: '', endsWithSoftHyphen: false));
       return;
     }
 
@@ -184,15 +199,25 @@ class Text extends Widget {
 
     for (final word in paragraph.split(' ')) {
       if (word.isEmpty) continue;
-      final wordWidth = measureStringWidth(word);
+      if (_hasBreakOpportunity(word)) {
+        (currentLine, currentLineLen) = _wrapWordWithBreaks(
+          word,
+          maxWidth,
+          currentLine,
+          currentLineLen,
+          lines,
+        );
+        continue;
+      }
 
+      final wordWidth = measureStringWidth(word);
       if (currentLine.isNotEmpty) {
         if (currentLineLen + 1 + wordWidth <= maxWidth) {
           currentLine = '$currentLine $word';
           currentLineLen += 1 + wordWidth;
           continue;
         }
-        lines.add(currentLine);
+        lines.add((text: currentLine, endsWithSoftHyphen: false));
         currentLine = '';
         currentLineLen = 0;
       }
@@ -206,14 +231,215 @@ class Text extends Widget {
     }
 
     if (currentLine.isNotEmpty) {
-      lines.add(currentLine);
+      lines.add((text: currentLine, endsWithSoftHyphen: false));
     }
+  }
+
+  static bool _hasBreakOpportunity(String word) =>
+      word.contains('\u200B') || word.contains('\u00AD');
+
+  static List<_WordSegment> _splitBreakSegments(String word) {
+    final segments = <_WordSegment>[];
+    final buf = StringBuffer();
+    var currentWidth = 0;
+
+    for (final char in word.characters) {
+      final kind = switch (char) {
+        '\u200B' => _BreakKind.zwsp,
+        '\u00AD' => _BreakKind.softHyphen,
+        _ => _BreakKind.none,
+      };
+      if (kind == .none) {
+        buf.write(char);
+        currentWidth += graphemeWidth(char);
+        continue;
+      }
+      if (currentWidth == 0) {
+        if (segments.isEmpty) buf.write(char);
+        continue;
+      }
+      segments.add((text: '$buf', width: currentWidth, breakAfter: kind));
+      buf.clear();
+      currentWidth = 0;
+    }
+
+    if (buf.isNotEmpty || segments.isEmpty) {
+      segments.add((text: '$buf', width: currentWidth, breakAfter: .none));
+    }
+    return segments;
+  }
+
+  static int _segmentsWidth(List<_WordSegment> segments, int start) {
+    var total = 0;
+    for (var i = start; i < segments.length; i++) {
+      total += segments[i].width;
+    }
+    return total;
+  }
+
+  static int? _findBestBreak(
+    List<_WordSegment> segments,
+    int start,
+    int available,
+  ) {
+    var accWidth = 0;
+    int? best;
+    for (var i = start; i < segments.length - 1; i++) {
+      accWidth += segments[i].width;
+      if (accWidth > available) break;
+      final hyphenCost = segments[i].breakAfter == .softHyphen ? 1 : 0;
+      if (accWidth > 0 && accWidth + hyphenCost <= available) {
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  static String _breakMarkFor(_BreakKind kind) => switch (kind) {
+    .zwsp => '\u200B',
+    .softHyphen => '\u00AD',
+    .none => '',
+  };
+
+  static String _joinSegments(
+    List<_WordSegment> segments,
+    int start,
+    int end, {
+    required bool breakAtEnd,
+  }) {
+    final out = StringBuffer();
+    for (var i = start; i <= end; i++) {
+      final seg = segments[i];
+      out.write(seg.text);
+      if (i < end) {
+        out.write(_breakMarkFor(seg.breakAfter));
+      } else if (breakAtEnd) {
+        out.write(seg.breakAfter == .softHyphen ? '-' : '\u200B');
+      } else {
+        out.write(_breakMarkFor(seg.breakAfter));
+      }
+    }
+    return '$out';
+  }
+
+  (String, int) _wrapWordWithBreaks(
+    String word,
+    int maxWidth,
+    String currentLine,
+    int currentLineLen,
+    List<_WrappedLine> lines,
+  ) {
+    final segments = _splitBreakSegments(word);
+    final totalWidth = _segmentsWidth(segments, 0);
+    if (currentLine.isNotEmpty && currentLineLen + 1 + totalWidth <= maxWidth) {
+      return ('$currentLine $word', currentLineLen + 1 + totalWidth);
+    }
+
+    var line = currentLine;
+    var lineLen = currentLineLen;
+    var start = 0;
+    while (start < segments.length) {
+      final remainingWidth = _segmentsWidth(segments, start);
+      if (line.isEmpty && remainingWidth <= maxWidth) {
+        return (
+          _joinSegments(
+            segments,
+            start,
+            segments.length - 1,
+            breakAtEnd: false,
+          ),
+          remainingWidth,
+        );
+      }
+
+      final nextStart = _tryEmitBreakPrefix(
+        segments,
+        start: start,
+        maxWidth: maxWidth,
+        currentLine: line,
+        currentLineLen: lineLen,
+        lines: lines,
+      );
+      if (nextStart != null) {
+        line = '';
+        lineLen = 0;
+        start = nextStart;
+        continue;
+      }
+
+      if (line.isNotEmpty) {
+        lines.add((text: line, endsWithSoftHyphen: false));
+        line = '';
+        lineLen = 0;
+        continue;
+      }
+
+      final tailSeg = _hardChunkSegment(segments[start], maxWidth, lines);
+      if (tailSeg != null) {
+        segments[start] = tailSeg;
+      } else {
+        start++;
+      }
+    }
+
+    return (line, lineLen);
+  }
+
+  static int? _tryEmitBreakPrefix(
+    List<_WordSegment> segments, {
+    required int start,
+    required int maxWidth,
+    required String currentLine,
+    required int currentLineLen,
+    required List<_WrappedLine> lines,
+  }) {
+    final available = currentLine.isEmpty
+        ? maxWidth
+        : maxWidth - currentLineLen - 1;
+    if (available <= 0) return null;
+    final bestBreak = _findBestBreak(segments, start, available);
+    if (bestBreak == null) return null;
+    final prefix = _joinSegments(segments, start, bestBreak, breakAtEnd: true);
+    final lineText = currentLine.isEmpty ? prefix : '$currentLine $prefix';
+    lines.add((
+      text: lineText,
+      endsWithSoftHyphen: segments[bestBreak].breakAfter == .softHyphen,
+    ));
+    return bestBreak + 1;
+  }
+
+  _WordSegment? _hardChunkSegment(
+    _WordSegment segment,
+    int maxWidth,
+    List<_WrappedLine> lines,
+  ) {
+    final chunk = StringBuffer();
+    var takeWidth = 0;
+
+    for (final char in segment.text.characters) {
+      final w = graphemeWidth(char);
+      if (w > 0 && takeWidth > 0 && takeWidth + w > maxWidth) {
+        lines.add((text: '$chunk', endsWithSoftHyphen: false));
+        chunk.clear();
+        takeWidth = 0;
+      }
+      chunk.write(char);
+      takeWidth += w;
+    }
+
+    if (chunk.isEmpty) return null;
+    if (takeWidth >= maxWidth) {
+      final trailingMark = _breakMarkFor(segment.breakAfter);
+      lines.add((text: '$chunk$trailingMark', endsWithSoftHyphen: false));
+      return null;
+    }
+    return (text: '$chunk', width: takeWidth, breakAfter: segment.breakAfter);
   }
 
   void _appendOversizedWordChunks(
     String word,
     int maxWidth,
-    List<String> lines,
+    List<_WrappedLine> lines,
   ) {
     final chunk = StringBuffer();
     var takeWidth = 0;
@@ -221,7 +447,7 @@ class Text extends Widget {
     for (final char in word.characters) {
       final w = graphemeWidth(char);
       if (w > 0 && takeWidth > 0 && takeWidth + w > maxWidth) {
-        lines.add(chunk.toString());
+        lines.add((text: '$chunk', endsWithSoftHyphen: false));
         chunk.clear();
         takeWidth = 0;
       }
@@ -230,7 +456,7 @@ class Text extends Widget {
     }
 
     if (chunk.isNotEmpty) {
-      lines.add(chunk.toString());
+      lines.add((text: '$chunk', endsWithSoftHyphen: false));
     }
   }
 }
@@ -238,8 +464,15 @@ class Text extends Widget {
 class _RenderLine {
   final String visibleChars;
   final int startX;
+  final int visibleWidth;
+  final bool endsWithSoftHyphen;
 
-  _RenderLine(this.visibleChars, this.startX);
+  _RenderLine(
+    this.visibleChars,
+    this.startX,
+    this.visibleWidth, {
+    required this.endsWithSoftHyphen,
+  });
 }
 
 /// An element that represents a [Text] widget.
@@ -266,9 +499,9 @@ class TextElement extends Element {
         ? 999999
         : constraints.maxWidth;
 
-    List<String> textLines;
+    List<_WrappedLine> textLines;
     if (!textWidget.wrap) {
-      textLines = [textWidget.data];
+      textLines = [(text: textWidget.data, endsWithSoftHyphen: false)];
     } else {
       textLines = textWidget._wrapText(textWidget.data, width);
     }
@@ -280,7 +513,7 @@ class TextElement extends Element {
     var measuredWidth = 0;
     final lineMeasurements = <int>[];
     for (var i = 0; i < limit; i++) {
-      final lineW = measureStringWidth(textLines[i]);
+      final lineW = measureStringWidth(textLines[i].text);
       lineMeasurements.add(lineW);
       if (lineW > measuredWidth) {
         measuredWidth = lineW;
@@ -304,10 +537,21 @@ class TextElement extends Element {
       };
 
       final availableWidth = areaWidth - startX;
-      final visibleChars = lineWidth > availableWidth
-          ? textWidget._truncateToWidth(line, availableWidth)
-          : line;
-      _cachedLines.add(_RenderLine(visibleChars, startX));
+      final isTruncated = lineWidth > availableWidth;
+      final visibleChars = isTruncated
+          ? textWidget._truncateToWidth(line.text, availableWidth)
+          : line.text;
+      final visibleWidth = isTruncated
+          ? measureStringWidth(visibleChars)
+          : lineWidth;
+      _cachedLines.add(
+        _RenderLine(
+          visibleChars,
+          startX,
+          visibleWidth,
+          endsWithSoftHyphen: line.endsWithSoftHyphen && !isTruncated,
+        ),
+      );
     }
 
     return resolvedSize;
@@ -332,6 +576,13 @@ class TextElement extends Element {
         line.visibleChars,
         textWidget.style,
       );
+      if (line.endsWithSoftHyphen && line.visibleWidth > 0) {
+        buffer.setSoftHyphenCell(
+          area.x + line.startX + line.visibleWidth - 1,
+          area.y + i,
+          true,
+        );
+      }
     }
   }
 }

@@ -541,23 +541,77 @@ class Viewport implements Buffer {
   }
 
   @override
+  String? getCopySuffix(int x, int y) {
+    if (!_isInBounds(x, y)) return null;
+    return parent.getCopySuffix(bounds.x + x, bounds.y + y);
+  }
+
+  @override
+  void setCopySuffix(int x, int y, String? suffix) {
+    if (!_isInBounds(x, y)) return;
+    parent.setCopySuffix(bounds.x + x, bounds.y + y, suffix);
+  }
+
+  @override
+  void appendCopySuffix(int x, int y, String suffix) {
+    if (!_isInBounds(x, y)) return;
+    parent.appendCopySuffix(bounds.x + x, bounds.y + y, suffix);
+  }
+
+  @override
+  bool isSoftHyphenCell(int x, int y) {
+    if (!_isInBounds(x, y)) return false;
+    return parent.isSoftHyphenCell(bounds.x + x, bounds.y + y);
+  }
+
+  @override
+  void setSoftHyphenCell(int x, int y, bool value) {
+    if (!_isInBounds(x, y)) return;
+    parent.setSoftHyphenCell(bounds.x + x, bounds.y + y, value);
+  }
+
+  @override
   void writeString(int x, int y, String text, Style style) {
     final startX = x;
     var currentX = x;
     var currentY = y;
+    int? lastX;
+    int? lastY;
 
     for (final char in text.characters) {
       if (char == '\n') {
         currentX = startX;
         currentY++;
+        lastX = null;
+        lastY = null;
         continue;
       }
-      if (isZeroWidthGrapheme(char)) continue;
-      if (_isInBounds(currentX, currentY)) {
-        currentX += _writeCharInBounds(currentX, currentY, char, style);
-      } else {
-        currentX += 1;
+      if (isZeroWidthGrapheme(char)) {
+        if ((char == '\u200B' || char == '\u00AD') && lastX != null) {
+          appendCopySuffix(lastX, lastY!, char);
+        }
+        continue;
       }
+      if (!_isInBounds(currentX, currentY)) {
+        lastX = null;
+        lastY = null;
+        currentX += 1;
+        continue;
+      }
+      final (advance, wroteGlyph) = _writeCharInBounds(
+        currentX,
+        currentY,
+        char,
+        style,
+      );
+      if (wroteGlyph) {
+        lastX = currentX;
+        lastY = currentY;
+      } else {
+        lastX = null;
+        lastY = null;
+      }
+      currentX += advance;
     }
   }
 
@@ -589,7 +643,7 @@ class Viewport implements Buffer {
     }
   }
 
-  int _writeCharInBounds(int x, int y, String char, Style style) {
+  (int, bool) _writeCharInBounds(int x, int y, String char, Style style) {
     _clearOverwrittenWideChar(x, y);
     final isWide = isWideGrapheme(char);
     final fg = style.foreground?.argb ?? 0;
@@ -609,7 +663,7 @@ class Viewport implements Buffer {
         underlineColor: ulColor,
         uri: uri,
       );
-      return 1;
+      return (1, false);
     }
 
     parent.setAttributes(
@@ -622,7 +676,7 @@ class Viewport implements Buffer {
       underlineColor: ulColor,
       uri: uri,
     );
-    if (!isWide) return 1;
+    if (!isWide) return (1, true);
 
     if (x + 1 < bounds.width) {
       _clearNextWideFollower(x, y);
@@ -637,7 +691,7 @@ class Viewport implements Buffer {
         uri: uri,
       );
     }
-    return 2;
+    return (2, true);
   }
 }
 

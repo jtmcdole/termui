@@ -6,7 +6,7 @@ Shared interactive example layouts, runners, and scenarios reused across the nat
 
 Run from `packages/termui_shared_examples`:
 
-* **[widget_book.dart](example/widget_book.dart)**: A 20-page interactive widget catalog showcasing inputs, forms, tables, split panes, tabs, trees, animations, Braille canvas graphics, and Asciicast recording.
+* **[widget_book.dart](example/widget_book.dart)**: A 23-page interactive widget catalog showcasing inputs, forms, tables, split panes, tabs, trees, animations, Braille canvas graphics, Kitty protocol probes, shader text effects, Unicode text wrapping (`U+200B`/`U+00AD`), and Asciicast recording.
   ```bash
   dart run example/widget_book.dart
   ```

@@ -1435,6 +1435,43 @@ void main() {
           }
         },
       );
+      test(
+        'resolveLinkSpanDetailAt strips U+200B and U+00AD from plain-text URLs while preserving highlight spans',
+        () {
+          // Simulates VirtualTerminal._appendZeroWidthMark attaching U+200B
+          // to cells (e.g. '/\u200B') and trailing punctuation followed by U+200B.
+          final chars = [
+            ...'https:/'.split(''),
+            '/\u200B',
+            ...'github.com'.split(''),
+            '/\u200B',
+            ...'jtmcdole'.split(''),
+            '/\u00AD',
+            ...'termui'.split(''),
+            '.\u200B',
+            ' ',
+          ];
+          final lines = <VirtualLineSlice>[
+            (isWrapped: false, characters: chars, uris: null),
+          ];
+          VirtualLineSlice? lookup(int y) => y == 0 ? lines[0] : null;
+
+          final detail = TerminalSelectionController.resolveLinkSpanDetailAt(
+            lookup: lookup,
+            col: 10,
+            virtualRow: 0,
+          );
+          expect(detail, isNotNull);
+          expect(
+            detail!.link.uri,
+            equals('https://github.com/jtmcdole/termui'),
+          );
+          expect(
+            detail.rowSpans,
+            equals([(row: 0, startCol: 0, endCol: chars.length - 3)]),
+          );
+        },
+      );
     });
   });
 }
