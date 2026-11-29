@@ -84,10 +84,20 @@ final class _FixedVersionUpdateService implements UpdateService {
   );
 
   @override
+  Future<Set<CompanionBinary>> detectInstalledCompanions() async => const {};
+
+  @override
   Future<StagedUpdate> stageUpdate(
     AvailableUpdate update, {
+    Set<CompanionBinary> companions = const {},
     void Function(DownloadProgress progress)? onProgress,
   }) => Future<StagedUpdate>.error(UnsupportedError('unused'));
+
+  @override
+  Future<void> installCompanion(
+    CompanionBinary binary, {
+    void Function(DownloadProgress progress)? onProgress,
+  }) => Future<void>.error(UnsupportedError('unused'));
 
   @override
   bool hasSiblingInstances() => false;

@@ -334,16 +334,53 @@ final class IoUpdateService implements UpdateService {
     required bool includePrereleases,
     String? lastEtag,
     List<String> cachedTags = const [],
-  }) => _repository.checkForUpdates(
-    currentVersion: currentVersion,
-    includePrereleases: includePrereleases,
-    lastEtag: lastEtag,
-    cachedTags: cachedTags,
-  );
+  }) async {
+    final outcome = await _repository.checkForUpdates(
+      currentVersion: currentVersion,
+      includePrereleases: includePrereleases,
+      lastEtag: lastEtag,
+      cachedTags: cachedTags,
+    );
+    final installed = await detectInstalledCompanions();
+    return UpdateCheckOutcome(
+      availableUpdate: outcome.availableUpdate,
+      tagEtag: outcome.tagEtag,
+      cachedTags: outcome.cachedTags,
+      cacheTagState: outcome.cacheTagState,
+      installedCompanions: installed,
+    );
+  }
+
+  @override
+  Future<Set<CompanionBinary>> detectInstalledCompanions() async {
+    final companionRoot = _layout.lockAndCleanupDirPath;
+    if (companionRoot == null) return const {};
+    final binDir = p.join(companionRoot, 'bin');
+    if (await FileSystemEntity.type(binDir, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return const {};
+    }
+    final isWindows = _layout.operatingSystem == 'windows';
+    final detected = <CompanionBinary>{};
+    for (final binary in CompanionBinary.values) {
+      final exePath = p.join(
+        binDir,
+        binary.executableName(isWindows: isWindows),
+      );
+      if (await FileSystemEntity.type(exePath, followLinks: false) ==
+          FileSystemEntityType.file) {
+        detected.add(binary);
+      }
+    }
+    return detected.isEmpty
+        ? const {}
+        : Set<CompanionBinary>.unmodifiable(detected);
+  }
 
   @override
   Future<StagedUpdate> stageUpdate(
     AvailableUpdate update, {
+    Set<CompanionBinary> companions = const {},
     void Function(DownloadProgress progress)? onProgress,
   }) async {
     final asset = update.asset;
@@ -361,8 +398,13 @@ final class IoUpdateService implements UpdateService {
         'In-place updates are unavailable for this installation.',
       );
     }
+    final requestedCompanions = _resolveRequestedCompanions(update, companions);
+    var totalDownloadBytes = asset.size;
+    for (final item in requestedCompanions) {
+      totalDownloadBytes += item.asset.size;
+    }
 
-    await _ensureFreeDiskHeadroom(lockDir, asset.size);
+    await _ensureFreeDiskHeadroom(lockDir, totalDownloadBytes);
     final updateLock = PortableUpdateLock.tryAcquire(lockDir);
     if (updateLock == null) {
       throw const UpdateException(
@@ -376,14 +418,44 @@ final class IoUpdateService implements UpdateService {
         uri: asset.browserDownloadUrl,
         destinationFile: archiveFile,
         expectedBytes: asset.size,
-        onProgress: onProgress,
+        onProgress: _offsetProgress(
+          onProgress,
+          completedBytes: 0,
+          totalBytes: totalDownloadBytes,
+        ),
       );
-      return await _verifyAndExtractStagedArchive(
+      final baseStaged = await _verifyAndExtractStagedArchive(
         update: update,
         asset: asset,
         archivePath: archiveFile.path,
         stagingDir: stagingDir,
         portableRoot: portableRoot,
+      );
+      var completedBytes = asset.size;
+      final stagedCompanions = <StagedCompanionUpdate>[];
+      for (final (:binary, asset: compAsset) in requestedCompanions) {
+        stagedCompanions.add(
+          await _downloadAndExtractCompanion(
+            binary: binary,
+            asset: compAsset,
+            stagingDir: stagingDir,
+            targetRoot: lockDir,
+            onProgress: _offsetProgress(
+              onProgress,
+              completedBytes: completedBytes,
+              totalBytes: totalDownloadBytes,
+            ),
+          ),
+        );
+        completedBytes += compAsset.size;
+      }
+      return StagedUpdate(
+        update: baseStaged.update,
+        stagingDirPath: baseStaged.stagingDirPath,
+        stagedPayloadPath: baseStaged.stagedPayloadPath,
+        portableRootPath: baseStaged.portableRootPath,
+        manifestEntries: baseStaged.manifestEntries,
+        stagedCompanions: stagedCompanions,
       );
     } catch (_) {
       await _deleteQuietly(stagingDir);
@@ -391,6 +463,166 @@ final class IoUpdateService implements UpdateService {
     } finally {
       updateLock.release();
     }
+  }
+
+  @override
+  Future<void> installCompanion(
+    CompanionBinary binary, {
+    void Function(DownloadProgress progress)? onProgress,
+  }) async {
+    final lockDir = _layout.lockAndCleanupDirPath;
+    final stagingDir = _layout.stagingDirPath;
+    if (_capability != SelfUpdateCapability.supported ||
+        lockDir == null ||
+        stagingDir == null) {
+      throw const UpdateException(
+        'Companion downloads are unavailable for this installation.',
+      );
+    }
+    final tagName = '$kFtermReleaseTagPrefix$currentVersion';
+    final release = await _repository.fetchReleaseForTag(
+      tagName: tagName,
+      version: currentVersion,
+    );
+    final asset = release.companionAssets[binary];
+    if (asset == null) {
+      throw UpdateException(
+        'No prebuilt ${binary.displayName} archive is available in $tagName.',
+      );
+    }
+    await _ensureFreeDiskHeadroom(lockDir, asset.size);
+    final updateLock = PortableUpdateLock.tryAcquire(lockDir);
+    if (updateLock == null) {
+      throw const UpdateException(
+        'Another fterm window is currently staging an update.',
+      );
+    }
+    try {
+      await _preparePrivateStagingDir(stagingDir);
+      final stagedCompanion = await _downloadAndExtractCompanion(
+        binary: binary,
+        asset: asset,
+        stagingDir: stagingDir,
+        targetRoot: lockDir,
+        onProgress: onProgress,
+      );
+      if (_layout.operatingSystem == 'windows') {
+        await performWindowsCompanionSwaps([stagedCompanion]);
+      } else {
+        performPosixCompanionSwaps([stagedCompanion]);
+      }
+      deleteCompanionBackupsQuietly(stagedCompanion);
+    } finally {
+      await _deleteQuietly(stagingDir);
+      updateLock.release();
+    }
+  }
+
+  static List<({CompanionBinary binary, ReleaseAssetInfo asset})>
+  _resolveRequestedCompanions(
+    AvailableUpdate update,
+    Set<CompanionBinary> companions,
+  ) {
+    final ordered = <({CompanionBinary binary, ReleaseAssetInfo asset})>[];
+    for (final binary in CompanionBinary.values) {
+      if (!companions.contains(binary)) continue;
+      final asset = update.companionAssets[binary];
+      if (asset == null) {
+        throw UpdateException(
+          'No prebuilt ${binary.displayName} archive is available for this platform.',
+        );
+      }
+      ordered.add((binary: binary, asset: asset));
+    }
+    return ordered;
+  }
+
+  static void Function(DownloadProgress progress)? _offsetProgress(
+    void Function(DownloadProgress progress)? onProgress, {
+    required int completedBytes,
+    required int totalBytes,
+  }) {
+    if (onProgress == null) return null;
+    return (progress) => onProgress(
+      DownloadProgress(
+        receivedBytes: completedBytes + progress.receivedBytes,
+        totalBytes: totalBytes,
+      ),
+    );
+  }
+
+  Future<StagedCompanionUpdate> _downloadAndExtractCompanion({
+    required CompanionBinary binary,
+    required ReleaseAssetInfo asset,
+    required String stagingDir,
+    required String targetRoot,
+    void Function(DownloadProgress progress)? onProgress,
+  }) async {
+    final archiveFile = File(p.join(stagingDir, asset.name));
+    await _repository.httpClient.downloadToFile(
+      uri: asset.browserDownloadUrl,
+      destinationFile: archiveFile,
+      expectedBytes: asset.size,
+      onProgress: onProgress,
+    );
+    final extractedDir = p.join(stagingDir, 'companions', binary.id);
+    await Directory(extractedDir).create(recursive: true);
+
+    final isWindows = _layout.operatingSystem == 'windows';
+    final expectedSize = asset.size;
+    final expectedSha = asset.sha256Hex;
+    final archivePath = archiveFile.path;
+    final List<String> swapEntries;
+    if (isWindows) {
+      final requiredFiles = requiredCompanionFiles(binary, isWindows: true);
+      swapEntries = await Isolate.run(() async {
+        await verifyFileSizeAndSha256(
+          filePath: archivePath,
+          expectedSize: expectedSize,
+          expectedSha256Hex: expectedSha,
+        );
+        extractAndValidateWindowsZip(
+          zipPath: archivePath,
+          outputDirPath: extractedDir,
+          requiredFiles: requiredFiles,
+        );
+        return collectCompanionSwapEntries(
+          extractedDir,
+          binary,
+          isWindows: true,
+        );
+      });
+      await _deleteQuietly(archivePath);
+    } else {
+      await Isolate.run(() async {
+        await verifyFileSizeAndSha256(
+          filePath: archivePath,
+          expectedSize: expectedSize,
+          expectedSha256Hex: expectedSha,
+        );
+        await inspectTarGzStream(tarGzPath: archivePath);
+      });
+      await _extractUnixTarGz(archivePath, extractedDir);
+      await _deleteQuietly(archivePath);
+      if (_layout.operatingSystem == 'macos') {
+        await _processRunner('/usr/bin/xattr', [
+          '-dr',
+          'com.apple.quarantine',
+          extractedDir,
+        ]);
+      }
+      swapEntries = collectCompanionSwapEntries(
+        extractedDir,
+        binary,
+        isWindows: false,
+      );
+    }
+    return StagedCompanionUpdate(
+      binary: binary,
+      stagedPayloadPath: extractedDir,
+      targetRootPath: targetRoot,
+      swapEntries: swapEntries,
+    );
   }
 
   Future<void> _ensureFreeDiskHeadroom(String dirPath, int assetSize) async {
@@ -612,6 +844,7 @@ final class IoUpdateService implements UpdateService {
             targetAppPath: staged.portableRootPath,
             relaunch: relaunch,
             relaunchArgs: relaunchArgs,
+            companionSwaps: staged.stagedCompanions,
             detachedLauncher: _detachedLauncher,
           );
         case 'linux':
@@ -620,10 +853,11 @@ final class IoUpdateService implements UpdateService {
             targetDirPath: staged.portableRootPath,
             relaunch: relaunch,
             relaunchArgs: relaunchArgs,
+            companionSwaps: staged.stagedCompanions,
             detachedLauncher: _detachedLauncher,
           );
         case 'windows':
-          await _spawnWindowsStagedSwapper(
+          await _applyWindowsUpdateWithCompanions(
             staged: staged,
             relaunch: relaunch,
             relaunchArgs: relaunchArgs,
@@ -645,6 +879,28 @@ final class IoUpdateService implements UpdateService {
     _instanceLock?.release();
     _instanceLock = null;
     _exitFn(0);
+  }
+
+  Future<void> _applyWindowsUpdateWithCompanions({
+    required StagedUpdate staged,
+    required bool relaunch,
+    required List<String> relaunchArgs,
+  }) async {
+    final appliedCompanions = staged.stagedCompanions.isEmpty
+        ? null
+        : await performWindowsCompanionSwaps(staged.stagedCompanions);
+    try {
+      await _spawnWindowsStagedSwapper(
+        staged: staged,
+        relaunch: relaunch,
+        relaunchArgs: relaunchArgs,
+      );
+    } on Object {
+      if (appliedCompanions != null) {
+        await rollbackWindowsCompanionSwaps(appliedCompanions);
+      }
+      rethrow;
+    }
   }
 
   Future<void> _spawnWindowsStagedSwapper({

@@ -459,8 +459,12 @@ final class _ControllableUpdateService implements UpdateService {
   }
 
   @override
+  Future<Set<CompanionBinary>> detectInstalledCompanions() async => const {};
+
+  @override
   Future<StagedUpdate> stageUpdate(
     AvailableUpdate update, {
+    Set<CompanionBinary> companions = const {},
     void Function(DownloadProgress progress)? onProgress,
   }) {
     _progressListener = onProgress;
@@ -486,6 +490,12 @@ final class _ControllableUpdateService implements UpdateService {
       ),
     );
   }
+
+  @override
+  Future<void> installCompanion(
+    CompanionBinary binary, {
+    void Function(DownloadProgress progress)? onProgress,
+  }) async {}
 
   @override
   bool hasSiblingInstances() => false;

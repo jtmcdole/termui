@@ -201,32 +201,36 @@ bool _isWindowsHostArm64(Map<String, String> env) =>
     env['PROCESSOR_ARCHITEW6432']?.trim().toUpperCase() == 'ARM64' ||
     env['PROCESSOR_ARCHITECTURE']?.trim().toUpperCase() == 'ARM64';
 
-/// Resolves the primary and optional fallback archive filenames for [target].
+/// Resolves the primary and optional fallback archive filenames for [target]
+/// and [archivePrefix] (`'fterm'`, `'termui_cast'`, or `'termui_cast_server'`).
 ({String? primary, String? fallback, String? missingMessage})
-assetNamesForTarget(DesktopTargetPlatform target) => switch (target) {
+assetNamesForTarget(
+  DesktopTargetPlatform target, {
+  String archivePrefix = 'fterm',
+}) => switch (target) {
   DesktopTargetPlatform.macosArm64 => (
-    primary: 'fterm-macos-arm64.tar.gz',
+    primary: '$archivePrefix-macos-arm64.tar.gz',
     fallback: null,
     missingMessage: 'No prebuilt archive for macos-arm64 in this release.',
   ),
   DesktopTargetPlatform.linuxX64 => (
-    primary: 'fterm-linux-x64.tar.gz',
+    primary: '$archivePrefix-linux-x64.tar.gz',
     fallback: null,
     missingMessage: 'No prebuilt archive for linux-x64 in this release.',
   ),
   DesktopTargetPlatform.linuxArm64 => (
-    primary: 'fterm-linux-arm64.tar.gz',
+    primary: '$archivePrefix-linux-arm64.tar.gz',
     fallback: null,
     missingMessage: 'No prebuilt archive for linux-arm64 in this release.',
   ),
   DesktopTargetPlatform.windowsX64 => (
-    primary: 'fterm-windows-x64.zip',
+    primary: '$archivePrefix-windows-x64.zip',
     fallback: null,
     missingMessage: 'No prebuilt archive for windows-x64 in this release.',
   ),
   DesktopTargetPlatform.windowsArm64 => (
-    primary: 'fterm-windows-arm64.zip',
-    fallback: 'fterm-windows-x64.zip',
+    primary: '$archivePrefix-windows-arm64.zip',
+    fallback: '$archivePrefix-windows-x64.zip',
     missingMessage: 'No prebuilt archive for windows-arm64 in this release.',
   ),
   DesktopTargetPlatform.unsupported => (
@@ -373,6 +377,23 @@ final class IoUpdateRepository {
     return parsed;
   }
 
+  /// Fetches and verifies a specific immutable GitHub Release by [tagName]
+  /// (for example `fterm-v0.10.0` when installing a missing companion binary).
+  Future<AvailableUpdate> fetchReleaseForTag({
+    required String tagName,
+    required FtermSemVer version,
+  }) async {
+    final result = await _inspectCandidateRelease(
+      tagName: tagName,
+      version: version,
+      includePrereleases: true,
+    );
+    if (result.update case final update?) {
+      return update;
+    }
+    throw UpdateException('Release $tagName is not published on GitHub yet.');
+  }
+
   Future<({AvailableUpdate? update, bool isTransientMissOrDraft})>
   _inspectCandidateRelease({
     required String tagName,
@@ -428,7 +449,9 @@ final class IoUpdateRepository {
       final String s => DateTime.tryParse(s)?.toUtc(),
       _ => null,
     };
-    final (asset, reason) = _matchReleaseAsset(json['assets']);
+    final assetsByName = _indexReleaseAssets(json['assets']);
+    final (asset, reason) = _matchReleaseAsset(assetsByName);
+    final companionAssets = _matchCompanionAssets(assetsByName);
     return AvailableUpdate(
       version: version,
       tagName: tagName,
@@ -438,30 +461,51 @@ final class IoUpdateRepository {
       publishedAt: publishedAt,
       asset: asset,
       unavailableAssetReason: reason,
+      companionAssets: companionAssets,
     );
   }
 
-  (ReleaseAssetInfo?, String?) _matchReleaseAsset(Object? rawAssets) {
-    final (:primary, :fallback, :missingMessage) = assetNamesForTarget(
-      targetPlatform,
-    );
-    if (primary == null) {
-      return (null, missingMessage);
-    }
-    if (rawAssets is! List<Object?>) {
-      return (null, missingMessage);
-    }
-    final byName = <String, Map<Object?, Object?>>{
+  static Map<String, Map<Object?, Object?>> _indexReleaseAssets(
+    Object? rawAssets,
+  ) {
+    if (rawAssets is! List<Object?>) return const {};
+    return <String, Map<Object?, Object?>>{
       for (final item in rawAssets)
         if (item case final Map<Object?, Object?> map)
           if (map['name'] case final String name) name: map,
     };
+  }
+
+  (ReleaseAssetInfo?, String?) _matchReleaseAsset(
+    Map<String, Map<Object?, Object?>> byName, {
+    String archivePrefix = 'fterm',
+  }) {
+    final (:primary, :fallback, :missingMessage) = assetNamesForTarget(
+      targetPlatform,
+      archivePrefix: archivePrefix,
+    );
+    if (primary == null || byName.isEmpty) {
+      return (null, missingMessage);
+    }
     final chosenMap =
         byName[primary] ?? (fallback == null ? null : byName[fallback]);
     if (chosenMap == null) {
       return (null, missingMessage);
     }
     return (_parseValidatedAsset(chosenMap), null);
+  }
+
+  Map<CompanionBinary, ReleaseAssetInfo> _matchCompanionAssets(
+    Map<String, Map<Object?, Object?>> byName,
+  ) {
+    if (byName.isEmpty) return const {};
+    return <CompanionBinary, ReleaseAssetInfo>{
+      for (final binary in CompanionBinary.values)
+        binary: ?_matchReleaseAsset(
+          byName,
+          archivePrefix: binary.assetPrefix,
+        ).$1,
+    };
   }
 
   static ReleaseAssetInfo _parseValidatedAsset(Map<Object?, Object?> map) {

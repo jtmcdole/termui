@@ -1838,6 +1838,12 @@ final class SettingsUpdatesSection extends StatefulWidget {
 final class _SettingsUpdatesSectionState extends State<SettingsUpdatesSection> {
   bool _awaitingRestartConfirm = false;
 
+  @override
+  void initState() {
+    super.initState();
+    unawaited(widget.workspace.updateViewModel.refreshInstalledCompanions());
+  }
+
   void _onRestartPressed(UpdateViewModel vm) {
     final counts = widget.workspace.activeLocalSessionCounts;
     if (counts.activeLocalShells > 0 || counts.activeLiveShares > 0) {
@@ -1864,18 +1870,35 @@ final class _SettingsUpdatesSectionState extends State<SettingsUpdatesSection> {
         );
     return ListenableBuilder(
       listenable: vm,
-      builder: (_, _) => _UpdatesApplicationPanel(
-        workspace: widget.workspace,
-        vm: vm,
-        palette: widget.palette,
-        capabilities: capabilities,
-        onOpenUrl: widget.onOpenUrl,
-        filter: widget.filter,
-        awaitingRestartConfirm: _awaitingRestartConfirm,
-        onRestartPressed: () => _onRestartPressed(vm),
-        onConfirmRestart: () => _confirmRestart(vm),
-        onCancelRestart: () => setState(() => _awaitingRestartConfirm = false),
-      ),
+      builder: (_, _) {
+        final appPanel = _UpdatesApplicationPanel(
+          workspace: widget.workspace,
+          vm: vm,
+          palette: widget.palette,
+          capabilities: capabilities,
+          onOpenUrl: widget.onOpenUrl,
+          filter: widget.filter,
+          awaitingRestartConfirm: _awaitingRestartConfirm,
+          onRestartPressed: () => _onRestartPressed(vm),
+          onConfirmRestart: () => _confirmRestart(vm),
+          onCancelRestart: () =>
+              setState(() => _awaitingRestartConfirm = false),
+        );
+        final showCompanions =
+            widget.filter.onlyPanelId == null && vm.capability == .supported;
+        if (!showCompanions) return appPanel;
+        return SettingsSpacedColumn(
+          spacing: 10,
+          children: [
+            appPanel,
+            _CompanionBinariesPanel(
+              vm: vm,
+              palette: widget.palette,
+              filter: widget.filter,
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -1907,7 +1930,10 @@ final class _UpdatesApplicationPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isBusy = vm.status == .checking || vm.status == .downloading;
+    final isBusy =
+        vm.status == .checking ||
+        vm.status == .downloading ||
+        vm.installingCompanion != null;
     return BlenderSettingsPanel(
       id: 'updates-application',
       title: 'Application Updates',
@@ -2078,6 +2104,18 @@ final class _UpdateReleaseCard extends StatelessWidget {
                 style: TextStyle(color: palette.muted, fontSize: 11),
               ),
             ],
+            if (vm.capability == .supported &&
+                update.asset != null &&
+                vm.availableCompanionUpgrades.isNotEmpty &&
+                vm.status != .downloading &&
+                vm.status != .readyToRestart) ...[
+              const SizedBox(height: 8),
+              _CompanionUpgradeCheckboxes(
+                vm: vm,
+                update: update,
+                palette: palette,
+              ),
+            ],
             const SizedBox(height: 8),
             if (vm.status == .downloading) ...[
               LinearProgressIndicator(
@@ -2141,9 +2179,17 @@ final class _UpdateReadyControls extends StatelessWidget {
     final impact = formatActiveSessionImpact(
       workspace.activeLocalSessionCounts,
     );
+    final stagedCompanions = vm.stagedUpdate?.stagedCompanions ?? const [];
     return SettingsSpacedColumn(
       spacing: 8,
       children: [
+        if (stagedCompanions.isNotEmpty)
+          Text(
+            'Staged with fterm: '
+            '${[for (final c in stagedCompanions) c.binary.displayName].join(', ')}',
+            key: const ValueKey('settings-update-staged-companions'),
+            style: TextStyle(color: palette.muted, fontSize: 11),
+          ),
         BlenderCheckboxRow(
           label: 'Apply on Quit',
           caption: 'Install staged update when fterm closes',
@@ -2212,7 +2258,9 @@ final class _UpdateActionButtons extends StatelessWidget {
         if (canDownload)
           FilledButton(
             key: const ValueKey('settings-update-download'),
-            onPressed: () => unawaited(vm.downloadAvailableUpdate()),
+            onPressed: vm.installingCompanion != null
+                ? null
+                : () => unawaited(vm.downloadAvailableUpdate()),
             child: Text(
               vm.status == .error ? 'Retry Download' : 'Download Update',
             ),
@@ -2222,6 +2270,201 @@ final class _UpdateActionButtons extends StatelessWidget {
             key: const ValueKey('settings-update-open-release'),
             onPressed: () => onOpenUrl(update.htmlUrl),
             child: const Text('Open GitHub Release'),
+          ),
+      ],
+    );
+  }
+}
+
+final class _CompanionUpgradeCheckboxes extends StatelessWidget {
+  final UpdateViewModel vm;
+  final AvailableUpdate update;
+  final FtermOverlayPalette palette;
+
+  const _CompanionUpgradeCheckboxes({
+    required this.vm,
+    required this.update,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SettingsSpacedColumn(
+      spacing: 6,
+      children: [
+        for (final binary in vm.availableCompanionUpgrades)
+          BlenderCheckboxRow(
+            label: 'Upgrade ${binary.displayName}',
+            caption: _captionFor(binary),
+            value: vm.isCompanionSelected(binary),
+            controlKey: ValueKey('settings-update-companion-${binary.id}'),
+            palette: palette,
+            onChanged: (selected) => vm.setCompanionSelected(binary, selected),
+          ),
+      ],
+    );
+  }
+
+  String _captionFor(CompanionBinary binary) {
+    final size = update.companionAssets[binary]?.size;
+    if (size == null) return 'Detected in bin/';
+    final mb = (size / (1024 * 1024)).toStringAsFixed(1);
+    return 'Detected in bin/ ($mb MB)';
+  }
+}
+
+final class _CompanionBinariesPanel extends StatelessWidget {
+  final UpdateViewModel vm;
+  final FtermOverlayPalette palette;
+  final SettingsPanelFilter filter;
+
+  const _CompanionBinariesPanel({
+    required this.vm,
+    required this.palette,
+    required this.filter,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return BlenderSettingsPanel(
+      id: 'updates-companions',
+      title: 'Companion Binaries',
+      categoryBreadcrumb: filter.categoryBreadcrumb,
+      expanded: filter.panelExpanded('updates-companions'),
+      onToggleExpanded: filter.toggleFor('updates-companions'),
+      palette: palette,
+      child: SettingsSpacedColumn(
+        key: const ValueKey('settings-companions-section'),
+        spacing: 8,
+        children: [
+          for (final binary in CompanionBinary.values)
+            _CompanionBinaryRow(vm: vm, binary: binary, palette: palette),
+        ],
+      ),
+    );
+  }
+}
+
+final class _CompanionBinaryRow extends StatelessWidget {
+  final UpdateViewModel vm;
+  final CompanionBinary binary;
+  final FtermOverlayPalette palette;
+
+  const _CompanionBinaryRow({
+    required this.vm,
+    required this.binary,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final installed = vm.installedCompanions.contains(binary);
+    final isInstallingThis = vm.installingCompanion == binary;
+    final isBusy =
+        vm.status == .checking ||
+        vm.status == .downloading ||
+        vm.installingCompanion != null;
+    final errorMsg = vm.companionError(binary);
+    final buttonLabel = switch ((isInstallingThis, errorMsg != null)) {
+      (true, _) => 'Downloading…',
+      (false, true) => 'Retry Download',
+      (false, false) => 'Download',
+    };
+
+    return BlenderPropertyRow(
+      label: binary.displayName,
+      palette: palette,
+      crossAxisAlignment: .start,
+      control: Align(
+        alignment: .centerLeft,
+        child: installed
+            ? _CompanionInstalledBadge(binary: binary, palette: palette)
+            : OutlinedButton.icon(
+                key: ValueKey('settings-companion-install-${binary.id}'),
+                onPressed: isBusy
+                    ? null
+                    : () => unawaited(vm.installCompanion(binary)),
+                icon: const Icon(Icons.download_outlined, size: 14),
+                label: Text(buttonLabel),
+              ),
+      ),
+      hint: SettingsSpacedColumn(
+        spacing: 4,
+        children: [
+          Text(
+            installed
+                ? binary.description
+                : '${binary.description} · Downloads from fterm-v${vm.currentVersion}',
+            style: TextStyle(color: palette.muted, fontSize: 10.5),
+          ),
+          if (isInstallingThis)
+            _CompanionDownloadProgress(
+              binary: binary,
+              progress: vm.companionProgress,
+              palette: palette,
+            ),
+          if (errorMsg != null)
+            Text(
+              errorMsg,
+              key: ValueKey('settings-companion-error-${binary.id}'),
+              style: TextStyle(color: palette.danger, fontSize: 11),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _CompanionInstalledBadge extends StatelessWidget {
+  final CompanionBinary binary;
+  final FtermOverlayPalette palette;
+
+  const _CompanionInstalledBadge({required this.binary, required this.palette});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      key: ValueKey('settings-companion-installed-${binary.id}'),
+      mainAxisSize: .min,
+      children: [
+        Icon(Icons.check_circle_outline, size: 14, color: palette.accent),
+        const SizedBox(width: 6),
+        Text(
+          'Installed (bin/${binary.id})',
+          style: TextStyle(color: palette.muted, fontSize: 11),
+        ),
+      ],
+    );
+  }
+}
+
+final class _CompanionDownloadProgress extends StatelessWidget {
+  final CompanionBinary binary;
+  final DownloadProgress? progress;
+  final FtermOverlayPalette palette;
+
+  const _CompanionDownloadProgress({
+    required this.binary,
+    required this.progress,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final active = progress;
+    final hasTotal = active != null && active.totalBytes > 0;
+    return SettingsSpacedColumn(
+      spacing: 4,
+      children: [
+        LinearProgressIndicator(
+          key: ValueKey('settings-companion-progress-${binary.id}'),
+          value: hasTotal ? active.fraction : null,
+        ),
+        if (hasTotal)
+          Text(
+            '${(active.receivedBytes / (1024 * 1024)).toStringAsFixed(1)} / '
+            '${(active.totalBytes / (1024 * 1024)).toStringAsFixed(1)} MB',
+            style: TextStyle(color: palette.muted, fontSize: 10),
           ),
       ],
     );
