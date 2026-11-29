@@ -592,6 +592,225 @@ void main() {
         check(
           env.port.slot.state,
         ).equals(ClientSessionSyncState.awaitingKeyframe);
+
+        // 6. Byte cap: three 12 MiB pending assemblies exceed maxPendingKittyAssemblyBytes (32 MiB)
+        // and evict the oldest pending assembly (image 200).
+        await syncAt(6);
+        const twelveMiB = 12 * 1024 * 1024;
+        const tailBytes = 8192;
+        const totalAnimBytes = twelveMiB + tailBytes; // 2048 * 1537 * 4
+        final bigPool = Uint8List(20 * 1024 * 1024);
+        final chunk12MiB = Uint8List.sublistView(bigPool, 0, twelveMiB);
+        final chunkTail = Uint8List(tailBytes);
+        for (var i = 0; i < 3; i++) {
+          env.port.slot.ingestKittyStateFrame(
+            KittyStateFrame(
+              sessionId: sessionId,
+              payload: CastKittyAnimationFrameChunk(
+                imageId: 200 + i,
+                frameNumber: 2,
+                pixelWidth: 2048,
+                pixelHeight: 1537,
+                gridCols: 1,
+                gridRows: 1,
+                totalDecodedBytes: totalAnimBytes,
+                totalWireBytes: totalAnimBytes,
+                chunkIndex: 0,
+                chunkCount: 2,
+                data: chunk12MiB,
+              ),
+            ),
+          );
+        }
+        // Newest assembly (202) completes cleanly.
+        env.port.slot.ingestKittyStateFrame(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 202,
+              frameNumber: 2,
+              pixelWidth: 2048,
+              pixelHeight: 1537,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: totalAnimBytes,
+              totalWireBytes: totalAnimBytes,
+              chunkIndex: 1,
+              chunkCount: 2,
+              data: chunkTail,
+            ),
+          ),
+        );
+        check(env.port.slot.kittyRegistry.lookupAnimation(202)).isNotNull();
+
+        // Oldest assembly (200) was byte-evicted, so its continuation chunk triggers recovery.
+        env.port.slot.ingestKittyStateFrame(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 200,
+              frameNumber: 2,
+              pixelWidth: 2048,
+              pixelHeight: 1537,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: totalAnimBytes,
+              totalWireBytes: totalAnimBytes,
+              chunkIndex: 1,
+              chunkCount: 2,
+              data: chunkTail,
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        check(
+          env.port.slot.state,
+        ).equals(ClientSessionSyncState.awaitingKeyframe);
+
+        // 7. Single assembly exceeding maxPendingKittyAssemblyBytes on append triggers recovery.
+        await syncAt(7);
+        env.port.slot.ingestKittyStateFrame(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 210,
+              frameNumber: 2,
+              pixelWidth: 4096,
+              pixelHeight: 2560,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: bigPool.length * 2,
+              totalWireBytes: bigPool.length * 2,
+              chunkIndex: 0,
+              chunkCount: 2,
+              data: bigPool,
+            ),
+          ),
+        );
+        env.port.slot.ingestKittyStateFrame(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 210,
+              frameNumber: 2,
+              pixelWidth: 4096,
+              pixelHeight: 2560,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: bigPool.length * 2,
+              totalWireBytes: bigPool.length * 2,
+              chunkIndex: 1,
+              chunkCount: 2,
+              data: bigPool,
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        check(
+          env.port.slot.state,
+        ).equals(ClientSessionSyncState.awaitingKeyframe);
+      },
+    );
+
+    test(
+      'bounds deferred Kitty playback entries with FIFO eviction at maxDeferredKittyPlayback',
+      () async {
+        const sessionId = SessionId('kitty-deferred-cap');
+        final env = await _openConnectedPort(sessionId);
+        addTearDown(() async {
+          await env.port.dispose();
+          await env.repo.dispose();
+          await env.server.close();
+        });
+
+        env.server.send(
+          BufferSnapshotFrame(
+            snapshot: _makeSnapshot(sessionId: sessionId, seq: 1),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        const cap = SessionSlot.maxDeferredKittyPlayback;
+        for (var i = 0; i < cap; i++) {
+          env.port.slot.ingestKittyStateFrame(
+            KittyStateFrame(
+              sessionId: sessionId,
+              payload: CastKittyAnimationPlayback(
+                imageId: 300 + i,
+                playback: .running,
+                loopCount: 2,
+                currentFrameNumber: 1,
+                frame1GapMs: 95,
+              ),
+            ),
+          );
+        }
+
+        // Refresh image 300 so image 301 becomes oldest, then insert one more beyond cap.
+        env.port.slot.ingestKittyStateFrame(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationPlayback(
+              imageId: 300,
+              playback: .running,
+              loopCount: 3,
+              currentFrameNumber: 1,
+              frame1GapMs: 105,
+            ),
+          ),
+        );
+        env.port.slot.ingestKittyStateFrame(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationPlayback(
+              imageId: 300 + cap,
+              playback: .running,
+              loopCount: 4,
+              currentFrameNumber: 1,
+              frame1GapMs: 115,
+            ),
+          ),
+        );
+
+        final rootRgba = _rgbaBytes(2, 2, 33);
+        void sendRoot(int imageId) {
+          env.port.slot.ingestKittyImageChunk(
+            KittyImageChunkFrame(
+              sessionId: sessionId,
+              imageId: imageId,
+              pixelWidth: 2,
+              pixelHeight: 2,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: rootRgba.length,
+              totalWireBytes: rootRgba.length,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: rootRgba,
+            ),
+          );
+        }
+
+        // Image 301 was oldest and evicted -> root image has no deferred animation playback.
+        sendRoot(301);
+        check(env.port.slot.kittyRegistry.lookupAnimation(301)).isNull();
+
+        // Refreshed image 300 and newest image (300 + cap) retained their deferred playback.
+        sendRoot(300);
+        final anim300 = env.port.slot.kittyRegistry.lookupAnimation(300);
+        check(anim300).isNotNull();
+        check(anim300!.playback).equals(KittyAnimationPlayback.running);
+        check(anim300.loopCount).equals(3);
+        check(anim300.frames[0].gapMs).equals(105);
+
+        sendRoot(300 + cap);
+        final animNewest = env.port.slot.kittyRegistry.lookupAnimation(
+          300 + cap,
+        );
+        check(animNewest).isNotNull();
+        check(animNewest!.playback).equals(KittyAnimationPlayback.running);
+        check(animNewest.loopCount).equals(4);
+        check(animNewest.frames[0].gapMs).equals(115);
       },
     );
 
@@ -899,6 +1118,252 @@ void main() {
         check(anim52.playback).equals(KittyAnimationPlayback.running);
         check(anim52.loopCount).equals(4);
         check(anim52.frames[0].gapMs).equals(70);
+      },
+    );
+
+    test(
+      'preserves deferred frame1GapMs on follow-up playback, applies deferred playback for 0x1E frame 1, and reconciles delta kittyUpserts',
+      () async {
+        const sessionId = SessionId('kitty-ooo-merge-and-reconcile');
+        final env = await _openConnectedPort(sessionId);
+        addTearDown(() async {
+          await env.port.dispose();
+          await env.repo.dispose();
+          await env.server.close();
+        });
+
+        env.server.send(
+          BufferSnapshotFrame(
+            snapshot: _makeSnapshot(sessionId: sessionId, seq: 1),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final rootRgba = _rgbaBytes(2, 2, 41);
+        final frame2Rgba = _rgbaBytes(2, 2, 42);
+
+        // 1. Follow-up playback omitting frame1GapMs before any animation or root exists (!applied path).
+        env.server.send(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationPlayback(
+              imageId: 53,
+              playback: .loading,
+              loopCount: 1,
+              currentFrameNumber: 1,
+              frame1GapMs: 135,
+            ),
+          ),
+        );
+        env.server.send(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationPlayback(
+              imageId: 53,
+              playback: .running,
+              loopCount: 3,
+              currentFrameNumber: 1,
+            ),
+          ),
+        );
+        env.server.send(
+          KittyImageChunkFrame(
+            sessionId: sessionId,
+            imageId: 53,
+            pixelWidth: 2,
+            pixelHeight: 2,
+            gridCols: 1,
+            gridRows: 1,
+            totalDecodedBytes: rootRgba.length,
+            totalWireBytes: rootRgba.length,
+            chunkIndex: 0,
+            chunkCount: 1,
+            data: rootRgba,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        final anim53 = env.port.slot.kittyRegistry.lookupAnimation(53)!;
+        check(anim53.playback).equals(KittyAnimationPlayback.running);
+        check(anim53.loopCount).equals(3);
+        check(anim53.frames[0].gapMs).equals(135);
+
+        // 2. Follow-up playback omitting frame1GapMs when frame 2 exists without frame 1 (applied path).
+        env.server.send(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 54,
+              frameNumber: 2,
+              gapMs: 60,
+              pixelWidth: 2,
+              pixelHeight: 2,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: frame2Rgba.length,
+              totalWireBytes: frame2Rgba.length,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: frame2Rgba,
+            ),
+          ),
+        );
+        env.server.send(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationPlayback(
+              imageId: 54,
+              playback: .loading,
+              loopCount: 1,
+              currentFrameNumber: 2,
+              frame1GapMs: 145,
+            ),
+          ),
+        );
+        env.server.send(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationPlayback(
+              imageId: 54,
+              playback: .running,
+              loopCount: 2,
+              currentFrameNumber: 1,
+            ),
+          ),
+        );
+        env.server.send(
+          KittyImageChunkFrame(
+            sessionId: sessionId,
+            imageId: 54,
+            pixelWidth: 2,
+            pixelHeight: 2,
+            gridCols: 1,
+            gridRows: 1,
+            totalDecodedBytes: rootRgba.length,
+            totalWireBytes: rootRgba.length,
+            chunkIndex: 0,
+            chunkCount: 1,
+            data: rootRgba,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        final anim54 = env.port.slot.kittyRegistry.lookupAnimation(54)!;
+        check(anim54.playback).equals(KittyAnimationPlayback.running);
+        check(anim54.loopCount).equals(2);
+        check(anim54.currentFrameNumber).equals(1);
+        check(anim54.frames[0].gapMs).equals(145);
+
+        // 3. _applyDeferredPlaybackForFrame1 when frame 1 arrives directly via 0x1E chunk.
+        env.server.send(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationPlayback(
+              imageId: 55,
+              playback: .running,
+              loopCount: 5,
+              currentFrameNumber: 1,
+              frame1GapMs: 160,
+            ),
+          ),
+        );
+        env.server.send(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 55,
+              frameNumber: 1,
+              gapMs: 0,
+              pixelWidth: 2,
+              pixelHeight: 2,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: rootRgba.length,
+              totalWireBytes: rootRgba.length,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: rootRgba,
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        final anim55 = env.port.slot.kittyRegistry.lookupAnimation(55)!;
+        check(anim55.playback).equals(KittyAnimationPlayback.running);
+        check(anim55.loopCount).equals(5);
+        check(anim55.currentFrameNumber).equals(1);
+        check(anim55.frames[0].gapMs).equals(160);
+
+        // 4. delta.kittyUpserts reconciles pending frame 2 + deferred playback with root image.
+        env.server.send(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 56,
+              frameNumber: 2,
+              gapMs: 85,
+              pixelWidth: 2,
+              pixelHeight: 2,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: frame2Rgba.length,
+              totalWireBytes: frame2Rgba.length,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: frame2Rgba,
+            ),
+          ),
+        );
+        env.server.send(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationPlayback(
+              imageId: 56,
+              playback: .running,
+              loopCount: 3,
+              currentFrameNumber: 1,
+              frame1GapMs: 175,
+            ),
+          ),
+        );
+        // Replay playback before root arrives updates deferred frame1GapMs while preserving currentFrameNumber.
+        env.server.send(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationPlayback(
+              imageId: 56,
+              playback: .running,
+              loopCount: 3,
+              currentFrameNumber: 2,
+              frame1GapMs: 185,
+              isReplay: true,
+            ),
+          ),
+        );
+        env.server.send(
+          BufferDeltaFrame(
+            delta: _makeDelta(
+              sessionId: sessionId,
+              seq: 2,
+              kittyUpserts: [
+                KittyImagePayload(
+                  imageId: 56,
+                  pixelWidth: 2,
+                  pixelHeight: 2,
+                  gridCols: 1,
+                  gridRows: 1,
+                  bytes: rootRgba,
+                ),
+              ],
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        final anim56 = env.port.slot.kittyRegistry.lookupAnimation(56)!;
+        check(anim56.frames.length).equals(2);
+        check(anim56.frames[0].frameNumber).equals(1);
+        check(anim56.frames[0].gapMs).equals(185);
+        check(anim56.frames[0].imageData.rgbaPixels).deepEquals(rootRgba);
+        check(anim56.playback).equals(KittyAnimationPlayback.running);
+        check(anim56.loopCount).equals(3);
+        check(anim56.currentFrameNumber).equals(1);
       },
     );
 
@@ -1254,6 +1719,100 @@ void main() {
             sessionId: sessionId,
             payload: CastKittyAnimationFrameChunk(
               imageId: 81,
+              frameNumber: 2,
+              pixelWidth: 2,
+              pixelHeight: 2,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: 16,
+              totalWireBytes: 16,
+              chunkIndex: 1,
+              chunkCount: 2,
+              data: Uint8List.sublistView(rgba, 8),
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        check(
+          env.port.slot.state,
+        ).equals(ClientSessionSyncState.awaitingKeyframe);
+
+        // Re-sync and test replacement BufferSnapshotFrame cleanup while synchronized.
+        env.server.send(
+          BufferSnapshotFrame(
+            snapshot: _makeSnapshot(sessionId: sessionId, seq: 4),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        check(env.port.slot.state).equals(ClientSessionSyncState.synchronized);
+
+        // Queue a pending 2-chunk animation assembly and deferred playback for image 82.
+        env.server.send(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 82,
+              frameNumber: 2,
+              pixelWidth: 2,
+              pixelHeight: 2,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: 16,
+              totalWireBytes: 16,
+              chunkIndex: 0,
+              chunkCount: 2,
+              data: Uint8List.sublistView(rgba, 0, 8),
+            ),
+          ),
+        );
+        env.server.send(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationPlayback(
+              imageId: 82,
+              playback: .running,
+              loopCount: 2,
+              currentFrameNumber: 1,
+              frame1GapMs: 123,
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        // Send a replacement BufferSnapshotFrame while synchronized.
+        env.server.send(
+          BufferSnapshotFrame(
+            snapshot: _makeSnapshot(sessionId: sessionId, seq: 5),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        check(env.port.slot.state).equals(ClientSessionSyncState.synchronized);
+
+        // Registering root image 82 must NOT resurrect the cleared deferred playback.
+        env.server.send(
+          KittyImageChunkFrame(
+            sessionId: sessionId,
+            imageId: 82,
+            pixelWidth: 2,
+            pixelHeight: 2,
+            gridCols: 1,
+            gridRows: 1,
+            totalDecodedBytes: rgba.length,
+            totalWireBytes: rgba.length,
+            chunkIndex: 0,
+            chunkCount: 1,
+            data: rgba,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        check(env.port.slot.kittyRegistry.lookupAnimation(82)).isNull();
+
+        // Sending chunk 1 for image 82 now fails because replacement snapshot cleared pending assemblies.
+        env.server.send(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 82,
               frameNumber: 2,
               pixelWidth: 2,
               pixelHeight: 2,
