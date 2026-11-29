@@ -29,10 +29,8 @@ stateDiagram-v2
     state active {
         [*] --> connecting
 
-        state connecting {
-            %% entry: bump connectEpoch, arm authTimer, onConnectAttempt
-            %% exit: cancel authTimer
-        }
+        connecting : entry bump connectEpoch, arm authTimer
+        connecting : exit cancel authTimer
 
         connecting --> streaming : connected
         connecting --> reconnectBackoff : connectionFailed, disconnected / recordDisconnectAttempt
@@ -51,12 +49,10 @@ stateDiagram-v2
                 revisionUnprobed --> revisionProbing : probeRequested [canStartRevisionProbe]
                 revisionIdle --> revisionProbing : probeRequested [canStartRevisionProbe]
 
+                revisionProbing : defer probeRequested
+                revisionProbing : entry start HEAD or prober
+                revisionProbing : exit abort active probe
                 revisionProbing --> revisionProbeChoice : probeCompleted [isCurrentProbeGeneration]
-                note right of revisionProbing
-                    defer: probeRequested
-                    entry: start HEAD/prober
-                    exit: abort active probe
-                end note
 
                 revisionProbeChoice --> revisionIdle : [isFirstBaselineProbe] / recordBaselineRevision
                 revisionProbeChoice --> revisionIdle : [isNullOrMatchingRevision]
@@ -73,10 +69,8 @@ stateDiagram-v2
 
         streaming --> reconnectBackoff : disconnected / recordDisconnectAttempt
 
-        state reconnectBackoff {
-            %% entry: bump connectEpoch, arm reconnectTimer
-            %% exit: cancel reconnectTimer
-        }
+        reconnectBackoff : entry bump connectEpoch, arm reconnectTimer
+        reconnectBackoff : exit cancel reconnectTimer
 
         reconnectBackoff --> connecting : retryTimerFired
     }
@@ -86,6 +80,7 @@ stateDiagram-v2
     active --> terminated : stop
 
     draining --> terminated : stop
+    terminated : BasicBlueprint.terminate
     terminated --> [*]
 ```
 
@@ -99,54 +94,35 @@ Owns active modal overlays (`FtermOverlay`), leader-chord disarming, `aboutGroup
 stateDiagram-v2
     [*] --> closed
 
+    closed : FtermOverlay.none
+    closed : root cancelFileUpload clears staged upload
     closed --> closed : dismiss / disarmLeader
     closed --> open : open(overlay) / disarmLeader
 
     state open {
-        state connect
-        state sessionPicker
-        state settings
-        state stats
-        state rename
-        state help
-        state thanks
+        connect : FtermOverlay.connect
+        sessionPicker : FtermOverlay.sessionPicker
+        settings : FtermOverlay.settings
+        stats : FtermOverlay.stats
+        rename : FtermOverlay.rename
+        help : FtermOverlay.help
+        thanks : FtermOverlay.thanks
 
         state aboutGroup {
-            state about
-            state feedback
-            state licenses
+            about : entry onEnsureAboutInitialized
+            feedback : entry onEnsureAboutInitialized
+            licenses : entry onEnsureLicensesLoaded
             licenses --> about : dismiss / disarmLeader
-            note right of aboutGroup
-                entry: onEnsureAboutInitialized
-                open(about|feedback|licenses) stays inside group
-                licenses entry: onEnsureLicensesLoaded
-            end note
         }
 
-        state fileUpload {
-            %% cancelUpload fires only on dismiss or cancelFileUpload
-            %% switching to another overlay leaves upload running
-        }
-
-        state whatsNew {
-            %% entry: onCaptureWhatsNewSnapshot
-            %% exit (!disposing): onClearWhatsNewSnapshot
-        }
-
-        state commandPalette {
-            %% entry: onCaptureCommandPaletteSnapshot
-            %% exit (!disposing & !committed): onRollbackCommandPalettePreview
-        }
+        fileUpload : switch overlay keeps upload running
+        whatsNew : entry captureSnapshot / exit clearSnapshot
+        commandPalette : entry captureSnapshot / exit rollbackIfUncommitted
     }
 
     open --> closed : dismiss / disarmLeader
     open --> open : open(target) / disarmLeader
     fileUpload --> closed : dismiss, cancelFileUpload / clearStaged + disarmLeader + cancelUpload
-
-    note left of closed
-        root internal handler:
-        cancelFileUpload / clearStaged + disarmLeader + cancelUpload
-    end note
 ```
 
 ---
@@ -169,12 +145,8 @@ stateDiagram-v2
         autoRecoverableStopped --> autoRecoverableStopped : trigger [updatedReason] / updateReason
         autoRecoverableStopped --> manualStopped : tryAutoResume [budgetExhausted] / latchAutoRecoveryExhausted
 
+        manualStopped : ignores watchdog trigger and tryAutoResume
         manualStopped --> manualStopped : trigger [manual & updatedReason] / updateReason
-
-        note right of manualStopped
-            Ignores watchdog trigger (autoRecoverable: true)
-            and tryAutoResume
-        end note
     }
 
     autoRecoverableStopped --> healthy : tryAutoResume [workspaceVisible & budgetOk] / onAutoResumed
@@ -193,10 +165,10 @@ stateDiagram-v2
 
     state recoverable {
         [*] --> unconnected
-        state unconnected
-        state connecting
-        state authenticated
-        state reconnecting
+        unconnected : ClientConnectionState.unconnected
+        connecting : ClientConnectionState.connecting
+        authenticated : clears authErrorMessage
+        reconnecting : ClientConnectionState.reconnecting
     }
 
     recoverable --> reconnecting : connectFailed, disconnected
@@ -205,15 +177,11 @@ stateDiagram-v2
     recoverable --> unconnected : unconnected
     recoverable --> authFailed : authFailed / recordAuthError
 
+    authFailed : ignores stale connectFailed and disconnected
     authFailed --> connecting : connecting
     authFailed --> authenticated : authAccepted, sessionDirectory
     authFailed --> unconnected : unconnected
     authFailed --> authFailed : authFailed / onRepeatAuthFailed
-
-    note right of authFailed
-        Ignores stale connectFailed
-        and disconnected events
-    end note
 ```
 
 ---
@@ -240,11 +208,6 @@ stateDiagram-v2
     }
 
     alive --> disposed : dispose
+    disposed : BasicBlueprint.terminate (onDispose once)
     disposed --> [*]
-
-    note right of disposed
-        BasicBlueprint.terminate
-        onTerminated invokes onDispose once
-        from either unstarted or running
-    end note
 ```
