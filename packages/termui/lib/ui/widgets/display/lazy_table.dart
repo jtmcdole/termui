@@ -129,7 +129,7 @@ class LazyListElement extends Element {
       final el = childElements[i];
       if (el != null) {
         final childRect = Rect(offset.dx, offset.dy + i, size.width, 1);
-        final vp = Viewport(buffer, childRect);
+        final vp = Viewport(buffer, childRect, registerSelectableRegion: false);
         el.paint(vp, Offset.zero);
       }
     }

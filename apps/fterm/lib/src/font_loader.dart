@@ -1,32 +1,118 @@
 import 'package:flutter/foundation.dart'
-    show LicenseEntry, LicenseEntryWithLineBreaks, LicenseRegistry;
+    show
+        LicenseEntry,
+        LicenseEntryWithLineBreaks,
+        LicenseRegistry,
+        TargetPlatform,
+        defaultTargetPlatform,
+        kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:termui_flutter/termui_flutter.dart';
 
 /// Primary monospace font family bundled with `fterm`.
 const String castPrimaryFontFamily = 'Cascadia Mono';
 
-/// Fallback monospace and symbol font families bundled with `fterm`.
-const List<String> castFallbackFontFamilies = <String>[
-  'MesloLGS NF',
-  'Symbols Nerd Font Mono',
-  'Noto Color Emoji',
+const String _mesloFontFamily = 'MesloLGS NF';
+const String _symbolsNerdFontFamily = 'Symbols Nerd Font Mono';
+const String _notoColorEmojiFontFamily = 'Noto Color Emoji';
+const String _segoeUiEmojiFontFamily = 'Segoe UI Emoji';
+const String _appleColorEmojiFontFamily = 'Apple Color Emoji';
+
+const List<String> _notoFallbackFontFamilies = <String>[
+  _mesloFontFamily,
+  _symbolsNerdFontFamily,
+  _notoColorEmojiFontFamily,
 ];
+
+const List<String> _windowsFallbackFontFamilies = <String>[
+  _mesloFontFamily,
+  _symbolsNerdFontFamily,
+  _segoeUiEmojiFontFamily,
+];
+
+const List<String> _appleFallbackFontFamilies = <String>[
+  _mesloFontFamily,
+  _symbolsNerdFontFamily,
+  _appleColorEmojiFontFamily,
+];
+
+const List<({String family, String assetPath})> _alwaysLoadedBundledFonts = [
+  (family: castPrimaryFontFamily, assetPath: 'fonts/CascadiaMonoPL.ttf'),
+  (family: _mesloFontFamily, assetPath: 'fonts/MesloLGS_NF_Regular.ttf'),
+  (
+    family: _symbolsNerdFontFamily,
+    assetPath: 'fonts/SymbolsNerdFontMono-Regular.ttf',
+  ),
+];
+
+const ({String family, String assetPath}) _bundledColorEmojiFont = (
+  family: _notoColorEmojiFontFamily,
+  assetPath: 'fonts/NotoColorEmoji-COLRv1.ttf',
+);
 
 const List<({List<String> packages, String assetPath})> _bundledLicenseAssets =
     [
       (packages: ['fterm'], assetPath: 'LICENSE'),
-      (packages: ['Cascadia Mono'], assetPath: 'fonts/OFL-CascadiaMonoPL.txt'),
-      (packages: ['MesloLGS NF'], assetPath: 'fonts/LICENSE-MesloLGS.txt'),
       (
-        packages: ['Symbols Nerd Font Mono'],
+        packages: [castPrimaryFontFamily],
+        assetPath: 'fonts/OFL-CascadiaMonoPL.txt',
+      ),
+      (packages: [_mesloFontFamily], assetPath: 'fonts/LICENSE-MesloLGS.txt'),
+      (
+        packages: [_symbolsNerdFontFamily],
         assetPath: 'fonts/LICENSE-SymbolsNerdFont.txt',
       ),
       (
-        packages: ['Noto Color Emoji'],
+        packages: [_notoColorEmojiFontFamily],
         assetPath: 'fonts/OFL-NotoColorEmoji.txt',
       ),
     ];
+
+/// Returns whether the target runtime should load the bundled COLRv1
+/// `Noto Color Emoji` asset instead of relying on an OS-native color emoji font.
+///
+/// Windows DirectWrite and Apple CoreText match emoji codepoints against
+/// `NotoColorEmoji-COLRv1.ttf`'s `cmap` table (blocking native `Segoe UI Emoji`
+/// / `Apple Color Emoji` fallback) and then fail to rasterize its COLRv1-only
+/// paint graphs with 0-byte `glyf` outlines, producing blank glyphs.
+bool shouldLoadBundledColorEmojiFont({TargetPlatform? platform, bool? isWeb}) =>
+    resolveCastFallbackFontFamilies(
+      platform: platform,
+      isWeb: isWeb,
+    ).contains(_notoColorEmojiFontFamily);
+
+/// Resolves the ordered fallback font families for the given runtime platform.
+///
+/// Uses bundled `Noto Color Emoji` on Web and Linux/Android/Fuchsia, native
+/// `Segoe UI Emoji` on Windows, and native `Apple Color Emoji` on macOS/iOS.
+List<String> resolveCastFallbackFontFamilies({
+  TargetPlatform? platform,
+  bool? isWeb,
+}) {
+  if (isWeb ?? kIsWeb) return _notoFallbackFontFamilies;
+  return switch (platform ?? defaultTargetPlatform) {
+    TargetPlatform.windows => _windowsFallbackFontFamilies,
+    TargetPlatform.macOS || TargetPlatform.iOS => _appleFallbackFontFamilies,
+    TargetPlatform.linux ||
+    TargetPlatform.android ||
+    TargetPlatform.fuchsia => _notoFallbackFontFamilies,
+  };
+}
+
+/// Returns the bundled `(family, assetPath)` font assets to register via
+/// [FontLoader] for the given runtime platform.
+List<({String family, String assetPath})> resolveBundledFontsToLoad({
+  TargetPlatform? platform,
+  bool? isWeb,
+}) => [
+  ..._alwaysLoadedBundledFonts,
+  if (shouldLoadBundledColorEmojiFont(platform: platform, isWeb: isWeb))
+    _bundledColorEmojiFont,
+];
+
+/// Fallback monospace, symbol, and color emoji font families for the active
+/// platform.
+List<String> get castFallbackFontFamilies => resolveCastFallbackFontFamilies();
 
 Future<void>? _loadFontsFuture;
 bool _bundledLicensesRegistered = false;
@@ -61,13 +147,8 @@ Future<void> _loadSingleFont(String family, String assetPath) async {
 
 Future<void> _registerBundledFonts() async {
   await [
-    _loadSingleFont('Cascadia Mono', 'fonts/CascadiaMonoPL.ttf'),
-    _loadSingleFont('MesloLGS NF', 'fonts/MesloLGS_NF_Regular.ttf'),
-    _loadSingleFont(
-      'Symbols Nerd Font Mono',
-      'fonts/SymbolsNerdFontMono-Regular.ttf',
-    ),
-    _loadSingleFont('Noto Color Emoji', 'fonts/NotoColorEmoji-COLRv1.ttf'),
+    for (final (:family, :assetPath) in resolveBundledFontsToLoad())
+      _loadSingleFont(family, assetPath),
   ].wait;
 }
 

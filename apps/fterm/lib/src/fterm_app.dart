@@ -327,6 +327,7 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       case AppLifecycleState.resumed:
         _workspace.setWorkspaceVisible(true);
         _workspace.setWindowFocused(true);
+        _workspace.tryAutoResumeShaders();
         _workspace.updateViewModel.onAppResumed();
       case AppLifecycleState.detached:
         unawaited(_shutdownBeforeExit());
@@ -366,6 +367,10 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final fallbackFontFamilies = resolveCastFallbackFontFamilies(
+      platform: widget.platformOverride,
+      isWeb: widget.isWebOverride,
+    );
     return MaterialApp(
       title: 'fterm',
       debugShowCheckedModeBanner: false,
@@ -373,12 +378,12 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       theme: ThemeData(
         brightness: Brightness.light,
         fontFamily: castPrimaryFontFamily,
-        fontFamilyFallback: castFallbackFontFamilies,
+        fontFamilyFallback: fallbackFontFamilies,
       ),
       darkTheme: ThemeData(
         brightness: Brightness.dark,
         fontFamily: castPrimaryFontFamily,
-        fontFamilyFallback: castFallbackFontFamilies,
+        fontFamilyFallback: fallbackFontFamilies,
       ),
       home: _startupReady
           ? FtermShellScaffold(

@@ -1,5 +1,6 @@
 import 'dart:math';
-import 'package:characters/characters.dart';
+
+import 'package:termui/src/window_frame.dart';
 import 'package:termui/src/window_title.dart';
 import 'package:termui/termui.dart';
 import 'package:termui/ui/event.dart' as ev;
@@ -129,7 +130,8 @@ class ModalOverlay extends Window {
       _handleMouseEvent;
 
   void _handleMouseEvent(MouseEvent event, int localX, int localY) {
-    if (event.type == MouseEventType.press) {
+    if (event.type == MouseEventType.press &&
+        event.button == MouseButton.left) {
       final isInside =
           localX >= dialogBounds.x &&
           localX < dialogBounds.x + dialogBounds.width &&
@@ -190,14 +192,11 @@ class ModalOverlay extends Window {
 
   @override
   bool isPositionOnTitle(int localX, int localY) {
-    final w = dialogBounds.width;
-    if (localY != dialogBounds.y || w < 2) return false;
-    final displayedTitle = formatWindowTitle(title, w);
-    if (displayedTitle.isEmpty) return false;
-    final dispLen = displayedTitle.characters.length;
-    final titleX =
-        dialogBounds.x + max(1, min(w - 2, ((w - dispLen) / 2).floor()));
-    return localX >= titleX && localX < titleX + dispLen;
+    if (localY != dialogBounds.y) return false;
+    final layout = layoutWindowTitle(title, dialogBounds.width);
+    if (layout == null) return false;
+    final titleX = dialogBounds.x + layout.offsetX;
+    return localX >= titleX && localX < titleX + layout.width;
   }
 
   @override
@@ -334,66 +333,21 @@ class ModalOverlayElement extends WindowElement {
       modifiers: modal.backgroundStyle.modifiers,
     );
 
-    _paintDialogFrame(buffer, dialogX, dialogY, dw, dh, modal);
+    paintWindowFrame(
+      buffer,
+      x: dialogX,
+      y: dialogY,
+      width: dw,
+      height: dh,
+      borderChars: modal.borderChars,
+      borderStyle: modal.borderStyle,
+      title: modal.title,
+      titleStyle: modal.titleStyle,
+    );
 
     final contentArea = Rect(dialogX + 1, dialogY + 1, dw - 2, dh - 2);
     final contentViewport = Viewport(buffer, contentArea);
     childElement?.paint(contentViewport, Offset.zero);
-  }
-
-  static void _paintDialogFrame(
-    Buffer buffer,
-    int dialogX,
-    int dialogY,
-    int dw,
-    int dh,
-    ModalOverlay modal,
-  ) {
-    final topBorder =
-        modal.borderChars[0] +
-        modal.borderChars[1] * (dw - 2) +
-        modal.borderChars[2];
-    buffer.writeString(dialogX, dialogY, topBorder, modal.borderStyle);
-
-    final displayedTitle = formatWindowTitle(modal.title, dw);
-    if (displayedTitle.isNotEmpty) {
-      final titleX = max(
-        1,
-        min(dw - 2, ((dw - displayedTitle.characters.length) / 2).floor()),
-      );
-      buffer.writeString(
-        dialogX + titleX,
-        dialogY,
-        displayedTitle,
-        modal.titleStyle,
-      );
-    }
-
-    for (var y = 1; y < dh - 1; y++) {
-      buffer.writeString(
-        dialogX,
-        dialogY + y,
-        modal.borderChars[3],
-        modal.borderStyle,
-      );
-      buffer.writeString(
-        dialogX + dw - 1,
-        dialogY + y,
-        modal.borderChars[5],
-        modal.borderStyle,
-      );
-    }
-
-    final bottomBorder =
-        modal.borderChars[6] +
-        modal.borderChars[7] * (dw - 2) +
-        modal.borderChars[8];
-    buffer.writeString(
-      dialogX,
-      dialogY + dh - 1,
-      bottomBorder,
-      modal.borderStyle,
-    );
   }
 }
 

@@ -378,6 +378,8 @@ class DecoratedBoxElement extends SingleChildElement {
   // Cached char widths to prevent measuring during paint
   int _topCharWidth = 0;
   int _bottomCharWidth = 0;
+  int _leftCharWidth = 0;
+  int _rightCharWidth = 0;
   int _topLeftCharWidth = 0;
   int _topRightCharWidth = 0;
   int _bottomLeftCharWidth = 0;
@@ -407,6 +409,8 @@ class DecoratedBoxElement extends SingleChildElement {
     _cachedRightOffset = 0;
     _topCharWidth = 0;
     _bottomCharWidth = 0;
+    _leftCharWidth = 0;
+    _rightCharWidth = 0;
     _topLeftCharWidth = 0;
     _topRightCharWidth = 0;
     _bottomLeftCharWidth = 0;
@@ -415,6 +419,8 @@ class DecoratedBoxElement extends SingleChildElement {
     if (border != null) {
       _topCharWidth = measureStringWidth(border.topChar);
       _bottomCharWidth = measureStringWidth(border.bottomChar);
+      _leftCharWidth = measureStringWidth(border.leftChar);
+      _rightCharWidth = measureStringWidth(border.rightChar);
       _topLeftCharWidth = measureStringWidth(border.topLeftChar);
       _topRightCharWidth = measureStringWidth(border.topRightChar);
       _bottomLeftCharWidth = measureStringWidth(border.bottomLeftChar);
@@ -432,12 +438,12 @@ class DecoratedBoxElement extends SingleChildElement {
       }
 
       _cachedLeftOffset = max(
-        measureStringWidth(border.leftChar),
+        _leftCharWidth,
         max(_topLeftCharWidth, _bottomLeftCharWidth),
       );
 
       _cachedRightOffset = max(
-        measureStringWidth(border.rightChar),
+        _rightCharWidth,
         max(_topRightCharWidth, _bottomRightCharWidth),
       );
     }
@@ -553,6 +559,8 @@ class DecoratedBoxElement extends SingleChildElement {
     Border border,
     Style? bgStyle,
   ) {
+    _computeBorderOffsets();
+
     final baseStyle = bgStyle != null
         ? bgStyle.merge(border.style)
         : border.style;
@@ -581,12 +589,11 @@ class DecoratedBoxElement extends SingleChildElement {
     Style baseStyle,
     _BorderGradient? gradient,
   ) {
-    if (border.topChar.isNotEmpty && area.height > 0) {
-      final step = max(1, _topCharWidth);
+    if (_topCharWidth > 0 && area.height > 0) {
       for (
         var x = _cachedLeftOffset;
         x < area.width - _cachedRightOffset;
-        x += step
+        x += _topCharWidth
       ) {
         buffer.writeString(
           area.x + x,
@@ -596,12 +603,11 @@ class DecoratedBoxElement extends SingleChildElement {
         );
       }
     }
-    if (border.bottomChar.isNotEmpty && area.height > 1) {
-      final step = max(1, _bottomCharWidth);
+    if (_bottomCharWidth > 0 && area.height > 1) {
       for (
         var x = _cachedLeftOffset;
         x < area.width - _cachedRightOffset;
-        x += step
+        x += _bottomCharWidth
       ) {
         buffer.writeString(
           area.x + x,
@@ -620,7 +626,7 @@ class DecoratedBoxElement extends SingleChildElement {
     Style baseStyle,
     _BorderGradient? gradient,
   ) {
-    if (border.leftChar.isNotEmpty && area.width > 0) {
+    if (_leftCharWidth > 0 && area.width > 0) {
       for (
         var y = _cachedTopOffset;
         y < area.height - _cachedBottomOffset;
@@ -634,7 +640,7 @@ class DecoratedBoxElement extends SingleChildElement {
         );
       }
     }
-    if (border.rightChar.isNotEmpty &&
+    if (_rightCharWidth > 0 &&
         area.width > _cachedLeftOffset + _cachedRightOffset) {
       for (
         var y = _cachedTopOffset;
@@ -658,7 +664,7 @@ class DecoratedBoxElement extends SingleChildElement {
     Style baseStyle,
     _BorderGradient? gradient,
   ) {
-    if (border.topLeftChar.isNotEmpty && area.width > 0 && area.height > 0) {
+    if (_topLeftCharWidth > 0 && area.width > 0 && area.height > 0) {
       buffer.writeString(
         area.x,
         area.y,
@@ -666,7 +672,7 @@ class DecoratedBoxElement extends SingleChildElement {
         gradient?.styleAt(0, 0) ?? baseStyle,
       );
     }
-    if (border.topRightChar.isNotEmpty &&
+    if (_topRightCharWidth > 0 &&
         area.width > _cachedLeftOffset + _cachedRightOffset &&
         area.height > 0) {
       buffer.writeString(
@@ -676,7 +682,7 @@ class DecoratedBoxElement extends SingleChildElement {
         gradient?.styleAt(area.width - _topRightCharWidth, 0) ?? baseStyle,
       );
     }
-    if (border.bottomLeftChar.isNotEmpty &&
+    if (_bottomLeftCharWidth > 0 &&
         area.width > 0 &&
         area.height > _cachedTopOffset + _cachedBottomOffset) {
       buffer.writeString(
@@ -686,7 +692,7 @@ class DecoratedBoxElement extends SingleChildElement {
         gradient?.styleAt(0, area.height - 1) ?? baseStyle,
       );
     }
-    if (border.bottomRightChar.isNotEmpty &&
+    if (_bottomRightCharWidth > 0 &&
         area.width > _cachedLeftOffset + _cachedRightOffset &&
         area.height > _cachedTopOffset + _cachedBottomOffset) {
       buffer.writeString(

@@ -52,6 +52,91 @@ void main() {
       element.layout(const BoxConstraints.tightFor(width: 20, height: 4));
       expect((element).childElements.length, 4);
     });
+
+    test(
+      'LazyList does not register per-row selectableRegions and allows multi-row selection while clipping rows',
+      () {
+        final lazy = LazyList(
+          itemCount: 5,
+          itemBuilder: (i) => Text('Row $i\nBLEED'),
+        );
+
+        final element = lazy.createElement();
+        element.mount(null);
+        element.layout(const BoxConstraints.tightFor(width: 20, height: 5));
+
+        final buffer = Buffer.blank(20, 5);
+        element.paint(buffer, Offset.zero);
+
+        // Per-row clipping still prevents multiline children from bleeding
+        // onto the next row.
+        for (var y = 0; y < 5; y++) {
+          final rowText = [
+            for (var x = 0; x < 5; x++) buffer.getCharacter(x, y),
+          ].join();
+          expect(rowText, equals('Row $y'));
+        }
+
+        // Clip-only row viewports must not pollute selectableRegions.
+        expect(buffer.selectableRegions, isEmpty);
+        expect(
+          TerminalSelectionController.resolveRegionForCell(buffer, 1, 0),
+          isNull,
+        );
+
+        final controller = TerminalSelectionController();
+        addTearDown(controller.dispose);
+        final resolved = TerminalSelectionController.resolveRegionForCell(
+          buffer,
+          0,
+          0,
+        );
+        controller.startSelection(0, 0, region: resolved);
+        controller.updateSelection(4, 2);
+        expect(
+          controller.extractSelectedText(buffer),
+          equals('Row 0\nRow 1\nRow 2'),
+        );
+      },
+    );
+
+    test(
+      'LazyList inside a parent Viewport allows multi-row selection clamped to the parent pane',
+      () {
+        final lazy = LazyList(
+          itemCount: 4,
+          itemBuilder: (i) => Text('Item $i'),
+        );
+
+        final element = lazy.createElement();
+        element.mount(null);
+        element.layout(const BoxConstraints.tightFor(width: 12, height: 4));
+
+        final root = Buffer.blank(30, 10);
+        const paneRect = Rect(4, 2, 12, 4);
+        final paneViewport = Viewport(root, paneRect);
+        element.paint(paneViewport, Offset.zero);
+
+        // Only the enclosing pane should be registered, not per-row viewports.
+        expect(root.selectableRegions, equals([paneRect]));
+
+        final resolved = TerminalSelectionController.resolveRegionForCell(
+          root,
+          5,
+          2,
+        );
+        expect(resolved, equals(SelectionRegion.fromRect(paneRect)));
+
+        final controller = TerminalSelectionController();
+        addTearDown(controller.dispose);
+        controller.startSelection(4, 2, region: resolved);
+        controller.updateSelection(9, 4);
+        expect(
+          controller.extractSelectedText(root),
+          equals('Item 0\nItem 1\nItem 2'),
+        );
+      },
+    );
   });
 
   group('LazyTable Tests', () {

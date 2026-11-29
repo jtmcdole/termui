@@ -2,8 +2,7 @@ import 'package:termui/termui.dart';
 import 'package:termui_test/termui_test.dart';
 import 'package:test/test.dart';
 
-String _readLine(Buffer buffer, int y) =>
-    [for (var x = 0; x < buffer.width; x++) buffer.getCharacter(x, y)].join();
+import '../../helpers/buffer_helpers.dart';
 
 void main() {
   group('ListView Tests', () {
@@ -16,9 +15,9 @@ void main() {
       final buffer = Buffer.blank(10, 5);
       element.paint(buffer, Offset.zero);
 
-      expect(_readLine(buffer, 0), contains('Alpha'));
-      expect(_readLine(buffer, 1), contains('Beta'));
-      expect(_readLine(buffer, 2), contains('Gamma'));
+      expect(bufferRowText(buffer, 0), contains('Alpha'));
+      expect(bufferRowText(buffer, 1), contains('Beta'));
+      expect(bufferRowText(buffer, 2), contains('Gamma'));
     });
 
     test('ListView.raw renders correctly', () async {
@@ -48,7 +47,7 @@ void main() {
 
       final allRows = [
         for (var y = 0; y < tester.buffer!.height; y++)
-          _readLine(tester.buffer!, y),
+          bufferRowText(tester.buffer!, y),
       ].join('\n');
       expect(allRows, contains('Line 28'));
       expect(allRows, isNot(contains('Line 0 ')));

@@ -5,9 +5,7 @@ import 'package:termui/termui.dart';
 import 'package:termui_test/termui_test.dart';
 import 'package:test/test.dart';
 
-String _rowText(Buffer buf, [int y = 0]) => [
-  for (var x = 0; x < buf.width; x++) buf.getCharacter(x, y),
-].join().trimRight();
+import 'helpers/buffer_helpers.dart';
 
 class _ToggleObscureField extends StatefulWidget {
   final TextEditingController controller;
@@ -169,7 +167,10 @@ void main() {
             await tester.runPrompt(runner, () async {
               try {
                 await tester.pump();
-                expect(_rowText(runner.currentBuffer!), equals('Password'));
+                expect(
+                  bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                  equals('Password'),
+                );
 
                 // Bracketed paste with trailing CRLF should mask only the 9 secret
                 // graphemes, ignore CRLF without auto-submitting, and never wedge Ctrl+W.
@@ -179,7 +180,10 @@ void main() {
 
                 expect(completed, isFalse);
                 expect(controller.value.text, equals(pastedSecret));
-                expect(_rowText(runner.currentBuffer!), equals('*********'));
+                expect(
+                  bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                  equals('*********'),
+                );
 
                 final traceJson = memoryFs
                     .file('/trace_obscure.json')
@@ -192,7 +196,10 @@ void main() {
                 tester.sendKey(.character('w'), control: true);
                 await tester.pump();
                 expect(controller.value.text, isEmpty);
-                expect(_rowText(runner.currentBuffer!), equals('Password'));
+                expect(
+                  bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                  equals('Password'),
+                );
               } finally {
                 runner.dispose();
               }
@@ -337,25 +344,40 @@ void main() {
           await tester.runPrompt(runner, () async {
             try {
               await tester.pump();
-              expect(_rowText(runner.currentBuffer!), equals('Enter PIN'));
+              expect(
+                bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                equals('Enter PIN'),
+              );
 
               // Wide ZWJ emojis still mask as 1-column '*' cells per grapheme.
               controller.text = 'p🔑👨‍👩‍👧‍👦!';
               await tester.pump();
-              expect(_rowText(runner.currentBuffer!), equals('****'));
+              expect(
+                bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                equals('****'),
+              );
 
               // Toggle obscureText true -> false -> true on multi-byte graphemes.
               controller.text = 'p•éñ!';
               await tester.pump();
-              expect(_rowText(runner.currentBuffer!), equals('*****'));
+              expect(
+                bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                equals('*****'),
+              );
 
               toggleObscure();
               await tester.pump();
-              expect(_rowText(runner.currentBuffer!), equals('p•éñ!'));
+              expect(
+                bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                equals('p•éñ!'),
+              );
 
               toggleObscure();
               await tester.pump();
-              expect(_rowText(runner.currentBuffer!), equals('*****'));
+              expect(
+                bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+                equals('*****'),
+              );
             } finally {
               runner.dispose();
             }
@@ -386,7 +408,10 @@ void main() {
         await tester.runPrompt(runner, () async {
           try {
             await tester.pump();
-            expect(_rowText(runner.currentBuffer!), equals('------'));
+            expect(
+              bufferRowText(runner.currentBuffer!, 0, trimRight: true),
+              equals('------'),
+            );
           } finally {
             runner.dispose();
           }
