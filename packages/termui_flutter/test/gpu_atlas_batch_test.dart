@@ -677,6 +677,225 @@ void main() {
       );
       expect(pendingPlaceholderBatch.hasCanvasOnlyContent, isFalse);
       expect(pendingPlaceholderBatch.hasPendingKittyDecode, isTrue);
+
+      // 4. Transient registry fallback image unblocks rendering while a newer
+      // same-dimension pan image ID is decoding (preventing pan-key starvation),
+      // while mismatched-dimension zoom fallbacks are skipped to preserve
+      // aspect ratio.
+      final fallbackImg = await _makeTestImage(8, 8);
+      addTearDown(fallbackImg.dispose);
+      final mismatchedFallbackImg = await _makeTestImage(4, 4);
+      addTearDown(mismatchedFallbackImg.dispose);
+      final fallbackBatch = builder.build(
+        staged: emptyStaged,
+        buffer: directBuffer,
+        logicalSize: const ui.Size(40.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 128.0,
+        atlasPhysHeight: 128.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 7,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyDecodingImages: <KittyImageData>{rawData},
+        kittyFallbackImages: <KittyImageRegistry, ui.Image>{
+          directRegistry: fallbackImg,
+        },
+      );
+      expect(fallbackBatch.hasCanvasOnlyContent, isFalse);
+      expect(fallbackBatch.hasPendingKittyDecode, isFalse);
+      expect(fallbackBatch.kittyQuads, hasLength(1));
+      expect(
+        identical(fallbackBatch.kittyQuads.single.image, fallbackImg),
+        isTrue,
+      );
+
+      final mismatchedZoomBatch = builder.build(
+        staged: emptyStaged,
+        buffer: directBuffer,
+        logicalSize: const ui.Size(40.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 128.0,
+        atlasPhysHeight: 128.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 10,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyDecodingImages: <KittyImageData>{rawData},
+        kittyFallbackImages: <KittyImageRegistry, ui.Image>{
+          directRegistry: mismatchedFallbackImg,
+        },
+      );
+      expect(mismatchedZoomBatch.hasCanvasOnlyContent, isFalse);
+      expect(mismatchedZoomBatch.hasPendingKittyDecode, isTrue);
+      expect(mismatchedZoomBatch.kittyQuads, isEmpty);
+
+      // Placeholder-cell runs also respect matching vs mismatched fallbacks.
+      final placeholderFallbackBatch = builder.build(
+        staged: placeholderStaged,
+        buffer: placeholderBuffer,
+        logicalSize: const ui.Size(40.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 128.0,
+        atlasPhysHeight: 128.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 11,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyDecodingImages: <KittyImageData>{rawData},
+        kittyFallbackImages: <KittyImageRegistry, ui.Image>{
+          placeholderRegistry: fallbackImg,
+        },
+      );
+      expect(placeholderFallbackBatch.hasCanvasOnlyContent, isFalse);
+      expect(placeholderFallbackBatch.hasPendingKittyDecode, isFalse);
+      expect(placeholderFallbackBatch.kittyQuads, hasLength(1));
+      expect(
+        identical(
+          placeholderFallbackBatch.kittyQuads.single.image,
+          fallbackImg,
+        ),
+        isTrue,
+      );
+
+      final placeholderMismatchBatch = builder.build(
+        staged: placeholderStaged,
+        buffer: placeholderBuffer,
+        logicalSize: const ui.Size(40.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 128.0,
+        atlasPhysHeight: 128.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 12,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyDecodingImages: <KittyImageData>{rawData},
+        kittyFallbackImages: <KittyImageRegistry, ui.Image>{
+          placeholderRegistry: mismatchedFallbackImg,
+        },
+      );
+      expect(placeholderMismatchBatch.hasCanvasOnlyContent, isFalse);
+      expect(placeholderMismatchBatch.hasPendingKittyDecode, isTrue);
+      expect(placeholderMismatchBatch.kittyQuads, isEmpty);
+
+      // 5. kittyFallbackRgba populates rawRgbaPixels on transient fallback quads
+      // so Windows host-visible upload never drops into priming fallback.
+      final fallbackPixels = Uint8List(8 * 8 * 4)..fillRange(0, 256, 0x77);
+      final fallbackRgbaBatch = builder.build(
+        staged: emptyStaged,
+        buffer: directBuffer,
+        logicalSize: const ui.Size(40.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 128.0,
+        atlasPhysHeight: 128.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 13,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyDecodingImages: <KittyImageData>{rawData},
+        kittyFallbackImages: <KittyImageRegistry, ui.Image>{
+          directRegistry: fallbackImg,
+        },
+        kittyFallbackRgba: <KittyImageRegistry, Uint8List>{
+          directRegistry: fallbackPixels,
+        },
+      );
+      expect(fallbackRgbaBatch.kittyQuads, hasLength(1));
+      expect(
+        identical(
+          fallbackRgbaBatch.kittyQuads.single.rawRgbaPixels,
+          fallbackPixels,
+        ),
+        isTrue,
+      );
+
+      // 6. Multi-image registries (distinct placements at different coordinates)
+      // skip transientFallback so unrelated same-sized thumbnails never flash.
+      final secondThumb = KittyImageData(
+        imageId: 44,
+        pixelWidth: 8,
+        pixelHeight: 8,
+        rgbaPixels: Uint8List(8 * 8 * 4)..fillRange(0, 256, 0x99),
+        gridCols: 2,
+        gridRows: 1,
+      );
+      final gridRegistry = KittyImageRegistry()
+        ..registerImage(rawData)
+        ..registerImage(secondThumb)
+        ..registerPlacement(
+          const KittyPlacement(
+            imageId: rawId,
+            placementId: 1,
+            gridCol: 0,
+            gridRow: 0,
+            cols: 2,
+            rows: 1,
+            zIndex: 1,
+          ),
+        )
+        ..registerPlacement(
+          const KittyPlacement(
+            imageId: 44,
+            placementId: 1,
+            gridCol: 2,
+            gridRow: 0,
+            cols: 2,
+            rows: 1,
+            zIndex: 1,
+          ),
+        );
+      final gridBuffer = Buffer(6, 2)
+        ..registerKittyRegistry(const tui_geo.Rect(0, 0, 6, 2), gridRegistry);
+      final gridBatch = builder.build(
+        staged: emptyStaged,
+        buffer: gridBuffer,
+        logicalSize: const ui.Size(60.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 128.0,
+        atlasPhysHeight: 128.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 14,
+        kittyImages: <KittyImageData, ui.Image>{rawData: fallbackImg},
+        kittyImagesById: <(KittyImageRegistry, int), ui.Image>{
+          (gridRegistry, rawId): fallbackImg,
+        },
+        kittyDecodingImages: <KittyImageData>{secondThumb},
+        kittyFallbackImages: <KittyImageRegistry, ui.Image>{
+          gridRegistry: fallbackImg,
+        },
+      );
+      expect(gridBatch.hasPendingKittyDecode, isTrue);
+      expect(gridBatch.kittyQuads, hasLength(1));
     });
 
     test('reuses cached batch on unchanged generation and grows buffer cleanly beyond 256 instances', () {
