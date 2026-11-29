@@ -86,6 +86,11 @@ String padOrTruncate(String text, int width) {
 /// width using [measureStringWidth] which handles CJK (Chinese, Japanese, Korean)
 /// and Emoji characters that occupy two visual columns (wide characters).
 ///
+/// When [wrap] is `true`, lines may also break at Unicode zero-width space
+/// (`U+200B`) and soft hyphen (`U+00AD`) opportunities. Breaking at `U+00AD`
+/// renders a trailing `'-'` within the line's column budget while preserving
+/// both marks for clipboard copy via [Buffer] copy metadata.
+///
 /// ### Example Usage
 ///
 /// ```dart

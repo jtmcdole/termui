@@ -900,7 +900,7 @@ class Buffer {
   }
 
   /// Writes optional [underlineColors], [uris], and [textSizing] slices into
-  /// `[dstStart, dstStart + count)`.
+  /// `[dstStart, dstStart + count)` and clears copy metadata across that range.
   void writeCellAuxSlices(
     int dstStart,
     int count, {

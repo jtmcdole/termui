@@ -371,7 +371,7 @@ These widgets render static or dynamic visual elements:
 * `Sparkline`: Renders a compact inline bar chart for numeric series.
 * `Spinner`: Displays a rotating character to indicate loading status.
 * `Table`: Renders grid-aligned tabular datasets.
-* `Text`: Standard text wrapper.
+* `Text`: Styled text widget with grapheme-aware wrapping, `U+200B` (zero-width space) and `U+00AD` (soft hyphen) line-break opportunities, and clipboard copy preservation.
 * `TimerWidget`: A counting timer that updates periodically.
 * `TreeWidget`: Collapsible tree node hierarchy.
 
