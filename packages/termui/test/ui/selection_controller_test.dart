@@ -344,6 +344,96 @@ void main() {
       );
 
       test(
+        'Buffer.registerSelectableRegion deduplicates in O(1), upgrades zIndex, and stays in sync across clear/clearMetadata',
+        () {
+          final buf = Buffer(80, 2000);
+          const r1 = Rect(0, 0, 20, 10);
+          const r2 = Rect(20, 0, 20, 10);
+
+          buf.registerSelectableRegion(r1, zIndex: 2);
+          buf.registerSelectableRegion(r2, zIndex: 1);
+          // Duplicate with lower zIndex keeps existing zIndex.
+          buf.registerSelectableRegion(r1, zIndex: 0);
+          expect(buf.selectableRegions, equals([r1, r2]));
+          expect(buf.selectableRegionZIndexAt(0), equals(2));
+          expect(buf.selectableRegionZIndexAt(1), equals(1));
+
+          // Duplicate with higher zIndex upgrades zIndex in place without duplicating.
+          buf.registerSelectableRegion(r1, zIndex: 7);
+          expect(buf.selectableRegions, equals([r1, r2]));
+          expect(buf.selectableRegionZIndexAt(0), equals(7));
+
+          // clearMetadata resets regions, zIndices, and dedup index together.
+          buf.clearMetadata();
+          expect(buf.selectableRegions, isEmpty);
+          buf.registerSelectableRegion(r1, zIndex: 1);
+          expect(buf.selectableRegions, equals([r1]));
+          expect(buf.selectableRegionZIndexAt(0), equals(1));
+
+          // clear resets regions, zIndices, and dedup index together.
+          buf.clear();
+          expect(buf.selectableRegions, isEmpty);
+          buf.registerSelectableRegion(r1, zIndex: 3);
+          expect(buf.selectableRegions, equals([r1]));
+          expect(buf.selectableRegionZIndexAt(0), equals(3));
+
+          // Many distinct and duplicate registrations remain deduplicated with accurate zIndices.
+          buf.clear();
+          const count = 2000;
+          for (var y = 0; y < count; y++) {
+            buf.registerSelectableRegion(Rect(0, y, 80, 1), zIndex: 1);
+          }
+          for (var y = 0; y < count; y++) {
+            buf.registerSelectableRegion(Rect(0, y, 80, 1), zIndex: y % 5);
+          }
+          expect(buf.selectableRegions.length, equals(count));
+          expect(buf.selectableRegionZIndexAt(0), equals(1));
+          expect(buf.selectableRegionZIndexAt(4), equals(4));
+        },
+      );
+
+      test(
+        'Viewport(registerSelectableRegion: false) clips writes without registering selectableRegions',
+        () {
+          final root = Buffer.blank(40, 10);
+          final clipOnly = Viewport(
+            root,
+            const Rect(2, 1, 6, 1),
+            registerSelectableRegion: false,
+          );
+          clipOnly.writeString(0, 0, 'ABCDEFGHIJ\nNEXT', const Style());
+
+          // Writes are still clipped to the viewport bounds.
+          expect(
+            [for (var x = 2; x < 8; x++) root.getCharacter(x, 1)].join(),
+            equals('ABCDEF'),
+          );
+          expect(root.getCharacter(8, 1), equals(' '));
+          expect(root.getCharacter(2, 2), equals(' '));
+
+          // Clip-only viewport did not register itself in selectableRegions.
+          expect(root.selectableRegions, isEmpty);
+
+          // Explicit nested registration through a clip-only viewport still
+          // clips and forwards to the parent.
+          clipOnly.registerSelectableRegion(const Rect(0, 0, 10, 5), zIndex: 3);
+          expect(root.selectableRegions, equals([const Rect(2, 1, 6, 1)]));
+          expect(root.selectableRegionZIndexAt(0), equals(3));
+
+          // Nested inside an outer selectable Viewport, a clip-only child
+          // preserves only the outer selectable region.
+          root.clear();
+          final outer = Viewport(root, const Rect(1, 1, 20, 6));
+          Viewport(
+            outer,
+            const Rect(0, 0, 20, 1),
+            registerSelectableRegion: false,
+          );
+          expect(root.selectableRegions, equals([const Rect(1, 1, 20, 6)]));
+        },
+      );
+
+      test(
         'Compositor propagates selectableRegions across layers and prioritizes higher-zIndex modals over occluded background panes',
         () {
           final bgLayer = Buffer.blank(80, 24);

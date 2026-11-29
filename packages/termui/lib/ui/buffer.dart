@@ -240,6 +240,8 @@ class Buffer {
 
   final List<int> _selectableRegionZIndices = [];
 
+  final Map<Rect, int> _selectableRegionIndices = {};
+
   final List<({Rect bounds, KittyImageRegistry registry})>
   _scopedKittyRegistries = [];
 
@@ -334,13 +336,14 @@ class Buffer {
   void registerSelectableRegion(Rect region, {int zIndex = 0}) {
     final clipped = _boundsClip.intersect(region);
     if (clipped.width <= 0 || clipped.height <= 0) return;
-    final existingIdx = selectableRegions.indexOf(clipped);
-    if (existingIdx >= 0) {
+    final existingIdx = _selectableRegionIndices[clipped];
+    if (existingIdx != null) {
       if (zIndex > _selectableRegionZIndices[existingIdx]) {
         _selectableRegionZIndices[existingIdx] = zIndex;
       }
       return;
     }
+    _selectableRegionIndices[clipped] = selectableRegions.length;
     selectableRegions.add(clipped);
     _selectableRegionZIndices.add(zIndex);
   }
@@ -1029,6 +1032,7 @@ class Buffer {
     clearCellTransforms();
     selectableRegions.clear();
     _selectableRegionZIndices.clear();
+    _selectableRegionIndices.clear();
     _scopedKittyRegistries.clear();
   }
 
@@ -1044,12 +1048,7 @@ class Buffer {
       for (var i = 2; i < attributes.length; i += 3) {
         attributes[i] = Modifier.transparent;
       }
-      effects.clear();
-      clearShaderRegions();
-      clearCellTransforms();
-      selectableRegions.clear();
-      _selectableRegionZIndices.clear();
-      _scopedKittyRegistries.clear();
+      clearMetadata();
     } finally {
       Tracer.record(_traceClearId, Phase.end, TraceCategory.paint);
     }
