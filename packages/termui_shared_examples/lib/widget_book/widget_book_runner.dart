@@ -1040,11 +1040,13 @@ final class _PreviewPaneElement extends Element implements MouseEventHandler {
   @override
   void handleMouseEvent(term.MouseEvent event, int localX, int localY) {
     final w = widget as PreviewPaneWidget;
+    final actualWidth = size.width > 0 ? size.width : w.contentWidth;
+    final actualHeight = size.height > 0 ? size.height : w.contentHeight;
     final inBounds =
         localX >= 0 &&
-        localX < w.contentWidth &&
+        localX < actualWidth &&
         localY >= 0 &&
-        localY < w.contentHeight;
+        localY < actualHeight;
     if (event.type == term.MouseEventType.press &&
         inBounds &&
         !w.focusNode.hasFocus) {
@@ -1058,8 +1060,8 @@ final class _PreviewPaneElement extends Element implements MouseEventHandler {
       event,
       localX,
       localY,
-      w.contentWidth,
-      w.contentHeight,
+      actualWidth,
+      actualHeight,
     );
     markNeedsBuild();
   }
