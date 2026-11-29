@@ -3859,6 +3859,21 @@ void _testV6HostileAudioAndTitleFrames() {
       chunkCount: 2,
       data: Uint8List(1),
     ),
+    KittyImageChunkFrame(
+      sessionId: sessionId,
+      imageId: 1,
+      pixelWidth: 2049,
+      pixelHeight: 2048,
+      gridCols: 1,
+      gridRows: 1,
+      format: 32,
+      encoding: .deflateRaw,
+      totalDecodedBytes: 2049 * 2048 * 4,
+      totalWireBytes: 4,
+      chunkIndex: 0,
+      chunkCount: 1,
+      data: Uint8List(4),
+    ),
   ]) {
     check(
       () => BufferFrameCodec.encode(badFrame),
