@@ -1357,6 +1357,68 @@ void main() {
         File(p.join(badShaDir.path, 'bin', 'termui_cast')).readAsStringSync(),
         equals('OLD-C'),
       );
+
+      // 9. Pass 2 H1/L1: incomplete staged companion aborts Windows swap cleanly
+      // before mutating fterm.exe, and backslash swapEntries normalize consistently.
+      final corruptWinRoot = Directory(p.join(root.path, 'corrupt_win'))
+        ..createSync();
+      final corruptTarget = Directory(p.join(corruptWinRoot.path, 'target'))
+        ..createSync();
+      _writeFiles(corruptTarget.path, {
+        'fterm.exe': 'ORIGINAL-EXE',
+        'data/icudtl.dat': 'ICU',
+      });
+      final corruptStaging = Directory(p.join(corruptWinRoot.path, '.u'))
+        ..createSync();
+      final corruptExtracted = Directory(
+        p.join(corruptStaging.path, 'extracted'),
+      )..createSync();
+      _writeFiles(corruptExtracted.path, {
+        'fterm.exe': 'NEW-EXE',
+        'data/icudtl.dat': 'ICU',
+      });
+      // Create incomplete companions/termui_cast directory missing required binaries.
+      Directory(p.join(corruptStaging.path, 'companions', 'termui_cast'))
+          .createSync(recursive: true);
+      int? corruptExit;
+      await maybeExecuteWindowsInternalSwap(
+        [
+          kInternalSwapUpdateFlag,
+          '--staged',
+          corruptExtracted.path,
+          '--target',
+          corruptTarget.path,
+        ],
+        onExit: (code) => corruptExit = code,
+        retryAttempts: 1,
+        retryDelay: Duration.zero,
+        pinTempWorkingDirectory: false,
+      );
+      expect(corruptExit, equals(1));
+      expect(
+        File(p.join(corruptTarget.path, 'fterm.exe')).readAsStringSync(),
+        equals('ORIGINAL-EXE'),
+      );
+
+      // L1: backslash entry is normalized and swapped consistently.
+      final normTarget = Directory(p.join(root.path, 'norm_target'))
+        ..createSync();
+      _writeFiles(normTarget.path, {'bin/termui_cast': 'OLD-NORM'});
+      final normStage = Directory(p.join(root.path, 'norm_stage'))
+        ..createSync();
+      _writeFiles(normStage.path, {'bin/termui_cast': 'NEW-NORM'});
+      performPosixCompanionSwaps([
+        StagedCompanionUpdate(
+          binary: CompanionBinary.caster,
+          stagedPayloadPath: normStage.path,
+          targetRootPath: normTarget.path,
+          swapEntries: const [r'bin\termui_cast'],
+        ),
+      ]);
+      expect(
+        File(p.join(normTarget.path, 'bin', 'termui_cast')).readAsStringSync(),
+        equals('NEW-NORM'),
+      );
     });
   });
 }
