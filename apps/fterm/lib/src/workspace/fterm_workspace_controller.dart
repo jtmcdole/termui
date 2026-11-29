@@ -358,9 +358,19 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final bool _ownsShaderProfileStore;
   final Future<void> Function(String directoryPath)? _openDirectoryHandler;
   StreamSubscription<ShaderDirectoryChange>? _shaderWatchSubscription;
+
+  /// Maximum number of automatic shader Emergency Stop recoveries permitted
+  /// within [shaderAutoRecoveryWindow] before latching a permanent stop.
+  static const int maxShaderAutoRecoveries = 3;
+
+  /// Sliding time window applied to [maxShaderAutoRecoveries].
+  static const Duration shaderAutoRecoveryWindow = Duration(seconds: 60);
+
   TerminalShaderConfig _activeShaderConfig = TerminalShaderConfig.empty;
   bool _shadersEmergencyStopped = false;
+  bool _shaderEmergencyStopAutoRecoverable = false;
   String? _shaderEmergencyStopReason;
+  final List<DateTime> _shaderAutoRecoveryTimestamps = <DateTime>[];
   Map<String, List<double>> _shaderParamsByPass = <String, List<double>>{};
   List<String> _availableCustomShaders = const <String>[];
   final Map<String, ShadertoyGlslAnalysis> _customShaderAnalyses =
@@ -978,35 +988,110 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Whether GPU shaders are currently bypassed by an active Emergency Stop.
   bool get shadersEmergencyStopped => _shadersEmergencyStopped;
 
+  /// Whether the active shader Emergency Stop was triggered automatically by a
+  /// GPU frame watchdog and remains eligible for automatic recovery on
+  /// visibility or focus resume.
+  ///
+  /// Always `false` for manual Emergency Stops and once the sliding-window
+  /// auto-recovery budget ([maxShaderAutoRecoveries] within
+  /// [shaderAutoRecoveryWindow]) is exhausted.
+  bool get isShaderEmergencyStopAutoRecoverable =>
+      _shadersEmergencyStopped && _shaderEmergencyStopAutoRecoverable;
+
   /// Optional human-readable reason for the active shader Emergency Stop
   /// (for example when triggered automatically by a GPU frame watchdog).
   String? get shaderEmergencyStopReason => _shaderEmergencyStopReason;
 
   /// Immediately bypasses all GPU shaders without mutating saved shader chains
   /// or background opacity preferences.
-  void triggerShaderEmergencyStop({String? reason}) {
+  ///
+  /// Pass [autoRecoverable] as `true` only for automatic GPU watchdog trips so
+  /// returning from backgrounding or screen lock can recover shaders cleanly.
+  /// Manual stops (`autoRecoverable: false`) are never auto-resumed and cannot
+  /// be upgraded to auto-recoverable by a later watchdog callback.
+  void triggerShaderEmergencyStop({
+    String? reason,
+    bool autoRecoverable = false,
+  }) {
     if (_disposed) return;
+    if (_shadersEmergencyStopped &&
+        !_shaderEmergencyStopAutoRecoverable &&
+        autoRecoverable) {
+      return;
+    }
     final trimmed = reason?.trim();
     final nextReason = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    final nextAutoRecoverable = _shadersEmergencyStopped
+        ? (_shaderEmergencyStopAutoRecoverable && autoRecoverable)
+        : autoRecoverable;
     if (_shadersEmergencyStopped &&
+        nextAutoRecoverable == _shaderEmergencyStopAutoRecoverable &&
         (nextReason == null || _shaderEmergencyStopReason == nextReason)) {
       return;
     }
     _shadersEmergencyStopped = true;
-    _shaderEmergencyStopReason = nextReason;
-    _statusBanner = nextReason == null
+    _shaderEmergencyStopAutoRecoverable = nextAutoRecoverable;
+    if (nextReason != null) {
+      _shaderEmergencyStopReason = nextReason;
+    } else if (!autoRecoverable) {
+      _shaderEmergencyStopReason = null;
+    }
+    _statusBanner = _shaderEmergencyStopReason == null
         ? 'Shaders stopped (Ctrl+Shift+F6 to resume).'
-        : 'Shaders stopped: $nextReason';
+        : 'Shaders stopped: $_shaderEmergencyStopReason';
     _rebuildActiveShaderConfig();
     _notifyChromeChanged();
   }
 
   /// Exits shader Emergency Stop, clears per-pane GPU watchdog quarantines,
-  /// and resynchronizes compiled shader passes with [shaderController].
-  Future<void> resumeShadersFromEmergencyStop() async {
+  /// resets auto-recovery retry history, and resynchronizes compiled shader
+  /// passes with [shaderController].
+  Future<void> resumeShadersFromEmergencyStop() =>
+      _resumeShadersFromEmergencyStop(clearAutoRecoveryHistory: true);
+
+  /// Attempts to automatically recover from a watchdog-triggered shader
+  /// Emergency Stop when returning to visibility or window focus.
+  ///
+  /// Manual stops are never auto-resumed. Automatic recoveries are bounded to
+  /// [maxShaderAutoRecoveries] within [shaderAutoRecoveryWindow]; exhausting
+  /// the budget latches a permanent Emergency Stop until the user manually
+  /// resumes.
+  bool tryAutoResumeShaders() {
+    if (_disposed ||
+        !_shadersEmergencyStopped ||
+        !_shaderEmergencyStopAutoRecoverable ||
+        !_workspaceVisible) {
+      return false;
+    }
+    final now = _clock.now();
+    _pruneShaderAutoRecoveryHistory(now);
+    if (_shaderAutoRecoveryTimestamps.length >= maxShaderAutoRecoveries) {
+      _shaderEmergencyStopAutoRecoverable = false;
+      _notifyChromeChanged();
+      return false;
+    }
+    _shaderAutoRecoveryTimestamps.add(now);
+    unawaited(_resumeShadersFromEmergencyStop(clearAutoRecoveryHistory: false));
+    return true;
+  }
+
+  void _pruneShaderAutoRecoveryHistory(DateTime now) {
+    final cutoff = now.subtract(shaderAutoRecoveryWindow);
+    _shaderAutoRecoveryTimestamps.removeWhere(
+      (timestamp) => !timestamp.isAfter(cutoff),
+    );
+  }
+
+  Future<void> _resumeShadersFromEmergencyStop({
+    required bool clearAutoRecoveryHistory,
+  }) async {
     if (_disposed || !_shadersEmergencyStopped) return;
     _shadersEmergencyStopped = false;
+    _shaderEmergencyStopAutoRecoverable = false;
     _shaderEmergencyStopReason = null;
+    if (clearAutoRecoveryHistory) {
+      _shaderAutoRecoveryTimestamps.clear();
+    }
     if (_statusBanner?.startsWith('Shaders stopped') ?? false) {
       _statusBanner = null;
     }
@@ -2017,9 +2102,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         if (_disposed) return;
         triggerShaderEmergencyStop(
           reason: 'Shader "$shaderId" quarantined: $reason',
+          autoRecoverable: true,
         );
       },
     );
+    if (!_workspaceVisible) {
+      watchdog.setSuspended(true);
+    }
     final editor = ShaderEditorPane(
       paneId: paneId,
       controller: controller,
@@ -4053,13 +4142,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   /// Tracks foreground window visibility (`false` increments unread bells even
-  /// on focused pane and flushes pending settings writes).
+  /// on focused pane, suspends GPU frame watchdogs, and flushes pending
+  /// settings writes; `true` unsuspends watchdogs and attempts bounded
+  /// automatic recovery from watchdog-triggered shader Emergency Stops).
   void setWorkspaceVisible(bool visible) {
     if (_disposed || _workspaceVisible == visible) return;
     _workspaceVisible = visible;
+    _syncWatchdogSuspension();
     if (visible) {
       activeTab?.unreadBellCount = 0;
       focusedPane?.clearBellCount();
+      tryAutoResumeShaders();
     } else {
       _settingsSaver.flush();
     }
@@ -4070,7 +4163,30 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   void setWindowFocused(bool focused) {
     if (_disposed || _windowFocused == focused) return;
     _windowFocused = focused;
+    if (focused && _workspaceVisible) {
+      _resetWatchdogWarmups();
+      tryAutoResumeShaders();
+    }
     _notifyChromeChanged();
+  }
+
+  void _syncWatchdogSuspension() {
+    final suspended = !_workspaceVisible;
+    for (final pane in _panes.values) {
+      pane.gpuFrameWatchdog.setSuspended(suspended);
+    }
+    for (final editor in _editorPanes.values) {
+      editor.gpuFrameWatchdog.setSuspended(suspended);
+    }
+  }
+
+  void _resetWatchdogWarmups() {
+    for (final pane in _panes.values) {
+      pane.gpuFrameWatchdog.resetWarmup();
+    }
+    for (final editor in _editorPanes.values) {
+      editor.gpuFrameWatchdog.resetWarmup();
+    }
   }
 
   void _syncClipboardPolicies() {
@@ -4135,6 +4251,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (_isUserOrDraftShaderId(paneId, shaderId)) {
       triggerShaderEmergencyStop(
         reason: 'Shader "$shaderId" quarantined: $reason',
+        autoRecoverable: true,
       );
       return;
     }
@@ -4213,6 +4330,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           backgroundShaderChain.isNotEmpty || foregroundShaderChain.isNotEmpty,
       backendKind: _shaderController.backendKind,
     );
+    if (!_workspaceVisible) {
+      pane.gpuFrameWatchdog.setSuspended(true);
+    }
     return pane;
   }
 

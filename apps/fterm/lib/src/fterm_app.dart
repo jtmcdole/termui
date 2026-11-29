@@ -327,6 +327,7 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       case AppLifecycleState.resumed:
         _workspace.setWorkspaceVisible(true);
         _workspace.setWindowFocused(true);
+        _workspace.tryAutoResumeShaders();
         _workspace.updateViewModel.onAppResumed();
       case AppLifecycleState.detached:
         unawaited(_shutdownBeforeExit());
