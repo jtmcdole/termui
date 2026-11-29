@@ -13,6 +13,34 @@ import 'package:test/test.dart';
 Uint8List _droppedV8AuthFrame({required int roleCode}) =>
     Uint8List.fromList([8, 0x01, roleCode, 0, 0]);
 
+List<CastMessage> _decodeAllAtVersion(
+  List<Uint8List> rawFrames,
+  int expectedProtocolVersion,
+) {
+  final decoded = <CastMessage>[];
+  for (final raw in rawFrames) {
+    check(raw[0]).equals(expectedProtocolVersion);
+    decoded.add(
+      BufferFrameCodec.decode(
+        raw,
+        expectedProtocolVersion: expectedProtocolVersion,
+      ),
+    );
+  }
+  return decoded;
+}
+
+KittyStateFrame _matrixKittyStateFrame(SessionId sessionId) => KittyStateFrame(
+  sessionId: sessionId,
+  payload: const CastKittyAnimationPlayback(
+    imageId: 42,
+    playback: .running,
+    loopCount: 0,
+    currentFrameNumber: 1,
+    frame1GapMs: 80,
+  ),
+);
+
 void main() {
   group('Protocol v10 relay compatibility with v9 (fterm 0.10.0) peers', () {
     late SessionRegistry registry;
@@ -756,5 +784,331 @@ void main() {
         check(closeCodes).deepEquals([1008]);
       },
     );
+  });
+
+  group('2x2 N/N-1 protocol version compatibility matrix', () {
+    late SessionRegistry registry;
+    late WsRelayHandler handler;
+
+    setUp(() {
+      registry = SessionRegistry();
+      handler = WsRelayHandler(
+        registry: registry,
+        authenticator: TokenAuthenticator(),
+      );
+    });
+
+    tearDown(() async {
+      await handler.close();
+      await registry.close();
+    });
+
+    const supportedVersions = [
+      BufferFrameCodec.legacyProtocolVersion,
+      BufferFrameCodec.protocolVersion,
+    ];
+
+    for (final casterVersion in supportedVersions) {
+      for (final clientVersion in supportedVersions) {
+        test(
+          'caster v$casterVersion <-> client v$clientVersion enforces feature floors and wire adaptation',
+          () async {
+            final casterSupportsShaders =
+                casterVersion >= BufferFrameCodec.shaderProtocolVersion;
+            final clientSupportsShaders =
+                clientVersion >= BufferFrameCodec.shaderProtocolVersion;
+            final expectAllowSpawn =
+                casterVersion >= BufferFrameCodec.shaderProtocolVersion;
+            final expectSpawnForward =
+                expectAllowSpawn &&
+                clientVersion >= BufferFrameCodec.shaderProtocolVersion;
+            final casterSupportsKittyState =
+                casterVersion >= BufferFrameCodec.kittyStateProtocolVersion;
+            final clientSupportsKittyState =
+                clientVersion >= BufferFrameCodec.kittyStateProtocolVersion;
+            final expectKittyStateDelivery =
+                casterSupportsKittyState && clientSupportsKittyState;
+
+            final sessionId = SessionId(
+              'matrix-c$casterVersion-v$clientVersion',
+            );
+            final resumeToken = Uint8List.fromList([
+              for (var i = 0; i < 16; i++) i + 1,
+            ]);
+
+            final casterPipe = StreamChannelController<Uint8List>();
+            handler.attachCasterChannel(casterPipe.foreign);
+            final casterRaw = <Uint8List>[];
+            addTearDown(casterPipe.local.stream.listen(casterRaw.add).cancel);
+
+            casterPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                const AuthFrame(role: .caster, token: '', shaderFrames: true),
+                protocolVersion: casterVersion,
+              ),
+            );
+            casterPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                RegisterSessionFrame(
+                  sessionId: sessionId,
+                  title: 'matrix',
+                  cols: 80,
+                  rows: 24,
+                  allowSpawn: true,
+                  resumeToken: resumeToken,
+                ),
+                protocolVersion: casterVersion,
+              ),
+            );
+
+            final clientPipe = StreamChannelController<Uint8List>();
+            handler.attachClientChannel(clientPipe.foreign);
+            final clientRaw = <Uint8List>[];
+            addTearDown(clientPipe.local.stream.listen(clientRaw.add).cancel);
+
+            clientPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                const AuthFrame(role: .client, token: '', shaderFrames: true),
+                protocolVersion: clientVersion,
+              ),
+            );
+            clientPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                SubscribeSessionFrame(
+                  sessionId: sessionId,
+                  cols: 80,
+                  rows: 24,
+                  shaderFrames: true,
+                ),
+                protocolVersion: clientVersion,
+              ),
+            );
+            await pumpEventQueue();
+
+            // 1. Auth negotiation & AuthAcceptedFrame.shaderFrames.
+            final casterAuthMessages = _decodeAllAtVersion(
+              casterRaw,
+              casterVersion,
+            );
+            final casterAccepted = casterAuthMessages
+                .whereType<AuthAcceptedFrame>()
+                .single;
+            check(casterAccepted.role).equals(.caster);
+            check(casterAccepted.shaderFrames).equals(casterSupportsShaders);
+
+            final clientAuthMessages = _decodeAllAtVersion(
+              clientRaw,
+              clientVersion,
+            );
+            final clientAccepted = clientAuthMessages
+                .whereType<AuthAcceptedFrame>()
+                .single;
+            check(clientAccepted.role).equals(.client);
+            check(clientAccepted.shaderFrames).equals(clientSupportsShaders);
+
+            // 2. RegisterSessionFrame.allowSpawn -> SessionDirectoryFrame.allowSpawn + 0x1D spawn forwarding.
+            final initialDir = clientAuthMessages
+                .whereType<SessionDirectoryFrame>()
+                .last;
+            check(
+              initialDir.sessions.single.allowSpawn,
+            ).equals(expectAllowSpawn);
+
+            casterRaw.clear();
+            clientPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                SpawnSessionFrame(sessionId: sessionId),
+                protocolVersion: clientVersion,
+              ),
+            );
+            await pumpEventQueue();
+
+            final spawnMessages = _decodeAllAtVersion(
+              casterRaw,
+              casterVersion,
+            ).whereType<SpawnSessionFrame>();
+            check(spawnMessages).length.equals(expectSpawnForward ? 1 : 0);
+
+            // 3. Wire-version adaptation on 0x09 snapshots, 0x0A deltas, 0x1B Kitty chunks, and 0x1C shader frames.
+            clientRaw.clear();
+            casterPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                BufferSnapshotFrame(
+                  snapshot: BufferSnapshot.fromBuffer(
+                    sessionId: sessionId,
+                    seq: 1,
+                    buffer: Buffer.blank(4, 2),
+                    cursor: CursorState.origin,
+                    modes: TerminalModes.defaults,
+                  ),
+                ),
+                protocolVersion: casterVersion,
+              ),
+            );
+            casterPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                BufferDeltaFrame(
+                  delta: BufferDelta(
+                    sessionId: sessionId,
+                    seq: 2,
+                    baseSeq: 1,
+                    cols: 4,
+                    rows: 2,
+                    cursor: CursorState.origin,
+                    modes: TerminalModes.defaults,
+                    runs: const [],
+                  ),
+                ),
+                protocolVersion: casterVersion,
+              ),
+            );
+            casterPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                KittyImageChunkFrame(
+                  sessionId: sessionId,
+                  imageId: 7,
+                  pixelWidth: 1,
+                  pixelHeight: 1,
+                  gridCols: 1,
+                  gridRows: 1,
+                  totalDecodedBytes: 4,
+                  totalWireBytes: 4,
+                  chunkIndex: 0,
+                  chunkCount: 1,
+                  data: Uint8List(4),
+                ),
+                protocolVersion: casterVersion,
+              ),
+            );
+            if (casterSupportsShaders) {
+              casterPipe.local.sink.add(
+                BufferFrameCodec.encode(
+                  ShaderFrame(
+                    sessionId: sessionId,
+                    payload: const CastResetShaderPayload(target: 'all'),
+                  ),
+                  protocolVersion: casterVersion,
+                ),
+              );
+            }
+            await pumpEventQueue();
+
+            final adaptedMessages = _decodeAllAtVersion(
+              clientRaw,
+              clientVersion,
+            );
+            check(
+              adaptedMessages.whereType<BufferSnapshotFrame>(),
+            ).length.equals(1);
+            check(
+              adaptedMessages.whereType<BufferDeltaFrame>(),
+            ).length.equals(1);
+            check(
+              adaptedMessages.whereType<KittyImageChunkFrame>(),
+            ).length.equals(1);
+            check(adaptedMessages.whereType<ShaderFrame>()).length.equals(
+              casterSupportsShaders && clientSupportsShaders ? 1 : 0,
+            );
+
+            // 4. Resume takeover preserves allowSpawn for both legacy and current casters.
+            clientRaw.clear();
+            final takeoverCloseCodes = <int>[];
+            final replacementPipe = StreamChannelController<Uint8List>();
+            handler.attachCasterChannel(
+              replacementPipe.foreign,
+              closeWithCode: (code, _) async => takeoverCloseCodes.add(code),
+            );
+            addTearDown(replacementPipe.local.stream.listen((_) {}).cancel);
+
+            replacementPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                const AuthFrame(role: .caster, token: '', shaderFrames: true),
+                protocolVersion: casterVersion,
+              ),
+            );
+            replacementPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                RegisterSessionFrame(
+                  sessionId: sessionId,
+                  title: 'matrix',
+                  cols: 80,
+                  rows: 24,
+                  allowSpawn: true,
+                  resumeToken: resumeToken,
+                ),
+                protocolVersion: casterVersion,
+              ),
+            );
+            await pumpEventQueue();
+
+            final takeoverDir = _decodeAllAtVersion(
+              clientRaw,
+              clientVersion,
+            ).whereType<SessionDirectoryFrame>().last;
+            check(
+              takeoverDir.sessions.single.allowSpawn,
+            ).equals(expectAllowSpawn);
+
+            // Re-synchronize client after takeover before exercising 0x1E delivery/rejection.
+            replacementPipe.local.sink.add(
+              BufferFrameCodec.encode(
+                BufferSnapshotFrame(
+                  snapshot: BufferSnapshot.fromBuffer(
+                    sessionId: sessionId,
+                    seq: 3,
+                    buffer: Buffer.blank(4, 2),
+                    cursor: CursorState.origin,
+                    modes: TerminalModes.defaults,
+                  ),
+                ),
+                protocolVersion: casterVersion,
+              ),
+            );
+            await pumpEventQueue();
+
+            // 5. 0x1E KittyStateFrame delivery iff both peers >= kittyStateProtocolVersion,
+            // and 1008 rejection when casterVersion < kittyStateProtocolVersion.
+            clientRaw.clear();
+            final kittyStateFrame = _matrixKittyStateFrame(sessionId);
+            if (casterSupportsKittyState) {
+              replacementPipe.local.sink.add(
+                BufferFrameCodec.encode(
+                  kittyStateFrame,
+                  protocolVersion: casterVersion,
+                ),
+              );
+              await pumpEventQueue();
+
+              check(takeoverCloseCodes).isEmpty();
+              final afterKittyState = _decodeAllAtVersion(
+                clientRaw,
+                clientVersion,
+              );
+              check(
+                afterKittyState.whereType<KittyStateFrame>(),
+              ).length.equals(expectKittyStateDelivery ? 1 : 0);
+            } else {
+              final encodedV10 = BufferFrameCodec.encode(
+                kittyStateFrame,
+                protocolVersion: BufferFrameCodec.kittyStateProtocolVersion,
+              );
+              final spoofedLegacyFrame = Uint8List.fromList([
+                casterVersion,
+                ...encodedV10.sublist(1),
+              ]);
+              replacementPipe.local.sink.add(spoofedLegacyFrame);
+              await pumpEventQueue();
+
+              check(takeoverCloseCodes).deepEquals([1008]);
+              final afterRejected = _decodeAllAtVersion(
+                clientRaw,
+                clientVersion,
+              );
+              check(afterRejected.whereType<KittyStateFrame>()).isEmpty();
+            }
+          },
+        );
+      }
+    }
   });
 }

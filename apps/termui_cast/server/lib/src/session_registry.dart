@@ -702,7 +702,7 @@ final class SessionRegistry {
     final shaderOptInChanged = wantsShaders
         ? session.shaderSubscribers.add(client)
         : session.shaderSubscribers.remove(client);
-    if (client.protocolVersion >= BufferFrameCodec.protocolVersion) {
+    if (client.protocolVersion >= BufferFrameCodec.kittyStateProtocolVersion) {
       session.kittyStateSubscribers.add(client);
     }
     final newlyAwaitingKeyframe = session.awaitingKeyframe.add(client);
