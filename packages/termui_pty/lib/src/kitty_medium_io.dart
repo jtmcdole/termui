@@ -387,12 +387,14 @@ typedef _MediaWorkerBatch = ({
   List<_MediaWorkerUnlinkItem> unlinkBatch,
 });
 
-enum _WorkerStatus { ok, notFound, tooLarge, invalid, unsupported }
+enum _WorkerStatus { ok, okNative, notFound, tooLarge, invalid, unsupported }
 
 typedef _MediaWorkerResponse = ({
   int id,
   _WorkerStatus status,
   TransferableTypedData? data,
+  int nativeAddress,
+  int nativeLength,
 });
 
 Uint8List? _normalizeWorkerPixels({
@@ -479,9 +481,80 @@ void _unlinkMediumBestEffort(_MediaWorkerUnlinkItem item) {
 }
 
 _MediaWorkerResponse _statusResponse(int id, _WorkerStatus status) =>
-    (id: id, status: status, data: null);
+    (id: id, status: status, data: null, nativeAddress: 0, nativeLength: 0);
+
+bool _supportsPosixNativeFastPath(_MediaWorkerRequest message) =>
+    !Platform.isWindows &&
+    !message.compressed &&
+    message.format == 32 &&
+    (message.medium == 't' || (message.medium == 's' && Platform.isLinux));
+
+_MediaWorkerResponse _nativeReadErrorResponse(
+  int id,
+  KittyMediumReadResult? error,
+) => switch (error) {
+  KittyMediumReadNotFound() => _statusResponse(id, _WorkerStatus.notFound),
+  KittyMediumReadTooLarge() => _statusResponse(id, _WorkerStatus.tooLarge),
+  KittyMediumReadUnsupported() => _statusResponse(
+    id,
+    _WorkerStatus.unsupported,
+  ),
+  _ => _statusResponse(id, _WorkerStatus.invalid),
+};
+
+_MediaWorkerResponse? _tryExecutePosixNativeRequest(
+  _MediaWorkerRequest message,
+) {
+  if (!_supportsPosixNativeFastPath(message)) return null;
+  if (message.offset < 0 || (message.size != null && message.size! < 0)) {
+    return _statusResponse(message.id, _WorkerStatus.invalid);
+  }
+  final String decoded;
+  try {
+    decoded = utf8.decode(message.encodedPathBytes);
+  } on FormatException {
+    return _statusResponse(message.id, _WorkerStatus.invalid);
+  }
+  if (decoded.isEmpty || decoded.contains('\x00')) {
+    return _statusResponse(message.id, _WorkerStatus.invalid);
+  }
+  final resolved = _resolveTarget(message.medium, decoded);
+  if (resolved.notFound) {
+    return _statusResponse(message.id, _WorkerStatus.notFound);
+  }
+  if (resolved.fullPath == null) {
+    return _statusResponse(message.id, _WorkerStatus.invalid);
+  }
+  final minBytes = (message.expectedWidth > 0 && message.expectedHeight > 0)
+      ? message.expectedWidth * message.expectedHeight * 4
+      : 0;
+  final outcome = readPosixKittyFileToNative(
+    rootDir: resolved.rootDir!,
+    relativeSegments: resolved.relativeSegments,
+    leafName: resolved.leafName!,
+    maxBytes: message.maxBytes,
+    offset: message.offset,
+    size: message.size,
+    minBytes: minBytes,
+    unlink: message.unlink,
+  );
+  final buf = outcome.buffer;
+  if (buf != null) {
+    return (
+      id: message.id,
+      status: _WorkerStatus.okNative,
+      data: null,
+      nativeAddress: buf.address,
+      nativeLength: buf.length,
+    );
+  }
+  return _nativeReadErrorResponse(message.id, outcome.error);
+}
 
 _MediaWorkerResponse _executeWorkerRequest(_MediaWorkerRequest message) {
+  final nativeRes = _tryExecutePosixNativeRequest(message);
+  if (nativeRes != null) return nativeRes;
+
   Uint8List? validatedPixels;
   var normalizedTooLarge = false;
   var normalizedAttempted = false;
@@ -543,6 +616,8 @@ _MediaWorkerResponse _finalizeOkWorkerResponse(
     id: id,
     status: .ok,
     data: TransferableTypedData.fromList(<Uint8List>[normalized]),
+    nativeAddress: 0,
+    nativeLength: 0,
   );
 }
 
@@ -687,6 +762,9 @@ final class _KittyMediaWorkerClient {
       final completer = _pending.remove(message.id);
       if (completer != null && !completer.isCompleted) {
         completer.complete(_decodeResponse(message));
+      } else if (message.status == _WorkerStatus.okNative &&
+          message.nativeAddress != 0) {
+        freePosixNativeBuffer(message.nativeAddress);
       }
     }
     _pump();
@@ -725,9 +803,12 @@ final class _KittyMediaWorkerClient {
     }
   }
 
-  static KittyMediumReadResult _decodeResponse(_MediaWorkerResponse res) =>
+  KittyMediumReadResult _decodeResponse(_MediaWorkerResponse res) =>
       switch (res.status) {
         .ok => KittyMediumReadOk(res.data!.materialize().asUint8List()),
+        .okNative => KittyMediumReadOk(
+          adoptPosixNativeBuffer(res.nativeAddress, res.nativeLength),
+        ),
         .notFound => const KittyMediumReadNotFound(),
         .tooLarge => const KittyMediumReadTooLarge(),
         .unsupported => const KittyMediumReadUnsupported(),

@@ -1793,5 +1793,151 @@ void main() {
         expect((respawnRes as KittyMediumReadOk).bytes, equals([1, 2, 3, 255]));
       },
     );
+
+    test(
+      'Native-backed async images survive copyWith resize, rollback, replacement, deletion, and reset()',
+      () async {
+        final imageIdPattern = RegExp(r'i=(\d+)');
+        final replies = <int, List<Completer<String>>>{};
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            final match = imageIdPattern.firstMatch(reply);
+            if (match == null) return;
+            final id = int.parse(match.group(1)!);
+            final list = replies[id];
+            if (list == null || list.isEmpty) return;
+            final next = list.removeAt(0);
+            if (!next.isCompleted) next.complete(reply);
+          },
+        );
+
+        Future<String> expectReply(int id) {
+          final c = Completer<String>();
+          (replies[id] ??= <Completer<String>>[]).add(c);
+          return c.future.timeout(const Duration(seconds: 5));
+        }
+
+        // 1. Upload native-backed 2x2 RGBA image (i=430), retain both rgbaPixels
+        //    and a sublistView (simulating Flutter GPU cache / termui_cast),
+        //    then resize via a=p (triggers registerImage(data.copyWith(...))).
+        final origPixels = Uint8List.fromList([
+          1, 2, 3, 255, 4, 5, 6, 255, //
+          7, 8, 9, 255, 10, 11, 12, 255,
+        ]);
+        final f1 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-native-a-$pid.rgba',
+        )..writeAsBytesSync(origPixels);
+        addTearDown(() {
+          if (f1.existsSync()) f1.deleteSync();
+        });
+        final r1 = expectReply(430);
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=430,t=t;'
+          '${base64Encode(utf8.encode(f1.path))}\x1b\\',
+        );
+        expect(await r1, equals('\x1b_Gi=430;OK\x1b\\'));
+
+        final retainedPixels = vt.imageRegistry.lookupImage(430)!.rgbaPixels;
+        final retainedSublist = Uint8List.sublistView(retainedPixels, 4, 12);
+
+        // Place with explicit c=6,r=3 (copyWith) and immediately upload another
+        // same-sized image (i=431).
+        vt.writeString('\x1b[1;1H\x1b_Ga=p,i=430,c=6,r=3,C=1,q=2\x1b\\');
+        final otherPixels = Uint8List.fromList(List<int>.filled(16, 0xEE));
+        final f2 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-native-b-$pid.rgba',
+        )..writeAsBytesSync(otherPixels);
+        addTearDown(() {
+          if (f2.existsSync()) f2.deleteSync();
+        });
+        final r2 = expectReply(431);
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=431,t=t;'
+          '${base64Encode(utf8.encode(f2.path))}\x1b\\',
+        );
+        expect(await r2, equals('\x1b_Gi=431;OK\x1b\\'));
+        expect(
+          vt.imageRegistry.lookupImage(430)?.rgbaPixels,
+          equals(origPixels),
+        );
+
+        // 2. Overwrite i=430 with a missing async file -> rolls back to previousImage;
+        //    upload another same-sized image (i=432) and verify i=430 pixels remain intact.
+        final missingPath =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-native-missing-$pid.rgba';
+        final rMiss = expectReply(430);
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=430,t=t;'
+          '${base64Encode(utf8.encode(missingPath))}\x1b\\',
+        );
+        expect(await rMiss, startsWith('\x1b_Gi=430;ENOENT:'));
+
+        final f3 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-native-c-$pid.rgba',
+        )..writeAsBytesSync(Uint8List.fromList(List<int>.filled(16, 0xAA)));
+        addTearDown(() {
+          if (f3.existsSync()) f3.deleteSync();
+        });
+        final r3 = expectReply(432);
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=432,t=t;'
+          '${base64Encode(utf8.encode(f3.path))}\x1b\\',
+        );
+        expect(await r3, equals('\x1b_Gi=432;OK\x1b\\'));
+        expect(
+          vt.imageRegistry.lookupImage(430)?.rgbaPixels,
+          equals(origPixels),
+        );
+
+        // 3. Replace i=430 with a new same-sized upload, delete all via a=d,d=A,
+        //    call vt.reset() directly, and upload another same-sized image;
+        //    retained consumer references (rgbaPixels + sublistView) stay intact.
+        final replacePixels = Uint8List.fromList(List<int>.filled(16, 0x55));
+        final f4 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-native-d-$pid.rgba',
+        )..writeAsBytesSync(replacePixels);
+        addTearDown(() {
+          if (f4.existsSync()) f4.deleteSync();
+        });
+        final r4 = expectReply(430);
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=430,t=t;'
+          '${base64Encode(utf8.encode(f4.path))}\x1b\\',
+        );
+        expect(await r4, equals('\x1b_Gi=430;OK\x1b\\'));
+        expect(retainedPixels, equals(origPixels));
+        expect(retainedSublist, equals(origPixels.sublist(4, 12)));
+
+        vt.writeString('\x1b_Ga=d,d=A\x1b\\');
+        expect(vt.imageRegistry.lookupImage(430), isNull);
+        expect(retainedPixels, equals(origPixels));
+        expect(retainedSublist, equals(origPixels.sublist(4, 12)));
+
+        vt.reset();
+
+        final f5 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-native-e-$pid.rgba',
+        )..writeAsBytesSync(Uint8List.fromList(List<int>.filled(16, 0x77)));
+        addTearDown(() {
+          if (f5.existsSync()) f5.deleteSync();
+        });
+        final r5 = expectReply(433);
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=433,t=t;'
+          '${base64Encode(utf8.encode(f5.path))}\x1b\\',
+        );
+        expect(await r5, equals('\x1b_Gi=433;OK\x1b\\'));
+        expect(retainedPixels, equals(origPixels));
+        expect(retainedSublist, equals(origPixels.sublist(4, 12)));
+        expect(
+          vt.imageRegistry.lookupImage(433)?.rgbaPixels,
+          equals(List<int>.filled(16, 0x77)),
+        );
+      },
+    );
   });
 }
