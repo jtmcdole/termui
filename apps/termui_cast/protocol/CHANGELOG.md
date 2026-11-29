@@ -1,3 +1,11 @@
+## 0.7.0
+
+> Note: This release has breaking changes.
+
+ - **REFACTOR**(termui_cast_protocol): add kittyStateProtocolVersion floor constant for 0x1E.
+ - **FIX**(review): address PR 1 protocol codec review findings.
+ - **BREAKING** **FEAT**(termui_cast_protocol): bump wire protocol to v10 with 0x1E KittyStateFrame.
+
 ## 0.6.0
 
 > Note: This release has breaking changes.

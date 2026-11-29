@@ -1,3 +1,13 @@
+## 0.10.1
+
+ - **FIX**(test): dispose winSvc lock handle before Windows swap rollback test.
+ - **FIX**(test): use platform path separator in companion xattr assertion.
+ - **FIX**(review): address code review feedback - pass 2.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(review): address PR 4 fterm parity test review findings.
+ - **FEAT**(fterm): detect, upgrade, and install termui_cast companions.
+ - **DOCS**(fterm): document companion binary upgrades and in-app downloads in README.
+
 ## 0.10.0
 
 > Note: This release has breaking changes.

@@ -1,3 +1,9 @@
+## 0.6.1
+
+ - **FIX**(review): allow signed int32 KittyPlacement.gridCol in AuthoritativeTerminal.
+ - **FIX**(review): address PR 3 caster_cli review findings.
+ - **FEAT**(termui_caster_cli): sync Kitty animations/placements over 0x1E and enable local media CLI flags.
+
 ## 0.6.0
 
 > Note: This release has breaking changes.

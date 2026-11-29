@@ -1,3 +1,8 @@
+## 0.5.1
+
+ - **REFACTOR**(termui_cast_server): gate 0x1E on kittyStateProtocolVersion and add 2x2 N/N-1 matrix.
+ - **FEAT**(termui_cast_server): relay v10 0x1E KittyStateFrame with v9 peer compatibility.
+
 ## 0.5.0
 
 > Note: This release has breaking changes.

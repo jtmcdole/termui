@@ -1,3 +1,8 @@
+## 0.6.1
+
+ - **FIX**(review): address PR 2 client_core review findings.
+ - **FEAT**(termui_cast_client_core): ingest 0x1E KittyStateFrame animations/placements and sync activeAltScreen.
+
 ## 0.6.0
 
 > Note: This release has breaking changes.

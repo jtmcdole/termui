@@ -11,6 +11,58 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - [`termui_cast_protocol` - `v0.7.0`](#termui_cast_protocol---v070)
+
+Packages with other changes:
+
+ - [`fterm` - `v0.10.1`](#fterm---v0101)
+ - [`termui_cast_client_core` - `v0.6.1`](#termui_cast_client_core---v061)
+ - [`termui_cast_server` - `v0.5.1`](#termui_cast_server---v051)
+ - [`termui_caster_cli` - `v0.6.1`](#termui_caster_cli---v061)
+
+---
+
+#### `termui_cast_protocol` - `v0.7.0`
+
+ - **REFACTOR**(termui_cast_protocol): add kittyStateProtocolVersion floor constant for 0x1E.
+ - **FIX**(review): address PR 1 protocol codec review findings.
+ - **BREAKING** **FEAT**(termui_cast_protocol): bump wire protocol to v10 with 0x1E KittyStateFrame.
+
+#### `fterm` - `v0.10.1`
+
+ - **FIX**(test): dispose winSvc lock handle before Windows swap rollback test.
+ - **FIX**(test): use platform path separator in companion xattr assertion.
+ - **FIX**(review): address code review feedback - pass 2.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(review): address PR 4 fterm parity test review findings.
+ - **FEAT**(fterm): detect, upgrade, and install termui_cast companions.
+ - **DOCS**(fterm): document companion binary upgrades and in-app downloads in README.
+
+#### `termui_cast_client_core` - `v0.6.1`
+
+ - **FIX**(review): address PR 2 client_core review findings.
+ - **FEAT**(termui_cast_client_core): ingest 0x1E KittyStateFrame animations/placements and sync activeAltScreen.
+
+#### `termui_cast_server` - `v0.5.1`
+
+ - **REFACTOR**(termui_cast_server): gate 0x1E on kittyStateProtocolVersion and add 2x2 N/N-1 matrix.
+ - **FEAT**(termui_cast_server): relay v10 0x1E KittyStateFrame with v9 peer compatibility.
+
+#### `termui_caster_cli` - `v0.6.1`
+
+ - **FIX**(review): allow signed int32 KittyPlacement.gridCol in AuthoritativeTerminal.
+ - **FIX**(review): address PR 3 caster_cli review findings.
+ - **FEAT**(termui_caster_cli): sync Kitty animations/placements over 0x1E and enable local media CLI flags.
+
+
+## 2026-11-29
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - [`fterm` - `v0.10.0`](#fterm---v0100)
  - [`termui_cast_client_core` - `v0.6.0`](#termui_cast_client_core---v060)
  - [`termui_cast_protocol` - `v0.6.0`](#termui_cast_protocol---v060)

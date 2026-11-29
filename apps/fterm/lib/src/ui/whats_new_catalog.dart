@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 /// pair of this constant against the bumped `apps/fterm/pubspec.yaml` version
 /// and adds a refresh reminder to the release PR whenever a minor or major
 /// release advances ahead of these cards.
-const String whatsNewContentVersion = '0.9.0';
+const String whatsNewContentVersion = '0.10.1';
 
 /// Optional interactive footer rendered at the bottom of a [WhatsNewHighlight]
 /// card inside the What's New modal.
@@ -56,6 +56,24 @@ final class WhatsNewHighlight {
 /// [whatsNewContentVersion].
 const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
   WhatsNewHighlight(
+    id: 'companion-binary-updates',
+    icon: Icons.system_update_alt,
+    title: 'Companion Binary Upgrades & Downloads',
+    description:
+        'Portable desktop installs detect local bin/termui_cast and '
+        'bin/termui_cast_server binaries to upgrade them alongside fterm, '
+        'and let you download missing companions under Settings > Updates.',
+  ),
+  WhatsNewHighlight(
+    id: 'casted-kitty-graphics',
+    icon: Icons.cast_connected,
+    title: 'Remote Kitty Graphics & Animations (v10)',
+    description:
+        'Streams Kitty placements, cropping, animations, and local media '
+        'over termui_cast wire protocol v10 (0x1E) with automatic v9 relay '
+        'compatibility and local-vs-casted parity.',
+  ),
+  WhatsNewHighlight(
     id: 'kitty-protocol-expansion',
     icon: Icons.layers_outlined,
     title: 'Expanded Kitty Protocol Support',
@@ -64,24 +82,6 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
         '(a=f/a/c), and OSC 66 scaled multi-cell text across GPU and WebGL2, '
         'plus XTGETTCAP, DECRQSS, color stacks (OSC 30001 / CSI #P/#Q), and '
         'DECSET 2048 resizes.',
-  ),
-  WhatsNewHighlight(
-    id: 'clipboard-and-local-media',
-    icon: Icons.content_paste,
-    title: 'Clipboard Policies & Kitty Local Media Settings',
-    description:
-        'Configure live OSC 52 and OSC 5522 clipboard write/read policies and '
-        'opt-in local file, temp, and shared-memory Kitty graphics uploads '
-        '(t=f, t=t, t=s) directly in System Settings.',
-  ),
-  WhatsNewHighlight(
-    id: 'osc22-pointer-shapes',
-    icon: Icons.mouse_outlined,
-    title: 'Dynamic Mouse Pointer Shapes (OSC 22)',
-    description:
-        'Terminal apps can switch the mouse cursor live across all 35 CSS/W3C '
-        'pointer shapes (pointer, text, grab, resize handles, and more) with '
-        'automatic stack push/pop and OSC 22 capability queries.',
   ),
   WhatsNewHighlight(
     id: 'command-palette',
