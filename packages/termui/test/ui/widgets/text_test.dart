@@ -76,5 +76,37 @@ void main() {
       expect(wideAfterLead.getIntrinsicHeight(0), equals(0));
       expect(wideAfterLead.getIntrinsicHeight(1), equals(3));
     });
+
+    test(
+      'splits CRLF paragraphs without leaving dangling carriage returns',
+      () {
+        const widget = Text('hi\r\nabcdefgh\r\nok', wrap: true);
+        final element = widget.createElement()..mount(null);
+        element.layout(const BoxConstraints(maxWidth: 4, maxHeight: 4));
+        final buffer = Buffer.blank(4, 4);
+        element.paint(buffer, Offset.zero);
+
+        final rows = [
+          for (var y = 0; y < 4; y++) bufferRowText(buffer, y, trimRight: true),
+        ];
+        expect(rows, equals(['hi', 'abcd', 'efgh', 'ok']));
+        for (var y = 0; y < 4; y++) {
+          for (var x = 0; x < 4; x++) {
+            expect(buffer.getCharacter(x, y), isNot(equals('\r')));
+          }
+        }
+      },
+    );
+
+    test('preserves trailing newlines and computes CRLF intrinsic width', () {
+      const trailingLf = Text('hi\n', wrap: true);
+      const trailingCrlf = Text('hi\r\n', wrap: true);
+      const multiLineCrlf = Text('abc\r\nworld\r\n', wrap: true);
+
+      expect(trailingLf.getIntrinsicHeight(4), equals(2));
+      expect(trailingCrlf.getIntrinsicHeight(4), equals(2));
+      expect(trailingCrlf.getIntrinsicWidth(10), equals(2));
+      expect(multiLineCrlf.getIntrinsicWidth(10), equals(5));
+    });
   });
 }
