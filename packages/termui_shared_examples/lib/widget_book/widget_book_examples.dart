@@ -21,6 +21,7 @@ export 'sparklines.dart';
 export 'fruit_game.dart';
 export 'kitty_protocol_demo.dart';
 export 'shader_text_arcade_demo.dart';
+export 'text_wrapping.dart';
 export 'widget_book_platform.dart';
 export 'widget_book_runner.dart';
 export 'events.dart';

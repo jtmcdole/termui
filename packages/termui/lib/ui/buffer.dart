@@ -205,6 +205,14 @@ class Buffer {
   /// Lazily allocated array of packed 28-bit [KittyTextSizing] values (`0` = normal cell).
   Uint32List? _textSizing;
 
+  /// Lazily allocated sparse map of non-rendered trailing Unicode break marks
+  /// (`U+200B`, `U+00AD`) preserved for clipboard copy without affecting display.
+  Map<int, String>? _copySuffixes;
+
+  /// Lazily allocated sparse set of flat cell indices whose visible `'-'` was
+  /// synthesized by wrapping at a soft hyphen (`U+00AD`).
+  Set<int>? _softHyphenCells;
+
   /// The list of terminal effects registered in this buffer.
   final List<RegisteredEffect> effects = [];
 
@@ -672,20 +680,144 @@ class Buffer {
     (_textSizing ??= Uint32List(width * height))[cellIdx] = bits;
   }
 
-  /// Copies SGR 58 underline color, OSC 8 URI, and OSC 66 text sizing from [source] at [srcIdx] to [dstIdx].
+  /// Returns any non-rendered break-mark suffix (`U+200B`, `U+00AD`) attached
+  /// to the cell at ([x], [y]) for copy preservation, or `null` when absent.
+  String? getCopySuffix(int x, int y) {
+    final suffixes = _copySuffixes;
+    if (suffixes == null || !isCellValid(x, y)) return null;
+    return suffixes[y * width + x];
+  }
+
+  /// Sets or clears the non-rendered break-mark copy [suffix] at ([x], [y]).
+  void setCopySuffix(int x, int y, String? suffix) {
+    if (!isCellValid(x, y)) return;
+    final idx = y * width + x;
+    if (suffix == null || suffix.isEmpty) {
+      _copySuffixes?.remove(idx);
+      return;
+    }
+    (_copySuffixes ??= <int, String>{})[idx] = suffix;
+  }
+
+  /// Appends a non-rendered break-mark [suffix] to the cell at ([x], [y]).
+  void appendCopySuffix(int x, int y, String suffix) {
+    if (suffix.isEmpty || !isCellValid(x, y)) return;
+    final idx = y * width + x;
+    final map = _copySuffixes ??= <int, String>{};
+    final existing = map[idx];
+    map[idx] = existing == null ? suffix : '$existing$suffix';
+  }
+
+  /// Whether the cell at ([x], [y]) holds a visible `'-'` synthesized from a
+  /// wrapped soft hyphen (`U+00AD`).
+  bool isSoftHyphenCell(int x, int y) {
+    final cells = _softHyphenCells;
+    if (cells == null || !isCellValid(x, y)) return false;
+    return cells.contains(y * width + x);
+  }
+
+  /// Marks or clears whether ([x], [y]) holds a synthesized soft-hyphen `'-'`.
+  void setSoftHyphenCell(int x, int y, bool value) {
+    if (!isCellValid(x, y)) return;
+    final idx = y * width + x;
+    if (!value) {
+      _softHyphenCells?.remove(idx);
+      return;
+    }
+    (_softHyphenCells ??= <int>{}).add(idx);
+  }
+
+  @pragma('vm:prefer-inline')
+  void _clearCopyMetaAt(int cellIdx) {
+    _copySuffixes?.remove(cellIdx);
+    _softHyphenCells?.remove(cellIdx);
+  }
+
+  /// Copies SGR 58 underline color, OSC 8 URI, OSC 66 text sizing, and copy metadata from [source] at [srcIdx] to [dstIdx].
   @pragma('vm:prefer-inline')
   void copyCellAuxAt(Buffer source, int dstIdx, int srcIdx) {
     _setUnderlineColorAt(dstIdx, source.getUnderlineColorAt(srcIdx));
     _setUriAt(dstIdx, source.getUriAt(srcIdx));
     _setTextSizingAt(dstIdx, source.getTextSizingAt(srcIdx));
+    final srcSuffix = source._copySuffixes?[srcIdx];
+    if (srcSuffix != null) {
+      (_copySuffixes ??= <int, String>{})[dstIdx] = srcSuffix;
+    } else {
+      _copySuffixes?.remove(dstIdx);
+    }
+    if (source._softHyphenCells?.contains(srcIdx) ?? false) {
+      (_softHyphenCells ??= <int>{}).add(dstIdx);
+    } else {
+      _softHyphenCells?.remove(dstIdx);
+    }
   }
 
-  /// Clears SGR 58 underline colors, OSC 8 URIs, and OSC 66 text sizing across `[start, end)`.
+  /// Clears SGR 58 underline colors, OSC 8 URIs, OSC 66 text sizing, and copy metadata across `[start, end)`.
   void clearCellAuxRange(int start, int end) {
     if (start >= end) return;
     _underlineColors?.fillRange(start, end, 0);
     _uris?.fillRange(start, end, null);
     _textSizing?.fillRange(start, end, 0);
+    _clearCopyMetaRange(start, end);
+  }
+
+  void _clearCopyMetaRange(int start, int end) {
+    final suffixes = _copySuffixes;
+    if (suffixes != null && suffixes.isNotEmpty) {
+      suffixes.removeWhere((idx, _) => idx >= start && idx < end);
+    }
+    final softHyphens = _softHyphenCells;
+    if (softHyphens != null && softHyphens.isNotEmpty) {
+      softHyphens.removeWhere((idx) => idx >= start && idx < end);
+    }
+  }
+
+  void _copyCopyMetaRangeFrom(
+    Buffer source,
+    int dstStart,
+    int srcStart,
+    int count,
+  ) {
+    _clearCopyMetaRange(dstStart, dstStart + count);
+    _copySuffixRangeFrom(source._copySuffixes, dstStart, srcStart, count);
+    _copySoftHyphenRangeFrom(
+      source._softHyphenCells,
+      dstStart,
+      srcStart,
+      count,
+    );
+  }
+
+  void _copySuffixRangeFrom(
+    Map<int, String>? srcSuffixes,
+    int dstStart,
+    int srcStart,
+    int count,
+  ) {
+    if (srcSuffixes == null || srcSuffixes.isEmpty) return;
+    final srcEnd = srcStart + count;
+    final delta = dstStart - srcStart;
+    for (final entry in srcSuffixes.entries) {
+      if (entry.key >= srcStart && entry.key < srcEnd) {
+        (_copySuffixes ??= <int, String>{})[entry.key + delta] = entry.value;
+      }
+    }
+  }
+
+  void _copySoftHyphenRangeFrom(
+    Set<int>? srcSoft,
+    int dstStart,
+    int srcStart,
+    int count,
+  ) {
+    if (srcSoft == null || srcSoft.isEmpty) return;
+    final srcEnd = srcStart + count;
+    final delta = dstStart - srcStart;
+    for (final idx in srcSoft) {
+      if (idx >= srcStart && idx < srcEnd) {
+        (_softHyphenCells ??= <int>{}).add(idx + delta);
+      }
+    }
   }
 
   /// Copies `[srcStart, srcStart + count)` auxiliary attributes from [source] to `[dstStart, dstStart + count)`.
@@ -721,6 +853,7 @@ class Buffer {
     } else {
       _textSizing?.fillRange(dstStart, dstStart + count, 0);
     }
+    _copyCopyMetaRangeFrom(source, dstStart, srcStart, count);
   }
 
   /// Copies non-empty SGR 58 underline colors across `[start, end)`, or `null` if all `0`.
@@ -871,6 +1004,7 @@ class Buffer {
     _underlineColors?[cellIdx] = 0;
     _uris?[cellIdx] = null;
     _textSizing?[cellIdx] = 0;
+    _clearCopyMetaAt(cellIdx);
   }
 
   @pragma('vm:prefer-inline')
@@ -943,6 +1077,7 @@ class Buffer {
       _setUnderlineColorAt(cellIdx, underlineColor);
       _setUriAt(cellIdx, uri);
       _textSizing?[cellIdx] = 0;
+      _clearCopyMetaAt(cellIdx);
     }
   }
 
@@ -996,9 +1131,11 @@ class Buffer {
       final charCode = _glyphCells.encodeGrapheme(char);
       _glyphCells.setCodeAt(charIdx, charCode);
       _textSizing?[charIdx] = 0;
+      _clearCopyMetaAt(charIdx);
       if (isWide && x + 1 < width) {
         _placeWideContinuationAt(x, charIdx);
         _textSizing?[charIdx + 1] = 0;
+        _clearCopyMetaAt(charIdx + 1);
       }
     }
     _writeCellAttributes(
@@ -1045,6 +1182,8 @@ class Buffer {
       _underlineColors?.fillRange(0, _underlineColors!.length, 0);
       _uris?.fillRange(0, _uris!.length, null);
       _textSizing?.fillRange(0, _textSizing!.length, 0);
+      _copySuffixes?.clear();
+      _softHyphenCells?.clear();
       for (var i = 2; i < attributes.length; i += 3) {
         attributes[i] = Modifier.transparent;
       }
@@ -1071,6 +1210,8 @@ class Buffer {
         _glyphCells.encodeGrapheme(char),
       );
       _textSizing?.fillRange(0, _textSizing!.length, 0);
+      _copySuffixes?.clear();
+      _softHyphenCells?.clear();
     }
     if (fg == null &&
         bg == null &&
@@ -1297,6 +1438,7 @@ class Buffer {
       _underlineColors = newUl;
       _uris = newUris;
       _textSizing = newTextSizing;
+      _resizeCopyMeta(oldWidth, overlapWidth, overlapHeight, newWidth);
       _boundsClip = Rect(0, 0, width, height);
       final hadTransforms = hasCellTransforms;
       _cellTransforms?.resize(oldWidth, oldHeight, width, height);
@@ -1345,6 +1487,7 @@ class Buffer {
     _setUnderlineColorAt(idx, ulColor);
     _setUriAt(idx, uri);
     _textSizing?[idx] = 0;
+    _clearCopyMetaAt(idx);
   }
 
   void _writeAsciiString(int x, int y, String text, Style style) {
@@ -1465,6 +1608,8 @@ class Buffer {
 
     var currentX = x;
     var currentY = y;
+    int? lastX;
+    int? lastY;
     final fg = style.foreground?.argb ?? 0;
     final bg = style.background?.argb ?? 0;
     final ulColor = style.underlineColor?.argb ?? 0;
@@ -1477,10 +1622,17 @@ class Buffer {
       if (char == '\n') {
         currentX = x;
         currentY++;
+        lastX = null;
+        lastY = null;
         continue;
       }
       final charWidth = graphemeWidth(char);
-      if (charWidth == 0) continue;
+      if (charWidth == 0) {
+        if (_isPreservedBreakMark(char) && lastX != null && lastY != null) {
+          appendCopySuffix(lastX, lastY, char);
+        }
+        continue;
+      }
       _writeGraphemeAt(
         currentX,
         currentY,
@@ -1494,8 +1646,88 @@ class Buffer {
         hasFg,
         hasBg,
       );
+      if (isCellValid(currentX, currentY)) {
+        lastX = currentX;
+        lastY = currentY;
+      } else {
+        lastX = null;
+        lastY = null;
+      }
       currentX += charWidth;
     }
+  }
+
+  static bool _isPreservedBreakMark(String char) =>
+      char == '\u200B' || char == '\u00AD';
+
+  void _resizeCopyMeta(
+    int oldWidth,
+    int overlapWidth,
+    int overlapHeight,
+    int newWidth,
+  ) {
+    _copySuffixes = _remapCopySuffixes(
+      _copySuffixes,
+      oldWidth,
+      overlapWidth,
+      overlapHeight,
+      newWidth,
+    );
+    _softHyphenCells = _remapSoftHyphenCells(
+      _softHyphenCells,
+      oldWidth,
+      overlapWidth,
+      overlapHeight,
+      newWidth,
+    );
+  }
+
+  static Map<int, String>? _remapCopySuffixes(
+    Map<int, String>? oldSuffixes,
+    int oldWidth,
+    int overlapWidth,
+    int overlapHeight,
+    int newWidth,
+  ) {
+    if (oldSuffixes == null ||
+        oldWidth <= 0 ||
+        overlapWidth <= 0 ||
+        overlapHeight <= 0) {
+      return null;
+    }
+    final remapped = <int, String>{};
+    for (final entry in oldSuffixes.entries) {
+      final x = entry.key % oldWidth;
+      final y = entry.key ~/ oldWidth;
+      if (x < overlapWidth && y < overlapHeight) {
+        remapped[y * newWidth + x] = entry.value;
+      }
+    }
+    return remapped.isEmpty ? null : remapped;
+  }
+
+  static Set<int>? _remapSoftHyphenCells(
+    Set<int>? oldSoft,
+    int oldWidth,
+    int overlapWidth,
+    int overlapHeight,
+    int newWidth,
+  ) {
+    if (oldSoft == null ||
+        oldWidth <= 0 ||
+        overlapWidth <= 0 ||
+        overlapHeight <= 0) {
+      return null;
+    }
+    final remapped = <int>{};
+    for (final idx in oldSoft) {
+      final x = idx % oldWidth;
+      final y = idx ~/ oldWidth;
+      if (x < overlapWidth && y < overlapHeight) {
+        remapped.add(y * newWidth + x);
+      }
+    }
+    return remapped.isEmpty ? null : remapped;
   }
 }
 

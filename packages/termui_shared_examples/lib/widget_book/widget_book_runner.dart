@@ -75,7 +75,10 @@ enum DemoPage {
   kittyProtocol('Kitty Protocol (KTTY)'),
 
   /// Interactive GPU Shader Text Arcade (One Ring, Vortext, Frost, Neon/Glitch, Forge/Ripple).
-  shaderArcade('Shader Text Arcade');
+  shaderArcade('Shader Text Arcade'),
+
+  /// Unicode U+200B (ZWSP) and U+00AD (SHY) text wrapping visual showcase.
+  textWrapping('Text Wrapping (ZWSP/SHY)');
 
   /// Display title of the demo page.
   final String title;
@@ -272,6 +275,7 @@ final class _WidgetBookAppState extends State<WidgetBookApp>
     DemoPage.fruitGame: FruitGameExample(),
     DemoPage.kittyProtocol: KittyProtocolExample(),
     DemoPage.shaderArcade: ShaderTextArcadeExample(),
+    DemoPage.textWrapping: TextWrappingExample(),
   };
 
   StreamSubscription<String>? _pageSelectedSub;
