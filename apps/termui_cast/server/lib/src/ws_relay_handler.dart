@@ -376,7 +376,7 @@ final class _RelayPeerSession {
   }
 
   bool _handleCasterKittyStateBytes(CasterPeer caster, Uint8List rawBytes) {
-    if (_peerProtocolVersion < BufferFrameCodec.protocolVersion) {
+    if (_peerProtocolVersion < BufferFrameCodec.kittyStateProtocolVersion) {
       return false;
     }
     return _requireForwarded(
