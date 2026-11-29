@@ -59,6 +59,8 @@ tar -xzf fterm-linux-x64.tar.gz -C fterm
 - `termui_cast-<os>-<arch>.tar.gz` / `.zip` contains only the lightweight caster CLI (`bin/termui_cast` + native PTY libraries).
 - `fterm-web.tar.gz` contains the same gzip-only `web/` tree for `termui_cast_server --web-dir` or reverse proxies configured for gzip-only static files (such as Nginx `gzip_static always; gunzip on;`).
 
+Portable desktop installs of `fterm` detect `bin/termui_cast` and `bin/termui_cast_server` beside the app and offer to upgrade them together with `fterm` under **Settings > Updates**. When either binary is missing, the **Companion Binaries** panel lets you download and install it directly from the matching immutable GitHub Release.
+
 ## Run in Chrome
 
 ```bash
