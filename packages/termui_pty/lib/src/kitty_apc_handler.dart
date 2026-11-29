@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -21,27 +22,6 @@ final class _MediumNotFoundException implements Exception {
 
 final class _UnsupportedMediumException implements Exception {
   const _UnsupportedMediumException();
-}
-
-final class _BoundedByteSink extends ByteConversionSinkBase {
-  final int maxBytes;
-  final BytesBuilder _builder = BytesBuilder(copy: false);
-
-  _BoundedByteSink(this.maxBytes);
-
-  @override
-  void add(List<int> chunk) {
-    if (_builder.length + chunk.length > maxBytes) {
-      _builder.clear();
-      throw const _PayloadTooLargeException();
-    }
-    _builder.add(chunk);
-  }
-
-  @override
-  void close() {}
-
-  Uint8List takeBytes() => _builder.takeBytes();
 }
 
 final class _CountingByteSink extends ByteConversionSinkBase {
@@ -315,8 +295,34 @@ final class KittyApcHandler {
   /// Defaults to `false`.
   bool allowLocalFiles;
 
+  /// Whether local file/shm (`t=t`/`t=s`/`t=f`) raw RGB/RGBA uploads should
+  /// read and unlink files on a background worker isolate instead of blocking
+  /// the UI isolate. Defaults to `false`.
+  bool asyncLocalMedia;
+
+  /// Optional callback invoked when an asynchronous local media read completes
+  /// and updates [registry].
+  final void Function()? onAsyncImageReady;
+
   final Map<int, _PendingUpload> _pendingUploads = {};
   final Map<int, int> _imageNumberToId = {};
+  final Map<int, int> _asyncUploadTokens = {};
+  final Map<int, KittyImageData?> _asyncRollbackImages = {};
+  final Map<
+    int,
+    ({
+      _PendingUpload pending,
+      Uint8List encodedPathBytes,
+      int token,
+      KittyImageData? previousImage,
+      KittyPlacement? previousPlacement,
+      int? previousMappedId,
+      int quiet,
+    })
+  >
+  _asyncPendingMeta = {};
+  int _resetEpoch = 0;
+  int _nextAsyncUploadToken = 1;
   int _totalPendingBase64 = 0;
   int? _lastActiveUploadId;
   int _nextAutoId = 0x80000001;
@@ -338,12 +344,18 @@ final class KittyApcHandler {
     this.allowLocalMedia = false,
     bool? allowLocalShm,
     this.allowLocalFiles = false,
+    this.asyncLocalMedia = false,
+    this.onAsyncImageReady,
   }) : allowLocalShm = allowLocalShm ?? allowLocalMedia;
 
   /// Clears all pending chunked uploads, placements, and wipes [registry].
   void reset() {
     _pendingUploads.clear();
     _imageNumberToId.clear();
+    _asyncUploadTokens.clear();
+    _asyncRollbackImages.clear();
+    _asyncPendingMeta.clear();
+    _resetEpoch++;
     _totalPendingBase64 = 0;
     _lastActiveUploadId = null;
     registry.clearImages();
@@ -667,11 +679,17 @@ final class KittyApcHandler {
   static Uint8List _inflateZlibBytes(Uint8List compressed) {
     final decoder = platformZlibDecoder;
     if (decoder == null) throw const _InvalidPayloadException();
-    final outSink = _BoundedByteSink(_maxInflatedBytes);
-    decoder.startChunkedConversion(outSink)
-      ..add(compressed)
-      ..close();
-    return outSink.takeBytes();
+    try {
+      final bytes = inflateKittyZlibBounded(
+        compressed,
+        maxBytes: _maxInflatedBytes,
+        decoder: decoder,
+      );
+      if (bytes == null) throw const _InvalidPayloadException();
+      return bytes;
+    } on KittyPayloadTooLargeException {
+      throw const _PayloadTooLargeException();
+    }
   }
 
   static void _validateZlibBytes(Uint8List compressed) {
@@ -780,6 +798,7 @@ final class KittyApcHandler {
       KittyMediumReadTooLarge() => throw const _PayloadTooLargeException(),
       KittyMediumReadInvalid() => throw const _InvalidPayloadException(),
       KittyMediumReadUnsupported() => throw const _UnsupportedMediumException(),
+      KittyMediumReadCancelled() => throw const _InvalidPayloadException(),
     };
   }
 
@@ -875,6 +894,8 @@ final class KittyApcHandler {
       if (_hasRemainingPlacements(id)) continue;
       registry.unregisterImage(id);
       _removePendingUpload(id);
+      _asyncUploadTokens.remove(id);
+      _asyncRollbackImages.remove(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
     }
   }
@@ -917,6 +938,8 @@ final class KittyApcHandler {
   void _evictUnreferencedImages({required bool hasVirtual}) {
     if (!hasVirtual && !registry.hasPlacements) {
       registry.clearImages();
+      _asyncUploadTokens.clear();
+      _asyncRollbackImages.clear();
       _imageNumberToId.clear();
       return;
     }
@@ -926,6 +949,8 @@ final class KittyApcHandler {
     ];
     for (final id in toEvict) {
       registry.unregisterImage(id);
+      _asyncUploadTokens.remove(id);
+      _asyncRollbackImages.remove(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
     }
   }
@@ -1433,6 +1458,11 @@ final class KittyApcHandler {
       return;
     }
 
+    if (_canStartAsyncLocalUpload(pending)) {
+      _startAsyncLocalUpload(pending, quiet);
+      return;
+    }
+
     try {
       final rawData = _decodeAndBuildImageData(pending);
       final existing = registry.lookupImage(pending.imageId);
@@ -1444,14 +1474,343 @@ final class KittyApcHandler {
         _replyError(pending.replyPrefix, quiet, commitError);
         return;
       }
+      _asyncUploadTokens.remove(pending.imageId);
+      _asyncRollbackImages.remove(pending.imageId);
       _replyOk(pending.replyPrefix, quiet);
     } on Exception catch (e) {
       _replyPayloadError(pending.replyPrefix, quiet, e);
     }
   }
 
-  KittyImageData _decodeAndBuildImageData(_PendingUpload pending) {
-    final decoded = pending.base64Decoder.finish();
+  bool _canStartAsyncLocalUpload(_PendingUpload pending) =>
+      asyncLocalMedia &&
+      pending.medium != 'd' &&
+      pending.dataOffset >= 0 &&
+      (pending.dataSize == null || pending.dataSize! >= 0) &&
+      _isMediumAllowed(pending.medium) &&
+      platformSupportsKittyMedium(pending.medium) &&
+      (pending.format == KittyImageData.formatRgba32 ||
+          pending.format == KittyImageData.formatRgb24) &&
+      _isValidDimensions(pending.width, pending.height);
+
+  void _startAsyncLocalUpload(_PendingUpload pending, int quiet) {
+    final Uint8List encodedPathBytes;
+    try {
+      encodedPathBytes = pending.base64Decoder.finish();
+    } on Exception catch (e) {
+      _replyPayloadError(pending.replyPrefix, quiet, e);
+      return;
+    }
+
+    final (cols, rows) = _resolvePlacementGrid(
+      pending.cols,
+      pending.rows,
+      pending.width,
+      pending.height,
+    );
+    final existing = registry.lookupImage(pending.imageId);
+    final hasActivePlaceholder =
+        _asyncUploadTokens.containsKey(pending.imageId) &&
+        existing != null &&
+        existing.rgbaPixels.isEmpty;
+    final rollbackImage = hasActivePlaceholder
+        ? _asyncRollbackImages[pending.imageId]
+        : existing;
+    final previousPlacement = (pending.action == 'T' || pending.virtual)
+        ? registry.lookupPlacement(pending.imageId, pending.placementId)
+        : null;
+    final previousMappedId = pending.explicitNumber > 0
+        ? _imageNumberToId[pending.explicitNumber]
+        : null;
+    final placeholder = KittyImageData(
+      imageId: pending.imageId,
+      pixelWidth: pending.width,
+      pixelHeight: pending.height,
+      rgbaPixels: Uint8List(0),
+      gridCols: cols,
+      gridRows: rows,
+      format: KittyImageData.formatRgba32,
+      version: existing != null ? existing.version + 1 : 1,
+    );
+    final commitError = _commitUploadedImage(pending, placeholder);
+    if (commitError != null) {
+      _replyError(pending.replyPrefix, quiet, commitError);
+      return;
+    }
+
+    if (registry.lookupImage(pending.imageId) == null) {
+      _replyOk(pending.replyPrefix, quiet);
+      return;
+    }
+    final token = _nextAsyncUploadToken++;
+    _asyncUploadTokens[pending.imageId] = token;
+    _asyncRollbackImages[pending.imageId] = rollbackImage;
+    _asyncPendingMeta[pending.imageId] = (
+      pending: pending,
+      encodedPathBytes: encodedPathBytes,
+      token: token,
+      previousImage: rollbackImage,
+      previousPlacement: previousPlacement,
+      previousMappedId: previousMappedId,
+      quiet: quiet,
+    );
+    unawaited(
+      _completeAsyncLocalUpload(
+        pending: pending,
+        encodedPathBytes: encodedPathBytes,
+        token: token,
+        previousImage: rollbackImage,
+        previousPlacement: previousPlacement,
+        previousMappedId: previousMappedId,
+        quiet: quiet,
+      ),
+    );
+  }
+
+  bool _isAsyncUploadActive(int imageId, int token) {
+    if (_asyncUploadTokens[imageId] != token) return false;
+    final current = registry.lookupImage(imageId);
+    return current != null && current.rgbaPixels.isEmpty;
+  }
+
+  void _clearAsyncTokenIfMatches(int imageId, int token) {
+    if (_asyncUploadTokens[imageId] == token) {
+      _asyncUploadTokens.remove(imageId);
+      _asyncRollbackImages.remove(imageId);
+      _asyncPendingMeta.remove(imageId);
+    }
+  }
+
+  void _materializePendingAsyncRoot(int imageId) {
+    final meta = _asyncPendingMeta[imageId];
+    if (meta == null) return;
+    if (!_isAsyncUploadActive(imageId, meta.token)) {
+      _clearAsyncTokenIfMatches(imageId, meta.token);
+      return;
+    }
+    try {
+      final built = _decodeAndBuildImageDataWithBytes(
+        meta.pending,
+        meta.encodedPathBytes,
+      );
+      _clearAsyncTokenIfMatches(imageId, meta.token);
+      final current = registry.lookupImage(imageId);
+      if (current != null) {
+        registry.registerImage(
+          current.copyWith(
+            rgbaPixels: built.rgbaPixels,
+            version: current.version + 1,
+          ),
+        );
+        onAsyncImageReady?.call();
+        _replyOk(meta.pending.replyPrefix, meta.quiet);
+      }
+    } on Exception catch (e) {
+      _rollbackAndReplyAsyncError(
+        meta.pending,
+        meta.token,
+        previousImage: meta.previousImage,
+        previousPlacement: meta.previousPlacement,
+        previousMappedId: meta.previousMappedId,
+        quiet: meta.quiet,
+        error: e,
+      );
+    }
+  }
+
+  Future<void> _completeAsyncLocalUpload({
+    required _PendingUpload pending,
+    required Uint8List encodedPathBytes,
+    required int token,
+    required KittyImageData? previousImage,
+    required KittyPlacement? previousPlacement,
+    required int? previousMappedId,
+    required int quiet,
+  }) async {
+    final resetEpoch = _resetEpoch;
+    final result = await readPlatformKittyMediumAsync(
+      pending.medium,
+      encodedPathBytes,
+      maxBytes: _maxInflatedBytes,
+      offset: pending.dataOffset,
+      size: pending.dataSize,
+      unlink: pending.medium != 'f',
+      compressed: pending.compressed,
+      format: pending.format,
+      expectedWidth: pending.width,
+      expectedHeight: pending.height,
+      isStillNeeded: () => _isAsyncUploadActive(pending.imageId, token),
+      isAllowed: () => _isMediumAllowed(pending.medium),
+    );
+    if (resetEpoch != _resetEpoch) return;
+    switch (result) {
+      case KittyMediumReadCancelled():
+        _clearAsyncTokenIfMatches(pending.imageId, token);
+      case KittyMediumReadOk(:final bytes):
+        if (!_isMediumAllowed(pending.medium)) {
+          _rollbackAsyncPlaceholder(
+            pending,
+            token,
+            previousImage: previousImage,
+            previousPlacement: previousPlacement,
+            previousMappedId: previousMappedId,
+          );
+          _replyPayloadError(
+            pending.replyPrefix,
+            quiet,
+            const _UnsupportedMediumException(),
+          );
+          return;
+        }
+        final active = _isAsyncUploadActive(pending.imageId, token);
+        _clearAsyncTokenIfMatches(pending.imageId, token);
+        if (active) {
+          final current = registry.lookupImage(pending.imageId)!;
+          final updated = current.copyWith(
+            rgbaPixels: bytes,
+            version: current.version + 1,
+          );
+          registry.registerImage(updated);
+          onAsyncImageReady?.call();
+          _replyOk(pending.replyPrefix, quiet);
+        }
+      case KittyMediumReadNotFound():
+        _rollbackAndReplyAsyncError(
+          pending,
+          token,
+          previousImage: previousImage,
+          previousPlacement: previousPlacement,
+          previousMappedId: previousMappedId,
+          quiet: quiet,
+          error: const _MediumNotFoundException(),
+        );
+      case KittyMediumReadTooLarge():
+        _rollbackAndReplyAsyncError(
+          pending,
+          token,
+          previousImage: previousImage,
+          previousPlacement: previousPlacement,
+          previousMappedId: previousMappedId,
+          quiet: quiet,
+          error: const _PayloadTooLargeException(),
+        );
+      case KittyMediumReadUnsupported():
+        _rollbackAndReplyAsyncError(
+          pending,
+          token,
+          previousImage: previousImage,
+          previousPlacement: previousPlacement,
+          previousMappedId: previousMappedId,
+          quiet: quiet,
+          error: const _UnsupportedMediumException(),
+        );
+      case KittyMediumReadInvalid():
+        _rollbackAndReplyAsyncError(
+          pending,
+          token,
+          previousImage: previousImage,
+          previousPlacement: previousPlacement,
+          previousMappedId: previousMappedId,
+          quiet: quiet,
+          error: const _InvalidPayloadException(),
+        );
+    }
+  }
+
+  void _rollbackAndReplyAsyncError(
+    _PendingUpload pending,
+    int token, {
+    required KittyImageData? previousImage,
+    required KittyPlacement? previousPlacement,
+    required int? previousMappedId,
+    required int quiet,
+    required Exception error,
+  }) {
+    final rolledBack = _rollbackAsyncPlaceholder(
+      pending,
+      token,
+      previousImage: previousImage,
+      previousPlacement: previousPlacement,
+      previousMappedId: previousMappedId,
+    );
+    if (rolledBack) {
+      _replyPayloadError(pending.replyPrefix, quiet, error);
+    }
+  }
+
+  bool _rollbackAsyncPlaceholder(
+    _PendingUpload pending,
+    int token, {
+    required KittyImageData? previousImage,
+    required KittyPlacement? previousPlacement,
+    required int? previousMappedId,
+  }) {
+    final imageId = pending.imageId;
+    final active = _isAsyncUploadActive(imageId, token);
+    _clearAsyncTokenIfMatches(imageId, token);
+    if (!active) return false;
+    if (previousImage == null) {
+      onClearPlacements?.call(imageId);
+      registry.unregisterImage(imageId);
+      _imageNumberToId.removeWhere((_, mapped) => mapped == imageId);
+      _restoreImageNumberMapping(pending, previousMappedId);
+      onAsyncImageReady?.call();
+      return true;
+    }
+    registry.registerImage(previousImage);
+    if (pending.action == 'T' || pending.virtual) {
+      _restorePreviousPlacement(pending, previousPlacement);
+    }
+    _restoreImageNumberMapping(pending, previousMappedId);
+    onAsyncImageReady?.call();
+    return true;
+  }
+
+  void _restorePreviousPlacement(
+    _PendingUpload pending,
+    KittyPlacement? previousPlacement,
+  ) {
+    final imageId = pending.imageId;
+    registry.removePlacement(imageId, pending.placementId);
+    if (pending.action == 'T') {
+      final hasSiblings = registry.allPlacements.any(
+        (p) => p.imageId == imageId,
+      );
+      if (pending.placementId > 0 || !hasSiblings) {
+        onClearPlacements?.call(
+          imageId,
+          placementId: pending.placementId > 0 ? pending.placementId : null,
+        );
+      }
+    }
+    if (previousPlacement != null) {
+      registry.registerPlacement(previousPlacement);
+    }
+  }
+
+  void _restoreImageNumberMapping(
+    _PendingUpload pending,
+    int? previousMappedId,
+  ) {
+    final explicitNum = pending.explicitNumber;
+    if (explicitNum <= 0) return;
+    if (previousMappedId != null) {
+      _imageNumberToId[explicitNum] = previousMappedId;
+    } else {
+      _imageNumberToId.remove(explicitNum);
+    }
+  }
+
+  KittyImageData _decodeAndBuildImageData(_PendingUpload pending) =>
+      _decodeAndBuildImageDataWithBytes(
+        pending,
+        pending.base64Decoder.finish(),
+      );
+
+  KittyImageData _decodeAndBuildImageDataWithBytes(
+    _PendingUpload pending,
+    Uint8List decoded,
+  ) {
     if (pending.medium == 'd') {
       final rawBytes = pending.compressed
           ? _inflateZlibBytes(decoded)
@@ -1603,7 +1962,7 @@ final class KittyApcHandler {
     if (rawBytes.length < totalPixels * 3) {
       throw const _InvalidPayloadException();
     }
-    final rgba = _convertRgb24ToRgba32(rawBytes, totalPixels);
+    final rgba = convertKittyRgb24ToRgba32(rawBytes, totalPixels);
     final (cols, rows) = _resolveUploadGrid(
       pending,
       pending.width,
@@ -1648,21 +2007,6 @@ final class KittyApcHandler {
       gridRows: rows,
       format: KittyImageData.formatRgba32,
     );
-  }
-
-  static Uint8List _convertRgb24ToRgba32(Uint8List rgb, int totalPixels) {
-    final rgba = Uint8List(totalPixels * 4);
-    var src = 0;
-    var dst = 0;
-    for (var i = 0; i < totalPixels; i++) {
-      rgba[dst] = rgb[src];
-      rgba[dst + 1] = rgb[src + 1];
-      rgba[dst + 2] = rgb[src + 2];
-      rgba[dst + 3] = 255;
-      src += 3;
-      dst += 4;
-    }
-    return rgba;
   }
 
   int _resolveTargetImageId(int explicitId, int explicitNumber) {
@@ -2176,7 +2520,7 @@ final class KittyApcHandler {
       if (rawBytes.length < patchW * patchH * 3) {
         throw const _InvalidPayloadException();
       }
-      return _convertRgb24ToRgba32(rawBytes, patchW * patchH);
+      return convertKittyRgb24ToRgba32(rawBytes, patchW * patchH);
     }
     if (format == KittyImageData.formatRgba32) {
       if (rawBytes.length < patchW * patchH * 4) {
@@ -2254,6 +2598,7 @@ final class KittyApcHandler {
       _replyError(pending.replyPrefix, quiet, 'EFBIG:payload too large');
       return;
     }
+    _materializePendingAsyncRoot(pending.imageId);
     final root = registry.lookupImage(pending.imageId);
     if (root == null) {
       _replyError(pending.replyPrefix, quiet, 'ENOENT:image not found');
@@ -2385,6 +2730,7 @@ final class KittyApcHandler {
     }
     final imageId = _resolveTargetImageId(explicitId, explicitNumber);
     final replyPrefix = _resolveReplyPrefix(imageId, explicitNumber);
+    if (imageId > 0) _materializePendingAsyncRoot(imageId);
     if (imageId <= 0 || registry.lookupImage(imageId) == null) {
       _replyError(replyPrefix, quiet, 'ENOENT:image not found');
       return;
@@ -2531,6 +2877,7 @@ final class KittyApcHandler {
     }
     final imageId = _resolveTargetImageId(explicitId, explicitNumber);
     final replyPrefix = _resolveReplyPrefix(imageId, explicitNumber);
+    if (imageId > 0) _materializePendingAsyncRoot(imageId);
     if (imageId <= 0 || registry.lookupImage(imageId) == null) {
       _replyError(replyPrefix, quiet, 'ENOENT:image not found');
       return;

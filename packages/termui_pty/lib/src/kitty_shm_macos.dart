@@ -238,3 +238,50 @@ KittyMediumReadResult readMacosPosixShm(
     lib.free(namePtr);
   }
 }
+
+/// Unlinks a macOS POSIX shared-memory object (`t=s`) without mapping or
+/// reading its contents, after verifying it is a safe name owned by the
+/// current effective user and its byte length satisfies the requested bounds.
+bool unlinkMacosPosixShm(
+  String decodedName, {
+  int offset = 0,
+  int? size,
+  int minBytes = 0,
+  int maxBytes = 16 * 1024 * 1024,
+}) {
+  if (offset < 0 || (size != null && size < 0)) return false;
+  final lib = _loadMacosBindings();
+  if (lib == null) return false;
+  final normalized = normalizeMacosShmName(decodedName);
+  if (normalized == null) return false;
+
+  final nameBytes = utf8.encode(normalized);
+  final namePtr = lib.malloc(nameBytes.length + 1);
+  if (namePtr == nullptr) return false;
+  try {
+    namePtr.asTypedList(nameBytes.length).setAll(0, nameBytes);
+    namePtr[nameBytes.length] = 0;
+
+    final fd = lib.shmOpen(namePtr, _oRdOnly, 0);
+    if (fd < 0) return false;
+    final int? fileLen;
+    try {
+      fileLen = _readMacosOwnedFdSize(lib, fd);
+    } finally {
+      lib.close(fd);
+    }
+    if (fileLen == null ||
+        !kittyMediumSliceFitsBounds(
+          fileLen,
+          offset: offset,
+          size: size,
+          minBytes: minBytes,
+          maxBytes: maxBytes,
+        )) {
+      return false;
+    }
+    return lib.shmUnlink(namePtr) == 0;
+  } finally {
+    lib.free(namePtr);
+  }
+}
