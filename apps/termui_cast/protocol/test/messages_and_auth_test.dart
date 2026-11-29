@@ -202,6 +202,10 @@ void main() {
           payload: CastResetShaderPayload(target: 'all'),
         ),
         const SpawnSessionFrame(sessionId: idA),
+        const KittyStateFrame(
+          sessionId: idA,
+          payload: CastKittyAnimationClear(imageId: 42),
+        ),
         const ErrorFrame(code: 'auth_failed', message: 'Invalid bearer token'),
         const ClipboardFrame(sessionId: idA, text: 'hello 🚀'),
         const ClipboardFrame(sessionId: idB, readBlocked: true),
@@ -470,6 +474,15 @@ void main() {
             check(payload).equals(const CastResetShaderPayload(target: 'all'));
           case SpawnSessionFrame(:final sessionId):
             check(sessionId).equals(idA);
+          case KittyStateFrame(:final sessionId, :final payload):
+            check(sessionId).equals(idA);
+            check(payload).equals(const CastKittyAnimationClear(imageId: 42));
+            check(
+              BufferFrameCodec.inspectRelayKittyStateFrame(
+                bytes,
+                expectedSession: idA,
+              ),
+            ).isTrue();
           case ErrorFrame(:final code, :final message):
             check(code).equals('auth_failed');
             check(message).equals('Invalid bearer token');

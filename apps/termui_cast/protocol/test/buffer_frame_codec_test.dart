@@ -1514,10 +1514,11 @@ void main() {
     );
 
     test(
-      'protocol v9 validates resumeToken, SessionCloseReason, RenameSessionFrame, and hostile titles',
+      'protocol v10 validates resumeToken, SessionCloseReason, RenameSessionFrame, and hostile titles',
       () {
-        check(BufferFrameCodec.protocolVersion).equals(9);
-        check(BufferFrameCodec.legacyProtocolVersion).equals(8);
+        check(BufferFrameCodec.protocolVersion).equals(10);
+        check(BufferFrameCodec.legacyProtocolVersion).equals(9);
+        check(BufferFrameCodec.shaderProtocolVersion).equals(9);
         const sessionId = SessionId('sess-v3');
 
         // Default RegisterSessionFrame resumeToken is 16 zero bytes.
