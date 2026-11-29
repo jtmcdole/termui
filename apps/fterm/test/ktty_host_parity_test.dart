@@ -279,6 +279,10 @@ void main() {
 
       localBackend.clearReplies();
       localBackend.emitAnsi('\x1b_Ga=t,i=71,t=f,f=32,s=2,v=2;$pathB64\x1b\\');
+      for (var attempt = 0; attempt < 250; attempt++) {
+        if (localBackend.writtenReplies.isNotEmpty) break;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
       expect(localBackend.writtenReplies, equals(['\x1b_Gi=71;OK\x1b\\']));
       expect(imageFile.existsSync(), isTrue);
       final uploaded = localPane.readDisplayBuffer().lookupKittyImage(0, 0, 71);

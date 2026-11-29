@@ -205,6 +205,7 @@ final class IoLocalHostDriver implements LocalHostDriver {
       allowLocalKittyMedia: config.allowLocalKittyMedia,
       allowLocalKittyShm: config.allowLocalKittyShm,
       allowLocalKittyFiles: config.allowLocalKittyFiles,
+      asyncLocalKittyMedia: true,
       allowClipboardWrite: config.allowClipboardWrite,
       allowClipboardRead: config.allowClipboardRead,
     );

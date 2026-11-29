@@ -323,6 +323,10 @@ void main() {
 
         await ws.openLocalShellTab();
         expect(backends, hasLength(1));
+        expect(
+          router.sessions.values.single.terminal.asyncLocalKittyMedia,
+          isTrue,
+        );
         final firstBackend = backends.first;
 
         // Default is enabled -> a=q,t=t and a=q,t=f succeed.
