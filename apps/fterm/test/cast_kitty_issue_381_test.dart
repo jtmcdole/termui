@@ -1030,7 +1030,7 @@ void main() {
               anim.playback == tui.KittyAnimationPlayback.running &&
               _hasAllKittyImagesRegistered(rig.remotePane.displayBuffer, 48);
         });
-        await tester.pump();
+        await _pumpAndWaitAsync(tester, cycles: 2);
 
         expect(
           surfaceKey1.currentState!.debugIsKittyAnimationTimerActive,
@@ -1080,22 +1080,25 @@ void main() {
           reason: 'Expected rendered pixels to visibly transition to the alternate animation frame on timer advance',
         );
 
-        // 2. Survive a viewer resize snapshot.
+        // 2. Survive a viewer resize snapshot (shrink below localPort's 60x20
+        //    so PtyRouterSession actually resizes to 52x18).
         await _runRealAsync(tester, () async {
-          rig.remotePane.updateViewportSize(68, 22, 8.0, 16.0);
+          rig.remotePane.updateViewportSize(52, 18, 8.0, 16.0);
         });
         await _waitUntilCondition(tester, () {
           final buf = rig.remotePane.displayBuffer;
           final anim = buf
               .lookupKittyRegistry(0, 0)
               .lookupAnimation(_kttyVisualAnimatedImageId);
-          return buf.width == 68 &&
-              buf.height == 22 &&
+          return buf.width == 52 &&
+              buf.height == 18 &&
               anim != null &&
               anim.frames.length == 2 &&
               anim.playback == tui.KittyAnimationPlayback.running;
         });
-        await tester.pump(const Duration(milliseconds: 20));
+        await _pumpAndWaitAsync(tester, cycles: 2);
+        expect(rig.remotePane.displayBuffer.width, equals(52));
+        expect(rig.remotePane.displayBuffer.height, equals(18));
 
         expect(
           surfaceKey1.currentState!.debugIsKittyAnimationTimerActive,
@@ -1126,13 +1129,18 @@ void main() {
         final anim1BeforeJoin = reg1().lookupAnimation(
           _kttyVisualAnimatedImageId,
         )!;
-        final viewer1FrameBeforeJoin = anim1BeforeJoin.currentFrameIndex;
+        for (var i = 0; i < 30 && anim1BeforeJoin.completedLoops < 1; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        final loopsBeforeJoin = anim1BeforeJoin.completedLoops;
+        expect(loopsBeforeJoin, greaterThanOrEqualTo(1));
+
         final viewer2 = await _runRealAsync(
           tester,
           () => rig.connectAdditionalRemote(
             paneId: 'remote-late-joiner',
-            cols: 68,
-            rows: 22,
+            cols: 52,
+            rows: 18,
           ),
         );
         secondPane = viewer2.pane;
@@ -1147,23 +1155,27 @@ void main() {
               anim2.playback == tui.KittyAnimationPlayback.running &&
               _hasAllKittyImagesRegistered(viewer2.pane.displayBuffer, 48);
         });
-        await tester.pump();
+        await _pumpAndWaitAsync(tester, cycles: 2);
 
-        // Viewer 1 stays active and undisrupted.
+        // Viewer 1 stays active and undisrupted (same animation instance and loop progress).
         final anim1AfterJoin = reg1().lookupAnimation(
           _kttyVisualAnimatedImageId,
         );
         expect(anim1AfterJoin, isNotNull);
+        expect(identical(anim1AfterJoin, anim1BeforeJoin), isTrue);
         expect(anim1AfterJoin!.frames, hasLength(2));
         expect(
           anim1AfterJoin.playback,
           equals(tui.KittyAnimationPlayback.running),
         );
         expect(
+          anim1AfterJoin.completedLoops,
+          greaterThanOrEqualTo(loopsBeforeJoin),
+        );
+        expect(
           surfaceKey1.currentState!.debugIsKittyAnimationTimerActive,
           isTrue,
         );
-        expect(viewer1FrameBeforeJoin, inInclusiveRange(0, 1));
 
         // Viewer 2 hydrated with active timer and renders animated pixels.
         expect(

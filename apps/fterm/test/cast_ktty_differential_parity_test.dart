@@ -888,17 +888,14 @@ void main() {
           equals(KttyCapabilityStatus.supported),
         );
 
-        // Explicitly account for optional 'termui_shader_apc' when local
-        // IoLocalHostDriver runs with disabled shader capabilities.
+        // Explicitly verify 'termui_shader_apc' without short-circuiting:
+        // local headless pane advertises defaultDisabledShaderCapabilities
+        // (backend=disabled, xform=1 -> supported) and remote caster
+        // advertises AuthoritativeTerminal.castShaderCapabilities (supported).
         final localShader = localReport['termui_shader_apc']?.status;
         final remoteShader = remoteReport['termui_shader_apc']?.status;
-        expect(
-          localShader == remoteShader ||
-              localShader == KttyCapabilityStatus.optionalDisabled,
-          isTrue,
-          reason:
-              'termui_shader_apc diverged unexpectedly: local=$localShader remote=$remoteShader',
-        );
+        expect(localShader, equals(KttyCapabilityStatus.supported));
+        expect(remoteShader, equals(KttyCapabilityStatus.supported));
       },
     );
 
