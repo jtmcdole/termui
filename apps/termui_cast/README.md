@@ -237,6 +237,9 @@ All runtime environment variables use the `TERMUI_CAST_*` prefix.
 | `TERMUI_CAST_UPLOAD` | Caster CLI | Enable (`true`) or disable (`false`) viewer-to-caster file uploads |
 | `TERMUI_CAST_UPLOAD_DIR` | Caster CLI | Custom target directory for uploaded files |
 | `TERMUI_CAST_MAX_UPLOAD_BYTES` | Caster CLI | Maximum file upload size in bytes (default `268435456` / 256 MiB) |
+| `TERMUI_CAST_KITTY_TEMP_FILE` | Caster CLI | Allow (`true`, default) or block (`false`) local Kitty Graphics temp-file (`t=t`) image transfers |
+| `TERMUI_CAST_KITTY_SHM` | Caster CLI | Allow (`true`, default) or block (`false`) local Kitty Graphics POSIX shared-memory (`t=s`) image transfers |
+| `TERMUI_CAST_KITTY_FILE` | Caster CLI | Allow (`true`, default) or block (`false`) local Kitty Graphics regular-file (`t=f`) image transfers |
 
 ### Relay Server CLI Flags (`termui_cast_server`)
 
@@ -272,6 +275,9 @@ All runtime environment variables use the `TERMUI_CAST_*` prefix.
 | `--max-upload-bytes` | `268435456` (`$TERMUI_CAST_MAX_UPLOAD_BYTES`) | Maximum size in bytes per uploaded file |
 | `--iap-service-account` / `--iap-key-file` | `$TERMUI_CAST_IAP_SERVICE_ACCOUNT` / `$TERMUI_CAST_IAP_KEY_FILE` | Google Cloud IAP JWT signing via `gcloud` or a local service-account key file |
 | `--download-conpty` | `false` (`$TERMUI_CAST_DOWNLOAD_CONPTY`) | Download SHA-256-verified ConPTY binaries on Windows if missing |
+| `--kitty-temp-file` / `--no-kitty-temp-file` | `true` (`$TERMUI_CAST_KITTY_TEMP_FILE`) | Allow or block local Kitty Graphics temp-file (`t=t`) transmission |
+| `--kitty-shm` / `--no-kitty-shm` | `true` (`$TERMUI_CAST_KITTY_SHM`) | Allow or block local Kitty Graphics POSIX shared-memory (`t=s`) transmission |
+| `--kitty-file` / `--no-kitty-file` | `true` (`$TERMUI_CAST_KITTY_FILE`) | Allow or block local Kitty Graphics regular-file (`t=f`) transmission |
 
 ## Keyboard, Split, Audio, and Dock Controls
 
@@ -309,6 +315,7 @@ All runtime environment variables use the `TERMUI_CAST_*` prefix.
 - Static web hosting negotiates `Accept-Encoding` (respecting `q=0`), streams `.gz`-only pre-compressed bundles directly to gzip-capable browsers with async on-the-fly gunzip fallback for plain clients, serves `.br` or `.gz` sidecars when present alongside raw files, and otherwise caches in-memory `gzip` responses up to 32 MiB for compressible assets (`.wasm`, `.js`, `.mjs`, `.html`, `.json`, `.css`, `.svg`, `.ttf`, `.otf`) with `Vary: Accept-Encoding` and encoding-scoped ETags.
 - On HTTP(S) origins without an explicit server URL, `fterm` Web attempts one silent tokenless same-origin connection before opening the connect dialog. Manually entered client tokens and open tab or split layouts persist only in tab-scoped `window.sessionStorage` (never `window.localStorage`), scoped to the matching relay URL.
 - `termui_cast` enables remote shell spawning (`--allow-spawn`) automatically for recognized interactive shells and disables it for non-shell commands or scripts. Pass `--no-allow-spawn` to disable spawning on interactive shells.
+- `termui_cast` enables local Kitty Graphics file media (`t=t`, `t=s`, `t=f`) by default to match local `fterm` desktop panes, and propagates these settings to remotely spawned child shells. Pass `--no-kitty-temp-file`, `--no-kitty-shm`, or `--no-kitty-file` when casting untrusted or SSH sessions.
 - Pre-auth WebSocket upgrades enforce a 2-second auth deadline, a 16 KiB pre-auth cap, and oldest-pending eviction at 32 pending upgrades (`503` at 256 peers).
 - Peers authenticate via an initial binary `AuthFrame` rather than URL query strings, and `termui_cast` strips all `TERMUI_CAST_*` variables from spawned child shell environments.
 - Settings and saved relay credentials on native desktop live in `~/.config/fterm/settings.json` (`0700` directory, atomic `0600` POSIX temp-file write before rename) on macOS/Linux and `%APPDATA%\fterm\settings.json` on Windows.
