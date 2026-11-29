@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart'
@@ -10,6 +10,7 @@ import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart' as tui;
 // ignore: implementation_imports
 import 'package:termui_flutter/src/rendering/painter.dart';
@@ -23,6 +24,45 @@ TargetPlatform get _hostTargetPlatform {
   if (Platform.isWindows) return TargetPlatform.windows;
   if (Platform.isMacOS) return TargetPlatform.macOS;
   return TargetPlatform.linux;
+}
+
+/// Registers the host OS color emoji font file via [FontLoader] on Windows and
+/// macOS.
+///
+/// Headless `flutter_tester` intentionally disables OS system font discovery
+/// (`TestFontCollection` only knows fonts registered via `FontLoader` plus its
+/// monochrome `Ahem` fallback). Because [loadCastFonts] skips the bundled
+/// `NotoColorEmoji-COLRv1.ttf` on Windows and macOS, tests must explicitly
+/// register the host OS emoji font file so `flutter_tester` can resolve and
+/// rasterize `Segoe UI Emoji` / `Apple Color Emoji` instead of falling back to
+/// monochrome `Ahem` squares.
+Future<void> _loadHostNativeEmojiFontForFlutterTester() async {
+  final String family;
+  final String fontPath;
+  if (Platform.isWindows) {
+    final windirEnv = Platform.environment['WINDIR'];
+    final windir = (windirEnv != null && windirEnv.isNotEmpty)
+        ? windirEnv
+        : r'C:\Windows';
+    family = 'Segoe UI Emoji';
+    fontPath = p.join(windir, 'Fonts', 'seguiemj.ttf');
+  } else if (Platform.isMacOS) {
+    family = 'Apple Color Emoji';
+    fontPath = '/System/Library/Fonts/Apple Color Emoji.ttc';
+  } else {
+    return;
+  }
+
+  final file = File(fontPath);
+  expect(
+    file.existsSync(),
+    isTrue,
+    reason: 'Expected host OS color emoji font for $family at $fontPath',
+  );
+  final bytes = await file.readAsBytes();
+  final loader = FontLoader(family)
+    ..addFont(Future<ByteData>.value(ByteData.sublistView(bytes)));
+  await loader.load();
 }
 
 final class _MemorySettingsStorage implements SettingsStorage {
@@ -118,6 +158,7 @@ void main() {
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
+    await _loadHostNativeEmojiFontForFlutterTester();
   });
 
   group('Platform-aware emoji fallback and FontManifest invariants', () {
