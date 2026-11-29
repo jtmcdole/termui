@@ -125,11 +125,6 @@ List<String> collectCompanionSwapEntries(
         entries.add('web');
       }
   }
-  if (entries.isEmpty) {
-    throw UpdateException(
-      'Staged ${binary.displayName} archive contains no swappable entries.',
-    );
-  }
   return deduplicateAndPruneAncestors(entries);
 }
 

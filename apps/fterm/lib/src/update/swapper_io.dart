@@ -533,30 +533,19 @@ Future<AppliedCompanionSwaps> performWindowsCompanionSwaps(
       companion.targetRootPath,
       companion.swapEntries,
     );
-    if (!_stageWindowsNewCopies(
+    final stagedOk = _stageWindowsNewCopies(
       companion.stagedPayloadPath,
       companion.targetRootPath,
       companion.swapEntries,
-    )) {
-      _deleteWindowsNewCopiesQuietly(
-        companion.targetRootPath,
-        companion.swapEntries,
-      );
-      await rollbackWindowsCompanionSwaps(
-        AppliedCompanionSwaps._(applied),
-        retryAttempts: retryAttempts,
-        retryDelay: retryDelay,
-      );
-      throw UpdateException(
-        'Failed staging ${companion.binary.displayName} update files.',
-      );
-    }
-    final completed = await _swapWindowsNewIntoTarget(
-      targetDir: companion.targetRootPath,
-      entries: companion.swapEntries,
-      retryAttempts: retryAttempts,
-      retryDelay: retryDelay,
     );
+    final completed = stagedOk
+        ? await _swapWindowsNewIntoTarget(
+            targetDir: companion.targetRootPath,
+            entries: companion.swapEntries,
+            retryAttempts: retryAttempts,
+            retryDelay: retryDelay,
+          )
+        : null;
     if (completed == null) {
       _deleteWindowsNewCopiesQuietly(
         companion.targetRootPath,
@@ -568,8 +557,10 @@ Future<AppliedCompanionSwaps> performWindowsCompanionSwaps(
         retryDelay: retryDelay,
       );
       throw UpdateException(
-        'Failed swapping ${companion.binary.displayName}; close running '
-        '${companion.binary.displayName} processes and retry.',
+        stagedOk
+            ? 'Failed swapping ${companion.binary.displayName}; close running '
+                  '${companion.binary.displayName} processes and retry.'
+            : 'Failed staging ${companion.binary.displayName} update files.',
       );
     }
     applied.add(
