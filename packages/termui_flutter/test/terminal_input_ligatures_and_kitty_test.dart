@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' hide Color;
@@ -1189,6 +1191,122 @@ void main() {
     );
 
     testWidgets(
+      'skips CPU decodedRgbaPixels retention for f=100 PNGs on Linux while keeping it on Windows',
+      (tester) async {
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        late Uint8List pngBytes;
+        await tester.runAsync(() async {
+          pngBytes = await _createSolidPngBytes(
+            4,
+            4,
+            const ui.Color(0xFF33AA55),
+          );
+        });
+
+        Future<TuiAtlasPainter> decodeOnPlatform(
+          TargetPlatform platform,
+          KittyImageData data,
+        ) async {
+          debugDefaultTargetPlatformOverride = platform;
+          final registry = KittyImageRegistry()..registerImage(data);
+          final terminal = FlutterTerminal();
+          addTearDown(terminal.dispose);
+          late void Function(Buffer) drawFrame;
+
+          await tester.pumpWidget(
+            _testApp(
+              home: SizedBox(
+                key: ValueKey<TargetPlatform>(platform),
+                width: 300,
+                height: 200,
+                child: Terminal(
+                  terminal: terminal,
+                  onRun: (_, onDraw) async {
+                    drawFrame = onDraw;
+                  },
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final buf = Buffer(4, 2)
+            ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 2), registry)
+            ..setAttributes(
+              0,
+              0,
+              char: kittyPlaceholderCell(0, 0),
+              fg: 0xFF000000 | data.imageId,
+              bg: 0xFF000000,
+              modifiers: Modifier.kittyPlaceholder,
+            );
+          drawFrame(buf);
+          final customPaintFinder = find.descendant(
+            of: find.byType(PrivateTuiView),
+            matching: find.byType(CustomPaint),
+          );
+          await tester.pump();
+          for (var attempt = 0; attempt < 100; attempt++) {
+            if (customPaintFinder.evaluate().isNotEmpty) {
+              final paintWidget = tester.widget<CustomPaint>(customPaintFinder);
+              final current = paintWidget.painter! as TuiAtlasPainter;
+              if (current.kittyImages.containsKey(data)) break;
+            }
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)),
+            );
+            await tester.pump();
+          }
+          await tester.pumpAndSettle();
+
+          final paintWidget = tester.widget<CustomPaint>(
+            find.descendant(
+              of: find.byType(PrivateTuiView),
+              matching: find.byType(CustomPaint),
+            ),
+          );
+          return paintWidget.painter! as TuiAtlasPainter;
+        }
+
+        final linuxData = KittyImageData.fromPng(
+          imageId: 11,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          pngBytes: pngBytes,
+          gridCols: 1,
+          gridRows: 1,
+        );
+        final linuxPainter = await decodeOnPlatform(
+          TargetPlatform.linux,
+          linuxData,
+        );
+        expect(linuxPainter.kittyImages[linuxData], isNotNull);
+        expect(
+          linuxPainter.kittyDecodedRgba,
+          isEmpty,
+          reason:
+              'Linux uses zero-copy ui.Image wrapping and must not retain '
+              'duplicate CPU RGBA buffers via decodeKittyPngToRgbaAsync.',
+        );
+
+        final windowsData = KittyImageData.fromPng(
+          imageId: 12,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          pngBytes: pngBytes,
+          gridCols: 1,
+          gridRows: 1,
+        );
+        final windowsPainter = await decodeOnPlatform(
+          TargetPlatform.windows,
+          windowsData,
+        );
+        expect(windowsPainter.kittyImages[windowsData], isNotNull);
+        expect(windowsPainter.kittyDecodedRgba[windowsData], hasLength(64));
+      },
+    );
+
+    testWidgets(
       'deduplicates intra-cell pointer motion unless ?1016 SGR-Pixels is active',
       (tester) async {
         final terminal = FlutterTerminal();
@@ -1505,6 +1623,173 @@ void main() {
           reason:
               'Superseded KittyImageData versions for the same (registry, imageId) '
               'must be evicted once the newer version has decoded.',
+        );
+      },
+    );
+
+    testWidgets(
+      'TerminalSurface prunes unregistered Kitty GPU images immediately on registry revision change',
+      (tester) async {
+        final registry = KittyImageRegistry();
+        final terminal = FlutterTerminal();
+        addTearDown(terminal.dispose);
+        late void Function(Buffer) drawFrame;
+
+        await tester.pumpWidget(
+          _testApp(
+            home: SizedBox(
+              width: 300,
+              height: 200,
+              child: Terminal(
+                terminal: terminal,
+                onRun: (_, onDraw) async {
+                  drawFrame = onDraw;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        TuiAtlasPainter? readPainter() {
+          final finder = find.descendant(
+            of: find.byType(PrivateTuiView),
+            matching: find.byType(CustomPaint),
+          );
+          if (finder.evaluate().isEmpty) return null;
+          return tester.widget<CustomPaint>(finder).painter! as TuiAtlasPainter;
+        }
+
+        KittyImageData makeImg(int id) => KittyImageData(
+          imageId: id,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: Uint8List(4 * 4 * 4)..fillRange(0, 4 * 4 * 4, 255),
+          gridCols: 2,
+          gridRows: 1,
+        );
+
+        Future<void> drawAndWait(KittyImageData data) async {
+          final buf = Buffer(4, 2)
+            ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 2), registry)
+            ..setAttributes(
+              0,
+              0,
+              char: kittyPlaceholderCell(0, 0),
+              fg: 0xFF000000 | data.imageId,
+              bg: 0xFF000000,
+              modifiers: Modifier.kittyPlaceholder,
+            );
+          drawFrame(buf);
+          await tester.pump();
+          for (var attempt = 0; attempt < 100; attempt++) {
+            if (readPainter()?.kittyImages.containsKey(data) ?? false) break;
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)),
+            );
+            await tester.pump();
+          }
+        }
+
+        final img1 = makeImg(1);
+        registry.registerImage(img1);
+        await drawAndWait(img1);
+        expect(readPainter()!.kittyImages.containsKey(img1), isTrue);
+
+        // Simulate zoom/pan deleting old imageId=1 and registering new imageId=2.
+        registry.unregisterImage(1);
+        final img2 = makeImg(2);
+        registry.registerImage(img2);
+        await drawAndWait(img2);
+
+        final painter = readPainter()!;
+        expect(painter.kittyImages.containsKey(img2), isTrue);
+        expect(
+          painter.kittyImages.containsKey(img1),
+          isFalse,
+          reason:
+              'Unregistered Kitty images must be pruned immediately rather than '
+              'staying pinned in _KittyGpuImageCache until 64 entries accumulate.',
+        );
+        expect(painter.kittyImagesById.containsKey((registry, 1)), isFalse);
+      },
+    );
+
+    testWidgets(
+      'TerminalSurface evicts oldest Kitty GPU images when total cached pixel bytes exceed 64 MiB',
+      (tester) async {
+        final registry = KittyImageRegistry();
+        final terminal = FlutterTerminal();
+        addTearDown(terminal.dispose);
+        late void Function(Buffer) drawFrame;
+
+        await tester.pumpWidget(
+          _testApp(
+            home: SizedBox(
+              width: 300,
+              height: 200,
+              child: Terminal(
+                terminal: terminal,
+                onRun: (_, onDraw) async {
+                  drawFrame = onDraw;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        TuiAtlasPainter? readPainter() {
+          final finder = find.descendant(
+            of: find.byType(PrivateTuiView),
+            matching: find.byType(CustomPaint),
+          );
+          if (finder.evaluate().isEmpty) return null;
+          return tester.widget<CustomPaint>(finder).painter! as TuiAtlasPainter;
+        }
+
+        // 5 distinct 2048x2048 RGBA images = 5 * 16 MiB = 80 MiB (> 64 MiB cap).
+        const dim = 2048;
+        final sharedPixels = Uint8List(dim * dim * 4);
+        for (var id = 1; id <= 5; id++) {
+          final data = KittyImageData(
+            imageId: id,
+            pixelWidth: dim,
+            pixelHeight: dim,
+            rgbaPixels: sharedPixels,
+            gridCols: 2,
+            gridRows: 1,
+          );
+          registry.registerImage(data);
+          final buf = Buffer(4, 2)
+            ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 2), registry)
+            ..setAttributes(
+              0,
+              0,
+              char: kittyPlaceholderCell(0, 0),
+              fg: 0xFF000000 | id,
+              bg: 0xFF000000,
+              modifiers: Modifier.kittyPlaceholder,
+            );
+          drawFrame(buf);
+          await tester.pump();
+          for (var attempt = 0; attempt < 200; attempt++) {
+            if (readPainter()?.kittyImages.containsKey(data) ?? false) break;
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)),
+            );
+            await tester.pump();
+          }
+          expect(readPainter()?.kittyImages.containsKey(data), isTrue);
+        }
+
+        final painter = readPainter()!;
+        expect(
+          painter.kittyImages.length,
+          lessThanOrEqualTo(4),
+          reason:
+              'Total cached Kitty GPU textures must stay within the 64 MiB '
+              'byte budget (at most 4 x 16 MiB images).',
         );
       },
     );
