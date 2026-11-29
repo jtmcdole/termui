@@ -1,3 +1,17 @@
+## 0.10.0
+
+> Note: This release has breaking changes.
+
+ - **REFACTOR**(fterm): wire HSM collaborators into FtermWorkspaceController.
+ - **REFACTOR**(fterm): add RelayConnectionMachine and WorkspaceLifecycleMachine HSM collaborators.
+ - **REFACTOR**(fterm): add ShaderGuardMachine HSM collaborator.
+ - **REFACTOR**(fterm): add WorkspaceOverlayMachine HSM collaborator.
+ - **REFACTOR**(fterm): declare hierarchical_state_machine and extract overlay enums.
+ - **FIX**(fterm): use platform-aware color emoji fallback on Windows and macOS.
+ - **FEAT**(fterm): persist and restore desktop window size and placement.
+ - **DOCS**(fterm): document desktop window geometry persistence in README.
+ - **BREAKING** **FIX**(termui_flutter,fterm): suspend GPU watchdog while hidden and auto-recover shaders on resume.
+
 ## 0.9.0
 
 > Note: This release has breaking changes.

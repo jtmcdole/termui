@@ -1,3 +1,11 @@
+## 0.6.0
+
+> Note: This release has breaking changes.
+
+ - **REFACTOR**(caster_cli): promote CasterConnectionMachine to parallel HSM.
+ - **FIX**(caster_cli): abort in-flight revision probes and reconnect timers on teardown.
+ - **BREAKING** **FIX**(termui_cast): bump wire protocol to v9 with v8 compatibility and mismatch backoff.
+
 ## 0.5.0
 
 > Note: This release has breaking changes.

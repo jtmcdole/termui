@@ -11,6 +11,58 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - [`fterm` - `v0.10.0`](#fterm---v0100)
+ - [`termui_cast_client_core` - `v0.6.0`](#termui_cast_client_core---v060)
+ - [`termui_cast_protocol` - `v0.6.0`](#termui_cast_protocol---v060)
+ - [`termui_cast_server` - `v0.5.0`](#termui_cast_server---v050)
+ - [`termui_caster_cli` - `v0.6.0`](#termui_caster_cli---v060)
+
+Packages with other changes:
+
+ - There are no other changes in this release.
+
+---
+
+#### `fterm` - `v0.10.0`
+
+ - **REFACTOR**(fterm): wire HSM collaborators into FtermWorkspaceController.
+ - **REFACTOR**(fterm): add RelayConnectionMachine and WorkspaceLifecycleMachine HSM collaborators.
+ - **REFACTOR**(fterm): add ShaderGuardMachine HSM collaborator.
+ - **REFACTOR**(fterm): add WorkspaceOverlayMachine HSM collaborator.
+ - **REFACTOR**(fterm): declare hierarchical_state_machine and extract overlay enums.
+ - **FIX**(fterm): use platform-aware color emoji fallback on Windows and macOS.
+ - **FEAT**(fterm): persist and restore desktop window size and placement.
+ - **DOCS**(fterm): document desktop window geometry persistence in README.
+ - **BREAKING** **FIX**(termui_flutter,fterm): suspend GPU watchdog while hidden and auto-recover shaders on resume.
+
+#### `termui_cast_client_core` - `v0.6.0`
+
+ - **BREAKING** **FIX**(termui_cast): bump wire protocol to v9 with v8 compatibility and mismatch backoff.
+
+#### `termui_cast_protocol` - `v0.6.0`
+
+ - **FIX**(caster_cli): abort in-flight revision probes and reconnect timers on teardown.
+ - **BREAKING** **FIX**(termui_cast): bump wire protocol to v9 with v8 compatibility and mismatch backoff.
+
+#### `termui_cast_server` - `v0.5.0`
+
+ - **BREAKING** **FIX**(termui_cast): bump wire protocol to v9 with v8 compatibility and mismatch backoff.
+
+#### `termui_caster_cli` - `v0.6.0`
+
+ - **REFACTOR**(caster_cli): promote CasterConnectionMachine to parallel HSM.
+ - **FIX**(caster_cli): abort in-flight revision probes and reconnect timers on teardown.
+ - **BREAKING** **FIX**(termui_cast): bump wire protocol to v9 with v8 compatibility and mismatch backoff.
+
+
+## 2026-11-29
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - [`termui` - `v0.23.0`](#termui---v0230)
  - [`termui_flutter` - `v0.19.0`](#termui_flutter---v0190)
 
