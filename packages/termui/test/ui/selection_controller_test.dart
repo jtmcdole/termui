@@ -582,7 +582,7 @@ void main() {
 
         controller.startSelection(0, 0, mode: SelectionMode.block);
         controller.updateSelection(4, 2);
-        expect(controller.extractText(buffer), equals('Hello\nSecre\nLine '));
+        expect(controller.extractText(buffer), equals('Hello\nSecre\nLine'));
 
         buffer.writeString(0, 3, 'AB[IMAGE]CD         ', const Style());
         for (var x = 2; x <= 8; x++) {
@@ -592,6 +592,48 @@ void main() {
         controller.updateSelection(10, 3);
         expect(controller.extractText(buffer), equals('ABCD'));
       });
+
+      test(
+        'block extraction trims trailing spaces while preserving leading indentation across direct and offset buffer paths',
+        () {
+          final indented = Buffer(20, 5);
+          indented.writeString(0, 0, '    alpha   ', const Style());
+          indented.writeString(0, 1, '      beta  ', const Style());
+          indented.writeString(0, 2, '            ', const Style());
+          indented.writeString(0, 3, '    gamma   ', const Style());
+
+          // Direct _extractBlockText path (topVirtualRow == 0, leftVirtualCol == 0).
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(11, 3, mode: SelectionMode.block);
+          expect(
+            controller.extractSelectedText(indented),
+            equals('    alpha\n      beta\n\n    gamma'),
+          );
+
+          // Offset _extractOffsetBufferText path with topVirtualRow != 0 (partial width).
+          controller
+            ..startSelection(0, 10, mode: SelectionMode.block)
+            ..updateSelection(11, 13, mode: SelectionMode.block);
+          expect(
+            controller.extractSelectedText(indented, topVirtualRow: 10),
+            equals('    alpha\n      beta\n\n    gamma'),
+          );
+
+          // Offset _extractOffsetBufferText path with leftVirtualCol != 0.
+          controller
+            ..startSelection(4, 5, mode: SelectionMode.block)
+            ..updateSelection(12, 8, mode: SelectionMode.block);
+          expect(
+            controller.extractSelectedText(
+              indented,
+              topVirtualRow: 5,
+              leftVirtualCol: 2,
+            ),
+            equals('  alpha\n    beta\n\n  gamma'),
+          );
+        },
+      );
     });
 
     group('Listeners and notifications', () {
@@ -887,21 +929,169 @@ void main() {
       );
 
       test(
-        'extractVirtualText preserves trailing spaces inside rectangular block selections',
+        'extractVirtualText trims trailing spaces in block mode and unwraps full-width soft-wrapped rows',
         () {
           final lines = <VirtualLineSlice>[
+            (isWrapped: false, characters: 'hello '.split(''), uris: null),
+            (isWrapped: true, characters: 'world '.split(''), uris: null),
+            (isWrapped: true, characters: 'again '.split(''), uris: null),
+            (isWrapped: false, characters: 'next  '.split(''), uris: null),
+          ];
+          VirtualLineSlice? lookup(int y) =>
+              y >= 0 && y < lines.length ? lines[y] : null;
+
+          // Full-width block selection unwraps soft-wrapped rows, preserves
+          // wrap-boundary spaces so words do not glue together, and trims
+          // trailing spaces on non-joined rows.
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(5, 3, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(lookup, cols: 6),
+            equals('hello world again\nnext'),
+          );
+
+          // Dragging past maxBound still unwraps soft-wrapped rows.
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(20, 1, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(lookup, cols: 6),
+            equals('hello world'),
+          );
+
+          // Selecting only row 0 trims its trailing space even though
+          // unselected row 1 has isWrapped == true.
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(5, 0, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(lookup, cols: 6),
+            equals('hello'),
+          );
+
+          // Non-zero left column (partial-width box starting after minBound)
+          // must NOT unwrap across soft-wrapped rows, because columns
+          // [minBound, rawStart) on a wrapped row hold continuation content.
+          final gutterLines = <VirtualLineSlice>[
+            (isWrapped: false, characters: '| hi  '.split(''), uris: null),
+            (isWrapped: true, characters: '| all '.split(''), uris: null),
+          ];
+          VirtualLineSlice? gutterLookup(int y) =>
+              y >= 0 && y < gutterLines.length ? gutterLines[y] : null;
+          controller
+            ..startSelection(2, 0, mode: SelectionMode.block)
+            ..updateSelection(5, 1, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(gutterLookup, cols: 6),
+            equals('hi\nall'),
+          );
+        },
+      );
+
+      test(
+        'extractVirtualText keeps newlines and trims trailing spaces for partial-width, non-wrapped, and region-clamped block selections',
+        () {
+          final wrappedLines = <VirtualLineSlice>[
+            (isWrapped: false, characters: 'ab    '.split(''), uris: null),
+            (isWrapped: true, characters: 'cd    '.split(''), uris: null),
+          ];
+          VirtualLineSlice? wrappedLookup(int y) =>
+              y >= 0 && y < wrappedLines.length ? wrappedLines[y] : null;
+
+          // Partial-width column selection (col 0..4 < maxBound 5) preserves
+          // newline even when next row isWrapped == true, and trims trailing spaces.
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(4, 1, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(wrappedLookup, cols: 6),
+            equals('ab\ncd'),
+          );
+
+          // Full-width block selection with isWrapped == false keeps newline
+          // and trims trailing spaces on every row.
+          final hardLines = <VirtualLineSlice>[
             (isWrapped: false, characters: 'ab   '.split(''), uris: null),
-            (isWrapped: true, characters: 'cd   '.split(''), uris: null),
+            (isWrapped: false, characters: 'cd   '.split(''), uris: null),
+          ];
+          VirtualLineSlice? hardLookup(int y) =>
+              y >= 0 && y < hardLines.length ? hardLines[y] : null;
+
+          controller
+            ..startSelection(0, 0, mode: SelectionMode.block)
+            ..updateSelection(4, 1, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(hardLookup, cols: 5),
+            equals('ab\ncd'),
+          );
+
+          // Sub-pane region keeps newlines even when outer PTY row isWrapped == true.
+          final splitLines = <VirtualLineSlice>[
+            (
+              isWrapped: false,
+              characters: 'L0  │Right0 '.split(''),
+              uris: null,
+            ),
+            (isWrapped: true, characters: 'L1  │Right1 '.split(''), uris: null),
+          ];
+          VirtualLineSlice? splitLookup(int y) =>
+              y >= 0 && y < splitLines.length ? splitLines[y] : null;
+
+          controller
+            ..startSelection(
+              0,
+              0,
+              mode: SelectionMode.block,
+              region: const SelectionRegion(
+                minCol: 0,
+                maxCol: 3,
+                minRow: 0,
+                maxRow: 1,
+              ),
+            )
+            ..updateSelection(3, 1, mode: SelectionMode.block);
+          expect(
+            controller.extractVirtualText(splitLookup, cols: 12),
+            equals('L0\nL1'),
+          );
+        },
+      );
+
+      test(
+        'extractVirtualText preserves leading indentation and trims only trailing ASCII spaces in block mode',
+        () {
+          final lines = <VirtualLineSlice>[
+            (
+              isWrapped: false,
+              characters: '    item 1  '.split(''),
+              uris: null,
+            ),
+            (
+              isWrapped: false,
+              characters: '      sub   '.split(''),
+              uris: null,
+            ),
+            (
+              isWrapped: false,
+              characters: '            '.split(''),
+              uris: null,
+            ),
+            (
+              isWrapped: false,
+              characters: '    nb\u00A0  '.split(''),
+              uris: null,
+            ),
           ];
           VirtualLineSlice? lookup(int y) =>
               y >= 0 && y < lines.length ? lines[y] : null;
 
           controller
             ..startSelection(0, 0, mode: SelectionMode.block)
-            ..updateSelection(4, 1, mode: SelectionMode.block);
+            ..updateSelection(11, 3, mode: SelectionMode.block);
           expect(
-            controller.extractVirtualText(lookup, cols: 5),
-            equals('ab   \ncd   '),
+            controller.extractVirtualText(lookup, cols: 12),
+            equals('    item 1\n      sub\n\n    nb\u00A0'),
           );
         },
       );
