@@ -4180,14 +4180,15 @@ void _defineWave2HardeningTests() {
         addTearDown(harness.dispose);
         final pty = await harness.startCaster(id: 'clip-remote', title: 'clip');
 
+        final transport = WsClientTransport(
+          serverUri: CastLaunchConfig.defaultServerUri,
+          token: harness.token,
+          channelFactory: harness.openClientChannel,
+        );
         final workspace = FtermWorkspaceController(
           launchConfig: CastLaunchConfig(token: harness.token),
           repository: CastClientRepository(
-            transport: WsClientTransport(
-              serverUri: CastLaunchConfig.defaultServerUri,
-              token: harness.token,
-              channelFactory: harness.openClientChannel,
-            ),
+            transport: transport,
             enableReconnect: false,
           ),
           localHostDriver: _StubOnlyLocalHostDriver(),
@@ -4207,12 +4208,18 @@ void _defineWave2HardeningTests() {
         );
 
         final encodedDenied = base64Encode(utf8.encode('remote-denied'));
-        final titlesBefore = workspace.titleEventsCount;
         workspace.setOsc52Policy(Osc52ClipboardPolicy.deny);
-        pty.emitRawAnsi(
-          '\x1b]52;c;$encodedDenied\x1b\\\x1b]2;denied-sentinel\x1b\\',
-        );
-        await _pumpUntil(() => workspace.titleEventsCount > titlesBefore);
+        // Wait for the coalesced ClipboardFrame itself to land and drain
+        // before flipping osc52Policy to allowFocused.
+        final deniedFrameDelivered = transport.messages
+            .firstWhere(
+              (message) =>
+                  message is ClipboardFrame && message.text == 'remote-denied',
+            )
+            .timeout(const Duration(seconds: 4));
+        pty.emitRawAnsi('\x1b]52;c;$encodedDenied\x1b\\');
+        await deniedFrameDelivered;
+        await Future<void>.delayed(Duration.zero);
         expect(copied, isEmpty);
 
         final encodedAllowed = base64Encode(utf8.encode('remote-allowed'));
