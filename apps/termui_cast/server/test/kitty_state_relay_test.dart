@@ -1,0 +1,540 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:checks/checks.dart';
+import 'package:stream_channel/stream_channel.dart';
+import 'package:termui/termui.dart';
+import 'package:termui_cast_protocol/termui_cast_protocol.dart';
+import 'package:termui_cast_server/termui_cast_server.dart';
+import 'package:test/test.dart';
+
+BufferSnapshot _blankSnapshot(SessionId sessionId, int seq) =>
+    BufferSnapshot.fromBuffer(
+      sessionId: sessionId,
+      seq: seq,
+      buffer: Buffer.blank(4, 2),
+      cursor: CursorState.origin,
+      modes: TerminalModes.defaults,
+    );
+
+KittyStateFrame _sampleAnimChunkFrame(SessionId sessionId) => KittyStateFrame(
+  sessionId: sessionId,
+  payload: CastKittyAnimationFrameChunk(
+    imageId: 42,
+    frameNumber: 2,
+    gapMs: 120,
+    version: 1,
+    pixelWidth: 1,
+    pixelHeight: 1,
+    gridCols: 1,
+    gridRows: 1,
+    format: 32,
+    encoding: .raw,
+    totalDecodedBytes: 4,
+    totalWireBytes: 4,
+    chunkIndex: 0,
+    chunkCount: 1,
+    data: Uint8List.fromList([0xFF, 0x00, 0x80, 0xFF]),
+  ),
+);
+
+KittyStateFrame _samplePlaybackFrame(SessionId sessionId) => KittyStateFrame(
+  sessionId: sessionId,
+  payload: const CastKittyAnimationPlayback(
+    imageId: 42,
+    playback: .running,
+    loopCount: 0,
+    currentFrameNumber: 1,
+    frame1GapMs: 80,
+  ),
+);
+
+void main() {
+  group('0x1E KittyStateFrame relay routing', () {
+    late SessionRegistry registry;
+    late WsRelayHandler handler;
+
+    setUp(() {
+      registry = SessionRegistry();
+      handler = WsRelayHandler(
+        registry: registry,
+        authenticator: TokenAuthenticator(),
+      );
+    });
+
+    tearDown(() async {
+      await handler.close();
+      await registry.close();
+    });
+
+    test(
+      'fans out 0x1E zero-copy to synchronized v10 subscribers only and filters out v9 subscribers',
+      () async {
+        const sessionId = SessionId('kitty-v10-fanout');
+        final casterOut = StreamController<Uint8List>.broadcast();
+        final v10ClientOut = StreamController<Uint8List>.broadcast();
+        final v10AwaitingOut = StreamController<Uint8List>.broadcast();
+        final v9ClientOut = StreamController<Uint8List>.broadcast();
+
+        final v10Received = <Uint8List>[];
+        final v10AwaitingReceived = <Uint8List>[];
+        final v9Received = <Uint8List>[];
+        addTearDown(() async {
+          await registry.close();
+          await casterOut.close();
+          await v10ClientOut.close();
+          await v10AwaitingOut.close();
+          await v9ClientOut.close();
+        });
+        addTearDown(v10ClientOut.stream.listen(v10Received.add).cancel);
+        addTearDown(
+          v10AwaitingOut.stream.listen(v10AwaitingReceived.add).cancel,
+        );
+        addTearDown(v9ClientOut.stream.listen(v9Received.add).cancel);
+
+        final caster = registry.registerCasterPeer(sink: casterOut.sink);
+        // Unregistered caster cannot forward 0x1E frames.
+        check(
+          registry.forwardCasterKittyStateBytes(
+            caster,
+            BufferFrameCodec.encode(_samplePlaybackFrame(sessionId)),
+          ),
+        ).isFalse();
+        registry.registerSession(
+          caster,
+          const RegisterSessionFrame(
+            sessionId: sessionId,
+            title: 'kitty',
+            cols: 4,
+            rows: 2,
+          ),
+        );
+
+        final v10Client = registry.registerClientPeer(sink: v10ClientOut.sink);
+        final v9Client = registry.registerClientPeer(
+          sink: v9ClientOut.sink,
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+        );
+        registry.subscribeClient(
+          v10Client,
+          const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+        );
+        registry.subscribeClient(
+          v9Client,
+          const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+        );
+        await pumpEventQueue();
+
+        // Synchronize v10Client and v9Client with a snapshot.
+        registry.forwardCasterBufferBytes(
+          caster,
+          BufferFrameCodec.encode(
+            BufferSnapshotFrame(snapshot: _blankSnapshot(sessionId, 1)),
+          ),
+        );
+
+        // Subscribe a second v10 client that remains awaitingKeyframe.
+        final v10Awaiting = registry.registerClientPeer(
+          sink: v10AwaitingOut.sink,
+        );
+        registry.subscribeClient(
+          v10Awaiting,
+          const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+        );
+        await pumpEventQueue();
+
+        v10Received.clear();
+        v10AwaitingReceived.clear();
+        v9Received.clear();
+
+        final rawAnim = BufferFrameCodec.encode(
+          _sampleAnimChunkFrame(sessionId),
+        );
+        final rawPlayback = BufferFrameCodec.encode(
+          _samplePlaybackFrame(sessionId),
+        );
+        check(registry.forwardCasterKittyStateBytes(caster, rawAnim)).isTrue();
+        check(
+          registry.forwardCasterKittyStateBytes(caster, rawPlayback),
+        ).isTrue();
+        await pumpEventQueue();
+
+        // Synchronized v10 subscriber receives the exact same Uint8List references zero-copy.
+        check(v10Received).length.equals(2);
+        check(identical(v10Received[0], rawAnim)).isTrue();
+        check(identical(v10Received[1], rawPlayback)).isTrue();
+
+        // Awaiting-keyframe v10 subscriber and v9 subscriber receive zero 0x1E frames.
+        check(v10AwaitingReceived).isEmpty();
+        check(v9Received).isEmpty();
+
+        // Unsubscribing v10Client removes it from kittyStateSubscribers.
+        registry.unsubscribeClient(v10Client, sessionId);
+        await pumpEventQueue();
+        v10Received.clear();
+
+        check(
+          registry.forwardCasterKittyStateBytes(caster, rawPlayback),
+        ).isTrue();
+        await pumpEventQueue();
+        check(v10Received).isEmpty();
+      },
+    );
+
+    test(
+      'WsRelayHandler relays 0x1E to synchronized v10 client and never to v9 client',
+      () async {
+        const sessionId = SessionId('ws-kitty-fanout');
+        final casterPipe = StreamChannelController<Uint8List>();
+        handler.attachCasterChannel(casterPipe.foreign);
+        addTearDown(casterPipe.local.stream.listen((_) {}).cancel);
+
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(const AuthFrame(role: .caster, token: '')),
+        );
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const RegisterSessionFrame(
+              sessionId: sessionId,
+              title: 'anim',
+              cols: 4,
+              rows: 2,
+            ),
+          ),
+        );
+
+        final v10Pipe = StreamChannelController<Uint8List>();
+        handler.attachClientChannel(v10Pipe.foreign);
+        final v10Raw = <Uint8List>[];
+        addTearDown(v10Pipe.local.stream.listen(v10Raw.add).cancel);
+        v10Pipe.local.sink.add(
+          BufferFrameCodec.encode(const AuthFrame(role: .client, token: '')),
+        );
+        v10Pipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+          ),
+        );
+
+        final v9Pipe = StreamChannelController<Uint8List>();
+        handler.attachClientChannel(v9Pipe.foreign);
+        final v9Raw = <Uint8List>[];
+        addTearDown(v9Pipe.local.stream.listen(v9Raw.add).cancel);
+        v9Pipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .client, token: ''),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        v9Pipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        await pumpEventQueue();
+
+        v10Raw.clear();
+        v9Raw.clear();
+
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            BufferSnapshotFrame(snapshot: _blankSnapshot(sessionId, 1)),
+          ),
+        );
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(_sampleAnimChunkFrame(sessionId)),
+        );
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(_samplePlaybackFrame(sessionId)),
+        );
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(const BellFrame(sessionId: sessionId)),
+        );
+        await pumpEventQueue();
+
+        final v10Messages = [
+          for (final raw in v10Raw)
+            BufferFrameCodec.decode(
+              raw,
+              expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+            ),
+        ];
+        check(v10Messages.whereType<BufferSnapshotFrame>()).length.equals(1);
+        check(v10Messages.whereType<KittyStateFrame>()).length.equals(2);
+        check(v10Messages.whereType<BellFrame>()).length.equals(1);
+
+        final v9Messages = [
+          for (final raw in v9Raw)
+            BufferFrameCodec.decode(
+              raw,
+              expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
+            ),
+        ];
+        check(v9Messages.whereType<BufferSnapshotFrame>()).length.equals(1);
+        check(v9Messages.whereType<KittyStateFrame>()).isEmpty();
+        check(v9Messages.whereType<BellFrame>()).length.equals(1);
+      },
+    );
+
+    test(
+      'rejects malformed, oversized, and spoofed-session 0x1E frames from v10 casters with 1008',
+      () async {
+        const sessionId = SessionId('valid-session');
+        const spoofedSession = SessionId('other-session');
+
+        final validBytes = BufferFrameCodec.encode(
+          _samplePlaybackFrame(sessionId),
+        );
+        final cases = <String, Uint8List>{
+          'spoofed sessionId': BufferFrameCodec.encode(
+            _samplePlaybackFrame(spoofedSession),
+          ),
+          'trailing bytes': Uint8List.fromList([...validBytes, 0xAB]),
+          'truncated frame': validBytes.sublist(0, validBytes.length - 2),
+          'oversized frame':
+              Uint8List(BufferFrameCodec.maxKittyStateFrameBytes + 1)
+                ..[0] = BufferFrameCodec.protocolVersion
+                ..[1] = 0x1E,
+        };
+
+        for (final MapEntry(:key, :value) in cases.entries) {
+          final localRegistry = SessionRegistry();
+          final localHandler = WsRelayHandler(
+            registry: localRegistry,
+            authenticator: TokenAuthenticator(),
+          );
+          final closeCodes = <int>[];
+          final casterPipe = StreamChannelController<Uint8List>();
+          localHandler.attachCasterChannel(
+            casterPipe.foreign,
+            closeWithCode: (code, _) async => closeCodes.add(code),
+          );
+          final sub = casterPipe.local.stream.listen((_) {});
+
+          casterPipe.local.sink.add(
+            BufferFrameCodec.encode(const AuthFrame(role: .caster, token: '')),
+          );
+          casterPipe.local.sink.add(
+            BufferFrameCodec.encode(
+              const RegisterSessionFrame(
+                sessionId: sessionId,
+                title: 'kitty',
+                cols: 4,
+                rows: 2,
+              ),
+            ),
+          );
+          await pumpEventQueue();
+
+          casterPipe.local.sink.add(value);
+          await pumpEventQueue();
+
+          check(
+            because: 'case "$key" should reject caster with 1008',
+            closeCodes,
+          ).deepEquals([1008]);
+
+          await sub.cancel();
+          await localHandler.close();
+          await localRegistry.close();
+        }
+      },
+    );
+
+    test(
+      'rejects 0x1E KittyStateFrame from a v9 caster with 1008 and never forwards it',
+      () async {
+        const sessionId = SessionId('v9-caster-spoof-1e');
+        final closeCodes = <int>[];
+        final casterPipe = StreamChannelController<Uint8List>();
+        handler.attachCasterChannel(
+          casterPipe.foreign,
+          closeWithCode: (code, _) async => closeCodes.add(code),
+        );
+        addTearDown(casterPipe.local.stream.listen((_) {}).cancel);
+
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: '', shaderFrames: true),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const RegisterSessionFrame(
+              sessionId: sessionId,
+              title: 'legacy',
+              cols: 4,
+              rows: 2,
+            ),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+
+        final v10ClientPipe = StreamChannelController<Uint8List>();
+        handler.attachClientChannel(v10ClientPipe.foreign);
+        final v10Raw = <Uint8List>[];
+        addTearDown(v10ClientPipe.local.stream.listen(v10Raw.add).cancel);
+        v10ClientPipe.local.sink.add(
+          BufferFrameCodec.encode(const AuthFrame(role: .client, token: '')),
+        );
+        v10ClientPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+          ),
+        );
+        await pumpEventQueue();
+
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            BufferSnapshotFrame(snapshot: _blankSnapshot(sessionId, 1)),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        await pumpEventQueue();
+        v10Raw.clear();
+
+        // v9 caster attempts to send a spoofed v9-tagged 0x1E frame.
+        final v10Frame = BufferFrameCodec.encode(
+          _samplePlaybackFrame(sessionId),
+        );
+        final spoofedV9Frame = Uint8List.fromList([
+          BufferFrameCodec.legacyProtocolVersion,
+          ...v10Frame.sublist(1),
+        ]);
+        casterPipe.local.sink.add(spoofedV9Frame);
+        await pumpEventQueue();
+
+        check(closeCodes).deepEquals([1008]);
+        final v10KittyFrames = [
+          for (final raw in v10Raw)
+            BufferFrameCodec.decode(
+              raw,
+              expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+            ),
+        ].whereType<KittyStateFrame>();
+        check(v10KittyFrames).isEmpty();
+      },
+    );
+
+    test(
+      'downgrades backpressured v10 subscriber to awaitingKeyframe on 0x1E without affecting healthy v10 subscriber',
+      () async {
+        const sessionId = SessionId('kitty-backpressure');
+        final smallRegistry = SessionRegistry(maxOutboundFrames: 4);
+
+        final casterOut = StreamController<Uint8List>.broadcast();
+        final healthyOut = StreamController<Uint8List>.broadcast();
+        final slowOut = StreamController<Uint8List>();
+        addTearDown(() async {
+          await smallRegistry.close();
+          await casterOut.close();
+          await healthyOut.close();
+          await slowOut.close();
+        });
+
+        final casterMessages = <CastMessage>[];
+        final healthyFrames = <Uint8List>[];
+        final slowFrames = <Uint8List>[];
+        addTearDown(
+          casterOut.stream
+              .listen((b) => casterMessages.add(BufferFrameCodec.decode(b)))
+              .cancel,
+        );
+        addTearDown(healthyOut.stream.listen(healthyFrames.add).cancel);
+        final slowSub = slowOut.stream.listen(slowFrames.add);
+        addTearDown(slowSub.cancel);
+
+        final caster = smallRegistry.registerCasterPeer(sink: casterOut.sink);
+        smallRegistry.registerSession(
+          caster,
+          const RegisterSessionFrame(
+            sessionId: sessionId,
+            title: 'bp',
+            cols: 4,
+            rows: 2,
+          ),
+        );
+
+        final healthyClient = smallRegistry.registerClientPeer(
+          sink: healthyOut.sink,
+        );
+        final slowClient = smallRegistry.registerClientPeer(sink: slowOut.sink);
+        smallRegistry.subscribeClient(
+          healthyClient,
+          const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+        );
+        smallRegistry.subscribeClient(
+          slowClient,
+          const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+        );
+        await pumpEventQueue();
+
+        // Synchronize both clients with a snapshot.
+        smallRegistry.forwardCasterBufferBytes(
+          caster,
+          BufferFrameCodec.encode(
+            BufferSnapshotFrame(snapshot: _blankSnapshot(sessionId, 1)),
+          ),
+        );
+        await pumpEventQueue();
+
+        // Pause slowClient's downstream reader and fill its outbound pump past
+        // the 3/4 high-water mark (3 of 4 frames).
+        slowSub.pause();
+        final bellBytes = BufferFrameCodec.encode(
+          const BellFrame(sessionId: sessionId),
+        );
+        for (var i = 0; i < 3; i++) {
+          smallRegistry.forwardCasterBellBytes(caster, bellBytes);
+        }
+        await pumpEventQueue();
+
+        casterMessages.clear();
+        healthyFrames.clear();
+
+        final stateBytes = BufferFrameCodec.encode(
+          _samplePlaybackFrame(sessionId),
+        );
+        check(
+          smallRegistry.forwardCasterKittyStateBytes(caster, stateBytes),
+        ).isTrue();
+        await pumpEventQueue();
+
+        // Healthy v10 client receives the 0x1E frame; caster gets RequestKeyframeFrame for slowClient.
+        check(healthyFrames).length.equals(1);
+        check(identical(healthyFrames.single, stateBytes)).isTrue();
+        check(
+          casterMessages.whereType<RequestKeyframeFrame>(),
+        ).length.equals(1);
+
+        // Resume slowClient and verify it did NOT receive the dropped 0x1E frame.
+        slowFrames.clear();
+        slowSub.resume();
+        await pumpEventQueue();
+        final slowDecoded = [
+          for (final raw in slowFrames) BufferFrameCodec.decode(raw),
+        ];
+        check(slowDecoded.whereType<KittyStateFrame>()).isEmpty();
+
+        // After a fresh snapshot, slowClient is synchronized again and receives new 0x1E frames.
+        smallRegistry.forwardCasterBufferBytes(
+          caster,
+          BufferFrameCodec.encode(
+            BufferSnapshotFrame(snapshot: _blankSnapshot(sessionId, 2)),
+          ),
+        );
+        await pumpEventQueue();
+        slowFrames.clear();
+
+        check(
+          smallRegistry.forwardCasterKittyStateBytes(caster, stateBytes),
+        ).isTrue();
+        await pumpEventQueue();
+        check(slowFrames).length.equals(1);
+        check(identical(slowFrames.single, stateBytes)).isTrue();
+      },
+    );
+  });
+}

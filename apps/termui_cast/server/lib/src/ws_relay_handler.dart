@@ -233,7 +233,7 @@ final class _RelayPeerSession {
         return false;
       }
       _peerSupportsShaderFrames =
-          protocolVersion >= BufferFrameCodec.protocolVersion &&
+          protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
           message.shaderFrames;
       return true;
     } on FormatException catch (e) {
@@ -246,7 +246,7 @@ final class _RelayPeerSession {
     if (_terminated) return;
     isAuthenticated = true;
     final negotiatedShaderFrames =
-        _peerProtocolVersion >= BufferFrameCodec.protocolVersion &&
+        _peerProtocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
         enableShaderFrames &&
         _peerSupportsShaderFrames;
     final accepted = AuthAcceptedFrame(
@@ -354,12 +354,13 @@ final class _RelayPeerSession {
         'Invalid caster Kitty chunk',
       ),
       0x1C => _handleCasterShaderBytes(caster, rawBytes),
+      0x1E => _handleCasterKittyStateBytes(caster, rawBytes),
       _ => false,
     };
   }
 
   bool _handleCasterShaderBytes(CasterPeer caster, Uint8List rawBytes) {
-    if (_peerProtocolVersion < BufferFrameCodec.protocolVersion) {
+    if (_peerProtocolVersion < BufferFrameCodec.shaderProtocolVersion) {
       return false;
     }
     if (!enableShaderFrames || !caster.supportsShaderFrames) {
@@ -371,6 +372,16 @@ final class _RelayPeerSession {
     return _requireForwarded(
       registry.forwardCasterShaderBytes(caster, rawBytes),
       'Invalid caster shader frame',
+    );
+  }
+
+  bool _handleCasterKittyStateBytes(CasterPeer caster, Uint8List rawBytes) {
+    if (_peerProtocolVersion < BufferFrameCodec.protocolVersion) {
+      return false;
+    }
+    return _requireForwarded(
+      registry.forwardCasterKittyStateBytes(caster, rawBytes),
+      'Invalid caster Kitty state frame',
     );
   }
 

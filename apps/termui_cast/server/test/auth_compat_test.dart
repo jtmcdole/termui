@@ -8,33 +8,13 @@ import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_cast_server/termui_cast_server.dart';
 import 'package:test/test.dart';
 
-/// Encodes a pre-81faf2d legacy v8 `AuthFrame` (no trailing capability byte):
+/// Encodes a dropped legacy v8 `AuthFrame`:
 /// `[protocolVersion=8, tag=0x01, role, tokenLenHi=0, tokenLenLo=0]`.
-Uint8List _legacyV8AuthFrame({required int roleCode}) => Uint8List.fromList([
-  BufferFrameCodec.legacyProtocolVersion,
-  0x01,
-  roleCode,
-  0,
-  0,
-]);
-
-/// Simulates the strict pre-81faf2d v8 `AuthAcceptedFrame` decoder which reads
-/// `[version, tag=0x02, role]` and throws `ProtocolFormatException` if any
-/// trailing bytes remain (`if (!reader.isAtEnd)`).
-int _decodeLegacyV8AuthAccepted(Uint8List frame) {
-  if (frame.length < 3 ||
-      frame[0] != BufferFrameCodec.legacyProtocolVersion ||
-      frame[1] != 0x02) {
-    throw const ProtocolFormatException('Not a v8 AuthAcceptedFrame');
-  }
-  if (frame.length > 3) {
-    throw const ProtocolFormatException('Trailing bytes after frame body');
-  }
-  return frame[2];
-}
+Uint8List _droppedV8AuthFrame({required int roleCode}) =>
+    Uint8List.fromList([8, 0x01, roleCode, 0, 0]);
 
 void main() {
-  group('Issue #446: legacy v8 AuthAcceptedFrame wire compatibility', () {
+  group('Protocol v10 relay compatibility with v9 (fterm 0.10.0) peers', () {
     late SessionRegistry registry;
     late WsRelayHandler handler;
 
@@ -52,136 +32,131 @@ void main() {
     });
 
     test(
-      'omits trailing shaderFrames capability byte when a legacy v8 caster authenticates',
+      'negotiates shaderFrames for both v9 and v10 peers from enableShaderFrames && peerSupportsShaderFrames',
       () async {
-        final pipe = StreamChannelController<Uint8List>();
-        handler.attachCasterChannel(pipe.foreign);
-
-        final rawFrames = <Uint8List>[];
-        final sub = pipe.local.stream.listen(rawFrames.add);
-        addTearDown(sub.cancel);
-
-        // Pre-81faf2d caster sends a 5-byte v8 AuthFrame with no capFlags byte.
-        pipe.local.sink.add(_legacyV8AuthFrame(roleCode: 0));
-        await pumpEventQueue();
-
-        check(rawFrames).length.equals(1);
-        final acceptedBytes = rawFrames.single;
-
-        // Legacy v8 caster expects exact 3-byte AuthAcceptedFrame [8, 0x02, 0]
-        // and rejects any trailing byte with "Trailing bytes after frame body".
-        check(
-          acceptedBytes,
-        ).deepEquals([BufferFrameCodec.legacyProtocolVersion, 0x02, 0x00]);
-        check(_decodeLegacyV8AuthAccepted(acceptedBytes)).equals(0x00);
-      },
-    );
-
-    test(
-      'omits trailing shaderFrames capability byte when a legacy v8 client authenticates',
-      () async {
-        final pipe = StreamChannelController<Uint8List>();
-        handler.attachClientChannel(pipe.foreign);
-
-        final rawFrames = <Uint8List>[];
-        final sub = pipe.local.stream.listen(rawFrames.add);
-        addTearDown(sub.cancel);
-
-        // Pre-81faf2d client sends a 5-byte v8 AuthFrame with no capFlags byte.
-        pipe.local.sink.add(_legacyV8AuthFrame(roleCode: 1));
-        await pumpEventQueue();
-
-        check(rawFrames.length).isGreaterOrEqual(1);
-        final acceptedBytes = rawFrames.first;
-
-        check(
-          acceptedBytes,
-        ).deepEquals([BufferFrameCodec.legacyProtocolVersion, 0x02, 0x01]);
-        check(_decodeLegacyV8AuthAccepted(acceptedBytes)).equals(0x01);
-      },
-    );
-
-    test(
-      'negotiates v9 AuthAcceptedFrame shaderFrames from enableShaderFrames && peerSupportsShaderFrames',
-      () async {
-        // 1. enableShaderFrames=true + v9 peer with shaderFrames=true -> 4-byte [9, 0x02, role, 1]
-        final casterOn = StreamChannelController<Uint8List>();
-        handler.attachCasterChannel(casterOn.foreign);
-        final casterOnFrames = <Uint8List>[];
-        addTearDown(casterOn.local.stream.listen(casterOnFrames.add).cancel);
-        casterOn.local.sink.add(
+        // 1. v10 caster with shaderFrames=true -> 4-byte [10, 0x02, 0, 1]
+        final v10CasterOn = StreamChannelController<Uint8List>();
+        handler.attachCasterChannel(v10CasterOn.foreign);
+        final v10CasterOnFrames = <Uint8List>[];
+        addTearDown(
+          v10CasterOn.local.stream.listen(v10CasterOnFrames.add).cancel,
+        );
+        v10CasterOn.local.sink.add(
           BufferFrameCodec.encode(
             const AuthFrame(role: .caster, token: '', shaderFrames: true),
           ),
         );
 
-        // 2. enableShaderFrames=true + v9 peer with shaderFrames=false -> 3-byte [9, 0x02, role]
-        final clientOff = StreamChannelController<Uint8List>();
-        handler.attachClientChannel(clientOff.foreign);
-        final clientOffFrames = <Uint8List>[];
-        addTearDown(clientOff.local.stream.listen(clientOffFrames.add).cancel);
-        clientOff.local.sink.add(
+        // 2. v9 (fterm 0.10.0) caster with shaderFrames=true -> 4-byte [9, 0x02, 0, 1]
+        final v9CasterOn = StreamChannelController<Uint8List>();
+        handler.attachCasterChannel(v9CasterOn.foreign);
+        final v9CasterOnFrames = <Uint8List>[];
+        addTearDown(
+          v9CasterOn.local.stream.listen(v9CasterOnFrames.add).cancel,
+        );
+        v9CasterOn.local.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: '', shaderFrames: true),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+
+        // 3. v9 client with shaderFrames=true -> 4-byte [9, 0x02, 1, 1]
+        final v9ClientOn = StreamChannelController<Uint8List>();
+        handler.attachClientChannel(v9ClientOn.foreign);
+        final v9ClientOnFrames = <Uint8List>[];
+        addTearDown(
+          v9ClientOn.local.stream.listen(v9ClientOnFrames.add).cancel,
+        );
+        v9ClientOn.local.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .client, token: '', shaderFrames: true),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+
+        // 4. v10 client with shaderFrames=false -> 3-byte [10, 0x02, 1]
+        final v10ClientOff = StreamChannelController<Uint8List>();
+        handler.attachClientChannel(v10ClientOff.foreign);
+        final v10ClientOffFrames = <Uint8List>[];
+        addTearDown(
+          v10ClientOff.local.stream.listen(v10ClientOffFrames.add).cancel,
+        );
+        v10ClientOff.local.sink.add(
           BufferFrameCodec.encode(const AuthFrame(role: .client, token: '')),
         );
 
-        // 3. enableShaderFrames=false + v9 peer with shaderFrames=true -> 3-byte [9, 0x02, role]
+        // 5. enableShaderFrames=false + v9 peer with shaderFrames=true -> 3-byte [9, 0x02, 0]
         final disabledHandler = WsRelayHandler(
           registry: registry,
           authenticator: TokenAuthenticator(),
           enableShaderFrames: false,
         );
         addTearDown(disabledHandler.close);
-        final casterDisabled = StreamChannelController<Uint8List>();
-        disabledHandler.attachCasterChannel(casterDisabled.foreign);
-        final casterDisabledFrames = <Uint8List>[];
+        final v9CasterDisabled = StreamChannelController<Uint8List>();
+        disabledHandler.attachCasterChannel(v9CasterDisabled.foreign);
+        final v9CasterDisabledFrames = <Uint8List>[];
         addTearDown(
-          casterDisabled.local.stream.listen(casterDisabledFrames.add).cancel,
+          v9CasterDisabled.local.stream
+              .listen(v9CasterDisabledFrames.add)
+              .cancel,
         );
-        casterDisabled.local.sink.add(
+        v9CasterDisabled.local.sink.add(
           BufferFrameCodec.encode(
             const AuthFrame(role: .caster, token: '', shaderFrames: true),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         );
 
         await pumpEventQueue();
 
-        check(casterOnFrames.single).deepEquals([9, 0x02, 0x00, 0x01]);
-        check(clientOffFrames.first).deepEquals([9, 0x02, 0x01]);
-        check(casterDisabledFrames.single).deepEquals([9, 0x02, 0x00]);
+        check(v10CasterOnFrames.single).deepEquals([10, 0x02, 0x00, 0x01]);
+        check(v9CasterOnFrames.single).deepEquals([9, 0x02, 0x00, 0x01]);
+        check(v9ClientOnFrames.first).deepEquals([9, 0x02, 0x01, 0x01]);
+        check(v10ClientOffFrames.first).deepEquals([10, 0x02, 0x01]);
+        check(v9CasterDisabledFrames.single).deepEquals([9, 0x02, 0x00]);
       },
     );
 
     test(
-      'relays all session frames cleanly between a legacy v8 caster and a v9 client',
+      'relays all session frames including 0x1C shaders, allowSpawn, and takeover cleanly between a v9 caster and a v10 client',
       () async {
-        const sessionId = SessionId('mixed-v8-caster');
+        const sessionId = SessionId('mixed-v9-caster');
+        final resumeToken = Uint8List.fromList(List.generate(16, (i) => i + 1));
         final casterPipe = StreamChannelController<Uint8List>();
         handler.attachCasterChannel(casterPipe.foreign);
         final casterRaw = <Uint8List>[];
         addTearDown(casterPipe.local.stream.listen(casterRaw.add).cancel);
 
-        // Legacy v8 caster authenticates and registers session.
-        casterPipe.local.sink.add(_legacyV8AuthFrame(roleCode: 0));
+        // v9 (fterm 0.10.0) caster authenticates with shaderFrames and registers with allowSpawn.
         casterPipe.local.sink.add(
           BufferFrameCodec.encode(
-            const RegisterSessionFrame(
+            const AuthFrame(role: .caster, token: '', shaderFrames: true),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            RegisterSessionFrame(
               sessionId: sessionId,
               title: 'bluefin',
               cols: 80,
               rows: 24,
+              allowSpawn: true,
+              resumeToken: resumeToken,
             ),
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         );
         await pumpEventQueue();
 
-        // Every frame sent to the v8 caster uses wire version 8.
+        // Every frame sent to the v9 caster uses wire version 9.
         check(casterRaw).isNotEmpty();
         for (final raw in casterRaw) {
           check(raw[0]).equals(BufferFrameCodec.legacyProtocolVersion);
         }
 
-        // Modern v9 client connects and subscribes.
+        // Modern v10 client connects and subscribes with shaderFrames=true.
         final clientPipe = StreamChannelController<Uint8List>();
         handler.attachClientChannel(clientPipe.foreign);
         final clientRaw = <Uint8List>[];
@@ -204,18 +179,70 @@ void main() {
         );
         await pumpEventQueue();
 
-        // Client receives v9 AuthAcceptedFrame + v9 SessionDirectoryFrame.
-        check(clientRaw.first).deepEquals([9, 0x02, 0x01, 0x01]);
+        // Client receives v10 AuthAcceptedFrame + v10 SessionDirectoryFrame with allowSpawn=true.
+        check(clientRaw.first).deepEquals([10, 0x02, 0x01, 0x01]);
+        final initialDir = clientRaw
+            .map(
+              (b) => BufferFrameCodec.decode(
+                b,
+                expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+              ),
+            )
+            .whereType<SessionDirectoryFrame>()
+            .last;
+        check(initialDir.sessions.single.allowSpawn).isTrue();
         for (final raw in clientRaw) {
           check(raw[0]).equals(BufferFrameCodec.protocolVersion);
         }
-        // Caster receives v8 SubscriberCount, Resize, and RequestKeyframe frames.
+        // Caster receives v9 SubscriberCount, Resize, and RequestKeyframe frames.
         for (final raw in casterRaw) {
           check(raw[0]).equals(BufferFrameCodec.legacyProtocolVersion);
         }
 
-        // v8 caster sends snapshot, delta, bell, audio, kitty chunk, clipboard,
-        // shell title; v9 client must receive every frame adapted to wire version 9.
+        // v9 caster resume takeover preserves allowSpawn=true.
+        clientRaw.clear();
+        final replacementCasterPipe = StreamChannelController<Uint8List>();
+        handler.attachCasterChannel(replacementCasterPipe.foreign);
+        final replacementCasterRaw = <Uint8List>[];
+        addTearDown(
+          replacementCasterPipe.local.stream
+              .listen(replacementCasterRaw.add)
+              .cancel,
+        );
+        replacementCasterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: '', shaderFrames: true),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        replacementCasterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            RegisterSessionFrame(
+              sessionId: sessionId,
+              title: 'bluefin',
+              cols: 80,
+              rows: 24,
+              allowSpawn: true,
+              resumeToken: resumeToken,
+            ),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        await pumpEventQueue();
+
+        final takeoverDir = clientRaw
+            .map(
+              (b) => BufferFrameCodec.decode(
+                b,
+                expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+              ),
+            )
+            .whereType<SessionDirectoryFrame>()
+            .last;
+        check(takeoverDir.sessions.single.allowSpawn).isTrue();
+
+        // v9 replacement caster sends snapshot, delta, bell, audio, kitty chunk,
+        // shader frame, clipboard, shell title; v10 client receives every frame adapted to v10.
         clientRaw.clear();
         final snap = BufferSnapshot.fromBuffer(
           sessionId: sessionId,
@@ -224,13 +251,13 @@ void main() {
           cursor: CursorState.origin,
           modes: TerminalModes.defaults,
         );
-        casterPipe.local.sink.add(
+        replacementCasterPipe.local.sink.add(
           BufferFrameCodec.encode(
             BufferSnapshotFrame(snapshot: snap),
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         );
-        casterPipe.local.sink.add(
+        replacementCasterPipe.local.sink.add(
           BufferFrameCodec.encode(
             BufferDeltaFrame(
               delta: BufferDelta(
@@ -247,13 +274,13 @@ void main() {
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         );
-        casterPipe.local.sink.add(
+        replacementCasterPipe.local.sink.add(
           BufferFrameCodec.encode(
             const BellFrame(sessionId: sessionId),
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         );
-        casterPipe.local.sink.add(
+        replacementCasterPipe.local.sink.add(
           BufferFrameCodec.encode(
             const AudioFrame(
               sessionId: sessionId,
@@ -262,7 +289,7 @@ void main() {
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         );
-        casterPipe.local.sink.add(
+        replacementCasterPipe.local.sink.add(
           BufferFrameCodec.encode(
             KittyImageChunkFrame(
               sessionId: sessionId,
@@ -280,13 +307,22 @@ void main() {
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         );
-        casterPipe.local.sink.add(
+        replacementCasterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const ShaderFrame(
+              sessionId: sessionId,
+              payload: CastResetShaderPayload(target: 'all'),
+            ),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        replacementCasterPipe.local.sink.add(
           BufferFrameCodec.encode(
             const ClipboardFrame(sessionId: sessionId, text: 'hi'),
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         );
-        casterPipe.local.sink.add(
+        replacementCasterPipe.local.sink.add(
           BufferFrameCodec.encode(
             const ShellTitleFrame(sessionId: sessionId, title: 'vim'),
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
@@ -311,11 +347,13 @@ void main() {
         check(
           clientMessages.whereType<KittyImageChunkFrame>(),
         ).length.equals(1);
+        check(clientMessages.whereType<ShaderFrame>()).length.equals(1);
         check(clientMessages.whereType<ClipboardFrame>()).length.equals(1);
         check(clientMessages.whereType<ShellTitleFrame>()).length.equals(1);
 
-        // v9 client sends input, scrollback request, and waveform reply -> v8 caster receives v8!
-        casterRaw.clear();
+        // v10 client sends input, scrollback request, waveform reply, and SpawnSessionFrame
+        // -> v9 caster receives every frame adapted to v9.
+        replacementCasterRaw.clear();
         clientRaw.clear();
         clientPipe.local.sink.add(
           BufferFrameCodec.encode(
@@ -342,10 +380,15 @@ void main() {
             ),
           ),
         );
+        clientPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const SpawnSessionFrame(sessionId: sessionId),
+          ),
+        );
         await pumpEventQueue();
 
         final casterMessages = <CastMessage>[];
-        for (final raw in casterRaw) {
+        for (final raw in replacementCasterRaw) {
           check(raw[0]).equals(BufferFrameCodec.legacyProtocolVersion);
           casterMessages.add(
             BufferFrameCodec.decode(
@@ -361,9 +404,10 @@ void main() {
         check(
           casterMessages.whereType<AudioWaveformReplyFrame>(),
         ).length.equals(1);
+        check(casterMessages.whereType<SpawnSessionFrame>()).length.equals(1);
 
-        // v8 caster replies with v8 ScrollbackChunkFrame -> v9 client receives v9 with rewritten requestId!
-        casterPipe.local.sink.add(
+        // v9 caster replies with v9 ScrollbackChunkFrame -> v10 client receives v10 with rewritten requestId.
+        replacementCasterPipe.local.sink.add(
           BufferFrameCodec.encode(
             ScrollbackChunkFrame(
               sessionId: sessionId,
@@ -375,8 +419,8 @@ void main() {
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         );
-        // v8 caster closes session -> v9 client receives v9 SessionClosedFrame.
-        casterPipe.local.sink.add(
+        // v9 caster closes session -> v10 client receives v10 SessionClosedFrame.
+        replacementCasterPipe.local.sink.add(
           BufferFrameCodec.encode(
             const SessionClosedFrame(
               sessionId: sessionId,
@@ -411,14 +455,15 @@ void main() {
     );
 
     test(
-      'adapts v9 caster frames to legacy v8 client, masks allowSpawn in v8 directory, and suppresses 0x1C shaders for v8 client',
+      'adapts v10 caster frames (0x09, 0x0A, 0x1B, 0x1C) to v9 client and preserves allowSpawn and 0x1D spawn',
       () async {
-        const sessionId = SessionId('mixed-v9-caster');
+        const sessionId = SessionId('mixed-v10-caster');
         final casterPipe = StreamChannelController<Uint8List>();
         handler.attachCasterChannel(casterPipe.foreign);
-        addTearDown(casterPipe.local.stream.listen((_) {}).cancel);
+        final casterRaw = <Uint8List>[];
+        addTearDown(casterPipe.local.stream.listen(casterRaw.add).cancel);
 
-        // v9 caster with shaderFrames + allowSpawn.
+        // v10 caster with shaderFrames + allowSpawn.
         casterPipe.local.sink.add(
           BufferFrameCodec.encode(
             const AuthFrame(role: .caster, token: '', shaderFrames: true),
@@ -437,17 +482,17 @@ void main() {
         );
         await pumpEventQueue();
 
-        // Both a v9 client and a legacy v8 client connect and subscribe.
-        final v9ClientPipe = StreamChannelController<Uint8List>();
-        handler.attachClientChannel(v9ClientPipe.foreign);
-        final v9ClientRaw = <Uint8List>[];
-        addTearDown(v9ClientPipe.local.stream.listen(v9ClientRaw.add).cancel);
-        v9ClientPipe.local.sink.add(
+        // Both a v10 client and a v9 (fterm 0.10.0) client connect and subscribe.
+        final v10ClientPipe = StreamChannelController<Uint8List>();
+        handler.attachClientChannel(v10ClientPipe.foreign);
+        final v10ClientRaw = <Uint8List>[];
+        addTearDown(v10ClientPipe.local.stream.listen(v10ClientRaw.add).cancel);
+        v10ClientPipe.local.sink.add(
           BufferFrameCodec.encode(
             const AuthFrame(role: .client, token: '', shaderFrames: true),
           ),
         );
-        v9ClientPipe.local.sink.add(
+        v10ClientPipe.local.sink.add(
           BufferFrameCodec.encode(
             const SubscribeSessionFrame(
               sessionId: sessionId,
@@ -458,25 +503,31 @@ void main() {
           ),
         );
 
-        final v8ClientPipe = StreamChannelController<Uint8List>();
-        handler.attachClientChannel(v8ClientPipe.foreign);
-        final v8ClientRaw = <Uint8List>[];
-        addTearDown(v8ClientPipe.local.stream.listen(v8ClientRaw.add).cancel);
-        v8ClientPipe.local.sink.add(_legacyV8AuthFrame(roleCode: 1));
-        v8ClientPipe.local.sink.add(
+        final v9ClientPipe = StreamChannelController<Uint8List>();
+        handler.attachClientChannel(v9ClientPipe.foreign);
+        final v9ClientRaw = <Uint8List>[];
+        addTearDown(v9ClientPipe.local.stream.listen(v9ClientRaw.add).cancel);
+        v9ClientPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .client, token: '', shaderFrames: true),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        v9ClientPipe.local.sink.add(
           BufferFrameCodec.encode(
             const SubscribeSessionFrame(
               sessionId: sessionId,
               cols: 80,
               rows: 24,
+              shaderFrames: true,
             ),
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         );
         await pumpEventQueue();
 
-        // Verify v8 client directory masks allowSpawn=false while v9 client sees allowSpawn=true.
-        final v8Dir = v8ClientRaw
+        // Both v9 and v10 clients see allowSpawn=true in SessionDirectoryFrame.
+        final v9Dir = v9ClientRaw
             .map(
               (b) => BufferFrameCodec.decode(
                 b,
@@ -485,8 +536,8 @@ void main() {
             )
             .whereType<SessionDirectoryFrame>()
             .last;
-        check(v8Dir.sessions.single.allowSpawn).isFalse();
-        final v9Dir = v9ClientRaw
+        check(v9Dir.sessions.single.allowSpawn).isTrue();
+        final v10Dir = v10ClientRaw
             .map(
               (b) => BufferFrameCodec.decode(
                 b,
@@ -495,11 +546,12 @@ void main() {
             )
             .whereType<SessionDirectoryFrame>()
             .last;
-        check(v9Dir.sessions.single.allowSpawn).isTrue();
+        check(v10Dir.sessions.single.allowSpawn).isTrue();
 
-        // v9 caster sends snapshot + ShaderFrame + BellFrame.
-        v8ClientRaw.clear();
+        // v10 caster sends snapshot (0x09), delta (0x0A), KittyImageChunk (0x1B),
+        // ShaderFrame (0x1C), and BellFrame (0x18).
         v9ClientRaw.clear();
+        v10ClientRaw.clear();
         casterPipe.local.sink.add(
           BufferFrameCodec.encode(
             BufferSnapshotFrame(
@@ -510,6 +562,39 @@ void main() {
                 cursor: CursorState.origin,
                 modes: TerminalModes.defaults,
               ),
+            ),
+          ),
+        );
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            BufferDeltaFrame(
+              delta: BufferDelta(
+                sessionId: sessionId,
+                seq: 2,
+                baseSeq: 1,
+                cols: 4,
+                rows: 2,
+                cursor: CursorState.origin,
+                modes: TerminalModes.defaults,
+                runs: const [],
+              ),
+            ),
+          ),
+        );
+        casterPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            KittyImageChunkFrame(
+              sessionId: sessionId,
+              imageId: 7,
+              pixelWidth: 1,
+              pixelHeight: 1,
+              gridCols: 1,
+              gridRows: 1,
+              totalDecodedBytes: 4,
+              totalWireBytes: 4,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: Uint8List(4),
             ),
           ),
         );
@@ -526,76 +611,113 @@ void main() {
         );
         await pumpEventQueue();
 
-        // v9 client receives snapshot, ShaderFrame, and BellFrame (all v9).
-        final v9Messages = [
-          for (final raw in v9ClientRaw)
+        // v10 client receives all five frames at wire version 10.
+        final v10Messages = [
+          for (final raw in v10ClientRaw)
             BufferFrameCodec.decode(
               raw,
               expectedProtocolVersion: BufferFrameCodec.protocolVersion,
             ),
         ];
-        check(v9Messages.whereType<BufferSnapshotFrame>()).length.equals(1);
-        check(v9Messages.whereType<ShaderFrame>()).length.equals(1);
-        check(v9Messages.whereType<BellFrame>()).length.equals(1);
+        check(v10Messages.whereType<BufferSnapshotFrame>()).length.equals(1);
+        check(v10Messages.whereType<BufferDeltaFrame>()).length.equals(1);
+        check(v10Messages.whereType<KittyImageChunkFrame>()).length.equals(1);
+        check(v10Messages.whereType<ShaderFrame>()).length.equals(1);
+        check(v10Messages.whereType<BellFrame>()).length.equals(1);
 
-        // v8 client receives snapshot and BellFrame adapted to v8, and ZERO ShaderFrames.
-        final v8Messages = [
-          for (final raw in v8ClientRaw)
+        // v9 client receives all five frames adapted to wire version 9, including 0x1C ShaderFrame.
+        final v9Messages = [
+          for (final raw in v9ClientRaw)
             BufferFrameCodec.decode(
               raw,
               expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
             ),
         ];
-        check(v8Messages.whereType<BufferSnapshotFrame>()).length.equals(1);
-        check(v8Messages.whereType<BellFrame>()).length.equals(1);
-        check(v8Messages.whereType<ShaderFrame>()).isEmpty();
+        check(v9Messages.whereType<BufferSnapshotFrame>()).length.equals(1);
+        check(v9Messages.whereType<BufferDeltaFrame>()).length.equals(1);
+        check(v9Messages.whereType<KittyImageChunkFrame>()).length.equals(1);
+        check(v9Messages.whereType<ShaderFrame>()).length.equals(1);
+        check(v9Messages.whereType<BellFrame>()).length.equals(1);
+
+        // v9 client sends 0x1D SpawnSessionFrame -> v10 caster receives it at wire version 10.
+        casterRaw.clear();
+        v9ClientPipe.local.sink.add(
+          BufferFrameCodec.encode(
+            const SpawnSessionFrame(sessionId: sessionId),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        );
+        await pumpEventQueue();
+
+        final spawnFrames = [
+          for (final raw in casterRaw)
+            BufferFrameCodec.decode(
+              raw,
+              expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+            ),
+        ].whereType<SpawnSessionFrame>();
+        check(spawnFrames).length.equals(1);
       },
     );
 
     test(
-      'rejects v8 peer sending v9-only 0x1C ShaderFrame and rejects unsupported protocolVersion in registry',
+      'rejects dropped v8 peers with bad_auth and rejects unsupported protocolVersion in registry',
       () async {
-        final closeCodes = <int>[];
+        final casterCloseCodes = <int>[];
         final casterPipe = StreamChannelController<Uint8List>();
         handler.attachCasterChannel(
           casterPipe.foreign,
-          closeWithCode: (code, _) async => closeCodes.add(code),
+          closeWithCode: (code, _) async => casterCloseCodes.add(code),
         );
-        addTearDown(casterPipe.local.stream.listen((_) {}).cancel);
+        final casterRaw = <Uint8List>[];
+        addTearDown(casterPipe.local.stream.listen(casterRaw.add).cancel);
 
-        casterPipe.local.sink.add(_legacyV8AuthFrame(roleCode: 0));
+        casterPipe.local.sink.add(_droppedV8AuthFrame(roleCode: 0));
         await pumpEventQueue();
 
-        final v9Shader = BufferFrameCodec.encode(
-          const ShaderFrame(
-            sessionId: SessionId('s1'),
-            payload: CastResetShaderPayload(target: 'all'),
-          ),
+        check(casterRaw).length.equals(1);
+        final casterErr =
+            BufferFrameCodec.decode(casterRaw.single) as ErrorFrame;
+        check(casterErr.code).equals('bad_auth');
+        check(casterCloseCodes).deepEquals([1008]);
+
+        final clientCloseCodes = <int>[];
+        final clientPipe = StreamChannelController<Uint8List>();
+        handler.attachClientChannel(
+          clientPipe.foreign,
+          closeWithCode: (code, _) async => clientCloseCodes.add(code),
         );
-        final spoofedV8Shader = Uint8List.fromList([8, ...v9Shader.sublist(1)]);
-        casterPipe.local.sink.add(spoofedV8Shader);
+        final clientRaw = <Uint8List>[];
+        addTearDown(clientPipe.local.stream.listen(clientRaw.add).cancel);
+
+        clientPipe.local.sink.add(_droppedV8AuthFrame(roleCode: 1));
         await pumpEventQueue();
-        check(closeCodes).deepEquals([1008]);
+
+        check(clientRaw).length.equals(1);
+        final clientErr =
+            BufferFrameCodec.decode(clientRaw.single) as ErrorFrame;
+        check(clientErr.code).equals('bad_auth');
+        check(clientCloseCodes).deepEquals([1008]);
 
         final dummyOut = StreamController<Uint8List>.broadcast();
         addTearDown(dummyOut.close);
         check(
           () => registry.registerCasterPeer(
             sink: dummyOut.sink,
-            protocolVersion: 7,
+            protocolVersion: 8,
           ),
         ).throws<UnsupportedProtocolVersionException>();
         check(
           () => registry.registerClientPeer(
             sink: dummyOut.sink,
-            protocolVersion: 10,
+            protocolVersion: 11,
           ),
         ).throws<UnsupportedProtocolVersionException>();
       },
     );
 
     test(
-      'encodes bad_auth ErrorFrame with wire version 8 when a v8 peer sends a malformed AuthFrame',
+      'encodes bad_auth ErrorFrame with wire version 9 when a v9 peer sends a malformed AuthFrame',
       () async {
         final closeCodes = <int>[];
         final pipe = StreamChannelController<Uint8List>();
@@ -607,7 +729,7 @@ void main() {
         final rawFrames = <Uint8List>[];
         addTearDown(pipe.local.stream.listen(rawFrames.add).cancel);
 
-        // Malformed v8 AuthFrame with invalid role byte 0xFF.
+        // Malformed v9 AuthFrame with invalid role byte 0xFF.
         pipe.local.sink.add(
           Uint8List.fromList([
             BufferFrameCodec.legacyProtocolVersion,

@@ -127,7 +127,7 @@ final class SessionRegistry {
       throw UnsupportedProtocolVersionException(protocolVersion);
     }
     final resolvedShaderFrames =
-        protocolVersion >= BufferFrameCodec.protocolVersion &&
+        protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
         (supportsShaderFrames ?? true);
     late final CasterPeer peer;
     final pump = _BoundedPeerPump(
@@ -159,7 +159,7 @@ final class SessionRegistry {
       throw UnsupportedProtocolVersionException(protocolVersion);
     }
     final resolvedShaderFrames =
-        protocolVersion >= BufferFrameCodec.protocolVersion &&
+        protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
         (supportsShaderFrames ?? true);
     late final ClientPeer peer;
     final pump = _BoundedPeerPump(
@@ -200,7 +200,7 @@ final class SessionRegistry {
     }
     caster.sessionId = frame.sessionId;
     final effectiveAllowSpawn =
-        caster.protocolVersion >= BufferFrameCodec.protocolVersion &&
+        caster.protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
         frame.allowSpawn;
     final session = _LiveSession(
       id: frame.sessionId,
@@ -240,7 +240,7 @@ final class SessionRegistry {
     session.cols = frame.cols;
     session.rows = frame.rows;
     session.allowSpawn =
-        newCaster.protocolVersion >= BufferFrameCodec.protocolVersion &&
+        newCaster.protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
         frame.allowSpawn;
     session.lastSeq = null;
     session.resetSentControlStateForTakeover();
@@ -529,6 +529,30 @@ final class SessionRegistry {
     return true;
   }
 
+  /// Validates and forwards a raw `0x1E` [KittyStateFrame] from [caster] to
+  /// synchronized v10 subscribers zero-copy, downgrading pressured subscribers
+  /// to awaiting a keyframe.
+  bool forwardCasterKittyStateBytes(CasterPeer caster, Uint8List rawFrame) {
+    final session = _lookupCasterSession(caster);
+    if (session == null) return false;
+    if (!BufferFrameCodec.inspectRelayKittyStateFrame(
+      rawFrame,
+      expectedSession: session.id,
+      expectedProtocolVersion: caster.protocolVersion,
+    )) {
+      return false;
+    }
+    _fanOutSynchronizedFrame(
+      session,
+      rawFrame,
+      targets: session.kittyStateSubscribers,
+    );
+    if (session.pendingControlSync) {
+      _syncCasterControl(session);
+    }
+    return true;
+  }
+
   /// Validates a raw `0x1C` [ShaderFrame] from [caster], enforces per-session
   /// frame/byte budgets (`<= 120` frames/sec and `<= 512 KiB`/sec by default),
   /// and fans out via [_fanOutSynchronizedFrame] strictly to subscribers that
@@ -539,6 +563,7 @@ final class SessionRegistry {
     if (!BufferFrameCodec.inspectRelayShaderFrame(
       rawFrame,
       expectedSession: session.id,
+      expectedProtocolVersion: caster.protocolVersion,
     )) {
       return false;
     }
@@ -672,11 +697,14 @@ final class SessionRegistry {
     final added = session.subscribers.add(client);
     final wantsShaders =
         client.supportsShaderFrames &&
-        client.protocolVersion >= BufferFrameCodec.protocolVersion &&
+        client.protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
         frame.shaderFrames;
     final shaderOptInChanged = wantsShaders
         ? session.shaderSubscribers.add(client)
         : session.shaderSubscribers.remove(client);
+    if (client.protocolVersion >= BufferFrameCodec.protocolVersion) {
+      session.kittyStateSubscribers.add(client);
+    }
     final newlyAwaitingKeyframe = session.awaitingKeyframe.add(client);
     client._subscriptions.add(frame.sessionId);
     final viewportChanged =
@@ -819,6 +847,7 @@ final class SessionRegistry {
     }
     session.subscriberViewports.remove(client);
     session.shaderSubscribers.remove(client);
+    session.kittyStateSubscribers.remove(client);
     session.awaitingKeyframe.remove(client);
     session.scrollbackRequests.removeWhere(
       (_, entry) => identical(entry.client, client),
@@ -1377,16 +1406,16 @@ final class SessionRegistry {
   void _broadcastDirectoryBytes({required bool droppable}) {
     if (_clients.isEmpty) return;
     final directory = SessionDirectoryFrame(sessions: sessions);
+    Uint8List? v10Bytes;
     Uint8List? v9Bytes;
-    Uint8List? v8Bytes;
     for (final client in [..._clients]) {
       final bytes =
           client.protocolVersion == BufferFrameCodec.legacyProtocolVersion
-          ? (v8Bytes ??= BufferFrameCodec.encode(
+          ? (v9Bytes ??= BufferFrameCodec.encode(
               directory,
               protocolVersion: BufferFrameCodec.legacyProtocolVersion,
             ))
-          : (v9Bytes ??= BufferFrameCodec.encode(
+          : (v10Bytes ??= BufferFrameCodec.encode(
               directory,
               protocolVersion: BufferFrameCodec.protocolVersion,
             ));
@@ -1421,7 +1450,7 @@ final class _VersionedRawFrame {
 final class CasterPeer {
   final _BoundedPeerPump _pump;
 
-  /// Negotiated binary wire protocol version (`8` or `9`) for this caster.
+  /// Negotiated binary wire protocol version (`9` or `10`) for this caster.
   final int protocolVersion;
 
   /// Whether this caster negotiated `0x1C` shader frame support.
@@ -1456,7 +1485,7 @@ final class CasterPeer {
 final class ClientPeer {
   final _BoundedPeerPump _pump;
 
-  /// Negotiated binary wire protocol version (`8` or `9`) for this client.
+  /// Negotiated binary wire protocol version (`9` or `10`) for this client.
   final int protocolVersion;
 
   /// Whether this client negotiated `0x1C` shader frame support.
@@ -1594,6 +1623,7 @@ final class _LiveSession {
   CasterPeer caster;
   final Set<ClientPeer> subscribers = {};
   final Set<ClientPeer> shaderSubscribers = {};
+  final Set<ClientPeer> kittyStateSubscribers = {};
   final Map<ClientPeer, ({int cols, int rows})> subscriberViewports = {};
   final Set<ClientPeer> awaitingKeyframe = {};
   final Map<int, _PendingScrollbackRequest> scrollbackRequests = {};
