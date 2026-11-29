@@ -71,7 +71,7 @@ sequenceDiagram
 
 | Path | Role |
 | :--- | :--- |
-| `apps/termui_cast/protocol` | Binary frame codec (`0x09` `BufferSnapshot`, `0x0A` `BufferDelta`, `0x11` `ScrollbackChunk` with `compressionFlag=0x01` `deflate-raw` tails), control messages, `dart:io` WebSocket adapter, and constant-time SHA-256 token verification |
+| `apps/termui_cast/protocol` | Binary frame codec (`0x09` `BufferSnapshot`, `0x0A` `BufferDelta`, `0x11` `ScrollbackChunk` with `compressionFlag=0x01` `deflate-raw` tails, `0x1B` `KittyImageChunk`, `0x1C` `ShaderFrame`, `0x1E` `KittyStateFrame` on v10 with v9 relay compatibility), control messages, `dart:io` WebSocket adapter, and constant-time SHA-256 token verification |
 | `apps/termui_cast/server` | Stateless `HttpServer` WebSocket relay (`--port 8420`, `/v1/caster`, `/v1/client`, `/healthz`) and static WASM web host behind TLS-terminating bastion |
 | `apps/termui_cast/caster_cli` | `termui_cast` CLI (`pty2` + `VirtualTerminal` + jittered reconnect state machine + bounded uplink pump) |
 | `apps/termui_cast/client_core` | Pure-Dart client transport, `CastClientRepository`, `RemoteTerminalPort`, `TerminalThemeSettings`, `FileUploadCoordinator`, and session sync state |
