@@ -3089,6 +3089,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     kittyImages: _kittyCache.images,
     kittyImagesById: _kittyCache.imagesById,
     kittyDecodedRgba: _kittyCache.decodedRgbaPixels,
+    kittyDecodingImages: _kittyCache.decodingImages,
     defaultForegroundArgb: widget.foregroundColor.toARGB32(),
     defaultBackgroundArgb: effectiveBgColor.toARGB32(),
     faintOpacity: widget.faintOpacity,
@@ -3705,6 +3706,7 @@ final class _KittyGpuImageCache {
   final Map<(KittyImageRegistry, int), ui.Image> imagesById = {};
   final Map<(KittyImageRegistry, int), KittyImageData> _dataBySlot = {};
   final Set<KittyImageData> _decoding = Set.identity();
+  Set<KittyImageData> get decodingImages => _decoding;
   final List<ui.Image> _pendingDisposals = <ui.Image>[];
   bool _postFrameDisposalScheduled = false;
   bool _disposed = false;
@@ -3895,6 +3897,9 @@ final class _KittyGpuImageCache {
       _onImageDecoded(registry, data, frame.image);
     } on Object catch (_) {
       _decoding.remove(data);
+      if (!_disposed) {
+        onDecoded();
+      }
     } finally {
       codec?.dispose();
     }
