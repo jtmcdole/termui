@@ -12,6 +12,12 @@ const int _eintr = 4;
 const int _sIfmt = 0xF000;
 const int _sIfreg = 0x8000;
 
+@Native<IntPtr Function(Int32, Pointer<Uint8>, Size, Int64)>(
+  symbol: 'pread',
+  isLeaf: true,
+)
+external int _nativePread(int fd, Pointer<Uint8> buf, int count, int offset);
+
 typedef _OpenNative = Int32 Function(Pointer<Uint8>, Int32, VarArgs<(Uint32,)>);
 typedef _OpenDart = int Function(Pointer<Uint8>, int, int);
 typedef _OpenAtNative =
@@ -28,8 +34,6 @@ typedef _FxstatAtNative =
     Int32 Function(Int32, Int32, Pointer<Uint8>, Pointer<Uint8>, Int32);
 typedef _FxstatAtDart =
     int Function(int, int, Pointer<Uint8>, Pointer<Uint8>, int);
-typedef _PreadNative = IntPtr Function(Int32, Pointer<Uint8>, Size, Int64);
-typedef _PreadDart = int Function(int, Pointer<Uint8>, int, int);
 typedef _UnlinkAtNative = Int32 Function(Int32, Pointer<Uint8>, Int32);
 typedef _UnlinkAtDart = int Function(int, Pointer<Uint8>, int);
 typedef _CloseNative = Int32 Function(Int32);
@@ -143,7 +147,6 @@ final class _PosixFileBindings {
     int flags,
   )
   fstatat;
-  final _PreadDart pread;
   final _UnlinkAtDart unlinkat;
   final _CloseDart close;
   final _GetEuidDart geteuid;
@@ -157,7 +160,6 @@ final class _PosixFileBindings {
     required this.openat,
     required this.fstat,
     required this.fstatat,
-    required this.pread,
     required this.unlinkat,
     required this.close,
     required this.geteuid,
@@ -181,10 +183,6 @@ final class _PosixFileBindings {
       ),
       fstat: fstatFn,
       fstatat: fstatatFn,
-      pread: lib.lookupFunction<_PreadNative, _PreadDart>(
-        'pread',
-        isLeaf: true,
-      ),
       unlinkat: lib.lookupFunction<_UnlinkAtNative, _UnlinkAtDart>(
         'unlinkat',
         isLeaf: true,
@@ -372,6 +370,34 @@ int _openDirectoryWalk(
   return dirFd;
 }
 
+int _preadIntoUint8List(
+  _PosixFileBindings lib,
+  int fd,
+  Uint8List out,
+  int readLen,
+  int offset,
+) {
+  var totalRead = 0;
+  while (totalRead < readLen) {
+    final remaining = readLen - totalRead;
+    final chunk = totalRead == 0
+        ? _nativePread(fd, out.address, remaining, offset)
+        : _nativePread(
+            fd,
+            Uint8List.sublistView(out, totalRead).address,
+            remaining,
+            offset + totalRead,
+          );
+    if (chunk == 0) break;
+    if (chunk < 0) {
+      if (lib.errnoPtr().value == _eintr) continue;
+      return -1;
+    }
+    totalRead += chunk;
+  }
+  return totalRead;
+}
+
 KittyMediumReadResult _preadSlice(
   _PosixFileBindings lib,
   int fd, {
@@ -387,30 +413,12 @@ KittyMediumReadResult _preadSlice(
   if (readLen > maxBytes) return const KittyMediumReadTooLarge();
   if (readLen == 0) return KittyMediumReadOk(Uint8List(0));
 
-  final nativeBuf = lib.malloc(readLen);
-  if (nativeBuf == nullptr) return const KittyMediumReadInvalid();
-  try {
-    var totalRead = 0;
-    while (totalRead < readLen) {
-      final chunk = lib.pread(
-        fd,
-        Pointer<Uint8>.fromAddress(nativeBuf.address + totalRead),
-        readLen - totalRead,
-        offset + totalRead,
-      );
-      if (chunk == 0) break;
-      if (chunk < 0) {
-        if (lib.errnoPtr().value == _eintr) continue;
-        return const KittyMediumReadInvalid();
-      }
-      totalRead += chunk;
-    }
-    final out = Uint8List(totalRead);
-    out.setRange(0, totalRead, nativeBuf.asTypedList(totalRead));
-    return KittyMediumReadOk(out);
-  } finally {
-    lib.free(nativeBuf);
-  }
+  final out = Uint8List(readLen);
+  final totalRead = _preadIntoUint8List(lib, fd, out, readLen, offset);
+  if (totalRead < 0) return const KittyMediumReadInvalid();
+  return KittyMediumReadOk(
+    totalRead == readLen ? out : out.sublist(0, totalRead),
+  );
 }
 
 void _unlinkIfSameInode(
