@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
+import 'package:fterm/src/update/archive_validator_io.dart';
 import 'package:fterm/src/update/manifest_utils.dart';
 import 'package:fterm/src/update/swapper_io.dart';
 import 'package:fterm/src/update/update_repository_io.dart';
@@ -1031,6 +1032,140 @@ void main() {
         stub.installCompanion(CompanionBinary.caster),
         throwsA(isA<UpdateException>()),
       );
+
+      // 5. Nested lib/ subdirectory collection + multi-companion rollback on Windows & Linux.
+      final nestedStage = Directory(p.join(root.path, 'nested_caster'))
+        ..createSync();
+      _writeFiles(nestedStage.path, {
+        'bin/termui_cast': 'BIN',
+        'lib/sub/extra.so': 'EXTRA',
+      });
+      expect(
+        collectCompanionSwapEntries(
+          nestedStage.path,
+          CompanionBinary.caster,
+          isWindows: false,
+        ),
+        equals(['bin/termui_cast', 'lib/sub/extra.so']),
+      );
+
+      // Windows companion swap failure rolls back previously swapped companion.
+      final winFailTarget = Directory(p.join(root.path, 'win_fail_target'))
+        ..createSync();
+      _writeFiles(winFailTarget.path, {'bin/termui_cast.exe': 'OLD-C'});
+      final winStage1 = Directory(p.join(root.path, 'win_stage_1'))
+        ..createSync();
+      _writeFiles(winStage1.path, {'bin/termui_cast.exe': 'NEW-C'});
+      final winStage2 = Directory(p.join(root.path, 'win_stage_2'))
+        ..createSync();
+      _writeFiles(winStage2.path, {'blocked/sub/termui_cast_server.exe': 'S'});
+      File(p.join(winFailTarget.path, 'blocked')).writeAsStringSync('file');
+      await expectLater(
+        performWindowsCompanionSwaps(
+          [
+            StagedCompanionUpdate(
+              binary: CompanionBinary.caster,
+              stagedPayloadPath: winStage1.path,
+              targetRootPath: winFailTarget.path,
+              swapEntries: const ['bin/termui_cast.exe'],
+            ),
+            StagedCompanionUpdate(
+              binary: CompanionBinary.server,
+              stagedPayloadPath: winStage2.path,
+              targetRootPath: winFailTarget.path,
+              swapEntries: const ['blocked/sub/termui_cast_server.exe'],
+            ),
+          ],
+          retryAttempts: 1,
+          retryDelay: Duration.zero,
+        ),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('termui_cast_server'),
+          ),
+        ),
+      );
+      expect(
+        File(p.join(winFailTarget.path, 'bin', 'termui_cast.exe'))
+            .readAsStringSync(),
+        equals('OLD-C'),
+      );
+
+      // Linux companion swap failure rolls back both companion and fterm bundle.
+      final linFailTarget = Directory(p.join(root.path, 'lin_fail_target'))
+        ..createSync();
+      _writeFiles(linFailTarget.path, {
+        'fterm': 'OLD-LIN',
+        'data/icudtl.dat': 'OLD-ICU',
+        'lib/libapp.so': 'OLD-SO',
+        'blocked': 'file',
+      });
+      final linStage = Directory(p.join(root.path, 'lin_fail_stage'))
+        ..createSync();
+      _writeFiles(linStage.path, {
+        'fterm': 'NEW-LIN',
+        'data/icudtl.dat': 'NEW-ICU',
+        'lib/libapp.so': 'NEW-SO',
+      });
+      final linCompStage = Directory(p.join(root.path, 'lin_comp_stage'))
+        ..createSync();
+      _writeFiles(linCompStage.path, {'blocked/sub': 'NEW-COMP'});
+      await expectLater(
+        performLinuxInProcessSwap(
+          stagedDirPath: linStage.path,
+          targetDirPath: linFailTarget.path,
+          relaunch: false,
+          companionSwaps: [
+            StagedCompanionUpdate(
+              binary: CompanionBinary.caster,
+              stagedPayloadPath: linCompStage.path,
+              targetRootPath: linFailTarget.path,
+              swapEntries: const ['blocked/sub'],
+            ),
+          ],
+        ),
+        throwsA(isA<UpdateException>()),
+      );
+      expect(
+        File(p.join(linFailTarget.path, 'fterm')).readAsStringSync(),
+        equals('OLD-LIN'),
+      );
+
+      // Missing requested companion asset in stageUpdate throws UpdateException.
+      await expectLater(
+        macSvc.stageUpdate(
+          macCheck.availableUpdate!,
+          companions: {CompanionBinary.server},
+        ),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('termui_cast_server'),
+          ),
+        ),
+      );
+
+      // 404 release tag lookup throws UpdateException on fetchReleaseForTag.
+      final missingTagRepo = IoUpdateRepository(
+        httpClient: _NotFoundUpdateHttpClient(),
+        targetPlatform: DesktopTargetPlatform.linuxX64,
+      );
+      await expectLater(
+        missingTagRepo.fetchReleaseForTag(
+          tagName: 'fterm-v9.9.9',
+          version: FtermSemVer.parse('9.9.9'),
+        ),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('fterm-v9.9.9'),
+          ),
+        ),
+      );
     });
   });
 }
@@ -1159,6 +1294,27 @@ final class _MapUpdateHttpClient implements UpdateHttpClient {
       ),
     );
   }
+
+  @override
+  void close() {}
+}
+
+final class _NotFoundUpdateHttpClient implements UpdateHttpClient {
+  @override
+  Future<UpdateHttpResponse> getJson(
+    Uri uri, {
+    Map<String, String> headers = const {},
+  }) async =>
+      const UpdateHttpResponse(statusCode: HttpStatus.notFound, body: '');
+
+  @override
+  Future<void> downloadToFile({
+    required Uri uri,
+    required File destinationFile,
+    required int expectedBytes,
+    int maxBytes = kMaxArchiveDownloadBytes,
+    void Function(DownloadProgress progress)? onProgress,
+  }) async {}
 
   @override
   void close() {}
