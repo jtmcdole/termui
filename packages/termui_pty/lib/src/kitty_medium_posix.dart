@@ -152,6 +152,7 @@ final class _PosixFileBindings {
   final _GetEuidDart geteuid;
   final _MallocDart malloc;
   final _FreeDart free;
+  final Pointer<NativeFinalizerFunction> freePtr;
   final _ErrnoDart errnoPtr;
 
   _PosixFileBindings._({
@@ -165,6 +166,7 @@ final class _PosixFileBindings {
     required this.geteuid,
     required this.malloc,
     required this.free,
+    required this.freePtr,
     required this.errnoPtr,
   });
 
@@ -200,6 +202,7 @@ final class _PosixFileBindings {
         isLeaf: true,
       ),
       free: lib.lookupFunction<_FreeNative, _FreeDart>('free', isLeaf: true),
+      freePtr: lib.lookup<NativeFinalizerFunction>('free'),
       errnoPtr: lib.lookupFunction<_ErrnoNative, _ErrnoDart>(
         errnoSym,
         isLeaf: true,
@@ -468,6 +471,61 @@ KittyMediumReadResult _readValidatedPosixFd(
   return result;
 }
 
+T _withOpenedPosixKittyFile<T>({
+  required String rootDir,
+  required List<String> relativeSegments,
+  required String leafName,
+  required T Function(KittyMediumReadResult error) onError,
+  required T Function(
+    _PosixFileBindings lib,
+    int dirFd,
+    int fileFd,
+    Pointer<Uint8> leafPtr,
+  )
+  onOpen,
+}) {
+  final lib = _loadPosixBindings();
+  if (lib == null) return onError(const KittyMediumReadUnsupported());
+
+  final dirFd = _openDirectoryWalk(lib, rootDir, relativeSegments);
+  if (dirFd < 0) {
+    return onError(
+      lib.errnoPtr().value == _enoent
+          ? const KittyMediumReadNotFound()
+          : const KittyMediumReadInvalid(),
+    );
+  }
+
+  final leafPtr = _allocCString(lib, leafName);
+  if (leafPtr == nullptr) {
+    lib.close(dirFd);
+    return onError(const KittyMediumReadInvalid());
+  }
+  try {
+    final fileFd = lib.openat(
+      dirFd,
+      leafPtr,
+      _oRdOnly | lib.abi.oNofollow | lib.abi.oNonblock | lib.abi.oCloexec,
+      0,
+    );
+    if (fileFd < 0) {
+      return onError(
+        lib.errnoPtr().value == _enoent
+            ? const KittyMediumReadNotFound()
+            : const KittyMediumReadInvalid(),
+      );
+    }
+    try {
+      return onOpen(lib, dirFd, fileFd, leafPtr);
+    } finally {
+      lib.close(fileFd);
+    }
+  } finally {
+    lib.free(leafPtr);
+    lib.close(dirFd);
+  }
+}
+
 /// Atomically opens, validates, reads, and optionally unlinks a Kitty Graphics
 /// Protocol file on Linux/macOS without TOCTOU symlink or FIFO races.
 ///
@@ -485,54 +543,23 @@ KittyMediumReadResult readPosixKittyFile({
   int? size,
   bool unlink = true,
   bool Function(Uint8List bytes)? shouldUnlink,
-}) {
-  final lib = _loadPosixBindings();
-  if (lib == null) return const KittyMediumReadUnsupported();
-
-  final dirFd = _openDirectoryWalk(lib, rootDir, relativeSegments);
-  if (dirFd < 0) {
-    return lib.errnoPtr().value == _enoent
-        ? const KittyMediumReadNotFound()
-        : const KittyMediumReadInvalid();
-  }
-
-  final leafPtr = _allocCString(lib, leafName);
-  if (leafPtr == nullptr) {
-    lib.close(dirFd);
-    return const KittyMediumReadInvalid();
-  }
-  try {
-    final fileFd = lib.openat(
-      dirFd,
-      leafPtr,
-      _oRdOnly | lib.abi.oNofollow | lib.abi.oNonblock | lib.abi.oCloexec,
-      0,
-    );
-    if (fileFd < 0) {
-      return lib.errnoPtr().value == _enoent
-          ? const KittyMediumReadNotFound()
-          : const KittyMediumReadInvalid();
-    }
-    try {
-      return _readValidatedPosixFd(
-        lib,
-        dirFd: dirFd,
-        fileFd: fileFd,
-        leafPtr: leafPtr,
-        maxBytes: maxBytes,
-        offset: offset,
-        size: size,
-        unlink: unlink,
-        shouldUnlink: shouldUnlink,
-      );
-    } finally {
-      lib.close(fileFd);
-    }
-  } finally {
-    lib.free(leafPtr);
-    lib.close(dirFd);
-  }
-}
+}) => _withOpenedPosixKittyFile<KittyMediumReadResult>(
+  rootDir: rootDir,
+  relativeSegments: relativeSegments,
+  leafName: leafName,
+  onError: (error) => error,
+  onOpen: (lib, dirFd, fileFd, leafPtr) => _readValidatedPosixFd(
+    lib,
+    dirFd: dirFd,
+    fileFd: fileFd,
+    leafPtr: leafPtr,
+    maxBytes: maxBytes,
+    offset: offset,
+    size: size,
+    unlink: unlink,
+    shouldUnlink: shouldUnlink,
+  ),
+);
 
 /// Safely validates and unlinks a Kitty Graphics Protocol temp/shm file on
 /// Linux/macOS without reading its contents.
@@ -573,6 +600,174 @@ bool unlinkPosixKittyFile({
     lib.free(leafPtr);
     lib.close(dirFd);
   }
+}
+
+/// Native `malloc`-backed pixel buffer returned by [readPosixKittyFileToNative]
+/// so the background media worker can transfer pixels to the UI isolate without
+/// `TransferableTypedData` copies.
+typedef PosixNativeBuffer = ({int address, int length});
+
+/// Result of [readPosixKittyFileToNative].
+typedef PosixNativeReadOutcome = ({
+  PosixNativeBuffer? buffer,
+  KittyMediumReadResult? error,
+});
+
+/// Frees a native buffer previously allocated by [readPosixKittyFileToNative].
+void freePosixNativeBuffer(int address) {
+  if (address == 0) return;
+  final lib = _loadPosixBindings();
+  lib?.free(Pointer<Uint8>.fromAddress(address));
+}
+
+/// Adopts a native buffer allocated by [readPosixKittyFileToNative] as a
+/// zero-copy [Uint8List] owned by the Dart VM via a native `free` finalizer.
+Uint8List adoptPosixNativeBuffer(int address, int length) {
+  if (address == 0) return Uint8List(0);
+  final lib = _loadPosixBindings();
+  if (lib == null) return Uint8List(0);
+  final ptr = Pointer<Uint8>.fromAddress(address);
+  if (length <= 0) {
+    lib.free(ptr);
+    return Uint8List(0);
+  }
+  return ptr.asTypedList(length, finalizer: lib.freePtr);
+}
+
+int _preadIntoPointer(
+  _PosixFileBindings lib,
+  int fileFd,
+  Pointer<Uint8> dst,
+  int readLen,
+  int offset,
+) {
+  var totalRead = 0;
+  while (totalRead < readLen) {
+    final chunk = _nativePread(
+      fileFd,
+      Pointer<Uint8>.fromAddress(dst.address + totalRead),
+      readLen - totalRead,
+      offset + totalRead,
+    );
+    if (chunk == 0) break;
+    if (chunk < 0) {
+      if (lib.errnoPtr().value == _eintr) continue;
+      return -1;
+    }
+    totalRead += chunk;
+  }
+  return totalRead;
+}
+
+/// Atomically opens, validates, reads into a native `malloc` buffer, and
+/// optionally unlinks a Kitty Graphics Protocol temp/shm file on Linux/macOS.
+///
+/// The caller takes ownership of any non-zero returned [PosixNativeBuffer]
+/// address and must adopt it with [adoptPosixNativeBuffer] or free it with
+/// [freePosixNativeBuffer].
+PosixNativeReadOutcome readPosixKittyFileToNative({
+  required String rootDir,
+  required List<String> relativeSegments,
+  required String leafName,
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  int minBytes = 0,
+  bool unlink = true,
+}) => _withOpenedPosixKittyFile<PosixNativeReadOutcome>(
+  rootDir: rootDir,
+  relativeSegments: relativeSegments,
+  leafName: leafName,
+  onError: (error) => (buffer: null, error: error),
+  onOpen: (lib, dirFd, fileFd, leafPtr) => _readValidatedPosixFdToNative(
+    lib,
+    dirFd: dirFd,
+    fileFd: fileFd,
+    leafPtr: leafPtr,
+    maxBytes: maxBytes,
+    offset: offset,
+    size: size,
+    minBytes: minBytes,
+    unlink: unlink,
+  ),
+);
+
+({int targetLen, KittyMediumReadResult? error}) _validatePosixNativeRange(
+  _PosixStatInfo stat, {
+  required int offset,
+  required int? size,
+  required int minBytes,
+  required int maxBytes,
+}) {
+  if (stat.size < 0 || offset < 0 || offset > stat.size) {
+    return (targetLen: 0, error: const KittyMediumReadInvalid());
+  }
+  if (size != null && size < 0) {
+    return (targetLen: 0, error: const KittyMediumReadInvalid());
+  }
+  final available = stat.size - offset;
+  final effectiveSize = (size != null && size > 0) ? size : available;
+  final readLen = math.min(effectiveSize, available);
+  if (readLen > maxBytes) {
+    return (targetLen: 0, error: const KittyMediumReadTooLarge());
+  }
+  if (readLen < minBytes) {
+    return (targetLen: 0, error: const KittyMediumReadInvalid());
+  }
+  return (targetLen: minBytes > 0 ? minBytes : readLen, error: null);
+}
+
+PosixNativeReadOutcome _readValidatedPosixFdToNative(
+  _PosixFileBindings lib, {
+  required int dirFd,
+  required int fileFd,
+  required Pointer<Uint8> leafPtr,
+  required int maxBytes,
+  required int offset,
+  required int? size,
+  required int minBytes,
+  required bool unlink,
+}) {
+  final stat = _statFd(lib, fileFd);
+  if (stat == null ||
+      (stat.mode & _sIfmt) != _sIfreg ||
+      stat.uid != lib.geteuid()) {
+    return (buffer: null, error: const KittyMediumReadInvalid());
+  }
+  final range = _validatePosixNativeRange(
+    stat,
+    offset: offset,
+    size: size,
+    minBytes: minBytes,
+    maxBytes: maxBytes,
+  );
+  if (range.error != null) {
+    return (buffer: null, error: range.error);
+  }
+  final targetLen = range.targetLen;
+  if (targetLen == 0) {
+    if (unlink) _unlinkIfSameInode(lib, dirFd, leafPtr, stat);
+    return (buffer: (address: 0, length: 0), error: null);
+  }
+  final ptr = lib.malloc(targetLen);
+  if (ptr == nullptr) {
+    return (buffer: null, error: const KittyMediumReadTooLarge());
+  }
+  final totalRead = _preadIntoPointer(lib, fileFd, ptr, targetLen, offset);
+  if (totalRead < 0 || totalRead < minBytes) {
+    lib.free(ptr);
+    return (buffer: null, error: const KittyMediumReadInvalid());
+  }
+  if (totalRead == 0) {
+    lib.free(ptr);
+  }
+  if (unlink) {
+    _unlinkIfSameInode(lib, dirFd, leafPtr, stat);
+  }
+  return (
+    buffer: (address: totalRead == 0 ? 0 : ptr.address, length: totalRead),
+    error: null,
+  );
 }
 
 /// Safely opens and reads a local regular file (`t=f`) on Linux/macOS without
