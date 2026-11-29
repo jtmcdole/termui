@@ -211,6 +211,7 @@ final class UpdateViewModel extends ChangeNotifier {
         _installingCompanion != null ||
         _status == UpdateStatus.downloading ||
         _status == UpdateStatus.checking ||
+        _status == UpdateStatus.readyToRestart ||
         _busyApplying) {
       return;
     }
@@ -298,7 +299,8 @@ final class UpdateViewModel extends ChangeNotifier {
   }
 
   bool get _canStartBackgroundCheck =>
-      _status == UpdateStatus.idle || _status == UpdateStatus.available;
+      _installingCompanion == null &&
+      (_status == UpdateStatus.idle || _status == UpdateStatus.available);
 
   bool _isDailyCheckDue(FtermPreferences prefs) {
     final last = prefs.lastUpdateCheckUtc;
@@ -338,10 +340,12 @@ final class UpdateViewModel extends ChangeNotifier {
     if (_disposed || !isSupportedDesktop) return;
     if (_status == UpdateStatus.checking ||
         _status == UpdateStatus.downloading ||
-        _status == UpdateStatus.readyToRestart) {
+        _status == UpdateStatus.readyToRestart ||
+        _installingCompanion != null) {
       return;
     }
     _cancelStartupTimer();
+    final checkGen = ++_companionStateGeneration;
     _errorMessage = null;
     _statusMessage = null;
     _transitionStatus(UpdateStatus.checking);
@@ -358,6 +362,7 @@ final class UpdateViewModel extends ChangeNotifier {
       _applyDiscoveredUpdate(
         outcome.availableUpdate,
         installedCompanions: outcome.installedCompanions,
+        companionGeneration: checkGen,
         isBackground: isBackground,
       );
     } on Object catch (e) {
@@ -390,12 +395,14 @@ final class UpdateViewModel extends ChangeNotifier {
   void _applyDiscoveredUpdate(
     AvailableUpdate? candidate, {
     required Set<CompanionBinary> installedCompanions,
+    required int companionGeneration,
     required bool isBackground,
   }) {
-    _companionStateGeneration += 1;
-    _installedCompanions = installedCompanions.isEmpty
-        ? const {}
-        : Set<CompanionBinary>.unmodifiable(installedCompanions);
+    if (companionGeneration == _companionStateGeneration) {
+      _installedCompanions = installedCompanions.isEmpty
+          ? const {}
+          : Set<CompanionBinary>.unmodifiable(installedCompanions);
+    }
     if (candidate == null) {
       _availableUpdate = null;
       _selectedCompanions = const {};
@@ -517,7 +524,12 @@ final class UpdateViewModel extends ChangeNotifier {
 
   Future<bool> _applyStagedInternal({required bool relaunch}) async {
     final staged = _stagedUpdate;
-    if (_disposed || staged == null || _busyApplying) return false;
+    if (_disposed ||
+        staged == null ||
+        _busyApplying ||
+        _installingCompanion != null) {
+      return false;
+    }
     if (_service.hasSiblingInstances()) {
       _errorMessage =
           'Close other open fterm windows from this folder before updating.';

@@ -497,12 +497,13 @@ final class IoUpdateService implements UpdateService {
         'Another fterm window is currently staging an update.',
       );
     }
+    final companionStagingDir = '$stagingDir-companion';
     try {
-      await _preparePrivateStagingDir(stagingDir);
+      await _preparePrivateStagingDir(companionStagingDir);
       final stagedCompanion = await _downloadAndExtractCompanion(
         binary: binary,
         asset: asset,
-        stagingDir: stagingDir,
+        stagingDir: companionStagingDir,
         targetRoot: lockDir,
         onProgress: onProgress,
       );
@@ -513,7 +514,7 @@ final class IoUpdateService implements UpdateService {
       }
       deleteCompanionBackupsQuietly(stagedCompanion);
     } finally {
-      await _deleteQuietly(stagingDir);
+      await _deleteQuietly(companionStagingDir);
       updateLock.release();
     }
   }
@@ -857,7 +858,7 @@ final class IoUpdateService implements UpdateService {
             detachedLauncher: _detachedLauncher,
           );
         case 'windows':
-          await _applyWindowsUpdateWithCompanions(
+          await _spawnWindowsStagedSwapper(
             staged: staged,
             relaunch: relaunch,
             relaunchArgs: relaunchArgs,
@@ -881,28 +882,6 @@ final class IoUpdateService implements UpdateService {
     _exitFn(0);
   }
 
-  Future<void> _applyWindowsUpdateWithCompanions({
-    required StagedUpdate staged,
-    required bool relaunch,
-    required List<String> relaunchArgs,
-  }) async {
-    final appliedCompanions = staged.stagedCompanions.isEmpty
-        ? null
-        : await performWindowsCompanionSwaps(staged.stagedCompanions);
-    try {
-      await _spawnWindowsStagedSwapper(
-        staged: staged,
-        relaunch: relaunch,
-        relaunchArgs: relaunchArgs,
-      );
-    } on Object {
-      if (appliedCompanions != null) {
-        await rollbackWindowsCompanionSwaps(appliedCompanions);
-      }
-      rethrow;
-    }
-  }
-
   Future<void> _spawnWindowsStagedSwapper({
     required StagedUpdate staged,
     required bool relaunch,
@@ -924,10 +903,6 @@ final class IoUpdateService implements UpdateService {
         ...relaunchArgs,
       ],
     ];
-    // Release `.fterm-instance.lock` right before spawning so `<Dir>` holds no
-    // lingering lock handles if exit completes quickly.
-    _instanceLock?.release();
-    _instanceLock = null;
     await _detachedLauncher(stagedExe, swapArgs, Directory.systemTemp.path);
   }
 

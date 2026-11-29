@@ -368,6 +368,29 @@ void main() {
         expect(exitCode, equals(0));
         expect(spawnedArgs, isNotNull);
         expect(WindowsSwapCliArgs.tryParse(spawnedArgs!), isNotNull);
+
+        // Execute the detached Windows --internal-swap-update flow and verify it
+        // swaps both fterm.exe and staged bin/termui_cast.exe atomically.
+        int? swapExit;
+        String? relaunchedWinExe;
+        final handled = await tester.runAsync(
+          () => maybeExecuteWindowsInternalSwap(
+            spawnedArgs!,
+            onExit: (code) => swapExit = code,
+            waitForProcessExit: (_, _) => true,
+            detachedLauncher: (exe, _, _) async => relaunchedWinExe = exe,
+            retryAttempts: 1,
+            retryDelay: Duration.zero,
+            pinTempWorkingDirectory: false,
+          ),
+        );
+        expect(handled, isTrue);
+        expect(swapExit, equals(0));
+        expect(relaunchedWinExe, equals(p.join(installDir.path, 'fterm.exe')));
+        expect(
+          File(p.join(installDir.path, 'fterm.exe')).readAsStringSync(),
+          equals('NEW-EXE'),
+        );
         expect(
           File(p.join(installDir.path, 'bin', 'termui_cast.exe'))
               .readAsStringSync(),
@@ -643,6 +666,12 @@ void main() {
         );
         expect(find.textContaining('Staged with fterm: termui_cast'), findsOne);
 
+        // M1: installCompanion is a no-op while readyToRestart is active.
+        await workspace!.updateViewModel.installCompanion(
+          CompanionBinary.server,
+        );
+        expect(workspace!.updateViewModel.installingCompanion, isNull);
+
         await tester.runAsync(() => workspace!.dispose());
         await tester.pumpWidget(const SizedBox.shrink());
 
@@ -681,6 +710,10 @@ void main() {
           find.byKey(const ValueKey('settings-companion-progress-termui_cast')),
           findsOneWidget,
         );
+        // M2: checkForUpdates is blocked while a companion install is active.
+        await installWs!.updateViewModel.checkForUpdates();
+        expect(installWs!.updateViewModel.status, equals(UpdateStatus.idle));
+
         var chromeTicks = 0;
         void onChrome() => chromeTicks += 1;
         installWs!.chromeNotifier.addListener(onChrome);
@@ -932,7 +965,7 @@ void main() {
         ),
       );
 
-      // Windows spawn failure rolls back companion swap cleanly.
+      // Windows post-exit swap relaunch failure rolls back BOTH fterm.exe and companions!
       final winCasterV11Zip = _buildZip({
         'bin/termui_cast.exe': 'WIN-CASTER-V11',
         'bin/conpty.dll': 'WIN-CONPTY-V11',
@@ -945,6 +978,7 @@ void main() {
           'termui_cast-windows-x64.zip': winCasterV11Zip,
         },
       );
+      List<String>? winRollbackArgs;
       final winRollbackSvc = IoUpdateService(
         currentVersion: FtermSemVer.parse('0.10.0'),
         repository: IoUpdateRepository(
@@ -954,8 +988,7 @@ void main() {
         layout: winLayout,
         freeDiskBytesProbe: (_) async => 1024 * 1024 * 1024,
         processRunner: (_, _) async => ProcessResult(1, 0, '', ''),
-        detachedLauncher: (_, _, _) async =>
-            throw const ProcessException('fterm.exe', [], 'spawn failed'),
+        detachedLauncher: (_, args, _) async => winRollbackArgs = args,
         onExit: (_) {},
         environment: const {},
       );
@@ -968,9 +1001,31 @@ void main() {
         winV11Check.availableUpdate!,
         companions: {CompanionBinary.caster},
       );
-      await expectLater(
-        winRollbackSvc.applyStagedUpdateAndExit(winV11Staged, relaunch: true),
-        throwsA(isA<ProcessException>()),
+      // H1 regression: standalone installCompanion uses a separate staging dir
+      // and must NOT wipe an already-staged fterm update directory!
+      await winSvc.installCompanion(CompanionBinary.caster);
+      expect(Directory(winV11Staged.stagedPayloadPath).existsSync(), isTrue);
+
+      await winRollbackSvc.applyStagedUpdateAndExit(
+        winV11Staged,
+        relaunch: true,
+      );
+      expect(winRollbackArgs, isNotNull);
+      int? winRollbackExit;
+      await maybeExecuteWindowsInternalSwap(
+        winRollbackArgs!,
+        onExit: (code) => winRollbackExit = code,
+        waitForProcessExit: (_, _) => true,
+        detachedLauncher: (_, _, _) async =>
+            throw const ProcessException('fterm.exe', [], 'relaunch failed'),
+        retryAttempts: 1,
+        retryDelay: Duration.zero,
+        pinTempWorkingDirectory: false,
+      );
+      expect(winRollbackExit, equals(1));
+      expect(
+        File(p.join(winDir.path, 'fterm.exe')).readAsStringSync(),
+        equals('WIN-0.10'),
       );
       expect(
         File(p.join(winDir.path, 'bin', 'termui_cast.exe')).readAsStringSync(),
@@ -1166,6 +1221,142 @@ void main() {
           ),
         ),
       );
+
+      // 6. H2/L1: Pre-flight symlink & path traversal checks prevent partial Windows companion swaps.
+      final preflightTarget = Directory(p.join(root.path, 'win_preflight'))
+        ..createSync();
+      _writeFiles(preflightTarget.path, {'bin/termui_cast.exe': 'KEEP-OLD'});
+      final outsideWeb = Directory(p.join(root.path, 'outside_web'))
+        ..createSync();
+      Link(p.join(preflightTarget.path, 'web')).createSync(outsideWeb.path);
+      await expectLater(
+        performWindowsCompanionSwaps(
+          [
+            StagedCompanionUpdate(
+              binary: CompanionBinary.caster,
+              stagedPayloadPath: winStage1.path,
+              targetRootPath: preflightTarget.path,
+              swapEntries: const ['bin/termui_cast.exe'],
+            ),
+            StagedCompanionUpdate(
+              binary: CompanionBinary.server,
+              stagedPayloadPath: winStage2.path,
+              targetRootPath: preflightTarget.path,
+              swapEntries: const ['web'],
+            ),
+          ],
+          retryAttempts: 1,
+          retryDelay: Duration.zero,
+        ),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('symlinked companion path'),
+          ),
+        ),
+      );
+      expect(
+        File(p.join(preflightTarget.path, 'bin', 'termui_cast.exe'))
+            .readAsStringSync(),
+        equals('KEEP-OLD'),
+      );
+      expect(
+        () => performPosixCompanionSwaps([
+          StagedCompanionUpdate(
+            binary: CompanionBinary.caster,
+            stagedPayloadPath: winStage1.path,
+            targetRootPath: preflightTarget.path,
+            swapEntries: const ['../escape'],
+          ),
+        ]),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('Unsafe bundle path'),
+          ),
+        ),
+      );
+
+      // 7. L2: Startup cleanup removes nested *.fterm-bak files inside lib/sub/.
+      final nestedCleanupDir = Directory(p.join(root.path, 'nested_cleanup'))
+        ..createSync();
+      _writeFiles(nestedCleanupDir.path, {
+        'lib/sub/extra.so': 'LIVE',
+        'lib/sub/extra.so.fterm-bak': 'STALE',
+        'bin/nested/tool.fterm-new': 'STALE-NEW',
+      });
+      await cleanupStaleUpdateArtifacts(
+        lockDirPath: nestedCleanupDir.path,
+        cleanupParentDir: nestedCleanupDir.path,
+      );
+      expect(
+        File(p.join(nestedCleanupDir.path, 'lib', 'sub', 'extra.so'))
+            .existsSync(),
+        isTrue,
+      );
+      expect(
+        File(p.join(nestedCleanupDir.path, 'lib', 'sub', 'extra.so.fterm-bak'))
+            .existsSync(),
+        isFalse,
+      );
+      expect(
+        File(p.join(nestedCleanupDir.path, 'bin', 'nested', 'tool.fterm-new'))
+            .existsSync(),
+        isFalse,
+      );
+
+      // 8. L3: Tampered companion SHA-256 digest is rejected and cleans staging dir.
+      final badShaDir = Directory(p.join(root.path, 'bad_sha_linux'))
+        ..createSync();
+      _writeFiles(badShaDir.path, {
+        'fterm': 'OLD',
+        'data/icudtl.dat': 'ICU',
+        'lib/libapp.so': 'SO',
+        'bin/termui_cast': 'OLD-C',
+      });
+      final badShaLayout = resolvePortableInstallLayout(
+        resolvedExecutable: p.join(badShaDir.path, 'fterm'),
+        operatingSystem: 'linux',
+        environment: const {},
+        releaseMode: true,
+      );
+      final badShaHttp = _MapUpdateHttpClient(
+        tag: 'fterm-v0.10.0',
+        assets: {'termui_cast-linux-x64.tar.gz': macCasterTar},
+        digestOverrides: {'termui_cast-linux-x64.tar.gz': '0' * 64},
+      );
+      final badShaSvc = IoUpdateService(
+        currentVersion: FtermSemVer.parse('0.10.0'),
+        repository: IoUpdateRepository(
+          httpClient: badShaHttp,
+          targetPlatform: DesktopTargetPlatform.linuxX64,
+        ),
+        layout: badShaLayout,
+        freeDiskBytesProbe: (_) async => 1024 * 1024 * 1024,
+        processRunner: (_, _) async => ProcessResult(1, 0, '', ''),
+        environment: const {},
+      );
+      addTearDown(badShaSvc.dispose);
+      await expectLater(
+        badShaSvc.installCompanion(CompanionBinary.caster),
+        throwsA(
+          isA<UpdateException>().having(
+            (e) => e.message,
+            'message',
+            contains('SHA-256 mismatch'),
+          ),
+        ),
+      );
+      expect(
+        Directory('${badShaLayout.stagingDirPath}-companion').existsSync(),
+        isFalse,
+      );
+      expect(
+        File(p.join(badShaDir.path, 'bin', 'termui_cast')).readAsStringSync(),
+        equals('OLD-C'),
+      );
     });
   });
 }
@@ -1233,8 +1424,13 @@ void _writeAscii(Uint8List buf, int offset, String value) {
 final class _MapUpdateHttpClient implements UpdateHttpClient {
   final String tag;
   final Map<String, Uint8List> assets;
+  final Map<String, String> digestOverrides;
 
-  _MapUpdateHttpClient({required this.tag, required this.assets});
+  _MapUpdateHttpClient({
+    required this.tag,
+    required this.assets,
+    this.digestOverrides = const {},
+  });
 
   @override
   Future<UpdateHttpResponse> getJson(
@@ -1264,7 +1460,8 @@ final class _MapUpdateHttpClient implements UpdateHttpClient {
             {
               'name': key,
               'size': value.length,
-              'digest': 'sha256:${sha256.convert(value)}',
+              'digest':
+                  'sha256:${digestOverrides[key] ?? sha256.convert(value)}',
               'browser_download_url':
                   'https://objects.githubusercontent.com/$tag/$key',
             },
