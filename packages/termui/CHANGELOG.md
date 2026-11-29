@@ -1,3 +1,34 @@
+## 0.23.0
+
+> Note: This release has breaking changes.
+
+ - **REFACTOR**(termui): consolidate Window and ModalOverlay frame painting and title layout.
+ - **REFACTOR**(termui): use guard clause in TextEditingController.value.
+ - **PERF**(termui): avoid O(rows^2) selectableRegions scans and per-row clamping.
+ - **FIX**(termui): guard zero-width border and corner painting by measured width.
+ - **FIX**(text): use graphemeWidth for zero-width graphemes in wrap and truncation.
+ - **FIX**(text): split CRLF paragraphs with RegExp(r'\r?\n').
+ - **FIX**(text): emit oversized-word chunks sequentially in Text._wrapText.
+ - **FIX**(termui): truncate and pad TreeWidget labels by display cell width.
+ - **FIX**(termui): clamp selectedIndex in TreeWidgetState.handleKeyEvent.
+ - **FIX**(termui): measure and advance InkwellButton labels by display cell width.
+ - **FIX**(termui): reserve [x] close button slot in Window title layout and hit-testing.
+ - **FIX**(termui): ignore non-left mouse presses in Window and ModalOverlay.
+ - **FIX**(trace): clamp negative X dur and extend unclosed B spans to max X end.
+ - **FIX**(termui): clamp horizontal border gradient cache index for zero-width borders.
+ - **DOCS**(trace): document computeSpans clamping and unclosed B span rules.
+ - **DOCS**(termui): document TextEditingController.value clamping and notification.
+ - **DOCS**(table): document right-edge clipping and cell viewport behavior.
+ - **BREAKING** **FIX**(termui): reconcile collapsed TextSelection offset and line/column.
+ - **BREAKING** **FIX**(termui): sanitize negative/inverted constraints in splitRect and MinMaxConstraint.
+ - **BREAKING** **FIX**(termui): stabilize SplitPane FlexConstraint/MinMaxConstraint drag and mouse handling.
+ - **BREAKING** **FIX**(termui): fix InkwellButton contrast fallback, Color.ansi luminance, and compact rendering.
+ - **BREAKING** **FIX**(termui): measure and truncate Window/ModalOverlay titles by display cell width.
+ - **BREAKING** **FIX**(termui): clamp TextSelection bounds in TextEditingController.value.
+ - **BREAKING** **FIX**(table): clip right-edge overflow, close selected-row gap, and skip plain-text viewports.
+ - **BREAKING** **FEAT**(termui): support U+200B and U+00AD line breaks and copy preservation (#562).
+ - **BREAKING** **FEAT**(termui): trim trailing spaces and unwrap full-width soft wraps in block selection.
+
 ## 0.22.0
 
 > Note: This release has breaking changes.

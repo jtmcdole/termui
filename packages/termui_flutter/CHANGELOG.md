@@ -1,3 +1,9 @@
+## 0.19.0
+
+> Note: This release has breaking changes.
+
+ - **BREAKING** **FIX**(termui_flutter,fterm): suspend GPU watchdog while hidden and auto-recover shaders on resume.
+
 ## 0.18.0
 
 > Note: This release has breaking changes.
