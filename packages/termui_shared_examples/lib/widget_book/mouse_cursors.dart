@@ -74,13 +74,14 @@ final class MouseCursorsExample extends WidgetBookExample {
 
   static int _findSpanIndex(
     List<Rect> rects,
-    int coord, {
-    required bool horizontal,
-  }) {
+    int coord,
+    LayoutDirection direction,
+  ) {
+    final isHorizontal = direction == LayoutDirection.horizontal;
     for (var i = 0; i < rects.length; i++) {
       final rect = rects[i];
-      final start = horizontal ? rect.x : rect.y;
-      final length = horizontal ? rect.width : rect.height;
+      final start = isHorizontal ? rect.x : rect.y;
+      final length = isHorizontal ? rect.width : rect.height;
       if (coord >= start && coord < start + length) {
         return i;
       }
@@ -103,7 +104,10 @@ final class MouseCursorsExample extends WidgetBookExample {
     int width,
     int height,
   ) {
-    if (width <= 0 || height <= 0) return;
+    if (width <= 0 || height <= 0) {
+      _clearHover();
+      return;
+    }
 
     if (localX < 0 || localY < 0 || localX >= width || localY >= height) {
       _clearHover();
@@ -115,15 +119,15 @@ final class MouseCursorsExample extends WidgetBookExample {
     final col = _findSpanIndex(
       splitRect(area, _colConstraints, LayoutDirection.horizontal),
       localX,
-      horizontal: true,
+      LayoutDirection.horizontal,
     );
     final row = _findSpanIndex(
       splitRect(area, _rowConstraints, LayoutDirection.vertical),
       localY,
-      horizontal: false,
+      LayoutDirection.vertical,
     );
 
-    final index = row * 3 + col;
+    final index = row * _colConstraints.length + col;
     if (col < 0 || row < 0 || index >= _pointers.length) {
       _clearHover();
       return;

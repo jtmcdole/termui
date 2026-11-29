@@ -604,6 +604,12 @@ void main() {
       backend.clearStdout();
       example.handleMouseEvent(moveEvent, -1, 0, 9, 5);
       expect(backend.stdout, contains('\x1b]22;\x1b\\'));
+
+      // Collapsing the viewport while hovered also clears hover and resets the pointer.
+      example.handleMouseEvent(moveEvent, 0, 0, 9, 5);
+      backend.clearStdout();
+      example.handleMouseEvent(moveEvent, 0, 0, 0, 0);
+      expect(backend.stdout, contains('\x1b]22;\x1b\\'));
     },
   );
 }

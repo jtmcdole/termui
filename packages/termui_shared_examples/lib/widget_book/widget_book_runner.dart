@@ -941,10 +941,14 @@ final class PreviewPaneWidget extends Widget {
   /// Optional callback executed when focus status transitions.
   final void Function(bool hasFocus)? onFocusChange;
 
-  /// The width allocated to the preview pane.
+  /// The estimated width passed to [WidgetBookExample.build], also used as
+  /// the fallback hit-testing width before layout resolves the pane's actual
+  /// [Element.size].
   final int contentWidth;
 
-  /// The height allocated to the preview pane.
+  /// The estimated height passed to [WidgetBookExample.build], also used as
+  /// the fallback hit-testing height before layout resolves the pane's actual
+  /// [Element.size].
   final int contentHeight;
 
   /// Creates a new [PreviewPaneWidget].
