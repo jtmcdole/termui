@@ -159,6 +159,12 @@ final class SessionSlot {
   final LinkedHashMap<int, _PendingKittyAssembly> _pendingKittyAssemblies =
       LinkedHashMap<int, _PendingKittyAssembly>();
   int _pendingKittyAssemblyBytes = 0;
+  final LinkedHashMap<(int, int), _PendingKittyAnimAssembly>
+  _pendingKittyAnimAssemblies =
+      LinkedHashMap<(int, int), _PendingKittyAnimAssembly>();
+  int _pendingKittyAnimAssemblyBytes = 0;
+  final Map<int, _DeferredKittyPlayback> _deferredKittyPlayback =
+      <int, _DeferredKittyPlayback>{};
 
   /// Backing hierarchical state machine.
   late final Machine<ClientSessionSyncState, SessionSyncEvent> machine;
@@ -519,6 +525,7 @@ final class SessionSlot {
     seq = snapshot.seq;
     cursor = snapshot.cursor;
     modes = snapshot.modes;
+    kittyRegistry.activeAltScreen = snapshot.modes.altScreen;
     summaryCols = snapshot.cols;
     summaryRows = snapshot.rows;
     activePtyCols = snapshot.cols;
@@ -580,6 +587,7 @@ final class SessionSlot {
     seq = delta.seq;
     cursor = delta.cursor;
     modes = delta.modes;
+    kittyRegistry.activeAltScreen = delta.modes.altScreen;
     activePtyCols = delta.cols;
     activePtyRows = delta.rows;
     final hasKittyMutation =
@@ -787,13 +795,17 @@ final class SessionSlot {
     if (delta.kittyRemovals case final removals?) {
       for (final imageId in removals) {
         _discardPendingKittyAssembly(imageId);
+        _discardPendingKittyAnimAssembliesForImage(imageId);
+        _deferredKittyPlayback.remove(imageId);
         kittyRegistry.unregisterImage(imageId);
       }
     }
     if (delta.kittyUpserts case final upserts?) {
       for (final payload in upserts) {
         _discardPendingKittyAssembly(payload.imageId);
-        kittyRegistry.registerImage(payload.toImageData());
+        final imageData = payload.toImageData();
+        kittyRegistry.registerImage(imageData);
+        _reconcileRootImageWithAnimation(imageData);
       }
     }
   }
@@ -908,19 +920,25 @@ final class SessionSlot {
               expectedBytes: chunk.totalDecodedBytes,
             )
           : assembledWire;
-      _validateFinalKittyPayload(chunk, pixelBytes);
-      kittyRegistry.registerImage(
-        KittyImagePayload(
-          imageId: chunk.imageId,
-          pixelWidth: chunk.pixelWidth,
-          pixelHeight: chunk.pixelHeight,
-          gridCols: chunk.gridCols,
-          gridRows: chunk.gridRows,
-          version: chunk.version,
-          format: chunk.format,
-          bytes: pixelBytes,
-        ).toImageData(),
+      _validateKittyPixelBytes(
+        format: chunk.format,
+        pixelWidth: chunk.pixelWidth,
+        pixelHeight: chunk.pixelHeight,
+        totalDecodedBytes: chunk.totalDecodedBytes,
+        pixelBytes: pixelBytes,
       );
+      final imageData = KittyImagePayload(
+        imageId: chunk.imageId,
+        pixelWidth: chunk.pixelWidth,
+        pixelHeight: chunk.pixelHeight,
+        gridCols: chunk.gridCols,
+        gridRows: chunk.gridRows,
+        version: chunk.version,
+        format: chunk.format,
+        bytes: pixelBytes,
+      ).toImageData();
+      kittyRegistry.registerImage(imageData);
+      _reconcileRootImageWithAnimation(imageData);
       _markFullSync();
       onVisualChange();
     } on Object {
@@ -928,26 +946,381 @@ final class SessionSlot {
     }
   }
 
-  static void _validateFinalKittyPayload(
-    KittyImageChunkFrame chunk,
-    Uint8List pixelBytes,
-  ) {
-    if (chunk.format == 32) {
-      final expected = chunk.pixelWidth * chunk.pixelHeight * 4;
+  static void _validateKittyPixelBytes({
+    required int format,
+    required int pixelWidth,
+    required int pixelHeight,
+    required int totalDecodedBytes,
+    required Uint8List pixelBytes,
+  }) {
+    if (pixelBytes.length != totalDecodedBytes) {
+      throw const ProtocolFormatException('Kitty decoded byte length mismatch');
+    }
+    if (format == 32) {
+      final expected = pixelWidth * pixelHeight * 4;
       if (pixelBytes.length != expected) {
         throw const ProtocolFormatException('Invalid RGBA32 Kitty byte length');
       }
       return;
     }
-    if (chunk.format == 100) {
+    if (format == 100) {
       BufferFrameCodec.validateKittyPngHeader(
         pixelBytes,
-        chunk.pixelWidth,
-        chunk.pixelHeight,
+        pixelWidth,
+        pixelHeight,
       );
       return;
     }
-    throw ProtocolFormatException('Unsupported Kitty format: ${chunk.format}');
+    throw ProtocolFormatException('Unsupported Kitty format: $format');
+  }
+
+  void _reconcileRootImageWithAnimation(KittyImageData rootData) {
+    final anim = kittyRegistry.lookupAnimation(rootData.imageId);
+    final deferred = _deferredKittyPlayback.remove(rootData.imageId);
+    if (anim == null) {
+      if (deferred == null) return;
+      kittyRegistry.setAnimationPlayback(
+        rootData.imageId,
+        playback: deferred.playback,
+        loopCount: deferred.loopCount,
+        currentFrameNumber: deferred.currentFrameNumber,
+        frameGapNumber: deferred.frame1GapMs != null ? 1 : null,
+        frameGapMs: deferred.frame1GapMs,
+      );
+      return;
+    }
+    if (anim.indexOfFrame(1) >= 0) return;
+    final seeded = kittyRegistry.registerAnimationFrame(
+      rootData.imageId,
+      KittyAnimationFrame(
+        frameNumber: 1,
+        imageData: rootData,
+        gapMs: deferred?.frame1GapMs ?? 0,
+      ),
+    );
+    if (!seeded) return;
+    kittyRegistry.setAnimationPlayback(
+      rootData.imageId,
+      playback: deferred?.playback,
+      loopCount: deferred?.loopCount,
+      currentFrameNumber: deferred?.currentFrameNumber ?? 1,
+    );
+  }
+
+  /// Ingests an incoming `0x1E` [KittyStateFrame] while synchronized.
+  void ingestKittyStateFrame(KittyStateFrame frame) {
+    if (state != .synchronized) return;
+    switch (frame.payload) {
+      case final CastKittyAnimationFrameChunk chunk:
+        _ingestKittyAnimationFrameChunk(chunk);
+      case final CastKittyAnimationPlayback playback:
+        _ingestKittyAnimationPlayback(playback);
+      case final CastKittyAnimationClear clear:
+        _ingestKittyAnimationClear(clear);
+      case final CastKittyPlacementUpsert upsert:
+        _ingestKittyPlacementUpsert(upsert);
+      case final CastKittyPlacementRemove remove:
+        _ingestKittyPlacementRemove(remove);
+    }
+  }
+
+  void _ingestKittyAnimationFrameChunk(CastKittyAnimationFrameChunk chunk) {
+    if (_trySkipOrUpdateExistingAnimFrame(chunk)) return;
+    final key = (chunk.imageId, chunk.frameNumber);
+    if (chunk.chunkCount == 1 && chunk.chunkIndex == 0) {
+      _discardPendingKittyAnimAssembly(key);
+      if (chunk.data.length != chunk.totalWireBytes) {
+        _failCorruptKittyAnimAssembly(key);
+        return;
+      }
+      _finalizeKittyAnimAssembly(chunk, chunk.data);
+      return;
+    }
+    if (chunk.chunkIndex == 0) {
+      _startKittyAnimAssembly(chunk);
+      return;
+    }
+    _appendKittyAnimChunk(chunk);
+  }
+
+  bool _trySkipOrUpdateExistingAnimFrame(CastKittyAnimationFrameChunk chunk) {
+    final anim = kittyRegistry.lookupAnimation(chunk.imageId);
+    if (anim == null) return false;
+    final idx = anim.indexOfFrame(chunk.frameNumber);
+    if (idx < 0) return false;
+    final existingFrame = anim.frames[idx];
+    if (!_matchesAnimationFrame(existingFrame.imageData, chunk)) return false;
+    _discardPendingKittyAnimAssembly((chunk.imageId, chunk.frameNumber));
+    if (existingFrame.gapMs != chunk.gapMs) {
+      kittyRegistry.setAnimationPlayback(
+        chunk.imageId,
+        frameGapNumber: chunk.frameNumber,
+        frameGapMs: chunk.gapMs,
+      );
+      _markFullSync();
+      onVisualChange();
+    }
+    return true;
+  }
+
+  static bool _matchesAnimationFrame(
+    KittyImageData existing,
+    CastKittyAnimationFrameChunk chunk,
+  ) =>
+      existing.version == chunk.version &&
+      existing.pixelWidth == chunk.pixelWidth &&
+      existing.pixelHeight == chunk.pixelHeight &&
+      existing.gridCols == chunk.gridCols &&
+      existing.gridRows == chunk.gridRows &&
+      existing.format == chunk.format &&
+      existing.rgbaPixels.length == chunk.totalDecodedBytes;
+
+  void _startKittyAnimAssembly(CastKittyAnimationFrameChunk chunk) {
+    final key = (chunk.imageId, chunk.frameNumber);
+    _discardPendingKittyAnimAssembly(key);
+    _evictPendingKittyAnimIfNeeded(chunk.data.length, addingNew: true);
+    if (_pendingKittyAnimAssemblies.length >= maxPendingKittyAssemblies ||
+        _pendingKittyAnimAssemblyBytes + chunk.data.length >
+            maxPendingKittyAssemblyBytes) {
+      _failCorruptKittyAnimAssembly(key);
+      return;
+    }
+    final assembly = _PendingKittyAnimAssembly.fromFirstChunk(chunk);
+    _pendingKittyAnimAssemblies[key] = assembly;
+    _pendingKittyAnimAssemblyBytes += chunk.data.length;
+  }
+
+  void _appendKittyAnimChunk(CastKittyAnimationFrameChunk chunk) {
+    final key = (chunk.imageId, chunk.frameNumber);
+    final pending = _pendingKittyAnimAssemblies[key];
+    if (pending == null ||
+        !pending.matchesHeader(chunk) ||
+        chunk.chunkIndex != pending.nextChunkIndex ||
+        pending.receivedWireBytes + chunk.data.length > chunk.totalWireBytes) {
+      _failCorruptKittyAnimAssembly(key);
+      return;
+    }
+    _evictPendingKittyAnimIfNeeded(chunk.data.length, preserveKey: key);
+    if (_pendingKittyAnimAssemblyBytes + chunk.data.length >
+        maxPendingKittyAssemblyBytes) {
+      _failCorruptKittyAnimAssembly(key);
+      return;
+    }
+    pending.builder.add(chunk.data);
+    pending.receivedWireBytes += chunk.data.length;
+    pending.nextChunkIndex += 1;
+    _pendingKittyAnimAssemblyBytes += chunk.data.length;
+    if (chunk.chunkIndex < chunk.chunkCount - 1) return;
+
+    _pendingKittyAnimAssemblies.remove(key);
+    _pendingKittyAnimAssemblyBytes -= pending.receivedWireBytes;
+    if (pending.receivedWireBytes != chunk.totalWireBytes) {
+      _failCorruptKittyAnimAssembly(key);
+      return;
+    }
+    _finalizeKittyAnimAssembly(chunk, pending.builder.takeBytes());
+  }
+
+  void _evictPendingKittyAnimIfNeeded(
+    int incomingBytes, {
+    (int, int)? preserveKey,
+    bool addingNew = false,
+  }) {
+    final maxAllowed = addingNew
+        ? maxPendingKittyAssemblies - 1
+        : maxPendingKittyAssemblies;
+    while (_pendingKittyAnimAssemblies.isNotEmpty &&
+        (_pendingKittyAnimAssemblies.length > maxAllowed ||
+            _pendingKittyAnimAssemblyBytes + incomingBytes >
+                maxPendingKittyAssemblyBytes)) {
+      final evictKey = _findOldestEvictableKittyAnimKey(
+        preserveKey: preserveKey,
+      );
+      if (evictKey == null) return;
+      _discardPendingKittyAnimAssembly(evictKey);
+    }
+  }
+
+  (int, int)? _findOldestEvictableKittyAnimKey({(int, int)? preserveKey}) {
+    for (final key in _pendingKittyAnimAssemblies.keys) {
+      if (key != preserveKey) return key;
+    }
+    return null;
+  }
+
+  void _finalizeKittyAnimAssembly(
+    CastKittyAnimationFrameChunk chunk,
+    Uint8List assembledWire,
+  ) {
+    final key = (chunk.imageId, chunk.frameNumber);
+    try {
+      final pixelBytes = chunk.encoding == .deflateRaw
+          ? BufferFrameCodec.inflateKittyBytes(
+              assembledWire,
+              expectedBytes: chunk.totalDecodedBytes,
+            )
+          : assembledWire;
+      _validateKittyPixelBytes(
+        format: chunk.format,
+        pixelWidth: chunk.pixelWidth,
+        pixelHeight: chunk.pixelHeight,
+        totalDecodedBytes: chunk.totalDecodedBytes,
+        pixelBytes: pixelBytes,
+      );
+      final imageData = KittyImagePayload(
+        imageId: chunk.imageId,
+        pixelWidth: chunk.pixelWidth,
+        pixelHeight: chunk.pixelHeight,
+        gridCols: chunk.gridCols,
+        gridRows: chunk.gridRows,
+        version: chunk.version,
+        format: chunk.format,
+        bytes: pixelBytes,
+      ).toImageData();
+      final registered = kittyRegistry.registerAnimationFrame(
+        chunk.imageId,
+        KittyAnimationFrame(
+          frameNumber: chunk.frameNumber,
+          imageData: imageData,
+          gapMs: chunk.gapMs,
+        ),
+      );
+      if (!registered) return;
+      if (chunk.frameNumber == 1) {
+        _applyDeferredPlaybackForFrame1(chunk.imageId);
+      }
+      _markFullSync();
+      onVisualChange();
+    } on Object {
+      _failCorruptKittyAnimAssembly(key);
+    }
+  }
+
+  void _applyDeferredPlaybackForFrame1(int imageId) {
+    final deferred = _deferredKittyPlayback.remove(imageId);
+    if (deferred == null) return;
+    kittyRegistry.setAnimationPlayback(
+      imageId,
+      playback: deferred.playback,
+      loopCount: deferred.loopCount,
+      currentFrameNumber: deferred.currentFrameNumber,
+      frameGapNumber: deferred.frame1GapMs != null ? 1 : null,
+      frameGapMs: deferred.frame1GapMs,
+    );
+  }
+
+  void _ingestKittyAnimationPlayback(CastKittyAnimationPlayback payload) {
+    if (_tryHandleReplayPlayback(payload)) return;
+    final applied = kittyRegistry.setAnimationPlayback(
+      payload.imageId,
+      playback: payload.playback,
+      loopCount: payload.loopCount,
+      currentFrameNumber: payload.currentFrameNumber,
+      frameGapNumber: payload.frame1GapMs != null ? 1 : null,
+      frameGapMs: payload.frame1GapMs,
+    );
+    if (!applied) {
+      _deferredKittyPlayback[payload.imageId] = _DeferredKittyPlayback(
+        playback: payload.playback,
+        loopCount: payload.loopCount,
+        currentFrameNumber: payload.currentFrameNumber,
+        frame1GapMs: payload.frame1GapMs,
+      );
+      return;
+    }
+    final anim = kittyRegistry.lookupAnimation(payload.imageId);
+    if (anim != null && anim.indexOfFrame(1) < 0) {
+      _deferredKittyPlayback[payload.imageId] = _DeferredKittyPlayback(
+        currentFrameNumber: payload.currentFrameNumber,
+        frame1GapMs: payload.frame1GapMs,
+      );
+    } else {
+      _deferredKittyPlayback.remove(payload.imageId);
+    }
+    _markFullSync();
+    onVisualChange();
+  }
+
+  bool _tryHandleReplayPlayback(CastKittyAnimationPlayback payload) {
+    if (!payload.isReplay) return false;
+    final existing = kittyRegistry.lookupAnimation(payload.imageId);
+    if (existing == null ||
+        existing.playback == .stopped ||
+        existing.playback != payload.playback ||
+        existing.loopCount != payload.loopCount) {
+      return false;
+    }
+    final frame1GapMs = payload.frame1GapMs;
+    if (frame1GapMs == null) return true;
+    final idx1 = existing.indexOfFrame(1);
+    if (idx1 < 0) {
+      final prior = _deferredKittyPlayback[payload.imageId];
+      _deferredKittyPlayback[payload.imageId] = _DeferredKittyPlayback(
+        playback: prior?.playback,
+        loopCount: prior?.loopCount,
+        currentFrameNumber: prior?.currentFrameNumber,
+        frame1GapMs: frame1GapMs,
+      );
+      return true;
+    }
+    if (existing.frames[idx1].gapMs != frame1GapMs) {
+      kittyRegistry.setAnimationPlayback(
+        payload.imageId,
+        frameGapNumber: 1,
+        frameGapMs: frame1GapMs,
+      );
+      _markFullSync();
+      onVisualChange();
+    }
+    return true;
+  }
+
+  void _ingestKittyAnimationClear(CastKittyAnimationClear clear) {
+    if (clear.imageId == 0) {
+      _clearPendingKittyAnimAssemblies();
+      _deferredKittyPlayback.clear();
+      final revBefore = kittyRegistry.revision;
+      kittyRegistry.clearAnimations();
+      if (kittyRegistry.revision != revBefore) {
+        _markFullSync();
+        onVisualChange();
+      }
+      return;
+    }
+    _discardPendingKittyAnimAssembliesForImage(clear.imageId);
+    _deferredKittyPlayback.remove(clear.imageId);
+    if (kittyRegistry.removeAnimationFrames(clear.imageId)) {
+      _markFullSync();
+      onVisualChange();
+    }
+  }
+
+  void _ingestKittyPlacementUpsert(CastKittyPlacementUpsert upsert) {
+    if (upsert.placements.isEmpty) return;
+    for (final placement in upsert.placements) {
+      kittyRegistry.registerPlacement(placement);
+    }
+    _markFullSync();
+    onVisualChange();
+  }
+
+  void _ingestKittyPlacementRemove(CastKittyPlacementRemove remove) {
+    var changed = false;
+    if (remove.clearAll) {
+      final revBefore = kittyRegistry.revision;
+      kittyRegistry.clearPlacements();
+      changed = kittyRegistry.revision != revBefore;
+    } else {
+      for (final target in remove.removals) {
+        if (kittyRegistry.removePlacement(target.imageId, target.placementId)) {
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      _markFullSync();
+      onVisualChange();
+    }
   }
 
   void _discardPendingKittyAssembly(int imageId) {
@@ -957,13 +1330,42 @@ final class SessionSlot {
     }
   }
 
+  void _discardPendingKittyAnimAssembly((int, int) key) {
+    final removed = _pendingKittyAnimAssemblies.remove(key);
+    if (removed != null) {
+      _pendingKittyAnimAssemblyBytes -= removed.receivedWireBytes;
+    }
+  }
+
+  void _discardPendingKittyAnimAssembliesForImage(int imageId) {
+    final keys = [
+      for (final key in _pendingKittyAnimAssemblies.keys)
+        if (key.$1 == imageId) key,
+    ];
+    for (final key in keys) {
+      _discardPendingKittyAnimAssembly(key);
+    }
+  }
+
+  void _clearPendingKittyAnimAssemblies() {
+    _pendingKittyAnimAssemblies.clear();
+    _pendingKittyAnimAssemblyBytes = 0;
+  }
+
   void _clearPendingKittyAssemblies() {
     _pendingKittyAssemblies.clear();
     _pendingKittyAssemblyBytes = 0;
+    _clearPendingKittyAnimAssemblies();
+    _deferredKittyPlayback.clear();
   }
 
   void _failCorruptKittyAssembly(int imageId) {
     _discardPendingKittyAssembly(imageId);
+    unawaited(machine.handle(.corruptFrame));
+  }
+
+  void _failCorruptKittyAnimAssembly((int, int) key) {
+    _discardPendingKittyAnimAssembly(key);
     unawaited(machine.handle(.corruptFrame));
   }
 
@@ -1042,4 +1444,92 @@ final class _PendingKittyAssembly {
       totalDecodedBytes == chunk.totalDecodedBytes &&
       totalWireBytes == chunk.totalWireBytes &&
       chunkCount == chunk.chunkCount;
+}
+
+final class _PendingKittyAnimAssembly {
+  final int imageId;
+  final int frameNumber;
+  final int gapMs;
+  final int version;
+  final int pixelWidth;
+  final int pixelHeight;
+  final int gridCols;
+  final int gridRows;
+  final int format;
+  final KittyChunkEncoding encoding;
+  final int totalDecodedBytes;
+  final int totalWireBytes;
+  final int chunkCount;
+  final BytesBuilder builder = BytesBuilder(copy: false);
+  int nextChunkIndex = 1;
+  int receivedWireBytes;
+
+  _PendingKittyAnimAssembly._({
+    required this.imageId,
+    required this.frameNumber,
+    required this.gapMs,
+    required this.version,
+    required this.pixelWidth,
+    required this.pixelHeight,
+    required this.gridCols,
+    required this.gridRows,
+    required this.format,
+    required this.encoding,
+    required this.totalDecodedBytes,
+    required this.totalWireBytes,
+    required this.chunkCount,
+    required this.receivedWireBytes,
+  });
+
+  factory _PendingKittyAnimAssembly.fromFirstChunk(
+    CastKittyAnimationFrameChunk chunk,
+  ) {
+    final assembly = _PendingKittyAnimAssembly._(
+      imageId: chunk.imageId,
+      frameNumber: chunk.frameNumber,
+      gapMs: chunk.gapMs,
+      version: chunk.version,
+      pixelWidth: chunk.pixelWidth,
+      pixelHeight: chunk.pixelHeight,
+      gridCols: chunk.gridCols,
+      gridRows: chunk.gridRows,
+      format: chunk.format,
+      encoding: chunk.encoding,
+      totalDecodedBytes: chunk.totalDecodedBytes,
+      totalWireBytes: chunk.totalWireBytes,
+      chunkCount: chunk.chunkCount,
+      receivedWireBytes: chunk.data.length,
+    );
+    assembly.builder.add(chunk.data);
+    return assembly;
+  }
+
+  bool matchesHeader(CastKittyAnimationFrameChunk chunk) =>
+      imageId == chunk.imageId &&
+      frameNumber == chunk.frameNumber &&
+      gapMs == chunk.gapMs &&
+      version == chunk.version &&
+      pixelWidth == chunk.pixelWidth &&
+      pixelHeight == chunk.pixelHeight &&
+      gridCols == chunk.gridCols &&
+      gridRows == chunk.gridRows &&
+      format == chunk.format &&
+      encoding == chunk.encoding &&
+      totalDecodedBytes == chunk.totalDecodedBytes &&
+      totalWireBytes == chunk.totalWireBytes &&
+      chunkCount == chunk.chunkCount;
+}
+
+final class _DeferredKittyPlayback {
+  final KittyAnimationPlayback? playback;
+  final int? loopCount;
+  final int? currentFrameNumber;
+  final int? frame1GapMs;
+
+  const _DeferredKittyPlayback({
+    this.playback,
+    this.loopCount,
+    this.currentFrameNumber,
+    this.frame1GapMs,
+  });
 }

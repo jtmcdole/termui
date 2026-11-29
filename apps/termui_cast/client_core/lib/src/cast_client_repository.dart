@@ -666,6 +666,8 @@ final class CastClientRepository {
         _attachedPortGroups[chunk.sessionId]?.slot.ingestScrollbackChunk(chunk);
       case final KittyImageChunkFrame chunk:
         _attachedPortGroups[chunk.sessionId]?.slot.ingestKittyImageChunk(chunk);
+      case final KittyStateFrame frame:
+        _attachedPortGroups[frame.sessionId]?.slot.ingestKittyStateFrame(frame);
       case final ClipboardFrame frame:
         _handleClipboardForPorts(frame);
       case final SessionClosedFrame frame:
