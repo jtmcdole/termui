@@ -1005,6 +1005,9 @@ void main() {
       // and must NOT wipe an already-staged fterm update directory!
       await winSvc.installCompanion(CompanionBinary.caster);
       expect(Directory(winV11Staged.stagedPayloadPath).existsSync(), isTrue);
+      // Release winSvc's shared .fterm-instance.lock handle so Windows
+      // per-handle LockFileEx permits winRollbackSvc to upgrade to exclusive.
+      winSvc.dispose();
 
       await winRollbackSvc.applyStagedUpdateAndExit(
         winV11Staged,
