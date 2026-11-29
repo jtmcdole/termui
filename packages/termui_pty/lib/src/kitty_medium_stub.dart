@@ -19,3 +19,27 @@ KittyMediumReadResult readPlatformKittyMedium(
   bool unlink = true,
   bool Function(Uint8List bytes)? shouldUnlink,
 }) => const KittyMediumReadUnsupported();
+
+/// Asynchronously reads (and optionally unlinks/inflates/normalizes) a local
+/// Kitty medium payload off the UI isolate on `dart:io` platforms. Always
+/// returns [KittyMediumReadUnsupported] on Web.
+///
+/// [format] must be `24` (RGB24, expanded to RGBA32) or `32` (RGBA32).
+Future<KittyMediumReadResult> readPlatformKittyMediumAsync(
+  String medium,
+  Uint8List encodedPathBytes, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  bool unlink = true,
+  bool compressed = false,
+  int format = 32,
+  int expectedWidth = 0,
+  int expectedHeight = 0,
+  bool Function()? isStillNeeded,
+  bool Function()? isAllowed,
+}) async => const KittyMediumReadUnsupported();
+
+/// Shuts down the shared background Kitty media worker immediately if idle.
+/// No-op on non-`dart:io` platforms.
+void shutdownKittyMediaWorker() {}

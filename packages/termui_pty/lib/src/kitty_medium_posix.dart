@@ -534,6 +534,47 @@ KittyMediumReadResult readPosixKittyFile({
   }
 }
 
+/// Safely validates and unlinks a Kitty Graphics Protocol temp/shm file on
+/// Linux/macOS without reading its contents.
+bool unlinkPosixKittyFile({
+  required String rootDir,
+  required List<String> relativeSegments,
+  required String leafName,
+  int offset = 0,
+  int? size,
+  int minBytes = 0,
+  int maxBytes = 16 * 1024 * 1024,
+}) {
+  final lib = _loadPosixBindings();
+  if (lib == null) return false;
+  final dirFd = _openDirectoryWalk(lib, rootDir, relativeSegments);
+  if (dirFd < 0) return false;
+  final leafPtr = _allocCString(lib, leafName);
+  if (leafPtr == nullptr) {
+    lib.close(dirFd);
+    return false;
+  }
+  try {
+    final stat = _statAtNoFollow(lib, dirFd, leafPtr);
+    if (stat == null ||
+        (stat.mode & _sIfmt) != _sIfreg ||
+        stat.uid != lib.geteuid() ||
+        !kittyMediumSliceFitsBounds(
+          stat.size,
+          offset: offset,
+          size: size,
+          minBytes: minBytes,
+          maxBytes: maxBytes,
+        )) {
+      return false;
+    }
+    return lib.unlinkat(dirFd, leafPtr, 0) == 0;
+  } finally {
+    lib.free(leafPtr);
+    lib.close(dirFd);
+  }
+}
+
 /// Safely opens and reads a local regular file (`t=f`) on Linux/macOS without
 /// ever unlinking the target.
 ///

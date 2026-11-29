@@ -907,6 +907,7 @@ final class VirtualTerminal implements TerminalHandler {
   bool _allowLocalKittyMedia;
   bool _allowLocalKittyShm;
   bool _allowLocalKittyFiles;
+  bool _asyncLocalKittyMedia;
   bool _disposed = false;
   bool _drainingReplyQueue = false;
   int _clipboardReadEpoch = 0;
@@ -1000,6 +1001,20 @@ final class VirtualTerminal implements TerminalHandler {
     _kittyApcHandlerInstance?.allowLocalFiles = value;
   }
 
+  /// Whether local file/shm (`t=t`/`t=s`/`t=f`) raw RGB/RGBA Kitty uploads read
+  /// and unlink files on a background worker isolate instead of blocking the UI
+  /// isolate.
+  ///
+  /// Defaults to `false`.
+  bool get asyncLocalKittyMedia => _asyncLocalKittyMedia;
+
+  /// Updates whether local Kitty media reads are dispatched to the background
+  /// worker isolate at runtime.
+  set asyncLocalKittyMedia(bool value) {
+    _asyncLocalKittyMedia = value;
+    _kittyApcHandlerInstance?.asyncLocalMedia = value;
+  }
+
   KittyApcHandler get _kittyApcHandler =>
       _kittyApcHandlerInstance ??= KittyApcHandler(
         registry: imageRegistry,
@@ -1016,6 +1031,8 @@ final class VirtualTerminal implements TerminalHandler {
         allowLocalMedia: _allowLocalKittyMedia,
         allowLocalShm: _allowLocalKittyShm,
         allowLocalFiles: _allowLocalKittyFiles,
+        asyncLocalMedia: _asyncLocalKittyMedia,
+        onAsyncImageReady: _notifyListeners,
       );
 
   late final AudioApcHandler _audioApcHandler = AudioApcHandler(
@@ -1049,6 +1066,7 @@ final class VirtualTerminal implements TerminalHandler {
     bool allowLocalKittyMedia = false,
     bool? allowLocalKittyShm,
     bool allowLocalKittyFiles = false,
+    bool asyncLocalKittyMedia = false,
     this.allowClipboardWrite = true,
     this.allowClipboardRead = false,
     this.onClipboardRead,
@@ -1056,6 +1074,7 @@ final class VirtualTerminal implements TerminalHandler {
   }) : _allowLocalKittyMedia = allowLocalKittyMedia,
        _allowLocalKittyShm = allowLocalKittyShm ?? allowLocalKittyMedia,
        _allowLocalKittyFiles = allowLocalKittyFiles,
+       _asyncLocalKittyMedia = asyncLocalKittyMedia,
        width = math.max(1, width),
        _colorScheme =
            colorScheme ?? theme?.brightness ?? TerminalBrightness.dark,

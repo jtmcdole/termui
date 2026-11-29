@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -354,3 +356,578 @@ KittyMediumReadResult readPlatformKittyMedium(
     shouldUnlink: shouldUnlink,
   );
 }
+
+const Duration _mediaWorkerIdleTimeout = Duration(milliseconds: 500);
+
+typedef _MediaWorkerRequest = ({
+  int id,
+  String medium,
+  Uint8List encodedPathBytes,
+  int maxBytes,
+  int offset,
+  int? size,
+  bool unlink,
+  bool compressed,
+  int format,
+  int expectedWidth,
+  int expectedHeight,
+});
+
+typedef _MediaWorkerUnlinkItem = ({
+  String medium,
+  Uint8List encodedPathBytes,
+  int offset,
+  int? size,
+  int minBytes,
+  int maxBytes,
+});
+
+typedef _MediaWorkerBatch = ({
+  _MediaWorkerRequest? request,
+  List<_MediaWorkerUnlinkItem> unlinkBatch,
+});
+
+enum _WorkerStatus { ok, notFound, tooLarge, invalid, unsupported }
+
+typedef _MediaWorkerResponse = ({
+  int id,
+  _WorkerStatus status,
+  TransferableTypedData? data,
+});
+
+Uint8List? _normalizeWorkerPixels({
+  required Uint8List rawBytes,
+  required bool compressed,
+  required int maxBytes,
+  required int format,
+  required int expectedWidth,
+  required int expectedHeight,
+}) {
+  if (format != 24 && format != 32) return null;
+  final bytes = compressed
+      ? inflateKittyZlibBounded(
+          rawBytes,
+          maxBytes: maxBytes,
+          decoder: zlib.decoder,
+        )
+      : rawBytes;
+  if (bytes == null) return null;
+  if (expectedWidth <= 0 || expectedHeight <= 0) {
+    return format == 32 ? bytes : null;
+  }
+  final pixelCount = expectedWidth * expectedHeight;
+  if (format == 24) {
+    return bytes.length < pixelCount * 3
+        ? null
+        : convertKittyRgb24ToRgba32(bytes, pixelCount);
+  }
+  final needed = pixelCount * 4;
+  if (bytes.length < needed) return null;
+  return bytes.length == needed
+      ? bytes
+      : Uint8List.sublistView(bytes, 0, needed);
+}
+
+void _unlinkMediumBestEffort(_MediaWorkerUnlinkItem item) {
+  if (item.medium != 't' && item.medium != 's') return;
+  final String decoded;
+  try {
+    decoded = utf8.decode(item.encodedPathBytes);
+  } on FormatException {
+    return;
+  }
+  if (decoded.isEmpty || decoded.contains('\x00')) return;
+  if (item.medium == 's' && Platform.isMacOS) {
+    unlinkMacosPosixShm(
+      decoded,
+      offset: item.offset,
+      size: item.size,
+      minBytes: item.minBytes,
+      maxBytes: item.maxBytes,
+    );
+    return;
+  }
+  final resolved = _resolveTarget(item.medium, decoded);
+  final targetPath = resolved.fullPath;
+  if (resolved.notFound || targetPath == null) return;
+  if (!Platform.isWindows) {
+    unlinkPosixKittyFile(
+      rootDir: resolved.rootDir!,
+      relativeSegments: resolved.relativeSegments,
+      leafName: resolved.leafName!,
+      offset: item.offset,
+      size: item.size,
+      minBytes: item.minBytes,
+      maxBytes: item.maxBytes,
+    );
+    return;
+  }
+  final entityType = FileSystemEntity.typeSync(targetPath, followLinks: false);
+  if (entityType == FileSystemEntityType.file) {
+    final file = File(targetPath);
+    final len = file.lengthSync();
+    if (kittyMediumSliceFitsBounds(
+      len,
+      offset: item.offset,
+      size: item.size,
+      minBytes: item.minBytes,
+      maxBytes: item.maxBytes,
+    )) {
+      _deleteBestEffort(file);
+    }
+  }
+}
+
+_MediaWorkerResponse _statusResponse(int id, _WorkerStatus status) =>
+    (id: id, status: status, data: null);
+
+_MediaWorkerResponse _executeWorkerRequest(_MediaWorkerRequest message) {
+  Uint8List? validatedPixels;
+  var normalizedTooLarge = false;
+  var normalizedAttempted = false;
+
+  bool validate(Uint8List rawBytes) {
+    normalizedAttempted = true;
+    try {
+      validatedPixels = _normalizeWorkerPixels(
+        rawBytes: rawBytes,
+        compressed: message.compressed,
+        maxBytes: message.maxBytes,
+        format: message.format,
+        expectedWidth: message.expectedWidth,
+        expectedHeight: message.expectedHeight,
+      );
+    } on KittyPayloadTooLargeException {
+      normalizedTooLarge = true;
+      validatedPixels = null;
+    }
+    return validatedPixels != null;
+  }
+
+  final result = readPlatformKittyMedium(
+    message.medium,
+    message.encodedPathBytes,
+    maxBytes: message.maxBytes,
+    offset: message.offset,
+    size: message.size,
+    unlink: message.unlink,
+    shouldUnlink: message.unlink ? validate : null,
+  );
+  if (result case KittyMediumReadOk(:final bytes)) {
+    if (!normalizedAttempted) validate(bytes);
+    return _finalizeOkWorkerResponse(
+      message.id,
+      validatedPixels,
+      tooLarge: normalizedTooLarge,
+    );
+  }
+  return switch (result) {
+    KittyMediumReadOk() => _statusResponse(message.id, .invalid),
+    KittyMediumReadNotFound() => _statusResponse(message.id, .notFound),
+    KittyMediumReadTooLarge() => _statusResponse(message.id, .tooLarge),
+    KittyMediumReadInvalid() => _statusResponse(message.id, .invalid),
+    KittyMediumReadUnsupported() => _statusResponse(message.id, .unsupported),
+    KittyMediumReadCancelled() => _statusResponse(message.id, .invalid),
+  };
+}
+
+_MediaWorkerResponse _finalizeOkWorkerResponse(
+  int id,
+  Uint8List? normalized, {
+  required bool tooLarge,
+}) {
+  if (normalized == null) {
+    return _statusResponse(id, tooLarge ? .tooLarge : .invalid);
+  }
+  return (
+    id: id,
+    status: .ok,
+    data: TransferableTypedData.fromList(<Uint8List>[normalized]),
+  );
+}
+
+void _handleWorkerBatch(SendPort replyPort, _MediaWorkerBatch batch) {
+  // Run pending unlinks before sending the request reply so clients that reuse
+  // temp or shm names immediately after OK never race with a delayed unlink.
+  for (final item in batch.unlinkBatch) {
+    try {
+      _unlinkMediumBestEffort(item);
+    } on Object {
+      // Best-effort cleanup; never allow an unlink failure to crash the worker.
+    }
+  }
+  final req = batch.request;
+  if (req == null) {
+    replyPort.send(_statusResponse(0, .ok));
+    return;
+  }
+  try {
+    replyPort.send(_executeWorkerRequest(req));
+  } on Object {
+    replyPort.send(_statusResponse(req.id, .invalid));
+  }
+}
+
+void _kittyMediaWorkerEntry(SendPort replyPort) {
+  final receivePort = ReceivePort();
+  replyPort.send(receivePort.sendPort);
+  receivePort.listen((Object? message) {
+    if (message == null) {
+      receivePort.close();
+      return;
+    }
+    if (message is _MediaWorkerBatch) {
+      _handleWorkerBatch(replyPort, message);
+    }
+  });
+}
+
+final class _QueuedMediaJob {
+  final _MediaWorkerRequest request;
+  final bool Function()? isStillNeeded;
+  final bool Function()? isAllowed;
+  final Completer<KittyMediumReadResult> completer;
+
+  _QueuedMediaJob(
+    this.request,
+    this.isStillNeeded,
+    this.isAllowed,
+    this.completer,
+  );
+}
+
+final class _KittyMediaWorkerClient {
+  static const int _maxQueuedJobs = 64;
+  static const int _maxPendingUnlinks = 128;
+  static const int _maxEncodedPathBytes = 4096;
+
+  ReceivePort? _receivePort;
+  ReceivePort? _exitPort;
+  SendPort? _workerPort;
+  Future<SendPort?>? _startingFuture;
+  Timer? _idleTimer;
+  int _nextId = 1;
+  bool _workerBusy = false;
+  bool _pumpScheduled = false;
+  final List<_QueuedMediaJob> _queued = <_QueuedMediaJob>[];
+  final List<_MediaWorkerUnlinkItem> _pendingUnlinks =
+      <_MediaWorkerUnlinkItem>[];
+  final List<Completer<KittyMediumReadResult>> _pendingCancelled =
+      <Completer<KittyMediumReadResult>>[];
+  final List<Completer<KittyMediumReadResult>> _inFlightCancelled =
+      <Completer<KittyMediumReadResult>>[];
+  final Map<int, Completer<KittyMediumReadResult>> _pending =
+      <int, Completer<KittyMediumReadResult>>{};
+
+  Future<SendPort?> _ensureWorker() {
+    final existing = _workerPort;
+    if (existing != null) return Future<SendPort?>.value(existing);
+    final inFlight = _startingFuture;
+    if (inFlight != null) return inFlight;
+
+    final handshake = Completer<SendPort?>();
+    final port = ReceivePort();
+    final exitPort = ReceivePort();
+    _receivePort = port;
+    _exitPort = exitPort;
+    Zone.root.run(() {
+      port.listen(
+        (Object? message) => _handleWorkerMessage(handshake, message),
+      );
+      exitPort.listen((_) => _handleWorkerExit(handshake, port, exitPort));
+    });
+
+    final startFuture =
+        Isolate.spawn(
+          _kittyMediaWorkerEntry,
+          port.sendPort,
+          onExit: exitPort.sendPort,
+          debugName: 'kitty_media_reader',
+        ).then((_) => handshake.future).catchError((Object _) {
+          _startingFuture = null;
+          port.close();
+          exitPort.close();
+          if (identical(_receivePort, port)) _receivePort = null;
+          if (identical(_exitPort, exitPort)) _exitPort = null;
+          return null;
+        });
+    _startingFuture = startFuture;
+    return startFuture;
+  }
+
+  void _completeCancelled(List<Completer<KittyMediumReadResult>> list) {
+    if (list.isEmpty) return;
+    final copy = [...list];
+    list.clear();
+    for (final completer in copy) {
+      if (!completer.isCompleted) {
+        completer.complete(const KittyMediumReadCancelled());
+      }
+    }
+  }
+
+  void _handleWorkerMessage(Completer<SendPort?> handshake, Object? message) {
+    if (message is SendPort) {
+      _workerPort = message;
+      _startingFuture = null;
+      if (!handshake.isCompleted) handshake.complete(message);
+      return;
+    }
+    if (message is! _MediaWorkerResponse) return;
+    _workerBusy = false;
+    _completeCancelled(_inFlightCancelled);
+    if (message.id != 0) {
+      final completer = _pending.remove(message.id);
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(_decodeResponse(message));
+      }
+    }
+    _pump();
+  }
+
+  void _handleWorkerExit(
+    Completer<SendPort?> handshake,
+    ReceivePort expectedPort,
+    ReceivePort expectedExitPort,
+  ) {
+    if (!identical(_receivePort, expectedPort)) return;
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    _workerPort = null;
+    _startingFuture = null;
+    _workerBusy = false;
+    _receivePort = null;
+    _exitPort = null;
+    expectedPort.close();
+    expectedExitPort.close();
+    final failedBeforeReady = !handshake.isCompleted;
+    if (failedBeforeReady) handshake.complete(null);
+    _completeCancelled(_inFlightCancelled);
+    if (_pending.isNotEmpty) {
+      final inFlight = [..._pending.values];
+      _pending.clear();
+      for (final completer in inFlight) {
+        if (!completer.isCompleted) {
+          completer.complete(const KittyMediumReadInvalid());
+        }
+      }
+    }
+    if (!failedBeforeReady &&
+        (_queued.isNotEmpty || _pendingUnlinks.isNotEmpty)) {
+      _schedulePump();
+    }
+  }
+
+  static KittyMediumReadResult _decodeResponse(_MediaWorkerResponse res) =>
+      switch (res.status) {
+        .ok => KittyMediumReadOk(res.data!.materialize().asUint8List()),
+        .notFound => const KittyMediumReadNotFound(),
+        .tooLarge => const KittyMediumReadTooLarge(),
+        .unsupported => const KittyMediumReadUnsupported(),
+        .invalid => const KittyMediumReadInvalid(),
+      };
+
+  Future<KittyMediumReadResult> read(
+    _MediaWorkerRequest req, {
+    bool Function()? isStillNeeded,
+    bool Function()? isAllowed,
+  }) {
+    _idleTimer?.cancel();
+    if (req.encodedPathBytes.length > _maxEncodedPathBytes) {
+      return Future<KittyMediumReadResult>.value(
+        const KittyMediumReadInvalid(),
+      );
+    }
+    _pruneSupersededQueued();
+    if (_queued.length >= _maxQueuedJobs) {
+      return Future<KittyMediumReadResult>.value(
+        const KittyMediumReadTooLarge(),
+      );
+    }
+    final completer = Completer<KittyMediumReadResult>();
+    _queued.add(_QueuedMediaJob(req, isStillNeeded, isAllowed, completer));
+    _schedulePump();
+    return completer.future;
+  }
+
+  void _schedulePump() {
+    if (_workerBusy || _pumpScheduled) return;
+    if (_workerPort != null) {
+      _pumpScheduled = true;
+      scheduleMicrotask(() {
+        _pumpScheduled = false;
+        _pump();
+      });
+      return;
+    }
+    unawaited(
+      _ensureWorker().then((port) {
+        if (port == null) {
+          _failAllQueuedUnsupported();
+          return;
+        }
+        _pump();
+      }),
+    );
+  }
+
+  void _failAllQueuedUnsupported() {
+    for (final job in _queued) {
+      if (!job.completer.isCompleted) {
+        job.completer.complete(const KittyMediumReadUnsupported());
+      }
+    }
+    _queued.clear();
+    _pendingUnlinks.clear();
+    _completeCancelled(_pendingCancelled);
+  }
+
+  static int _minBytesForRequest(_MediaWorkerRequest req) {
+    if (req.expectedWidth <= 0 || req.expectedHeight <= 0) return 0;
+    final bpp = req.format == 24 ? 3 : 4;
+    return req.expectedWidth * req.expectedHeight * bpp;
+  }
+
+  void _pruneSupersededQueued() {
+    if (_queued.isEmpty) return;
+    var writeIdx = 0;
+    for (var i = 0; i < _queued.length; i++) {
+      final job = _queued[i];
+      if (!(job.isAllowed?.call() ?? true)) {
+        if (!job.completer.isCompleted) {
+          job.completer.complete(const KittyMediumReadUnsupported());
+        }
+        continue;
+      }
+      if (job.isStillNeeded?.call() ?? true) {
+        _queued[writeIdx++] = job;
+        continue;
+      }
+      final req = job.request;
+      if (req.unlink &&
+          !req.compressed &&
+          _pendingUnlinks.length < _maxPendingUnlinks) {
+        _pendingUnlinks.add((
+          medium: req.medium,
+          encodedPathBytes: req.encodedPathBytes,
+          offset: req.offset,
+          size: req.size,
+          minBytes: _minBytesForRequest(req),
+          maxBytes: req.maxBytes,
+        ));
+        _pendingCancelled.add(job.completer);
+      } else if (!job.completer.isCompleted) {
+        job.completer.complete(const KittyMediumReadCancelled());
+      }
+    }
+    _queued.length = writeIdx;
+  }
+
+  void _pump() {
+    if (_workerBusy) return;
+    final port = _workerPort;
+    if (port == null) return;
+    _pruneSupersededQueued();
+    if (_queued.isNotEmpty) {
+      // Stale frames were already pruned above; FIFO dispatch preserves
+      // fairness across sibling terminals sharing the worker.
+      final next = _queued.removeAt(0);
+      final unlinks = _takePendingUnlinks();
+      _inFlightCancelled.addAll(_pendingCancelled);
+      _pendingCancelled.clear();
+      _workerBusy = true;
+      _pending[next.request.id] = next.completer;
+      port.send((request: next.request, unlinkBatch: unlinks));
+      return;
+    }
+    if (_pendingUnlinks.isNotEmpty) {
+      final unlinks = _takePendingUnlinks();
+      _inFlightCancelled.addAll(_pendingCancelled);
+      _pendingCancelled.clear();
+      _workerBusy = true;
+      port.send((request: null, unlinkBatch: unlinks));
+      return;
+    }
+    if (_pending.isEmpty) _resetIdleTimer();
+  }
+
+  List<_MediaWorkerUnlinkItem> _takePendingUnlinks() {
+    if (_pendingUnlinks.isEmpty) return const <_MediaWorkerUnlinkItem>[];
+    final copy = [..._pendingUnlinks];
+    _pendingUnlinks.clear();
+    return copy;
+  }
+
+  void _resetIdleTimer() {
+    _idleTimer?.cancel();
+    _idleTimer = Zone.root.run(
+      () => Timer(_mediaWorkerIdleTimeout, _shutdownIfIdle),
+    );
+  }
+
+  void _shutdownIfIdle() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    if (_workerBusy ||
+        _pending.isNotEmpty ||
+        _queued.isNotEmpty ||
+        _pendingUnlinks.isNotEmpty) {
+      return;
+    }
+    final port = _workerPort;
+    _workerPort = null;
+    _receivePort?.close();
+    _receivePort = null;
+    _exitPort?.close();
+    _exitPort = null;
+    port?.send(null);
+  }
+}
+
+final _KittyMediaWorkerClient _mediaWorkerClient = _KittyMediaWorkerClient();
+
+/// Shuts down the shared background Kitty media worker immediately if idle,
+/// canceling its idle timer and closing its receive ports.
+void shutdownKittyMediaWorker() => _mediaWorkerClient._shutdownIfIdle();
+
+/// Asynchronously reads, validates, unlinks (when [unlink] is true), and
+/// optionally inflates/normalizes a local Kitty medium payload on a persistent
+/// background worker isolate, returning bytes via zero-copy
+/// [TransferableTypedData].
+///
+/// [format] must be `24` (RGB24, expanded to RGBA32) or `32` (RGBA32); other
+/// values fail with [KittyMediumReadInvalid]. When [isAllowed] returns `false`
+/// before dispatch, the request completes with [KittyMediumReadUnsupported]
+/// without unlinking. When [isStillNeeded] returns `false` before dispatch, the
+/// worker skips reading and completes with [KittyMediumReadCancelled] after
+/// running any eligible unlink.
+Future<KittyMediumReadResult> readPlatformKittyMediumAsync(
+  String medium,
+  Uint8List encodedPathBytes, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  bool unlink = true,
+  bool compressed = false,
+  int format = 32,
+  int expectedWidth = 0,
+  int expectedHeight = 0,
+  bool Function()? isStillNeeded,
+  bool Function()? isAllowed,
+}) => _mediaWorkerClient.read(
+  (
+    id: _mediaWorkerClient._nextId++,
+    medium: medium,
+    encodedPathBytes: encodedPathBytes,
+    maxBytes: maxBytes,
+    offset: offset,
+    size: size,
+    unlink: unlink,
+    compressed: compressed,
+    format: format,
+    expectedWidth: expectedWidth,
+    expectedHeight: expectedHeight,
+  ),
+  isStillNeeded: isStillNeeded,
+  isAllowed: isAllowed,
+);

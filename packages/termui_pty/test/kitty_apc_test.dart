@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:termui/termui.dart';
+import 'package:termui_pty/src/kitty_medium_io.dart'
+    hide shutdownKittyMediaWorker;
 import 'package:termui_pty/src/kitty_shm_macos.dart';
 import 'package:termui_pty/termui_pty.dart';
 import 'package:test/test.dart';
@@ -1318,6 +1320,477 @@ void main() {
         vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=358,m=1;AQID/w%3D%3D\x1b\\');
         vt.writeString('\x1b_Gm=0;AAAA\x1b\\');
         expect(replies.single, startsWith('\x1b_Gi=358;EINVAL:'));
+      },
+    );
+
+    test(
+      'asyncLocalKittyMedia reads t=t off-thread, preserves placements, unlinks file, and rolls back missing files',
+      () async {
+        final rgba = Uint8List.fromList([
+          10, 20, 30, 255, // pixel 0
+          40, 50, 60, 255, // pixel 1
+        ]);
+        final tempFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-async-$pid.rgba',
+        )..writeAsBytesSync(rgba);
+        addTearDown(() {
+          if (tempFile.existsSync()) tempFile.deleteSync();
+        });
+
+        final okCompleter = Completer<String>();
+        final missingCompleter = Completer<String>();
+        var listenerCalls = 0;
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            if (reply.contains('i=401') && !okCompleter.isCompleted) {
+              okCompleter.complete(reply);
+            } else if (reply.contains('i=402') &&
+                !missingCompleter.isCompleted) {
+              missingCompleter.complete(reply);
+            }
+          },
+        );
+        vt.addListener(() => listenerCalls++);
+
+        // 1. Valid t=t file: registers placeholder + placement synchronously,
+        // then populates pixels and unlinks file asynchronously.
+        final pathB64 = base64Encode(utf8.encode(tempFile.path));
+        vt.writeString(
+          '\x1b_Ga=T,f=32,s=2,v=1,c=2,r=1,i=401,t=t;$pathB64\x1b\\',
+        );
+        final placeholder = vt.imageRegistry.lookupImage(401);
+        expect(placeholder, isNotNull);
+        expect(placeholder!.pixelWidth, equals(2));
+        expect(placeholder.pixelHeight, equals(1));
+        expect(placeholder.rgbaPixels, isEmpty);
+        expect(vt.imageRegistry.allPlacements, hasLength(1));
+
+        final listenersBeforeReady = listenerCalls;
+        final okReply = await okCompleter.future.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(okReply, equals('\x1b_Gi=401;OK\x1b\\'));
+        expect(listenerCalls, greaterThan(listenersBeforeReady));
+        final loaded = vt.imageRegistry.lookupImage(401);
+        expect(loaded, isNotNull);
+        expect(loaded!.rgbaPixels, equals(rgba));
+        expect(tempFile.existsSync(), isFalse);
+
+        // 2. Missing t=t file: rolls back placeholder and replies ENOENT.
+        final missingPath =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-missing-$pid.rgba';
+        final missingB64 = base64Encode(utf8.encode(missingPath));
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=402,t=t;$missingB64\x1b\\');
+        final missingReply = await missingCompleter.future.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(missingReply, startsWith('\x1b_Gi=402;ENOENT:'));
+        expect(vt.imageRegistry.lookupImage(402), isNull);
+
+        // 3. Burst of superseded t=t frames: freed frames skip reading but
+        // still unlink their temp files, while the latest frame loads cleanly.
+        final burstFiles = <File>[];
+        final latestCompleter = Completer<String>();
+        final burstVt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            if (reply.contains('i=415') && !latestCompleter.isCompleted) {
+              latestCompleter.complete(reply);
+            }
+          },
+        );
+        for (var id = 410; id <= 415; id++) {
+          final f = File(
+            '${Directory.systemTemp.path}/tty-graphics-protocol-burst-$pid-$id.rgba',
+          )..writeAsBytesSync(Uint8List.fromList([id & 0xFF, 2, 3, 255]));
+          burstFiles.add(f);
+          addTearDown(() {
+            if (f.existsSync()) f.deleteSync();
+          });
+          final b64 = base64Encode(utf8.encode(f.path));
+          burstVt.writeString(
+            '\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=$id,t=t;$b64\x1b\\',
+          );
+          if (id > 410) {
+            // Free the previous frame immediately (like double-buffered panning).
+            burstVt.writeString('\x1b_Ga=d,d=I,i=${id - 1}\x1b\\');
+          }
+        }
+        final latestReply = await latestCompleter.future.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(latestReply, equals('\x1b_Gi=415;OK\x1b\\'));
+        expect(
+          burstVt.imageRegistry.lookupImage(415)?.rgbaPixels,
+          equals(Uint8List.fromList([415 & 0xFF, 2, 3, 255])),
+        );
+        // Wait briefly for the worker's trailing unlink batch to finish.
+        for (var attempt = 0; attempt < 50; attempt++) {
+          if (burstFiles.every((f) => !f.existsSync())) break;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        for (final f in burstFiles) {
+          expect(f.existsSync(), isFalse);
+        }
+      },
+    );
+
+    test(
+      'asyncLocalKittyMedia preserves two-step a=t+a=p sizing, rolls back a=T buffer cells, and supports o=z, f=24, t=f, and runtime toggling',
+      () async {
+        final imageIdPattern = RegExp(r'i=(\d+)');
+        final replies = <int, Completer<String>>{};
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          allowLocalKittyFiles: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            final match = imageIdPattern.firstMatch(reply);
+            if (match == null) return;
+            final id = int.parse(match.group(1)!);
+            final completer = replies[id];
+            if (completer != null && !completer.isCompleted) {
+              completer.complete(reply);
+            }
+          },
+        );
+        expect(vt.asyncLocalKittyMedia, isTrue);
+
+        Future<String> waitReply(int id) =>
+            replies[id]!.future.timeout(const Duration(seconds: 5));
+
+        // 1. Two-step a=t followed immediately by a=p with explicit c=4,r=2
+        //    must keep updated grid dimensions and populate pixels.
+        final rgba = Uint8List.fromList([11, 22, 33, 255]);
+        final twoStepFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-twostep-$pid.rgba',
+        )..writeAsBytesSync(rgba);
+        addTearDown(() {
+          if (twoStepFile.existsSync()) twoStepFile.deleteSync();
+        });
+        replies[420] = Completer<String>();
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=420,t=t;'
+          '${base64Encode(utf8.encode(twoStepFile.path))}\x1b\\',
+        );
+        vt.writeString('\x1b[1;1H\x1b_Ga=p,i=420,c=4,r=2,C=1,q=2\x1b\\');
+        expect(await waitReply(420), equals('\x1b_Gi=420;OK\x1b\\'));
+        final twoStepImg = vt.imageRegistry.lookupImage(420);
+        expect(twoStepImg, isNotNull);
+        expect(twoStepImg!.rgbaPixels, equals(rgba));
+        expect(twoStepImg.gridCols, equals(4));
+        expect(twoStepImg.gridRows, equals(2));
+        expect(twoStepFile.existsSync(), isFalse);
+
+        // 2. a=T failure (missing file) clears U+10EEEE buffer cells and unregisters image.
+        final missingPath =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-missing-display-$pid.rgba';
+        replies[421] = Completer<String>();
+        vt.writeString(
+          '\x1b[4;1H\x1b_Ga=T,f=32,s=1,v=1,c=2,r=1,C=1,i=421,t=t;'
+          '${base64Encode(utf8.encode(missingPath))}\x1b\\',
+        );
+        expect(
+          vt.buffer.getCharacter(0, 3),
+          equals(kittyPlaceholderCell(0, 0)),
+        );
+        expect(await waitReply(421), startsWith('\x1b_Gi=421;ENOENT:'));
+        expect(vt.imageRegistry.lookupImage(421), isNull);
+        expect(vt.buffer.getCharacter(0, 3), equals(' '));
+        expect(vt.buffer.getCharacter(1, 3), equals(' '));
+
+        // 3. Valid o=z compressed f=24 RGB24 expands to RGBA32 and unlinks file.
+        final rgb24 = Uint8List.fromList([7, 8, 9, 10, 11, 12]);
+        final zFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-zlib-$pid.rgb.z',
+        )..writeAsBytesSync(zlib.encode(rgb24));
+        addTearDown(() {
+          if (zFile.existsSync()) zFile.deleteSync();
+        });
+        replies[422] = Completer<String>();
+        vt.writeString(
+          '\x1b_Ga=t,f=24,s=2,v=1,o=z,i=422,t=t;'
+          '${base64Encode(utf8.encode(zFile.path))}\x1b\\',
+        );
+        expect(await waitReply(422), equals('\x1b_Gi=422;OK\x1b\\'));
+        expect(
+          vt.imageRegistry.lookupImage(422)?.rgbaPixels,
+          equals(Uint8List.fromList([7, 8, 9, 255, 10, 11, 12, 255])),
+        );
+        expect(zFile.existsSync(), isFalse);
+
+        // 4. Truncated/invalid payload does NOT unlink the temp file.
+        final truncatedFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-trunc-$pid.rgba',
+        )..writeAsBytesSync(const [1, 2]);
+        addTearDown(() {
+          if (truncatedFile.existsSync()) truncatedFile.deleteSync();
+        });
+        replies[423] = Completer<String>();
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=423,t=t;'
+          '${base64Encode(utf8.encode(truncatedFile.path))}\x1b\\',
+        );
+        expect(await waitReply(423), startsWith('\x1b_Gi=423;EINVAL:'));
+        expect(vt.imageRegistry.lookupImage(423), isNull);
+        expect(truncatedFile.existsSync(), isTrue);
+
+        // 5. t=f regular file loads asynchronously without unlinking.
+        final regFile = File(
+          '${Directory.systemTemp.path}/kitty-async-regular-$pid.rgba',
+        )..writeAsBytesSync(rgba);
+        addTearDown(() {
+          if (regFile.existsSync()) regFile.deleteSync();
+        });
+        replies[424] = Completer<String>();
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=424,t=f;'
+          '${base64Encode(utf8.encode(regFile.path))}\x1b\\',
+        );
+        expect(await waitReply(424), equals('\x1b_Gi=424;OK\x1b\\'));
+        expect(vt.imageRegistry.lookupImage(424)?.rgbaPixels, equals(rgba));
+        expect(regFile.existsSync(), isTrue);
+
+        // 6. Bounded zlib inflation returns TooLarge (EFBIG) and preserves file;
+        //    unsupported format (100) returns Invalid and preserves file.
+        final bigZFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-bigz-$pid.z',
+        )..writeAsBytesSync(zlib.encode(Uint8List(64)));
+        addTearDown(() {
+          if (bigZFile.existsSync()) bigZFile.deleteSync();
+        });
+        final bigZRes = await readPlatformKittyMediumAsync(
+          't',
+          Uint8List.fromList(utf8.encode(bigZFile.path)),
+          maxBytes: 16,
+          compressed: true,
+          format: 32,
+          expectedWidth: 4,
+          expectedHeight: 4,
+        );
+        expect(bigZRes, isA<KittyMediumReadTooLarge>());
+        expect(bigZFile.existsSync(), isTrue);
+
+        final badFmtRes = await readPlatformKittyMediumAsync(
+          't',
+          Uint8List.fromList(utf8.encode(bigZFile.path)),
+          maxBytes: 1024,
+          format: 100,
+        );
+        expect(badFmtRes, isA<KittyMediumReadInvalid>());
+        expect(bigZFile.existsSync(), isTrue);
+
+        // 7. Runtime toggle on VirtualTerminal and PtyRouter.createSession forwarding.
+        vt.asyncLocalKittyMedia = false;
+        expect(vt.asyncLocalKittyMedia, isFalse);
+        final router = PtyRouter();
+        addTearDown(router.dispose);
+        final backend = _FakeRoutedBackend();
+        addTearDown(backend.dispose);
+        final session = router.createSession(
+          backend: backend,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+        );
+        expect(session.terminal.asyncLocalKittyMedia, isTrue);
+        shutdownKittyMediaWorker();
+      },
+    );
+
+    test(
+      'asyncLocalKittyMedia overlapping upload rollback restores original image and clears failed a=T placement',
+      () async {
+        final replies = <String>[];
+        final failCompleter = Completer<String>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            replies.add(reply);
+            if (reply.contains('ENOENT') && !failCompleter.isCompleted) {
+              failCompleter.complete(reply);
+            }
+          },
+        );
+        addTearDown(shutdownKittyMediaWorker);
+
+        // Seed real image i=450 synchronously first.
+        final origRgba = Uint8List.fromList([9, 8, 7, 255]);
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=450;${base64Encode(origRgba)}\x1b\\',
+        );
+        expect(vt.imageRegistry.lookupImage(450)?.rgbaPixels, equals(origRgba));
+
+        // Start two overlapping async uploads on i=450: first valid, second missing a=T.
+        final f1 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-overlap1-$pid.rgba',
+        )..writeAsBytesSync(const [1, 2, 3, 255]);
+        addTearDown(() {
+          if (f1.existsSync()) f1.deleteSync();
+        });
+        final missingPath =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-overlap2-missing-$pid.rgba';
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=450,t=t;'
+          '${base64Encode(utf8.encode(f1.path))}\x1b\\',
+        );
+        vt.writeString(
+          '\x1b[2;1H\x1b_Ga=T,f=32,s=1,v=1,c=2,r=1,C=1,i=450,p=7,t=t;'
+          '${base64Encode(utf8.encode(missingPath))}\x1b\\',
+        );
+
+        final errReply = await failCompleter.future.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(errReply, startsWith('\x1b_Gi=450,p=7;ENOENT:'));
+        // Must restore original committed image (not 0-byte placeholder) and remove p=7.
+        expect(vt.imageRegistry.lookupImage(450)?.rgbaPixels, equals(origRgba));
+        expect(vt.imageRegistry.lookupPlacement(450, 7), isNull);
+        expect(vt.buffer.getCharacter(0, 1), equals(' '));
+      },
+    );
+
+    test(
+      'asyncLocalKittyMedia suppresses stale replies after reset() and updates pipelined animation frame 1',
+      () async {
+        // 1. Mid-upload reset() suppresses stale async replies.
+        final resetReplies = <String>[];
+        final resetVt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: resetReplies.add,
+        );
+        final resetFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-reset-$pid.rgba',
+        )..writeAsBytesSync(const [4, 5, 6, 255]);
+        addTearDown(() {
+          if (resetFile.existsSync()) resetFile.deleteSync();
+          shutdownKittyMediaWorker();
+        });
+        resetVt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=460,t=t;'
+          '${base64Encode(utf8.encode(resetFile.path))}\x1b\\',
+        );
+        resetVt.reset();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(resetReplies, isEmpty);
+
+        // 2. Pipelined a=f after async root upload updates animation frame 1 when root completes.
+        final rootDone = Completer<String>();
+        final animVt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            if (reply.contains('i=461') &&
+                !reply.contains('r=2') &&
+                !rootDone.isCompleted) {
+              rootDone.complete(reply);
+            }
+          },
+        );
+        final rootPixels = Uint8List.fromList([20, 30, 40, 255]);
+        final animFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-anim-$pid.rgba',
+        )..writeAsBytesSync(rootPixels);
+        addTearDown(() {
+          if (animFile.existsSync()) animFile.deleteSync();
+        });
+        animVt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=461,t=t;'
+          '${base64Encode(utf8.encode(animFile.path))}\x1b\\',
+        );
+        // Pipeline frame 2 immediately while frame 1 is still reading off-thread.
+        animVt.writeString(
+          '\x1b_Ga=f,f=32,s=1,v=1,i=461,r=2;'
+          '${base64Encode(const [99, 88, 77, 255])}\x1b\\',
+        );
+        expect(
+          await rootDone.future.timeout(const Duration(seconds: 5)),
+          equals('\x1b_Gi=461;OK\x1b\\'),
+        );
+        final anim = animVt.imageRegistry.lookupAnimation(461);
+        expect(anim, isNotNull);
+        expect(anim!.frames.first.frameNumber, equals(1));
+        expect(anim.frames.first.imageData.rgbaPixels, equals(rootPixels));
+      },
+    );
+
+    test(
+      'asyncLocalKittyMedia enforces runtime policy revocation, format 24 dimension guard, and worker respawn',
+      () async {
+        final revokeCompleter = Completer<String>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            if (reply.contains('i=470') && !revokeCompleter.isCompleted) {
+              revokeCompleter.complete(reply);
+            }
+          },
+        );
+        addTearDown(shutdownKittyMediaWorker);
+
+        final f = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-revoke-$pid.rgba',
+        )..writeAsBytesSync(const [1, 2, 3, 255]);
+        addTearDown(() {
+          if (f.existsSync()) f.deleteSync();
+        });
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=470,t=t;'
+          '${base64Encode(utf8.encode(f.path))}\x1b\\',
+        );
+        // Revoke local media permission immediately before the worker finishes.
+        vt.allowLocalKittyMedia = false;
+        final reply = await revokeCompleter.future.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(
+          reply,
+          equals('\x1b_Gi=470;EINVAL:unsupported transmission medium\x1b\\'),
+        );
+        expect(vt.imageRegistry.lookupImage(470), isNull);
+
+        // format: 24 with default expectedWidth/Height == 0 returns Invalid.
+        final badRgb = await readPlatformKittyMediumAsync(
+          't',
+          Uint8List.fromList(utf8.encode(f.path)),
+          maxBytes: 1024,
+          unlink: false,
+          format: 24,
+        );
+        expect(badRgb, isA<KittyMediumReadInvalid>());
+
+        // Explicit shutdown + transparent respawn on next read.
+        shutdownKittyMediaWorker();
+        final respawnRes = await readPlatformKittyMediumAsync(
+          't',
+          Uint8List.fromList(utf8.encode(f.path)),
+          maxBytes: 1024,
+          unlink: false,
+          format: 32,
+          expectedWidth: 1,
+          expectedHeight: 1,
+        );
+        expect(respawnRes, isA<KittyMediumReadOk>());
+        expect((respawnRes as KittyMediumReadOk).bytes, equals([1, 2, 3, 255]));
       },
     );
   });

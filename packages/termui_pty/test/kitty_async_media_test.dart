@@ -1,0 +1,325 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:termui_pty/src/kitty_medium_io.dart'
+    hide shutdownKittyMediaWorker;
+import 'package:termui_pty/src/kitty_medium_posix.dart';
+import 'package:termui_pty/termui_pty.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group('Kitty async local media edge cases & worker bounds', () {
+    tearDown(shutdownKittyMediaWorker);
+
+    test(
+      'H1: rolls back I= mapping, a=t,U=1 virtual placement, and a=T,p=0 without erasing sibling placements',
+      () async {
+        final replies = <String>[];
+        var nextErrCompleter = Completer<String>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            replies.add(reply);
+            if (reply.contains('ENOENT') && !nextErrCompleter.isCompleted) {
+              nextErrCompleter.complete(reply);
+            }
+          },
+        );
+        final missingPath =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-h1-missing-$pid.rgba';
+        final missingB64 = base64Encode(utf8.encode(missingPath));
+
+        // H1a: valid I=77 followed by failing async I=77 restores I=77 mapping.
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,I=77;${base64Encode(const [9, 8, 7, 255])}\x1b\\',
+        );
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,I=77,t=t;$missingB64\x1b\\');
+        await nextErrCompleter.future.timeout(const Duration(seconds: 5));
+        vt.writeString('\x1b_Ga=p,I=77,p=5,c=1,r=1;\x1b\\');
+        expect(replies.last, contains(';OK'));
+
+        // H1b: failing async a=t,U=1,i=501,p=9 removes leaked virtual placement.
+        nextErrCompleter = Completer<String>();
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=501;${base64Encode(const [1, 2, 3, 255])}\x1b\\',
+        );
+        vt.writeString(
+          '\x1b_Ga=t,U=1,f=32,s=1,v=1,i=501,p=9,c=1,r=1,t=t;$missingB64\x1b\\',
+        );
+        await nextErrCompleter.future.timeout(const Duration(seconds: 5));
+        expect(vt.imageRegistry.lookupPlacement(501, 9), isNull);
+
+        // H1c: failing async a=T,p=0 on row 2 preserves sibling placement p=1 on row 1.
+        nextErrCompleter = Completer<String>();
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,f=32,s=1,v=1,i=502,p=1,c=1,r=1;'
+          '${base64Encode(const [4, 5, 6, 255])}\x1b\\',
+        );
+        final row1Before = vt.buffer.getCharacter(0, 0);
+        vt.writeString(
+          '\x1b[2;1H\x1b_Ga=T,f=32,s=1,v=1,i=502,p=0,c=1,r=1,t=t;$missingB64\x1b\\',
+        );
+        await nextErrCompleter.future.timeout(const Duration(seconds: 5));
+        expect(vt.imageRegistry.lookupPlacement(502, 1), isNotNull);
+        expect(vt.buffer.getCharacter(0, 0), equals(row1Before));
+      },
+    );
+
+    test(
+      'H2: pipelined a=f,c=1 and a=c materialize async root on demand without EINVAL or double-charging maxAnimationBytes',
+      () async {
+        final rootPixels = Uint8List.fromList([
+          10, 20, 30, 255, 40, 50, 60, 255, //
+          70, 80, 90, 255, 100, 110, 120, 255,
+        ]);
+        final frame2Pixels = Uint8List.fromList(List<int>.filled(16, 0x80));
+        final asyncFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-h2-async-$pid.rgba',
+        )..writeAsBytesSync(rootPixels);
+        final syncFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-h2-sync-$pid.rgba',
+        )..writeAsBytesSync(rootPixels);
+        addTearDown(() {
+          if (asyncFile.existsSync()) asyncFile.deleteSync();
+          if (syncFile.existsSync()) syncFile.deleteSync();
+        });
+
+        final replies = <String>[];
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: replies.add,
+        );
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=510,t=t;'
+          '${base64Encode(utf8.encode(asyncFile.path))}\x1b\\',
+        );
+        vt.writeString(
+          '\x1b_Ga=f,i=510,c=1,f=32,s=2,v=2;${base64Encode(frame2Pixels)}\x1b\\',
+        );
+        vt.writeString('\x1b_Ga=c,i=510,r=1,c=2,w=2,h=2;\x1b\\');
+
+        expect(replies.where((r) => r.contains('EINVAL')), isEmpty);
+        expect(replies.where((r) => r.contains('ENOENT')), isEmpty);
+        expect(replies.where((r) => r.contains(';OK')).length, equals(3));
+
+        // Compare totalAnimationBytes against an identical synchronous terminal.
+        final syncVt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: false,
+        );
+        syncVt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=510,t=t;'
+          '${base64Encode(utf8.encode(syncFile.path))}\x1b\\',
+        );
+        syncVt.writeString(
+          '\x1b_Ga=f,i=510,c=1,f=32,s=2,v=2;${base64Encode(frame2Pixels)}\x1b\\',
+        );
+        syncVt.writeString('\x1b_Ga=c,i=510,r=1,c=2,w=2,h=2;\x1b\\');
+
+        expect(
+          vt.imageRegistry.totalAnimationBytes,
+          equals(syncVt.imageRegistry.totalAnimationBytes),
+        );
+      },
+    );
+
+    test(
+      'M1 & M2: enforces kittyMediumSliceFitsBounds, queue cap (64), FIFO ordering, and policy revocation',
+      () async {
+        // 1. Pure-Dart bounds helper checks offset, size, minBytes, maxBytes.
+        expect(
+          kittyMediumSliceFitsBounds(
+            4,
+            offset: 0,
+            size: 2,
+            minBytes: 4,
+            maxBytes: 1024,
+          ),
+          isFalse,
+        );
+        expect(
+          kittyMediumSliceFitsBounds(
+            4,
+            offset: 0,
+            size: 4,
+            minBytes: 4,
+            maxBytes: 1024,
+          ),
+          isTrue,
+        );
+
+        final f1 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-q1-$pid.rgba',
+        )..writeAsBytesSync(const [1, 2, 3, 255]);
+        final f2 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-q2-$pid.rgba',
+        )..writeAsBytesSync(const [4, 5, 6, 255]);
+        final badSizeFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-badsize-$pid.rgba',
+        )..writeAsBytesSync(const [7, 8, 9, 255]);
+        addTearDown(() {
+          for (final f in [f1, f2, badSizeFile]) {
+            if (f.existsSync()) f.deleteSync();
+          }
+        });
+
+        // 2. Superseded job with size: 2 < minBytes: 4 must preserve badSizeFile.
+        var badNeeded = true;
+        final j1 = readPlatformKittyMediumAsync(
+          't',
+          Uint8List.fromList(utf8.encode(f1.path)),
+          maxBytes: 1024,
+          unlink: false,
+          format: 32,
+          expectedWidth: 1,
+          expectedHeight: 1,
+        );
+        final j2 = readPlatformKittyMediumAsync(
+          't',
+          Uint8List.fromList(utf8.encode(badSizeFile.path)),
+          maxBytes: 1024,
+          offset: 0,
+          size: 2,
+          unlink: true,
+          format: 32,
+          expectedWidth: 1,
+          expectedHeight: 1,
+          isStillNeeded: () => badNeeded,
+        );
+        badNeeded = false;
+        final j3 = readPlatformKittyMediumAsync(
+          't',
+          Uint8List.fromList(utf8.encode(f2.path)),
+          maxBytes: 1024,
+          unlink: false,
+          format: 32,
+          expectedWidth: 1,
+          expectedHeight: 1,
+        );
+        final res = await Future.wait([j1, j2, j3]);
+        expect(res[1], isA<KittyMediumReadCancelled>());
+        expect(badSizeFile.existsSync(), isTrue);
+
+        // 3. FIFO ordering across queued jobs and 64-job queue cap.
+        final completionOrder = <int>[];
+        final jobs = <Future<KittyMediumReadResult>>[];
+        for (var i = 0; i < 66; i++) {
+          final idx = i;
+          final fut = readPlatformKittyMediumAsync(
+            't',
+            Uint8List.fromList(utf8.encode(f1.path)),
+            maxBytes: 1024,
+            unlink: false,
+            format: 32,
+            expectedWidth: 1,
+            expectedHeight: 1,
+          );
+          unawaited(fut.then((_) => completionOrder.add(idx)));
+          jobs.add(fut);
+        }
+        final cappedResults = await Future.wait(jobs);
+        expect(cappedResults.last, isA<KittyMediumReadTooLarge>());
+        // First 3 queued jobs must complete in FIFO order (0 < 1 < 2).
+        expect(
+          completionOrder.indexOf(0),
+          lessThan(completionOrder.indexOf(1)),
+        );
+        expect(
+          completionOrder.indexOf(1),
+          lessThan(completionOrder.indexOf(2)),
+        );
+
+        // 4. Runtime revocation of allowLocalKittyFiles / allowLocalKittyShm.
+        var allowed = true;
+        final blocker = readPlatformKittyMediumAsync(
+          't',
+          Uint8List.fromList(utf8.encode(f1.path)),
+          maxBytes: 1024,
+          unlink: false,
+          format: 32,
+          expectedWidth: 1,
+          expectedHeight: 1,
+        );
+        final revoked = readPlatformKittyMediumAsync(
+          'f',
+          Uint8List.fromList(utf8.encode(f2.path)),
+          maxBytes: 1024,
+          unlink: false,
+          format: 32,
+          expectedWidth: 1,
+          expectedHeight: 1,
+          isAllowed: () => allowed,
+        );
+        allowed = false;
+        final revokedResults = await Future.wait([blocker, revoked]);
+        expect(revokedResults[1], isA<KittyMediumReadUnsupported>());
+      },
+    );
+
+    test(
+      'M2: unlinkPosixKittyFile enforces symlink and size-bounds guards',
+      () {
+        final dir = Directory.systemTemp.createTempSync('kitty-unlink-$pid-');
+        addTearDown(() {
+          if (dir.existsSync()) dir.deleteSync(recursive: true);
+        });
+        final target = File('${dir.path}/tty-graphics-protocol-real.rgba')
+          ..writeAsBytesSync(const [1, 2, 3, 4]);
+        final link = Link('${dir.path}/tty-graphics-protocol-link.rgba')
+          ..createSync(target.path);
+
+        // Symlink must be rejected and target preserved.
+        expect(
+          unlinkPosixKittyFile(
+            rootDir: dir.path,
+            relativeSegments: const <String>[],
+            leafName: 'tty-graphics-protocol-link.rgba',
+            minBytes: 4,
+            maxBytes: 1024,
+          ),
+          isFalse,
+        );
+        expect(link.existsSync(), isTrue);
+        expect(target.existsSync(), isTrue);
+
+        // Size-bound mismatch (size: 2 < minBytes: 4) preserves target.
+        expect(
+          unlinkPosixKittyFile(
+            rootDir: dir.path,
+            relativeSegments: const <String>[],
+            leafName: 'tty-graphics-protocol-real.rgba',
+            size: 2,
+            minBytes: 4,
+            maxBytes: 1024,
+          ),
+          isFalse,
+        );
+        expect(target.existsSync(), isTrue);
+
+        // Valid regular file matching bounds is unlinked.
+        expect(
+          unlinkPosixKittyFile(
+            rootDir: dir.path,
+            relativeSegments: const <String>[],
+            leafName: 'tty-graphics-protocol-real.rgba',
+            minBytes: 4,
+            maxBytes: 1024,
+          ),
+          isTrue,
+        );
+        expect(target.existsSync(), isFalse);
+      },
+      skip: Platform.isWindows ? 'POSIX-only unlinkPosixKittyFile' : null,
+    );
+  });
+}

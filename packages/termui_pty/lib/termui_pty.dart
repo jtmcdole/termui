@@ -3,6 +3,9 @@ library;
 export 'src/ansi_parser.dart';
 export 'src/audio_apc_handler.dart';
 export 'src/input_encoder.dart';
+export 'src/kitty_medium_stub.dart'
+    if (dart.library.io) 'src/kitty_medium_io.dart'
+    show shutdownKittyMediaWorker;
 export 'src/pseudo_terminal_view_stub.dart'
     if (dart.library.io) 'src/pseudo_terminal_view_io.dart';
 export 'src/pty_router.dart';
