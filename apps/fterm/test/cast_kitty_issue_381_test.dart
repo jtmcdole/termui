@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show ZLibEncoder;
+import 'dart:io'
+    show Directory, File, Platform, ProcessSignal, ZLibEncoder, pid;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -9,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/workspace/fterm_pane_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver_io.dart';
+import 'package:path/path.dart' as p;
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
@@ -53,6 +55,61 @@ final class _FakeRoutedPtyBackend implements RoutedPtyBackend {
   }
 }
 
+final class _FakePtySession implements PtySession {
+  final StreamController<Uint8List> _output =
+      StreamController<Uint8List>.broadcast();
+  final Completer<int> _exitCode = Completer<int>();
+  final List<String> writtenReplies = <String>[];
+
+  void emitAnsi(String payload) {
+    if (!_output.isClosed) {
+      _output.add(Uint8List.fromList(utf8.encode(payload)));
+    }
+  }
+
+  @override
+  Stream<Uint8List> get output => _output.stream;
+
+  @override
+  Future<int> get exitCode => _exitCode.future;
+
+  @override
+  void writeBytes(Uint8List data) {
+    writtenReplies.add(utf8.decode(data, allowMalformed: true));
+  }
+
+  @override
+  void resize(int cols, int rows, {int pixelWidth = 0, int pixelHeight = 0}) {}
+
+  @override
+  bool kill([ProcessSignal signal = .sigterm]) {
+    if (!_exitCode.isCompleted) _exitCode.complete(0);
+    if (!_output.isClosed) unawaited(_output.close());
+    return true;
+  }
+}
+
+final class _RemoteViewer {
+  final WsClientTransport transport;
+  final CastClientRepository repo;
+  final RemoteTerminalPort port;
+  final FtermPaneController pane;
+
+  _RemoteViewer({
+    required this.transport,
+    required this.repo,
+    required this.port,
+    required this.pane,
+  });
+
+  Future<void> dispose() async {
+    await pane.dispose();
+    await port.dispose();
+    await repo.dispose();
+    await transport.close();
+  }
+}
+
 final class _CastKittyRig {
   final SessionId sessionId;
   final _FakeRoutedPtyBackend backend = _FakeRoutedPtyBackend();
@@ -67,6 +124,7 @@ final class _CastKittyRig {
   RemoteTerminalPort? _remotePort;
   late final FtermPaneController localPane;
   FtermPaneController? _remotePane;
+  final List<_RemoteViewer> _extraViewers = <_RemoteViewer>[];
   final List<String> casterLogs = [];
 
   RemoteTerminalPort get remotePort => _remotePort!;
@@ -171,10 +229,58 @@ final class _CastKittyRig {
             settings: const TerminalThemeSettings(),
           ),
       remoteSessionId: sessionId,
+      resizeDebounce: Duration.zero,
     )..setFocused(true);
   }
 
+  Future<_RemoteViewer> connectAdditionalRemote({
+    required String paneId,
+    int cols = 60,
+    int rows = 20,
+  }) async {
+    final extraTransport = WsClientTransport(
+      token: 'secret',
+      channelFactory: () async {
+        final pipe = StreamChannelController<Uint8List>();
+        relayHandler.attachClientChannel(pipe.foreign);
+        return pipe.local;
+      },
+    );
+    final extraRepo = CastClientRepository(
+      transport: extraTransport,
+      enableReconnect: false,
+    );
+    await extraRepo.connect();
+    final extraPort = extraRepo.openTerminalPort(
+      sessionId,
+      initialCols: cols,
+      initialRows: rows,
+    );
+    final extraPane = FtermPaneController(
+      paneId: paneId,
+      port: extraPort,
+      colorResolver: TerminalColorResolver(
+        theme: tui.TerminalColorTheme.termuiDark,
+        settings: const TerminalThemeSettings(),
+      ),
+      remoteSessionId: sessionId,
+      resizeDebounce: Duration.zero,
+    )..setFocused(true);
+    final viewer = _RemoteViewer(
+      transport: extraTransport,
+      repo: extraRepo,
+      port: extraPort,
+      pane: extraPane,
+    );
+    _extraViewers.add(viewer);
+    return viewer;
+  }
+
   Future<void> dispose() async {
+    for (final viewer in _extraViewers) {
+      await viewer.dispose();
+    }
+    _extraViewers.clear();
     await _remotePane?.dispose();
     await _remotePort?.dispose();
     await localPane.dispose();
@@ -290,6 +396,98 @@ Future<Uint8List> _createNoisyPng(int width, int height) async {
   }
 }
 
+const int _kttyVisualAnimatedImageId = 0x004B05;
+
+Uint8List _buildSolidRgbaBytes({
+  required int width,
+  required int height,
+  required int r,
+  required int g,
+  required int b,
+}) {
+  final rgba = Uint8List(width * height * 4);
+  for (var i = 0; i < rgba.length; i += 4) {
+    rgba[i] = r;
+    rgba[i + 1] = g;
+    rgba[i + 2] = b;
+    rgba[i + 3] = 255;
+  }
+  return rgba;
+}
+
+Uint8List _buildSplitRgbaBytes({
+  required int width,
+  required int height,
+  required (int r, int g, int b) firstHalf,
+  required (int r, int g, int b) secondHalf,
+  required bool horizontalSplit,
+}) {
+  final rgba = Uint8List(width * height * 4);
+  final midX = width ~/ 2;
+  final midY = height ~/ 2;
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
+      final useSecond = horizontalSplit ? y >= midY : x >= midX;
+      final (r, g, b) = useSecond ? secondHalf : firstHalf;
+      final idx = (y * width + x) * 4;
+      rgba[idx] = r;
+      rgba[idx + 1] = g;
+      rgba[idx + 2] = b;
+      rgba[idx + 3] = 255;
+    }
+  }
+  return rgba;
+}
+
+String _buildKttyProbeAnimatedTileCommands({
+  required int imageId,
+  required int frameGapMs,
+  required (int r, int g, int b) frame1Rgb,
+  required (int r, int g, int b) frame2Rgb,
+  int pixelWidth = 144,
+  int pixelHeight = 96,
+  int gridCols = 12,
+  int gridRows = 4,
+}) {
+  final frame1Zlib = ZLibEncoder(level: 1).convert(
+    _buildSolidRgbaBytes(
+      width: pixelWidth,
+      height: pixelHeight,
+      r: frame1Rgb.$1,
+      g: frame1Rgb.$2,
+      b: frame1Rgb.$3,
+    ),
+  );
+  final frame2Zlib = ZLibEncoder(level: 1).convert(
+    _buildSolidRgbaBytes(
+      width: pixelWidth,
+      height: pixelHeight,
+      r: frame2Rgb.$1,
+      g: frame2Rgb.$2,
+      b: frame2Rgb.$3,
+    ),
+  );
+  final sb = StringBuffer()
+    ..write(
+      _encodeKittyChunkedTransmit(
+        headerParams:
+            'a=T,i=$imageId,f=32,o=z,s=$pixelWidth,v=$pixelHeight,'
+            'c=$gridCols,r=$gridRows,q=2',
+        payloadBytes: frame1Zlib,
+      ),
+    )
+    ..write(
+      _encodeKittyChunkedTransmit(
+        headerParams:
+            'a=f,i=$imageId,s=$pixelWidth,v=$pixelHeight,'
+            'f=32,o=z,z=$frameGapMs,q=2',
+        payloadBytes: frame2Zlib,
+      ),
+    )
+    ..write('\x1b_Ga=a,i=$imageId,r=1,z=$frameGapMs,s=3,v=1,q=2\x1b\\');
+  return '$sb';
+}
+
 Future<void> _mountRemoteSurface(
   WidgetTester tester,
   _CastKittyRig rig,
@@ -350,13 +548,17 @@ Future<int> _countMatchingPixels(
   required int r,
   required int g,
   required int b,
+  Finder? surfaceFinder,
 }) async {
   final boundary = tester.renderObject<RenderRepaintBoundary>(
     find.descendant(
-      of: find.byType(TerminalSurface),
+      of: surfaceFinder ?? find.byType(TerminalSurface),
       matching: find.byType(RepaintBoundary),
     ),
   );
+  if (boundary.debugNeedsPaint) {
+    await tester.pump();
+  }
   late Uint8List rgba;
   await tester.runAsync(() async {
     final img = await boundary.toImage(pixelRatio: 1.0);
@@ -745,6 +947,583 @@ void main() {
       expect('$logged', contains('[fterm cast] Aborted stalled file upload'));
       expect('$logged', isNot(contains('Registered session')));
       expect('$logged', isNot(contains('suppressed in test')));
+    });
+  });
+
+  group('Cast Kitty v10 parity (animations, placements, and local media)', () {
+    testWidgets(
+      'ktty_probe 2-frame animated tile activates TerminalSurface timer, transitions pixels, survives viewer resize, and hydrates a late-joining second pane without disrupting the first',
+      (tester) async {
+        final rig = await _runRealAsync(
+          tester,
+          () => _CastKittyRig.start(id: 'kitty-anim-e2e'),
+        );
+        final atlas = GlyphAtlasController(
+          fontSize: 14.0,
+          fontFamily: 'Roboto Mono',
+        );
+        await tester.runAsync(atlas.ensureInitialized);
+        addTearDown(() async {
+          atlas.dispose();
+          await _runRealAsync(tester, rig.dispose);
+        });
+
+        final surfaceKey1 = GlobalKey<TerminalSurfaceState>();
+        final surfaceKey2 = GlobalKey<TerminalSurfaceState>();
+        FtermPaneController? secondPane;
+
+        Widget buildSurfaces() => Directionality(
+          textDirection: TextDirection.ltr,
+          child: Row(
+            children: [
+              SizedBox(
+                width: 400,
+                height: 300,
+                child: TerminalSurface(
+                  key: surfaceKey1,
+                  atlasController: atlas,
+                  bufferProvider: rig.remotePane.readDisplayBuffer,
+                  bufferListenable: rig.remotePane.bufferListenable,
+                  cursorPositionProvider: rig.remotePane.readCursorPosition,
+                ),
+              ),
+              if (secondPane != null)
+                SizedBox(
+                  width: 400,
+                  height: 300,
+                  child: TerminalSurface(
+                    key: surfaceKey2,
+                    atlasController: atlas,
+                    bufferProvider: secondPane.readDisplayBuffer,
+                    bufferListenable: secondPane.bufferListenable,
+                    cursorPositionProvider: secondPane.readCursorPosition,
+                  ),
+                ),
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(buildSurfaces());
+        await _pumpAndWaitAsync(tester, cycles: 6);
+
+        // 1. Upload ktty_probe 2-frame animated tile (green -> magenta, 200ms gap).
+        const frame1Rgb = (20, 220, 40);
+        const frame2Rgb = (230, 30, 180);
+        await _runRealAsync(tester, () async {
+          rig.backend.emitText(
+            _buildKttyProbeAnimatedTileCommands(
+              imageId: _kttyVisualAnimatedImageId,
+              frameGapMs: 200,
+              frame1Rgb: frame1Rgb,
+              frame2Rgb: frame2Rgb,
+            ),
+          );
+        });
+
+        tui.KittyImageRegistry reg1() =>
+            rig.remotePane.displayBuffer.lookupKittyRegistry(0, 0);
+
+        await _waitUntilCondition(tester, () {
+          final anim = reg1().lookupAnimation(_kttyVisualAnimatedImageId);
+          return anim != null &&
+              anim.frames.length == 2 &&
+              anim.playback == tui.KittyAnimationPlayback.running &&
+              _hasAllKittyImagesRegistered(rig.remotePane.displayBuffer, 48);
+        });
+        await tester.pump();
+
+        expect(
+          surfaceKey1.currentState!.debugIsKittyAnimationTimerActive,
+          isTrue,
+          reason: 'Remote TerminalSurface animation timer must activate',
+        );
+
+        // Verify visible frame-1 -> frame-2 (or frame-2 -> frame-1) pixel transition on timer advance.
+        final initialGreen = await _countMatchingPixels(
+          tester,
+          r: frame1Rgb.$1,
+          g: frame1Rgb.$2,
+          b: frame1Rgb.$3,
+          surfaceFinder: find.byKey(surfaceKey1),
+        );
+        final initialMagenta = await _countMatchingPixels(
+          tester,
+          r: frame2Rgb.$1,
+          g: frame2Rgb.$2,
+          b: frame2Rgb.$3,
+          surfaceFinder: find.byKey(surfaceKey1),
+        );
+        final startedOnFrame1 = initialGreen > 50;
+        expect(
+          startedOnFrame1 || initialMagenta > 50,
+          isTrue,
+          reason:
+              'Expected animated tile to render frame 1 or frame 2 pixels (green=$initialGreen, magenta=$initialMagenta)',
+        );
+
+        final targetRgb = startedOnFrame1 ? frame2Rgb : frame1Rgb;
+        var transitionedPixels = 0;
+        for (var step = 0; step < 25; step++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          transitionedPixels = await _countMatchingPixels(
+            tester,
+            r: targetRgb.$1,
+            g: targetRgb.$2,
+            b: targetRgb.$3,
+            surfaceFinder: find.byKey(surfaceKey1),
+          );
+          if (transitionedPixels > 50) break;
+        }
+        expect(
+          transitionedPixels,
+          greaterThan(50),
+          reason: 'Expected rendered pixels to visibly transition to the alternate animation frame on timer advance',
+        );
+
+        // 2. Survive a viewer resize snapshot.
+        await _runRealAsync(tester, () async {
+          rig.remotePane.updateViewportSize(68, 22, 8.0, 16.0);
+        });
+        await _waitUntilCondition(tester, () {
+          final buf = rig.remotePane.displayBuffer;
+          final anim = buf
+              .lookupKittyRegistry(0, 0)
+              .lookupAnimation(_kttyVisualAnimatedImageId);
+          return buf.width == 68 &&
+              buf.height == 22 &&
+              anim != null &&
+              anim.frames.length == 2 &&
+              anim.playback == tui.KittyAnimationPlayback.running;
+        });
+        await tester.pump(const Duration(milliseconds: 20));
+
+        expect(
+          surfaceKey1.currentState!.debugIsKittyAnimationTimerActive,
+          isTrue,
+          reason: 'Animation timer must stay active after viewer resize',
+        );
+        final postResizeGreen = await _countMatchingPixels(
+          tester,
+          r: frame1Rgb.$1,
+          g: frame1Rgb.$2,
+          b: frame1Rgb.$3,
+          surfaceFinder: find.byKey(surfaceKey1),
+        );
+        final postResizeMagenta = await _countMatchingPixels(
+          tester,
+          r: frame2Rgb.$1,
+          g: frame2Rgb.$2,
+          b: frame2Rgb.$3,
+          surfaceFinder: find.byKey(surfaceKey1),
+        );
+        expect(
+          postResizeGreen > 50 || postResizeMagenta > 50,
+          isTrue,
+          reason: 'Animated tile must still render after viewer resize',
+        );
+
+        // 3. Hydrate a late-joining second remote pane without disrupting the first.
+        final anim1BeforeJoin = reg1().lookupAnimation(
+          _kttyVisualAnimatedImageId,
+        )!;
+        final viewer1FrameBeforeJoin = anim1BeforeJoin.currentFrameIndex;
+        final viewer2 = await _runRealAsync(
+          tester,
+          () => rig.connectAdditionalRemote(
+            paneId: 'remote-late-joiner',
+            cols: 68,
+            rows: 22,
+          ),
+        );
+        secondPane = viewer2.pane;
+        await tester.pumpWidget(buildSurfaces());
+
+        await _waitUntilCondition(tester, () {
+          final anim2 = viewer2.pane.displayBuffer
+              .lookupKittyRegistry(0, 0)
+              .lookupAnimation(_kttyVisualAnimatedImageId);
+          return anim2 != null &&
+              anim2.frames.length == 2 &&
+              anim2.playback == tui.KittyAnimationPlayback.running &&
+              _hasAllKittyImagesRegistered(viewer2.pane.displayBuffer, 48);
+        });
+        await tester.pump();
+
+        // Viewer 1 stays active and undisrupted.
+        final anim1AfterJoin = reg1().lookupAnimation(
+          _kttyVisualAnimatedImageId,
+        );
+        expect(anim1AfterJoin, isNotNull);
+        expect(anim1AfterJoin!.frames, hasLength(2));
+        expect(
+          anim1AfterJoin.playback,
+          equals(tui.KittyAnimationPlayback.running),
+        );
+        expect(
+          surfaceKey1.currentState!.debugIsKittyAnimationTimerActive,
+          isTrue,
+        );
+        expect(viewer1FrameBeforeJoin, inInclusiveRange(0, 1));
+
+        // Viewer 2 hydrated with active timer and renders animated pixels.
+        expect(
+          surfaceKey2.currentState!.debugIsKittyAnimationTimerActive,
+          isTrue,
+          reason: 'Late-joining second remote surface must activate timer',
+        );
+        final v2Green = await _countMatchingPixels(
+          tester,
+          r: frame1Rgb.$1,
+          g: frame1Rgb.$2,
+          b: frame1Rgb.$3,
+          surfaceFinder: find.byKey(surfaceKey2),
+        );
+        final v2Magenta = await _countMatchingPixels(
+          tester,
+          r: frame2Rgb.$1,
+          g: frame2Rgb.$2,
+          b: frame2Rgb.$3,
+          surfaceFinder: find.byKey(surfaceKey2),
+        );
+        expect(
+          v2Green > 50 || v2Magenta > 50,
+          isTrue,
+          reason:
+              'Late-joining second remote surface must render animated tile (green=$v2Green, magenta=$v2Magenta)',
+        );
+      },
+    );
+
+    testWidgets(
+      'cropped, z-indexed, and relative KittyPlacements sync and render on both primary screen and alt-screen in a remote casted pane',
+      (tester) async {
+        final rig = await _runRealAsync(
+          tester,
+          () => _CastKittyRig.start(id: 'kitty-placements-e2e'),
+        );
+        final atlas = GlyphAtlasController(
+          fontSize: 14.0,
+          fontFamily: 'Roboto Mono',
+        );
+        await tester.runAsync(atlas.ensureInitialized);
+        addTearDown(() async {
+          atlas.dispose();
+          await _runRealAsync(tester, rig.dispose);
+        });
+        await _mountRemoteSurface(tester, rig, atlas);
+
+        // Primary-screen images:
+        // i=101: 16x16 left half red (230,30,30), right half blue (30,90,230).
+        // i=102: 8x8 solid green (20,220,40).
+        final primaryParentZlib = ZLibEncoder(level: 1).convert(
+          _buildSplitRgbaBytes(
+            width: 16,
+            height: 16,
+            firstHalf: (230, 30, 30),
+            secondHalf: (30, 90, 230),
+            horizontalSplit: false,
+          ),
+        );
+        final primaryChildZlib = ZLibEncoder(level: 1).convert(
+          _buildSolidRgbaBytes(width: 8, height: 8, r: 20, g: 220, b: 40),
+        );
+
+        await _runRealAsync(tester, () async {
+          rig.backend.emitText(
+            '\x1b[1;1H'
+            '${_encodeKittyChunkedTransmit(headerParams: 'a=t,i=101,f=32,o=z,s=16,v=16,q=2', payloadBytes: primaryParentZlib)}'
+            '${_encodeKittyChunkedTransmit(headerParams: 'a=t,i=102,f=32,o=z,s=8,v=8,q=2', payloadBytes: primaryChildZlib)}'
+            '\x1b_Ga=p,i=101,p=1,x=8,y=0,w=8,h=16,c=6,r=3,z=-1,C=1,q=2\x1b\\'
+            '\x1b_Ga=p,i=102,p=2,P=101,Q=1,H=8,V=1,c=4,r=2,z=2,C=1,q=2\x1b\\',
+          );
+        });
+
+        tui.KittyImageRegistry remoteRegistry() =>
+            rig.remotePane.displayBuffer.lookupKittyRegistry(0, 0);
+
+        await _waitUntilCondition(tester, () {
+          final reg = remoteRegistry();
+          return reg.lookupImage(101) != null &&
+              reg.lookupImage(102) != null &&
+              reg.lookupPlacement(101, 1) != null &&
+              reg.lookupPlacement(102, 2) != null;
+        });
+        await _pumpAndWaitAsync(tester, cycles: 2);
+
+        final regPrimary = remoteRegistry();
+        expect(regPrimary.activeAltScreen, isFalse);
+
+        final p1 = regPrimary.lookupPlacement(101, 1)!;
+        expect(p1.isAltScreen, isFalse);
+        expect(p1.srcX, equals(8));
+        expect(p1.srcY, equals(0));
+        expect(p1.srcWidth, equals(8));
+        expect(p1.srcHeight, equals(16));
+        expect(p1.zIndex, equals(-1));
+
+        final p2 = regPrimary.lookupPlacement(102, 2)!;
+        expect(p2.isAltScreen, isFalse);
+        expect(p2.parentImageId, equals(101));
+        expect(p2.parentPlacementId, equals(1));
+        expect(p2.relCols, equals(8));
+        expect(p2.relRows, equals(1));
+        expect(p2.zIndex, equals(2));
+
+        // Cropped blue right half renders; uncropped red left half does not.
+        expect(
+          await _countMatchingPixels(tester, r: 30, g: 90, b: 230),
+          greaterThan(50),
+        );
+        expect(
+          await _countMatchingPixels(tester, r: 230, g: 30, b: 30),
+          equals(0),
+        );
+        // Relative green child placement renders.
+        expect(
+          await _countMatchingPixels(tester, r: 20, g: 220, b: 40),
+          greaterThan(50),
+        );
+
+        // Switch to alt-screen and place cropped + z-indexed + relative placements there.
+        // i=103: 16x16 top half yellow (240,220,20), bottom half cyan (20,210,230).
+        // i=104: 8x8 solid orange (240,130,20).
+        final altParentZlib = ZLibEncoder(level: 1).convert(
+          _buildSplitRgbaBytes(
+            width: 16,
+            height: 16,
+            firstHalf: (240, 220, 20),
+            secondHalf: (20, 210, 230),
+            horizontalSplit: true,
+          ),
+        );
+        final altChildZlib = ZLibEncoder(level: 1).convert(
+          _buildSolidRgbaBytes(width: 8, height: 8, r: 240, g: 130, b: 20),
+        );
+
+        await _runRealAsync(tester, () async {
+          rig.backend.emitText(
+            '\x1b[?1049h\x1b[1;1H'
+            '${_encodeKittyChunkedTransmit(headerParams: 'a=t,i=103,f=32,o=z,s=16,v=16,q=2', payloadBytes: altParentZlib)}'
+            '${_encodeKittyChunkedTransmit(headerParams: 'a=t,i=104,f=32,o=z,s=8,v=8,q=2', payloadBytes: altChildZlib)}'
+            '\x1b_Ga=p,i=103,p=10,x=0,y=8,w=16,h=8,c=6,r=3,z=-1,C=1,q=2\x1b\\'
+            '\x1b_Ga=p,i=104,p=11,P=103,Q=10,H=7,V=1,c=4,r=2,z=3,C=1,q=2\x1b\\',
+          );
+        });
+
+        await _waitUntilCondition(tester, () {
+          final reg = remoteRegistry();
+          return reg.activeAltScreen &&
+              reg.lookupImage(103) != null &&
+              reg.lookupImage(104) != null &&
+              reg.lookupPlacement(103, 10) != null &&
+              reg.lookupPlacement(104, 11) != null;
+        });
+        await _pumpAndWaitAsync(tester, cycles: 2);
+
+        final regAlt = remoteRegistry();
+        expect(regAlt.activeAltScreen, isTrue);
+
+        final p10 = regAlt.lookupPlacement(103, 10)!;
+        expect(p10.isAltScreen, isTrue);
+        expect(p10.srcX, equals(0));
+        expect(p10.srcY, equals(8));
+        expect(p10.srcWidth, equals(16));
+        expect(p10.srcHeight, equals(8));
+        expect(p10.zIndex, equals(-1));
+
+        final p11 = regAlt.lookupPlacement(104, 11)!;
+        expect(p11.isAltScreen, isTrue);
+        expect(p11.parentImageId, equals(103));
+        expect(p11.parentPlacementId, equals(10));
+        expect(p11.relCols, equals(7));
+        expect(p11.relRows, equals(1));
+        expect(p11.zIndex, equals(3));
+
+        // Alt-screen cropped cyan and relative orange render; yellow crop and primary placements do not.
+        expect(
+          await _countMatchingPixels(tester, r: 20, g: 210, b: 230),
+          greaterThan(50),
+        );
+        expect(
+          await _countMatchingPixels(tester, r: 240, g: 220, b: 20),
+          equals(0),
+        );
+        expect(
+          await _countMatchingPixels(tester, r: 240, g: 130, b: 20),
+          greaterThan(50),
+        );
+        expect(
+          await _countMatchingPixels(tester, r: 30, g: 90, b: 230),
+          equals(0),
+        );
+        expect(
+          await _countMatchingPixels(tester, r: 20, g: 220, b: 40),
+          equals(0),
+        );
+
+        // Return to primary screen: primary placements return and alt-screen placements hide.
+        await _runRealAsync(tester, () async {
+          rig.backend.emitText('\x1b[?1049l');
+        });
+        await _waitUntilCondition(
+          tester,
+          () => !remoteRegistry().activeAltScreen,
+        );
+        await _pumpAndWaitAsync(tester, cycles: 2);
+
+        expect(
+          await _countMatchingPixels(tester, r: 30, g: 90, b: 230),
+          greaterThan(50),
+        );
+        expect(
+          await _countMatchingPixels(tester, r: 20, g: 220, b: 40),
+          greaterThan(50),
+        );
+        expect(
+          await _countMatchingPixels(tester, r: 20, g: 210, b: 230),
+          equals(0),
+        );
+      },
+    );
+
+    test('standalone CasterService defaults answer t=t, t=s, and t=f a=q probes with OK while --no-kitty-file rejects t=f', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'fterm_caster_kitty_probe_',
+      );
+      final rgba = Uint8List.fromList(const [10, 20, 30, 255]);
+      final tempProbeFile = File(
+        p.join(
+          Directory.systemTemp.path,
+          'tty-graphics-protocol-caster-e2e-$pid.rgba',
+        ),
+      )..writeAsBytesSync(rgba);
+      final regularProbeFile = File(
+        p.join(tempDir.path, 'caster-regular-probe.rgba'),
+      )..writeAsBytesSync(rgba);
+      final hasLinuxShm =
+          Platform.isLinux && Directory('/dev/shm').existsSync();
+      final shmName = '/termui-cast-e2e-probe-$pid';
+      final shmProbeFile = hasLinuxShm
+          ? (File('/dev/shm/termui-cast-e2e-probe-$pid')
+              ..writeAsBytesSync(rgba))
+          : null;
+      addTearDown(() {
+        if (tempProbeFile.existsSync()) tempProbeFile.deleteSync();
+        if (shmProbeFile != null && shmProbeFile.existsSync()) {
+          shmProbeFile.deleteSync();
+        }
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final tmpB64 = base64Encode(utf8.encode(tempProbeFile.path));
+      final fileB64 = base64Encode(utf8.encode(regularProbeFile.path));
+      final shmB64 = base64Encode(utf8.encode(shmName));
+
+      Future<String> runProbes({
+        required List<String> args,
+        required String probeSequence,
+        required String waitForSubstring,
+      }) async {
+        final config = CasterConfig.fromArgs(args)!;
+        final registry = SessionRegistry();
+        final relay = WsRelayHandler(
+          registry: registry,
+          authenticator: TokenAuthenticator(
+            casterToken: 'secret',
+            clientToken: 'secret',
+          ),
+        );
+        final pty = _FakePtySession();
+        final caster = CasterService(
+          config: config,
+          pty: pty,
+          frameCoalesceInterval: const Duration(milliseconds: 5),
+          channelOpener: () async {
+            final pipe = StreamChannelController<Uint8List>();
+            relay.attachCasterChannel(pipe.foreign);
+            return pipe.local;
+          },
+        );
+        try {
+          await caster.start();
+          pty.emitAnsi(probeSequence);
+          for (
+            var i = 0;
+            i < 50 && !pty.writtenReplies.join().contains(waitForSubstring);
+            i++
+          ) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          return pty.writtenReplies.join();
+        } finally {
+          await caster.stop(killPty: true);
+          await registry.close();
+        }
+      }
+
+      // 1. Default CasterConfig enables t=t, t=s, and t=f.
+      final defaultConfig = CasterConfig.fromArgs(const [
+        '--token=secret',
+        '--session-id=probe-default',
+        '--',
+        '/bin/sh',
+      ]);
+      expect(defaultConfig, isNotNull);
+      expect(defaultConfig!.allowLocalKittyMedia, isTrue);
+      expect(defaultConfig.allowLocalKittyShm, isTrue);
+      expect(defaultConfig.allowLocalKittyFiles, isTrue);
+
+      final defaultProbeSeq = StringBuffer()
+        ..write('\x1b_Ga=q,f=32,s=1,v=1,i=501,t=t;$tmpB64\x1b\\')
+        ..write('\x1b_Ga=q,f=32,s=1,v=1,i=502,t=f;$fileB64\x1b\\');
+      if (hasLinuxShm) {
+        defaultProbeSeq.write('\x1b_Ga=q,f=32,s=1,v=1,i=503,t=s;$shmB64\x1b\\');
+      }
+
+      final defaultReplies = await runProbes(
+        args: const [
+          '--token=secret',
+          '--session-id=probe-default',
+          '--',
+          '/bin/sh',
+        ],
+        probeSequence: '$defaultProbeSeq',
+        waitForSubstring: hasLinuxShm ? 'i=503;' : 'i=502;',
+      );
+      expect(defaultReplies, contains('\x1b_Gi=501;OK\x1b\\'));
+      expect(defaultReplies, contains('\x1b_Gi=502;OK\x1b\\'));
+      if (hasLinuxShm) {
+        expect(defaultReplies, contains('\x1b_Gi=503;OK\x1b\\'));
+      }
+
+      // 2. --no-kitty-file rejects t=f with EINVAL:unsupported transmission medium.
+      final noFileConfig = CasterConfig.fromArgs(const [
+        '--token=secret',
+        '--session-id=probe-no-file',
+        '--no-kitty-file',
+        '--',
+        '/bin/sh',
+      ]);
+      expect(noFileConfig, isNotNull);
+      expect(noFileConfig!.allowLocalKittyMedia, isTrue);
+      expect(noFileConfig.allowLocalKittyShm, isTrue);
+      expect(noFileConfig.allowLocalKittyFiles, isFalse);
+
+      final noFileReplies = await runProbes(
+        args: const [
+          '--token=secret',
+          '--session-id=probe-no-file',
+          '--no-kitty-file',
+          '--',
+          '/bin/sh',
+        ],
+        probeSequence: '\x1b_Ga=q,f=32,s=1,v=1,i=601,t=f;$fileB64\x1b\\',
+        waitForSubstring: 'i=601;',
+      );
+      expect(
+        noFileReplies,
+        equals('\x1b_Gi=601;EINVAL:unsupported transmission medium\x1b\\'),
+      );
     });
   });
 }
