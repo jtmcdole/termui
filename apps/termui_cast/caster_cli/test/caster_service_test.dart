@@ -519,6 +519,338 @@ void main() {
         check(machine.state).equals(CasterLifecycleState.terminated);
       },
     );
+
+    test(
+      'streaming parallel regions handle registration confirmation, deferred probe replay, stale generations, and offline discard',
+      () async {
+        final probeCompleters = <Completer<String?>>[];
+        final reconnectCalls = <(String?, String)>[];
+        final machine = CasterConnectionMachine(
+          random: Random(0),
+          revisionPollInterval: Duration.zero,
+          revisionProber: () {
+            final c = Completer<String?>();
+            probeCompleters.add(c);
+            return c.future;
+          },
+          onRevisionReconnectNeeded: (prev, next) {
+            reconnectCalls.add((prev, next));
+          },
+        );
+        addTearDown(machine.dispose);
+
+        // Enter connecting -> fail -> retry -> streaming.
+        check(machine.isStarted).isFalse();
+        check(await machine.dispatch(.start)).isTrue();
+        check(machine.isStarted).isTrue();
+        check(machine.connectEpoch).equals(1);
+        check(await machine.dispatch(.connectionFailed)).isTrue();
+        check(machine.reconnectAttempt).equals(1);
+        check(machine.connectEpoch).equals(2);
+        check(await machine.dispatch(.retryTimerFired)).isTrue();
+        check(machine.connectEpoch).equals(3);
+        check(await machine.dispatch(.connected)).isTrue();
+        await machine.settled;
+
+        // Region 1 (registration): awaitingRegistration -> registered -> idempotent reset.
+        check(machine.state).equals(CasterLifecycleState.streaming);
+        check(machine.isRegistered).isFalse();
+        check(machine.reconnectAttempt).equals(1);
+        check(await machine.dispatch(.registered)).isTrue();
+        check(machine.isRegistered).isTrue();
+        check(machine.reconnectAttempt).equals(0);
+        check(await machine.dispatch(.registered)).isTrue();
+        check(machine.isRegistered).isTrue();
+
+        // Region 2 (revisionProbe): initial probe in flight; concurrent .probeRequested defers and replays after baseline completes.
+        check(probeCompleters.length).equals(1);
+        check(machine.isRevisionProbeInFlight).isTrue();
+        check(await machine.dispatch(.probeRequested)).isTrue();
+        check(probeCompleters.length).equals(1);
+
+        // Stale/invalid direct .probeCompleted is ignored without disturbing in-flight probe.
+        check(await machine.dispatch(.probeCompleted)).isFalse();
+        check(machine.isRevisionProbeInFlight).isTrue();
+
+        // Complete baseline probe -> baseline recorded and deferred .probeRequested replays immediately.
+        probeCompleters[0].complete('rev-a');
+        await pumpEventQueue();
+        await machine.settled;
+        check(machine.connectedRevision).equals('rev-a');
+        check(probeCompleters.length).equals(2);
+        check(machine.isRevisionProbeInFlight).isTrue();
+
+        // Defer another .probeRequested, then exit streaming via .disconnected -> deferred probe is discarded offline!
+        check(await machine.dispatch(.probeRequested)).isTrue();
+        check(await machine.dispatch(.disconnected)).isTrue();
+        await machine.settled;
+        check(machine.state).equals(CasterLifecycleState.reconnectBackoff);
+        check(machine.isRegistered).isFalse();
+        check(machine.isRevisionProbeInFlight).isFalse();
+        check(machine.connectedRevision).isNull();
+        check(probeCompleters.length).equals(2);
+
+        // Reconnect into a fresh streaming session; late completion of stale probe 2 must be ignored.
+        check(await machine.dispatch(.retryTimerFired)).isTrue();
+        check(await machine.dispatch(.connected)).isTrue();
+        await machine.settled;
+        check(probeCompleters.length).equals(3);
+        probeCompleters[2].complete('rev-2');
+        await pumpEventQueue();
+        await machine.settled;
+        check(machine.connectedRevision).equals('rev-2');
+
+        probeCompleters[1].complete('rev-stale');
+        await pumpEventQueue();
+        await machine.settled;
+        check(machine.connectedRevision).equals('rev-2');
+        check(reconnectCalls).isEmpty();
+      },
+    );
+
+    test(
+      'revisionReconnectDeferred ignores replayed probeRequested, clears on rollback, and releases on uploadsIdle',
+      () {
+        fakeAsync((async) {
+          var uploadsActive = true;
+          var activeRevision = 'rev-a';
+          final probeCompleters = <Completer<String?>>[];
+          final deferredCalls = <(String?, String)>[];
+          final reconnectCalls = <(String?, String, bool)>[];
+          late final CasterConnectionMachine machine;
+
+          machine = CasterConnectionMachine(
+            random: Random(0),
+            revisionPollInterval: const Duration(seconds: 30),
+            hasActiveUploadsProvider: () => uploadsActive,
+            revisionProber: () {
+              final c = Completer<String?>();
+              probeCompleters.add(c);
+              return c.future;
+            },
+            onRevisionReconnectDeferred: (prev, next) {
+              deferredCalls.add((prev, next));
+            },
+            onRevisionReconnectNeeded: (prev, next) {
+              reconnectCalls.add((
+                prev,
+                next,
+                machine.hasDeferredRevisionReconnect,
+              ));
+            },
+          );
+
+          unawaited(machine.dispatch(.start));
+          unawaited(machine.dispatch(.connected));
+          async.flushMicrotasks();
+          check(probeCompleters.length).equals(1);
+          probeCompleters[0].complete(activeRevision);
+          async.flushMicrotasks();
+          check(machine.connectedRevision).equals('rev-a');
+
+          // Start probe 2 and defer a concurrent .probeRequested while in revisionProbing.
+          unawaited(machine.dispatch(.probeRequested));
+          async.flushMicrotasks();
+          check(probeCompleters.length).equals(2);
+          unawaited(machine.dispatch(.probeRequested));
+          async.flushMicrotasks();
+          check(probeCompleters.length).equals(2);
+
+          // Probe 2 sees rev-b while uploads are active -> enters revisionReconnectDeferred and ignores replayed .probeRequested.
+          activeRevision = 'rev-b';
+          probeCompleters[1].complete(activeRevision);
+          async.flushMicrotasks();
+          check(machine.hasDeferredRevisionReconnect).isTrue();
+          check(machine.isRevisionProbeInFlight).isFalse();
+          check(probeCompleters.length).equals(2);
+          check(deferredCalls).deepEquals([('rev-a', 'rev-b')]);
+
+          // Periodic poll while still rev-b runs rollback check without re-invoking onRevisionReconnectDeferred.
+          async.elapse(const Duration(seconds: 30));
+          async.flushMicrotasks();
+          check(probeCompleters.length).equals(3);
+          check(machine.isRevisionProbeInFlight).isTrue();
+          probeCompleters[2].complete('rev-b');
+          async.flushMicrotasks();
+          check(machine.hasDeferredRevisionReconnect).isTrue();
+          check(machine.isRevisionProbeInFlight).isFalse();
+          check(deferredCalls.length).equals(1);
+
+          // Periodic poll after rollback to rev-a clears deferral -> uploadsIdle does NOT reconnect.
+          activeRevision = 'rev-a';
+          async.elapse(const Duration(seconds: 30));
+          async.flushMicrotasks();
+          check(probeCompleters.length).equals(4);
+          probeCompleters[3].complete('rev-a');
+          async.flushMicrotasks();
+          check(machine.hasDeferredRevisionReconnect).isFalse();
+
+          uploadsActive = false;
+          unawaited(machine.dispatch(.uploadsIdle));
+          async.flushMicrotasks();
+          check(reconnectCalls).isEmpty();
+
+          // Re-defer on rev-c, then release via .uploadsIdle -> callback observes hasDeferredRevisionReconnect == false.
+          uploadsActive = true;
+          unawaited(machine.dispatch(.probeRequested));
+          async.flushMicrotasks();
+          check(probeCompleters.length).equals(5);
+          probeCompleters[4].complete('rev-c');
+          async.flushMicrotasks();
+          check(machine.hasDeferredRevisionReconnect).isTrue();
+          check(deferredCalls.length).equals(2);
+
+          uploadsActive = false;
+          unawaited(machine.dispatch(.uploadsIdle));
+          async.flushMicrotasks();
+          check(machine.hasDeferredRevisionReconnect).isFalse();
+          check(reconnectCalls).deepEquals([('rev-a', 'rev-c', false)]);
+
+          machine.dispose();
+        });
+      },
+    );
+
+    test(
+      'draining barrier aborts blackholed HttpClient probe, preserves wasStreamingBeforeShutdown, and drops post-terminate events',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final heldSockets = <Socket>[];
+        addTearDown(() async {
+          for (final s in heldSockets) {
+            s.destroy();
+          }
+          await server.close(force: true);
+        });
+
+        final headReceived = Completer<void>();
+        final headClosed = Completer<void>();
+        server.listen((req) async {
+          final rawSock = await req.response.detachSocket(writeHeaders: false);
+          heldSockets.add(rawSock);
+          if (!headReceived.isCompleted) headReceived.complete();
+          rawSock.listen(
+            (_) {},
+            onError: (Object _) {
+              if (!headClosed.isCompleted) headClosed.complete();
+            },
+            onDone: () {
+              if (!headClosed.isCompleted) headClosed.complete();
+            },
+          );
+        });
+
+        var clientFactoryCalls = 0;
+        final connectEpochs = <int>[];
+        final machine = CasterConnectionMachine(
+          random: Random(0),
+          revisionPollInterval: const Duration(seconds: 60),
+          revisionProbeUri: Uri.parse(
+            'http://127.0.0.1:${server.port}/v1/caster',
+          ),
+          httpClientFactory: () {
+            clientFactoryCalls++;
+            return HttpClient();
+          },
+          onConnectAttempt: connectEpochs.add,
+        );
+        addTearDown(machine.dispose);
+
+        check(await machine.dispatch(.start)).isTrue();
+        check(await machine.dispatch(.connected)).isTrue();
+        await headReceived.future.timeout(const Duration(seconds: 3));
+        check(clientFactoryCalls).equals(1);
+        check(machine.isRevisionProbeInFlight).isTrue();
+
+        // First .beginShutdown enters draining, records wasStreamingBeforeShutdown, and aborts blackholed HEAD probe in < 2s.
+        check(await machine.dispatch(.beginShutdown)).isTrue();
+        check(machine.isStopping).isTrue();
+        check(machine.wasStreamingBeforeShutdown).isTrue();
+        check(machine.isRevisionProbeInFlight).isFalse();
+        await headClosed.future.timeout(const Duration(seconds: 2));
+
+        // Duplicate .beginShutdown is ignored.
+        check(await machine.dispatch(.beginShutdown)).isFalse();
+
+        // Transition draining -> terminated, then verify queued/subsequent events cannot re-enter states.
+        final stopFuture = machine.dispatch(.stop);
+        final queuedStop = machine.dispatch(.stop);
+        final queuedStart = machine.dispatch(.start);
+        check(await stopFuture).isTrue();
+        check(await queuedStop).isFalse();
+        check(await queuedStart).isFalse();
+        check(machine.state).equals(CasterLifecycleState.terminated);
+        check(machine.isStopping).isTrue();
+        check(await machine.dispatch(.stop)).isFalse();
+        check(await machine.dispatch(.checkIn)).isFalse();
+        check(await machine.dispatch(.probeRequested)).isFalse();
+        check(machine.state).equals(CasterLifecycleState.terminated);
+        check(connectEpochs).deepEquals([1]);
+
+        // Also verify .beginShutdown from idle sets wasStreamingBeforeShutdown == false.
+        final idleMachine = CasterConnectionMachine(random: Random(0));
+        addTearDown(idleMachine.dispose);
+        check(await idleMachine.dispatch(.beginShutdown)).isTrue();
+        check(idleMachine.isStopping).isTrue();
+        check(idleMachine.wasStreamingBeforeShutdown).isFalse();
+        check(await idleMachine.dispatch(.beginShutdown)).isFalse();
+        check(await idleMachine.dispatch(.stop)).isTrue();
+        check(idleMachine.state).equals(CasterLifecycleState.terminated);
+      },
+    );
+
+    test(
+      'owns auth timeout and backoff timers and cancels them cleanly on transition or shutdown',
+      () {
+        fakeAsync((async) {
+          final authTimeouts = <int>[];
+          final backoffScheduled = <(Duration, bool)>[];
+          final backoffFired = <int>[];
+
+          final machine = CasterConnectionMachine(
+            random: Random(0),
+            baseDelay: const Duration(milliseconds: 200),
+            maxDelay: const Duration(seconds: 1),
+            authTimeout: const Duration(seconds: 3),
+            onAuthTimeout: authTimeouts.add,
+            onBackoffScheduled: (delay, mismatch) {
+              backoffScheduled.add((delay, mismatch));
+            },
+            onBackoffFired: backoffFired.add,
+          );
+
+          // 1. Auth timeout fires in connecting.
+          unawaited(machine.dispatch(.start));
+          async.flushMicrotasks();
+          check(machine.connectEpoch).equals(1);
+          async.elapse(const Duration(seconds: 3));
+          async.flushMicrotasks();
+          check(authTimeouts).deepEquals([1]);
+
+          // 2. Entering reconnectBackoff arms backoff timer -> retryTimerFired enters connecting and invokes onBackoffFired.
+          unawaited(machine.dispatch(.connectionFailed, true));
+          async.flushMicrotasks();
+          check(machine.state).equals(CasterLifecycleState.reconnectBackoff);
+          check(backoffScheduled.length).equals(1);
+          check(backoffScheduled.single.$2).isTrue();
+          async.elapse(backoffScheduled.single.$1);
+          async.flushMicrotasks();
+          check(machine.state).equals(CasterLifecycleState.connecting);
+          check(machine.connectEpoch).equals(3);
+          check(backoffFired).deepEquals([3]);
+
+          // 3. Entering streaming cancels auth timer; no further timers leak.
+          unawaited(machine.dispatch(.connected));
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 10));
+          async.flushMicrotasks();
+          check(authTimeouts).deepEquals([1]);
+          check(async.nonPeriodicTimerCount).equals(0);
+
+          machine.dispose();
+        });
+      },
+    );
   });
 
   group('CasterService FakeAsync coalescing, resize, input, and reconnect', () {

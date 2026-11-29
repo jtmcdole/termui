@@ -21,11 +21,10 @@ import 'pty_process_adapter.dart';
 export 'package:termui_cast_protocol/termui_cast_protocol.dart'
     show IapTokenProvider;
 
+export 'caster_state_machine.dart' show RevisionProber;
+
 /// Factory opening a binary WebSocket `StreamChannel<Uint8List>` to the relay server.
 typedef ChannelOpener = Future<StreamChannel<Uint8List>> Function();
-
-/// Async probe returning the active server revision identifier, or `null` if unavailable.
-typedef RevisionProber = Future<String?> Function();
 
 /// Immutable status snapshot emitted by [CasterService.statusStream].
 final class CasterStatusSnapshot {
@@ -820,7 +819,7 @@ final class CasterService {
   final AuthoritativeTerminal terminal;
 
   /// Connection lifecycle state machine.
-  final CasterConnectionMachine stateMachine;
+  late final CasterConnectionMachine stateMachine;
 
   /// Optional diagnostic log callback for server errors and transport faults.
   final void Function(String message)? onLog;
@@ -841,8 +840,6 @@ final class CasterService {
   final int maxOutboundBytes;
 
   late final ChannelOpener _channelOpener;
-  late final RevisionProber? _revisionProber;
-  final Duration _revisionPollInterval;
   final Duration _uploadIdleTimeout;
   final Duration _frameCoalesceInterval;
   final Duration _ptyKillTimeout;
@@ -868,16 +865,14 @@ final class CasterService {
   AbortableByteStream? _outboundStream;
   Future<void>? _outboundPumpFuture;
   Completer<void>? _outboundDrainCompleter;
+  Future<void>? _pendingChannelClose;
   int _outboundQueuedBytes = 0;
   bool _drainingOutbound = false;
-  Timer? _authTimer;
   Timer? _coalesceTimer;
   Timer? _syncOutputTimeoutTimer;
   Timer? _shellTitleTimer;
   bool _pendingShellTitle = false;
   DateTime? _lastBellSentAt;
-  Timer? _reconnectTimer;
-  Timer? _revisionTimer;
   Timer? _uploadIdleTimer;
   static const Duration _maxSyncOutputHold = Duration(milliseconds: 150);
   static const Duration _shellTitleCoalesceInterval = Duration(
@@ -893,18 +888,10 @@ final class CasterService {
   final Queue<String> _overflowReplies = Queue<String>();
   int _overflowReplyChars = 0;
   Timer? _replyDrainTimer;
-  String? _connectedRevision;
-  bool _baselineProbeCompleted = false;
-  bool _revisionProbeInFlight = false;
-  bool _revisionProbePending = false;
-  bool _revisionReconnectDeferred = false;
-  HttpClient? _activeRevisionProbeClient;
-  Completer<void>? _activeRevisionProbeAbort;
   String? _pendingClipboardText;
   bool _pendingClipboardReadBlocked = false;
   int _subscriberCount = 0;
   int _consecutiveAuthFormatErrors = 0;
-  bool _registrationConfirmed = false;
   bool _relaySupportsShaderFrames = false;
   final Queue<int> _pendingWaveformReqIds = Queue<int>();
   Future<void> _uploadSerial = Future<void>.value();
@@ -913,13 +900,9 @@ final class CasterService {
       StreamController<CasterStatusSnapshot>.broadcast();
   CasterStatusSnapshot? _lastEmittedStatus;
   String? _lastError;
-  int _connectEpoch = 0;
   ({StreamChannel<Uint8List> channel, StreamSubscription<Uint8List>? sub})?
   _retiredConnection;
   Timer? _retireTimer;
-  bool _started = false;
-  bool _stopping = false;
-  bool _finishing = false;
 
   /// Creates a caster service owning a standalone [pty] and [AuthoritativeTerminal].
   CasterService({
@@ -1063,10 +1046,6 @@ final class CasterService {
        _initialTitle = config.title,
        _clockOverride = clock,
        _sessionTitle = config.title,
-       stateMachine = CasterConnectionMachine(
-         random: random,
-         baseDelay: baseReconnectDelay,
-       ),
        _uploadReceiver = FileUploadReceiver(
          sessionId: config.sessionId,
          uploadDir: config.uploadDirPath == null
@@ -1077,7 +1056,6 @@ final class CasterService {
        ),
        _resumeToken = _resolveResumeToken(resumeToken),
        _isWindows = isWindows ?? Platform.isWindows,
-       _revisionPollInterval = revisionPollInterval,
        _uploadIdleTimeout = uploadIdleTimeout,
        _ptyKillTimeout = ptyKillTimeout,
        _frameCoalesceInterval = frameCoalesceInterval {
@@ -1088,11 +1066,27 @@ final class CasterService {
     _channelOpener =
         channelOpener ??
         _buildDefaultChannelOpener(config, resolvedTokenProvider);
-    _revisionProber =
-        revisionProber ??
-        (channelOpener == null
-            ? _buildDefaultRevisionProber(config, resolvedTokenProvider)
-            : null);
+    final useDefaultHttpProbe = revisionProber == null && channelOpener == null;
+    stateMachine = CasterConnectionMachine(
+      random: random,
+      baseDelay: baseReconnectDelay,
+      authTimeout: authTimeout,
+      revisionPollInterval: revisionPollInterval,
+      revisionProber: revisionProber,
+      revisionProbeUri: useDefaultHttpProbe
+          ? _buildRevisionProbeUri(config)
+          : null,
+      revisionBearerTokenProvider: useDefaultHttpProbe
+          ? resolvedTokenProvider
+          : null,
+      hasActiveUploadsProvider: _hasActiveUploads,
+      onConnectAttempt: _onConnectAttempt,
+      onAuthTimeout: _onAuthTimeout,
+      onBackoffFired: _onBackoffFired,
+      onBackoffScheduled: _onBackoffScheduled,
+      onRevisionReconnectNeeded: _onRevisionReconnectNeeded,
+      onRevisionReconnectDeferred: _onRevisionReconnectDeferred,
+    );
     if (routerSession != null) {
       _shellTitle = sanitizeShellTitle(routerSession.terminal.windowTitle);
       if (_shellTitle.isNotEmpty) {
@@ -1173,114 +1167,72 @@ final class CasterService {
     };
   }
 
-  RevisionProber _buildDefaultRevisionProber(
-    CasterConfig config,
-    IapTokenProvider? tokenProvider,
-  ) {
+  static Uri _buildRevisionProbeUri(CasterConfig config) {
     final probeScheme = config.serverUri.scheme == 'wss' ? 'https' : 'http';
-    final probeUri = Uri(
+    return Uri(
       scheme: probeScheme,
       host: config.serverUri.host,
       port: config.serverUri.hasPort ? config.serverUri.port : null,
       path: config.serverUri.path.isEmpty ? '/' : config.serverUri.path,
     );
-    return () => _probeRevisionOverHttp(probeUri, tokenProvider: tokenProvider);
   }
 
-  Future<String?> _probeRevisionOverHttp(
-    Uri probeUri, {
-    required IapTokenProvider? tokenProvider,
-  }) async {
-    final abortSignal = _activeRevisionProbeAbort;
-    HttpClient? client;
-    try {
-      String? bearer;
-      if (tokenProvider != null) {
-        bearer = await _awaitWithAbortAndTimeout(
-          tokenProvider(),
-          timeout: const Duration(seconds: 5),
-          abortSignal: abortSignal,
-        );
-        if (bearer == null || (abortSignal?.isCompleted ?? false)) return null;
-      }
-      final activeClient = HttpClient();
-      client = activeClient;
-      _activeRevisionProbeClient = activeClient;
-      activeClient.connectionTimeout = const Duration(seconds: 5);
-      return await _awaitWithAbortAndTimeout(
-        _executeRevisionHeadRequest(activeClient, probeUri, bearer),
-        timeout: const Duration(seconds: 5),
-        abortSignal: abortSignal,
-      );
-    } on Object {
-      return null;
-    } finally {
-      if (identical(_activeRevisionProbeClient, client)) {
-        _activeRevisionProbeClient = null;
-      }
-      client?.close(force: true);
-    }
+  bool _hasActiveUploads() =>
+      _uploadReceiver.hasActiveUploads || _pendingUploadTasks > 0;
+
+  void _onConnectAttempt(int epoch) {
+    scheduleMicrotask(() {
+      if (_isStaleEpoch(epoch)) return;
+      unawaited(_connectAttempt(epoch));
+    });
   }
 
-  void _abortActiveRevisionProbe() {
-    final abort = _activeRevisionProbeAbort;
-    _activeRevisionProbeAbort = null;
-    if (abort != null && !abort.isCompleted) {
-      abort.complete();
-    }
-    final client = _activeRevisionProbeClient;
-    _activeRevisionProbeClient = null;
-    client?.close(force: true);
-  }
-
-  static Future<T?> _awaitWithAbortAndTimeout<T>(
-    Future<T?> future, {
-    required Duration timeout,
-    required Completer<void>? abortSignal,
-  }) async {
-    if (abortSignal?.isCompleted ?? false) return null;
-    final result = Completer<T?>();
-    void completeOnce(T? value) {
-      if (!result.isCompleted) result.complete(value);
-    }
-
-    final timer = Timer(timeout, () => completeOnce(null));
-    if (abortSignal != null) {
-      unawaited(abortSignal.future.then((_) => completeOnce(null)));
-    }
+  void _onAuthTimeout(int epoch) {
+    if (_isStaleEpoch(epoch)) return;
+    _lastError = 'Relay authentication timed out';
+    onLog?.call('Relay authentication timed out');
     unawaited(
-      future.then(
-        completeOnce,
-        onError: (Object _, StackTrace _) => completeOnce(null),
+      _scheduleReconnect(
+        fromConnectFailure: _activeChannel == null,
+        epoch: epoch,
       ),
     );
-    try {
-      return await result.future;
-    } finally {
-      timer.cancel();
-    }
   }
 
-  static Future<String?> _executeRevisionHeadRequest(
-    HttpClient client,
-    Uri probeUri,
-    String? bearer,
-  ) async {
-    final request = await client.openUrl('HEAD', probeUri);
-    request.followRedirects = false;
-    request.persistentConnection = false;
-    if (bearer != null) {
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
-    }
-    final response = await request.close();
-    await response.drain<void>();
-    if (response.statusCode != HttpStatus.ok) return null;
-    final rawRevision = response.headers.value(castRevisionHeader)?.trim();
-    return (rawRevision == null || rawRevision.isEmpty) ? null : rawRevision;
+  void _onBackoffFired(int _) {
+    _emitStatus();
+  }
+
+  void _onBackoffScheduled(Duration delay, bool protocolMismatch) {
+    if (!protocolMismatch) return;
+    onLog?.call(
+      'Protocol mismatch (${_lastError ?? 'incompatible relay frame'}); '
+      'upgrade or restart termui_cast to match the relay server. '
+      'Backing off for ${delay.inSeconds}s while keeping PTY alive.',
+    );
+  }
+
+  void _onRevisionReconnectNeeded(
+    String? previousRevision,
+    String newRevision,
+  ) {
+    onLog?.call(
+      'Server revision changed (${previousRevision ?? 'unknown'} -> $newRevision); reconnecting',
+    );
+    unawaited(_scheduleReconnect());
+  }
+
+  void _onRevisionReconnectDeferred(
+    String? previousRevision,
+    String newRevision,
+  ) {
+    onLog?.call(
+      'Server revision changed (${previousRevision ?? 'unknown'} -> $newRevision); deferring reconnect until file upload completes',
+    );
   }
 
   void _onClipboardFrame(ClipboardFrame frame) {
-    if (_stopping ||
+    if (stateMachine.isStopping ||
         stateMachine.state != .streaming ||
         _subscriberCount <= 0 ||
         _activeChannel == null) {
@@ -1297,7 +1249,11 @@ final class CasterService {
   }
 
   void _onTerminalReply(String reply) {
-    if (_stopping || _ptyOutputDone.isCompleted || reply.isEmpty) return;
+    if (stateMachine.isStopping ||
+        _ptyOutputDone.isCompleted ||
+        reply.isEmpty) {
+      return;
+    }
     if (_overflowReplies.isEmpty &&
         _replyBuffer.length + reply.length <= _maxReplyCharsPerChunk) {
       _replyBuffer.write(reply);
@@ -1314,12 +1270,12 @@ final class CasterService {
     if (_replyBuffer.isNotEmpty) {
       final combined = '$_replyBuffer';
       _replyBuffer.clear();
-      if (!_stopping && !_ptyOutputDone.isCompleted) {
+      if (!stateMachine.isStopping && !_ptyOutputDone.isCompleted) {
         pty.writeBytes(utf8.encode(combined));
       }
     }
     if (_overflowReplies.isNotEmpty &&
-        !_stopping &&
+        !stateMachine.isStopping &&
         !_ptyOutputDone.isCompleted) {
       _replyDrainTimer ??= Timer(Duration.zero, _drainOverflowReplies);
     }
@@ -1327,7 +1283,9 @@ final class CasterService {
 
   void _drainOverflowReplies() {
     _replyDrainTimer = null;
-    if (_stopping || _ptyOutputDone.isCompleted || _overflowReplies.isEmpty) {
+    if (stateMachine.isStopping ||
+        _ptyOutputDone.isCompleted ||
+        _overflowReplies.isEmpty) {
       _overflowReplies.clear();
       _overflowReplyChars = 0;
       return;
@@ -1395,16 +1353,15 @@ final class CasterService {
   /// Copy of this caster instance's 16-byte session resume token.
   Uint8List get resumeToken => Uint8List.fromList(_resumeToken);
 
-  bool _isStaleEpoch(int epoch) => _stopping || _connectEpoch != epoch;
+  bool _isStaleEpoch(int epoch) =>
+      stateMachine.isStopping || stateMachine.connectEpoch != epoch;
 
   bool _isActiveChannel(StreamChannel<Uint8List> channel) =>
-      !_stopping && identical(_activeChannel, channel);
+      !stateMachine.isStopping && identical(_activeChannel, channel);
 
   /// Starts capturing PTY output and connecting to the relay server.
   Future<void> start() async {
-    if (_started || _stopping) return;
-    _started = true;
-    final epoch = ++_connectEpoch;
+    if (stateMachine.isStarted || stateMachine.isStopping) return;
     onLog?.call(
       'Started "${config.command.join(' ')}" (session: ${config.sessionId.value}, title: "${config.title}", ${terminal.cols}x${terminal.rows})',
     );
@@ -1417,8 +1374,6 @@ final class CasterService {
     }
     await stateMachine.dispatch(.start);
     _emitStatus();
-    if (_isStaleEpoch(epoch)) return;
-    unawaited(_connectAttempt(epoch));
   }
 
   void _listenStandalonePtyOutput() {
@@ -1491,18 +1446,18 @@ final class CasterService {
   }
 
   void _onRouterShaderEvent(TerminalShaderApcEvent event) {
-    if (_stopping || _ptyOutputDone.isCompleted) return;
+    if (stateMachine.isStopping || _ptyOutputDone.isCompleted) return;
     terminal.recordShaderEvent(event);
     _scheduleDirtyFlushIfSubscribed();
   }
 
   void _onStandaloneShaderEvent(TerminalShaderApcEvent event) {
-    if (_stopping || _ptyOutputDone.isCompleted) return;
+    if (stateMachine.isStopping || _ptyOutputDone.isCompleted) return;
     _scheduleDirtyFlushIfSubscribed();
   }
 
   void _onRouterTerminalChanged() {
-    if (_stopping || _ptyOutputDone.isCompleted) return;
+    if (stateMachine.isStopping || _ptyOutputDone.isCompleted) return;
     // PtyRouterSession attaches its listener to VirtualTerminal before
     // AuthoritativeTerminal.wrapping(), so markDirty() ensures isDirty is
     // already true when _scheduleDirtyFlushIfSubscribed() runs in this pass.
@@ -1523,7 +1478,7 @@ final class CasterService {
   }
 
   void _onShellTitle(String rawTitle) {
-    if (_stopping) return;
+    if (stateMachine.isStopping) return;
     final clean = sanitizeShellTitle(rawTitle);
     if (clean == _shellTitle) return;
     _shellTitle = clean;
@@ -1552,7 +1507,7 @@ final class CasterService {
 
   void _onShellTitleCooldownDone() {
     _shellTitleTimer = null;
-    if (_stopping || !_pendingShellTitle) {
+    if (stateMachine.isStopping || !_pendingShellTitle) {
       _pendingShellTitle = false;
       return;
     }
@@ -1571,7 +1526,7 @@ final class CasterService {
   }
 
   void _flushPendingShellTitleIfReady() {
-    if (_stopping ||
+    if (stateMachine.isStopping ||
         !_pendingShellTitle ||
         stateMachine.state != .streaming ||
         _isOutboundPaused ||
@@ -1590,7 +1545,7 @@ final class CasterService {
   }
 
   void _onBell() {
-    if (_stopping ||
+    if (stateMachine.isStopping ||
         stateMachine.state != .streaming ||
         _subscriberCount <= 0) {
       return;
@@ -1609,7 +1564,7 @@ final class CasterService {
       _handleWaveformQueryAudioEvent(requestId);
       return;
     }
-    if (_stopping ||
+    if (stateMachine.isStopping ||
         stateMachine.state != .streaming ||
         _subscriberCount <= 0) {
       return;
@@ -1634,7 +1589,7 @@ final class CasterService {
   }
 
   void _handleWaveformQueryAudioEvent(int requestId) {
-    if (_stopping || _finishing || _ptyOutputDone.isCompleted) return;
+    if (stateMachine.isStopping || _ptyOutputDone.isCompleted) return;
     if (_subscriberCount <= 0 || stateMachine.state != .streaming) {
       if (_routerSession == null) {
         final empty = AudioApcHandler.encodeWaveformReply(requestId, null);
@@ -1674,7 +1629,7 @@ final class CasterService {
         !_pendingWaveformReqIds.remove(requestId)) {
       return;
     }
-    if (_stopping || _finishing || _ptyOutputDone.isCompleted) return;
+    if (stateMachine.isStopping || _ptyOutputDone.isCompleted) return;
     final reply = AudioApcHandler.encodeWaveformReply(requestId, samples);
     pty.writeBytes(Uint8List.fromList(utf8.encode(reply)));
   }
@@ -1706,7 +1661,7 @@ final class CasterService {
 
   Future<void> _awaitRouterExit() async {
     final code = await _routerSession!.exitCode;
-    if (_stopping || _finishing) return;
+    if (stateMachine.isStopping) return;
     onLog?.call('Child process exited with code $code');
     _completePtyOutput();
     await _finishWithExitCode(code);
@@ -1715,22 +1670,33 @@ final class CasterService {
   /// Forces an immediate reconnect and session re-registration with the relay
   /// server, canceling any pending backoff timer and resetting retry attempts.
   Future<void> checkIn() async {
-    if (!_started || _stopping || stateMachine.state == .terminated) {
+    if (!stateMachine.isStarted || stateMachine.isStopping) {
       return;
     }
-    final epoch = ++_connectEpoch;
     _consecutiveAuthFormatErrors = 0;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = null;
     onLog?.call(
       'Check-in requested; reconnecting session "${config.sessionId.value}"',
     );
-    await _closeActiveChannel(retire: true);
-    if (_isStaleEpoch(epoch)) return;
-    final transitioned = await stateMachine.dispatch(.checkIn);
+    final closeFuture = _closeActiveChannel(retire: true);
+    _trackPendingChannelClose(closeFuture);
+    await stateMachine.dispatch(.checkIn);
     _emitStatus();
-    if (!transitioned || _isStaleEpoch(epoch)) return;
-    unawaited(_connectAttempt(epoch));
+    await closeFuture;
+  }
+
+  void _trackPendingChannelClose(Future<void> closeFuture) {
+    final previous = _pendingChannelClose;
+    final chained = previous == null
+        ? closeFuture
+        : previous.then((_) => closeFuture);
+    _pendingChannelClose = chained;
+    unawaited(
+      chained.whenComplete(() {
+        if (identical(_pendingChannelClose, chained)) {
+          _pendingChannelClose = null;
+        }
+      }),
+    );
   }
 
   void _completePtyOutput() {
@@ -1739,7 +1705,7 @@ final class CasterService {
 
   Future<void> _awaitPtyExit() async {
     final code = await pty.exitCode;
-    if (_stopping || _finishing) return;
+    if (stateMachine.isStopping) return;
     onLog?.call('Child process exited with code $code');
     try {
       await _ptyOutputDone.future.timeout(_drainTimeout);
@@ -1749,19 +1715,26 @@ final class CasterService {
     await _finishWithExitCode(code);
   }
 
+  bool _isStaleConnectEpoch(int epoch) =>
+      _isStaleEpoch(epoch) || stateMachine.state != .connecting;
+
   Future<void> _connectAttempt(int epoch) async {
-    if (_isStaleEpoch(epoch)) return;
+    final pendingClose = _pendingChannelClose;
+    if (pendingClose != null) {
+      await pendingClose;
+    }
+    if (_isStaleConnectEpoch(epoch)) return;
     final StreamChannel<Uint8List> channel;
     try {
       channel = await _channelOpener();
     } on Object catch (error) {
-      if (_isStaleEpoch(epoch)) return;
+      if (_isStaleConnectEpoch(epoch)) return;
       _lastError = '$error';
       onLog?.call('Connection attempt failed: $error');
       await _scheduleReconnect(fromConnectFailure: true, epoch: epoch);
       return;
     }
-    if (_isStaleEpoch(epoch)) {
+    if (_isStaleConnectEpoch(epoch)) {
       unawaited(channel.sink.close().catchError((Object _) {}));
       return;
     }
@@ -1801,12 +1774,6 @@ final class CasterService {
         unawaited(_scheduleReconnect(epoch: epoch));
       },
     );
-    _authTimer?.cancel();
-    _authTimer = Timer(authTimeout, () {
-      _lastError = 'Relay authentication timed out';
-      onLog?.call('Relay authentication timed out');
-      unawaited(_scheduleReconnect(epoch: epoch));
-    });
     _sendFrame(
       AuthFrame(role: .caster, token: config.token, shaderFrames: true),
     );
@@ -1904,16 +1871,13 @@ final class CasterService {
   Future<void> _onAuthAccepted({required bool shaderFrames}) async {
     final channel = _activeChannel;
     if (channel == null) return;
-    final epoch = _connectEpoch;
-    _authTimer?.cancel();
-    _authTimer = null;
+    final epoch = stateMachine.connectEpoch;
     final transitioned = await stateMachine.dispatch(.connected);
     if (!transitioned || _isStaleEpoch(epoch) || !_isActiveChannel(channel)) {
       return;
     }
     _consecutiveAuthFormatErrors = 0;
     _lastError = null;
-    _registrationConfirmed = false;
     _relaySupportsShaderFrames = shaderFrames;
     if (_routerSession == null) {
       terminal.setShaderCapabilities(
@@ -1952,22 +1916,6 @@ final class CasterService {
       path: config.serverUri.path,
     );
     onLog?.call('Registered session "${config.sessionId.value}" on $safeUri');
-    _connectedRevision = null;
-    _baselineProbeCompleted = false;
-    _revisionProbeInFlight = false;
-    _revisionProbePending = false;
-    _revisionReconnectDeferred = false;
-    _revisionTimer?.cancel();
-    _revisionTimer = null;
-    if (_revisionProber != null) {
-      if (_revisionPollInterval > Duration.zero) {
-        _revisionTimer = Timer.periodic(
-          _revisionPollInterval,
-          (_) => unawaited(_probeServerRevision()),
-        );
-      }
-      unawaited(_probeServerRevision());
-    }
   }
 
   void _onSubscriberCount(int count) {
@@ -1976,8 +1924,7 @@ final class CasterService {
       onLog?.call('Active viewers: $count');
     }
     _subscriberCount = count;
-    if (!_registrationConfirmed) {
-      _registrationConfirmed = true;
+    if (!stateMachine.isRegistered) {
       _lastError = null;
       unawaited(stateMachine.dispatch(.registered).then((_) => _emitStatus()));
     } else if (count != prevCount) {
@@ -1990,7 +1937,7 @@ final class CasterService {
       _clearPendingClipboard();
       terminal.clearPendingShaderPayloads();
       _routerSession?.removeEndpointViewport(_remoteEndpointId);
-      unawaited(_probeServerRevision());
+      unawaited(stateMachine.dispatch(.probeRequested));
       return;
     }
     if (prevCount <= 0) {
@@ -2010,90 +1957,6 @@ final class CasterService {
           ShellTitleFrame(sessionId: config.sessionId, title: _shellTitle),
           droppable: true,
         );
-      }
-    }
-  }
-
-  Future<void> _probeServerRevision() async {
-    final prober = _revisionProber;
-    final channelAtStart = _activeChannel;
-    if (prober == null || !_isStreamingChannel(channelAtStart)) {
-      return;
-    }
-    if (_revisionProbeInFlight) {
-      _revisionProbePending = true;
-      return;
-    }
-    _revisionProbeInFlight = true;
-    final abortSignal = Completer<void>();
-    _activeRevisionProbeAbort = abortSignal;
-    try {
-      final probed = await _runRevisionProberSafely(
-        prober,
-        abortSignal: abortSignal,
-      );
-      if (!_isStreamingChannel(channelAtStart)) return;
-      _applyProbedRevision(probed);
-    } finally {
-      if (identical(_activeRevisionProbeAbort, abortSignal)) {
-        _activeRevisionProbeAbort = null;
-      }
-      _completeRevisionProbeTurn(channelAtStart);
-    }
-  }
-
-  bool _isStreamingChannel(StreamChannel<Uint8List>? expected) =>
-      expected != null &&
-      !_stopping &&
-      identical(_activeChannel, expected) &&
-      stateMachine.state == .streaming;
-
-  static Future<String?> _runRevisionProberSafely(
-    RevisionProber prober, {
-    required Completer<void> abortSignal,
-  }) async {
-    final raw = await _awaitWithAbortAndTimeout(
-      Future<String?>.sync(prober),
-      timeout: const Duration(seconds: 12),
-      abortSignal: abortSignal,
-    );
-    final trimmed = raw?.trim();
-    return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
-  }
-
-  void _applyProbedRevision(String? activeRevision) {
-    if (!_baselineProbeCompleted) {
-      _baselineProbeCompleted = true;
-      _connectedRevision = activeRevision;
-      return;
-    }
-    if (activeRevision == null) return;
-    if (activeRevision == _connectedRevision) {
-      _revisionReconnectDeferred = false;
-      return;
-    }
-    if (_uploadReceiver.hasActiveUploads || _pendingUploadTasks > 0) {
-      if (!_revisionReconnectDeferred) {
-        _revisionReconnectDeferred = true;
-        onLog?.call(
-          'Server revision changed (${_connectedRevision ?? 'unknown'} -> $activeRevision); deferring reconnect until file upload completes',
-        );
-      }
-      return;
-    }
-    onLog?.call(
-      'Server revision changed (${_connectedRevision ?? 'unknown'} -> $activeRevision); reconnecting',
-    );
-    unawaited(_scheduleReconnect());
-  }
-
-  void _completeRevisionProbeTurn(StreamChannel<Uint8List>? channelAtStart) {
-    if (!identical(_activeChannel, channelAtStart)) return;
-    _revisionProbeInFlight = false;
-    if (_revisionProbePending) {
-      _revisionProbePending = false;
-      if (!_stopping && stateMachine.state == .streaming) {
-        unawaited(_probeServerRevision());
       }
     }
   }
@@ -2132,7 +1995,7 @@ final class CasterService {
     if (frame.sessionId != config.sessionId) return;
     _enqueueUploadTask(() async {
       final ack = await _uploadReceiver.handleStartAsync(frame);
-      if (_stopping || _finishing) return;
+      if (stateMachine.isStopping) return;
       _sendFrame(ack);
     });
   }
@@ -2141,7 +2004,7 @@ final class CasterService {
     if (frame.sessionId != config.sessionId) return;
     _enqueueUploadTask(() async {
       final ack = await _uploadReceiver.handleChunkAsync(frame);
-      if (_stopping || _finishing) return;
+      if (stateMachine.isStopping) return;
       _sendFrame(ack);
     });
   }
@@ -2150,7 +2013,7 @@ final class CasterService {
     if (frame.sessionId != config.sessionId) return;
     _enqueueUploadTask(() async {
       final (ack, completedPath) = await _uploadReceiver.handleEndAsync(frame);
-      if (_stopping || _finishing) return;
+      if (stateMachine.isStopping) return;
       _sendFrame(ack);
       if (completedPath != null && !_ptyOutputDone.isCompleted) {
         final formatted = FileUploadReceiver.formatUploadedPathForPty(
@@ -2188,17 +2051,14 @@ final class CasterService {
   void _syncUploadIdleTimer() {
     _uploadIdleTimer?.cancel();
     _uploadIdleTimer = null;
-    if (_stopping || _finishing || _pendingUploadTasks > 0) return;
+    if (stateMachine.isStopping || _pendingUploadTasks > 0) return;
     if (_uploadReceiver.hasActiveUploads) {
       if (_uploadIdleTimeout > Duration.zero) {
         _uploadIdleTimer = Timer(_uploadIdleTimeout, _onUploadIdleTimeout);
       }
       return;
     }
-    if (_revisionReconnectDeferred) {
-      _revisionReconnectDeferred = false;
-      unawaited(_scheduleReconnect());
-    }
+    unawaited(stateMachine.dispatch(.uploadsIdle));
   }
 
   void _onUploadIdleTimeout() {
@@ -2206,9 +2066,8 @@ final class CasterService {
     if (_pendingUploadTasks > 0 || !_uploadReceiver.hasActiveUploads) return;
     _uploadReceiver.abortAll();
     onLog?.call('Aborted stalled file upload after idle timeout');
-    if (_revisionReconnectDeferred) {
-      _revisionReconnectDeferred = false;
-      unawaited(_scheduleReconnect());
+    if (!stateMachine.isStopping) {
+      unawaited(stateMachine.dispatch(.uploadsIdle));
     }
   }
 
@@ -2291,7 +2150,7 @@ final class CasterService {
       _drainOutboundQueue();
       return;
     }
-    if (_stopping || _activeChannel == null) return;
+    if (stateMachine.isStopping || _activeChannel == null) return;
     _drainOutboundQueue();
     if (!_isOutboundPaused) {
       _flushPendingShellTitleIfReady();
@@ -2311,7 +2170,7 @@ final class CasterService {
       _relaySupportsShaderFrames && terminal.hasPendingShaderFrames;
 
   void _scheduleDirtyFlushIfSubscribed() {
-    if (_stopping ||
+    if (stateMachine.isStopping ||
         stateMachine.state != .streaming ||
         _subscriberCount <= 0 ||
         _isOutboundPaused ||
@@ -2350,7 +2209,7 @@ final class CasterService {
 
   void _flushDirtyFrame() {
     _coalesceTimer = null;
-    if (_stopping ||
+    if (stateMachine.isStopping ||
         stateMachine.state != .streaming ||
         _subscriberCount <= 0 ||
         _isOutboundPaused ||
@@ -2448,7 +2307,7 @@ final class CasterService {
       onLog?.call(
         'Outbound frame queue overflow (${_outboundQueue.length} frames, $_outboundQueuedBytes bytes)',
       );
-      if (!_stopping) {
+      if (!stateMachine.isStopping) {
         unawaited(_scheduleReconnect());
       }
     }
@@ -2503,49 +2362,21 @@ final class CasterService {
     bool protocolMismatch = false,
     int? epoch,
   }) async {
-    final targetEpoch = epoch ?? _connectEpoch;
+    final targetEpoch = epoch ?? stateMachine.connectEpoch;
     if (_isStaleEpoch(targetEpoch)) return;
     if (!fromConnectFailure && _activeChannel == null) return;
-    final backoffEpoch = ++_connectEpoch;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = null;
-    await _closeActiveChannel();
-    if (_isStaleEpoch(backoffEpoch) || stateMachine.state == .terminated) {
+    if (stateMachine.state != .connecting && stateMachine.state != .streaming) {
       return;
     }
     final CasterLifecycleEvent event =
         fromConnectFailure || stateMachine.state == .connecting
         ? .connectionFailed
         : .disconnected;
-    await stateMachine.dispatch(event);
+    final closeFuture = _closeActiveChannel();
+    _trackPendingChannelClose(closeFuture);
+    await stateMachine.dispatch(event, protocolMismatch);
     _emitStatus();
-    if (_isStaleEpoch(backoffEpoch) || stateMachine.state == .terminated) {
-      return;
-    }
-    final delay = protocolMismatch
-        ? stateMachine.nextProtocolMismatchBackoffDelay()
-        : stateMachine.nextBackoffDelay();
-    if (protocolMismatch) {
-      onLog?.call(
-        'Protocol mismatch (${_lastError ?? 'incompatible relay frame'}); '
-        'upgrade or restart termui_cast to match the relay server. '
-        'Backing off for ${delay.inSeconds}s while keeping PTY alive.',
-      );
-    }
-    _reconnectTimer = Timer(
-      delay,
-      () => unawaited(_onReconnectTimerFired(backoffEpoch)),
-    );
-  }
-
-  Future<void> _onReconnectTimerFired(int backoffEpoch) async {
-    _reconnectTimer = null;
-    if (_isStaleEpoch(backoffEpoch)) return;
-    final nextEpoch = ++_connectEpoch;
-    await stateMachine.dispatch(.retryTimerFired);
-    _emitStatus();
-    if (_isStaleEpoch(nextEpoch)) return;
-    unawaited(_connectAttempt(nextEpoch));
+    await closeFuture;
   }
 
   Future<bool> _closeOutboundPump({bool drain = false}) async {
@@ -2642,27 +2473,14 @@ final class CasterService {
     if (!retire || chan != null) {
       _closeRetiredConnection();
     }
-    _authTimer?.cancel();
-    _authTimer = null;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = null;
     _cancelFrameTimers(clearPendingTitle: true);
     _lastBellSentAt = null;
-    _revisionTimer?.cancel();
-    _revisionTimer = null;
-    _abortActiveRevisionProbe();
     _uploadIdleTimer?.cancel();
     _uploadIdleTimer = null;
     _replyDrainTimer?.cancel();
     _replyDrainTimer = null;
     _overflowReplies.clear();
     _overflowReplyChars = 0;
-    _connectedRevision = null;
-    _baselineProbeCompleted = false;
-    _revisionProbeInFlight = false;
-    _revisionProbePending = false;
-    _revisionReconnectDeferred = false;
-    _registrationConfirmed = false;
     _relaySupportsShaderFrames = false;
     _clearPendingClipboard();
     terminal.clearPendingShaderPayloads();
@@ -2713,19 +2531,12 @@ final class CasterService {
   }
 
   Future<int> _finishWithExitCode(int code, {bool killPty = false}) async {
-    if (_finishing) return _doneCompleter.future;
-    _finishing = true;
-    _stopping = true;
+    if (!await stateMachine.dispatch(.beginShutdown)) {
+      return _doneCompleter.future;
+    }
     final killFuture = killPty ? _killPtyWithEscalation() : null;
-    _authTimer?.cancel();
-    _authTimer = null;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = null;
     _cancelFrameTimers(clearPendingTitle: true);
     _lastBellSentAt = null;
-    _revisionTimer?.cancel();
-    _revisionTimer = null;
-    _abortActiveRevisionProbe();
     _uploadIdleTimer?.cancel();
     _uploadIdleTimer = null;
     _replyDrainTimer?.cancel();
@@ -2733,7 +2544,7 @@ final class CasterService {
     _overflowReplies.clear();
     _overflowReplyChars = 0;
 
-    if (stateMachine.state == .streaming) {
+    if (stateMachine.wasStreamingBeforeShutdown) {
       if (_subscriberCount > 0) {
         while (terminal.isDirty && !_isOutboundPaused) {
           final finalFrame = terminal.takeNextFrame();
