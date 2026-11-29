@@ -4374,6 +4374,88 @@ void _defineWave2HardeningTests() {
       expect(await workspace.confirmFileUpload(), isFalse);
     });
 
+    test('wired HSM collaborators handle direct overlay switch from fileUpload, cancelFileUpload, and safe dispose without exit callbacks', () async {
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      await harness.startCaster(id: 'hsm-s1', title: 's1');
+
+      final workspace = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(token: harness.token),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: CastLaunchConfig.defaultServerUri,
+            token: harness.token,
+            channelFactory: harness.openClientChannel,
+          ),
+          enableReconnect: false,
+        ),
+        localHostDriver: _StubOnlyLocalHostDriver(),
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(workspace.dispose);
+
+      await workspace.start();
+      await _pumpUntil(() => workspace.tabs.length == 1);
+
+      // Switching directly from fileUpload to settings preserves staged files,
+      // while explicit cancelFileUpload() clears them without leaving settings.
+      workspace.stageDroppedFiles([
+        MemoryDroppedFileSource(
+          name: 'keep.txt',
+          bytes: Uint8List.fromList(utf8.encode('data')),
+        ),
+      ]);
+      expect(workspace.activeOverlay, equals(FtermOverlay.fileUpload));
+      expect(workspace.pendingUploadFiles, hasLength(1));
+
+      workspace.setOverlay(FtermOverlay.settings);
+      expect(workspace.activeOverlay, equals(FtermOverlay.settings));
+      expect(workspace.pendingUploadFiles, hasLength(1));
+
+      workspace.cancelFileUpload();
+      expect(workspace.activeOverlay, equals(FtermOverlay.settings));
+      expect(workspace.pendingUploadFiles, isEmpty);
+
+      // Re-stage and verify cancelFileUpload() closes fileUpload directly.
+      workspace.stageDroppedFiles([
+        MemoryDroppedFileSource(
+          name: 'close.txt',
+          bytes: Uint8List.fromList(utf8.encode('data')),
+        ),
+      ]);
+      expect(workspace.activeOverlay, equals(FtermOverlay.fileUpload));
+      workspace.cancelFileUpload();
+      expect(workspace.activeOverlay, equals(FtermOverlay.none));
+      expect(workspace.pendingUploadFiles, isEmpty);
+
+      // Disposing while in commandPalette + shadersEmergencyStopped does not
+      // fire preview rollback or shader resume, and turns later calls into no-ops.
+      workspace.openCommandPalette(initialInput: '%needle');
+      workspace.triggerShaderEmergencyStop(
+        reason: 'watchdog hang',
+        autoRecoverable: true,
+      );
+      expect(workspace.activeOverlay, equals(FtermOverlay.commandPalette));
+      expect(workspace.shadersEmergencyStopped, isTrue);
+
+      await workspace.dispose();
+
+      // Post-dispose calls across all wired HSMs are strict no-ops.
+      workspace.setOverlay(FtermOverlay.help);
+      workspace.dismissOverlay();
+      workspace.cancelFileUpload();
+      workspace.triggerShaderEmergencyStop(reason: 'after dispose');
+      await workspace.resumeShadersFromEmergencyStop();
+      expect(workspace.tryAutoResumeShaders(), isFalse);
+      expect(workspace.activeOverlay, equals(FtermOverlay.commandPalette));
+      expect(workspace.shadersEmergencyStopped, isTrue);
+      expect(workspace.shaderEmergencyStopReason, equals('watchdog hang'));
+    });
+
     test('IoLocalHostDriver.openShell disposed during ConPTY prepare throws StateError without spawning backend', () async {
       final prepareGate = Completer<String?>();
       var backendCalls = 0;

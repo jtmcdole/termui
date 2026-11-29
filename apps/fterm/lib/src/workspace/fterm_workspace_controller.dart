@@ -58,7 +58,11 @@ import '../update/update_view_model.dart';
 import 'cli_shader_state.dart';
 import 'fterm_pane_controller.dart';
 import 'local_host_driver.dart';
+import 'relay_connection_machine.dart';
+import 'shader_guard_machine.dart';
 import 'split_tree_model.dart';
+import 'workspace_lifecycle_machine.dart';
+import 'workspace_overlay_machine.dart';
 import 'workspace_overlay_types.dart';
 
 export 'workspace_overlay_types.dart';
@@ -245,9 +249,13 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final Set<String> _togglingSharePaneIds = {};
   final List<_PendingRemoteSpawn> _pendingRemoteSpawns = [];
   WebWorkspaceResumeSnapshot _pendingWebResumeSnapshot;
-  bool _webResumeReconciled;
   bool _persistWebCredentialsOnAuth = true;
   final _ChromeChangeNotifier _chromeNotifier = _ChromeChangeNotifier();
+
+  late final WorkspaceLifecycleMachine _lifecycle;
+  late final WorkspaceOverlayMachine _overlayMachine;
+  late final ShaderGuardMachine _shaderGuard;
+  late final RelayConnectionMachine _relayConnection;
 
   late final FileUploadCoordinator _uploadCoordinator;
 
@@ -262,13 +270,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   late final AutomationRouter _automationRouter;
   final AutomationWindowBridge _windowBridge;
   WindowGeometry? _lastRestoredWindowGeometry;
-  bool _applyingStartupGeometry = false;
   AutomationPointerDispatcher? _automationPointerDispatcher;
-  FtermSettingsSection? _requestedSettingsSection;
-  FtermSettingsSection _lastSettingsSection = FtermSettingsSection.interface;
-  static const int _maxRecentCommands = 20;
-  final List<String> _recentCommandIds = <String>[];
-  String? _requestedCommandPaletteInput;
   _CommandPalettePreviewSnapshot? _commandPalettePreviewSnapshot;
 
   /// Cross-platform performance trace recorder bound to this workspace.
@@ -292,16 +294,14 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// Maximum number of automatic shader Emergency Stop recoveries permitted
   /// within [shaderAutoRecoveryWindow] before latching a permanent stop.
-  static const int maxShaderAutoRecoveries = 3;
+  static const int maxShaderAutoRecoveries =
+      ShaderGuardMachine.defaultMaxAutoRecoveries;
 
   /// Sliding time window applied to [maxShaderAutoRecoveries].
-  static const Duration shaderAutoRecoveryWindow = Duration(seconds: 60);
+  static const Duration shaderAutoRecoveryWindow =
+      ShaderGuardMachine.defaultAutoRecoveryWindow;
 
   TerminalShaderConfig _activeShaderConfig = TerminalShaderConfig.empty;
-  bool _shadersEmergencyStopped = false;
-  bool _shaderEmergencyStopAutoRecoverable = false;
-  String? _shaderEmergencyStopReason;
-  final List<DateTime> _shaderAutoRecoveryTimestamps = <DateTime>[];
   Map<String, List<double>> _shaderParamsByPass = <String, List<double>>{};
   List<String> _availableCustomShaders = const <String>[];
   final Map<String, ShadertoyGlslAnalysis> _customShaderAnalyses =
@@ -317,22 +317,15 @@ final class FtermWorkspaceController extends ChangeNotifier {
   tui.TerminalBrightness _platformBrightness;
   TerminalColorResolver _colorResolver;
 
-  ClientConnectionState _connectionState = ClientConnectionState.unconnected;
-  String? _authErrorMessage;
   int _activeTabIndex = 0;
-  FtermOverlay _activeOverlay = FtermOverlay.none;
   _WhatsNewPreviewSnapshot? _whatsNewPreviewSnapshot;
   bool _leaderArmed = false;
   bool _workspaceVisible = true;
   bool _windowFocused = true;
-  bool _started = false;
-  bool _disposed = false;
   int _bellEventsCount = 0;
   int _audioEventsCount = 0;
   int _titleEventsCount = 0;
   String? _statusBanner;
-  List<DroppedFileSource> _pendingUploadFiles = const [];
-  SessionId? _stagedUploadSessionId;
   Uri _activeRelayUri;
   String _activeClientToken;
   String _activeCasterToken;
@@ -456,8 +449,6 @@ final class FtermWorkspaceController extends ChangeNotifier {
        _settingsSaver = ThrottledSettingsSaver(storage),
        _clock = clock ?? const Clock(),
        _pendingWebResumeSnapshot = initialWebResumeSnapshot,
-       _webResumeReconciled =
-           localHostDriver.isSupported || initialWebResumeSnapshot.isEmpty,
        _iapProviderBuilder = iapProviderBuilder ?? buildDesktopIapTokenProvider,
        _gcloudPathProber = gcloudPathProber ?? probeDesktopGcloudExecutable,
        _clipboardReader = clipboardReader ?? _defaultReadHostClipboard,
@@ -495,6 +486,33 @@ final class FtermWorkspaceController extends ChangeNotifier {
          initialSettings.themeSettings,
          initialBrightness,
        ) {
+    _lifecycle = WorkspaceLifecycleMachine(onDispose: _disposeStateMachines);
+    _overlayMachine = WorkspaceOverlayMachine(
+      onDisarmLeader: () => _leaderArmed = false,
+      onEnsureAboutInitialized: () =>
+          unawaited(aboutViewModel.ensureInitialized()),
+      onEnsureLicensesLoaded: () =>
+          unawaited(aboutViewModel.ensureLicensesLoaded()),
+      onCaptureWhatsNewSnapshot: _ensureWhatsNewPreviewSnapshot,
+      onClearWhatsNewSnapshot: _clearWhatsNewPreviewSnapshot,
+      onCaptureCommandPaletteSnapshot: captureCommandPalettePreviewSnapshot,
+      onCommitCommandPalettePreview: _onCommitCommandPalettePreview,
+      onRollbackCommandPalettePreview: _rollbackCommandPalettePreview,
+      onCancelUploadCoordinator: () => _uploadCoordinator.cancel(),
+    );
+    _shaderGuard = ShaderGuardMachine(
+      clock: _clock,
+      maxAutoRecoveries: maxShaderAutoRecoveries,
+      autoRecoveryWindow: shaderAutoRecoveryWindow,
+      onEmergencyStopped: _onShadersEmergencyStopped,
+      onResumed: _onShadersResumed,
+      onAutoRecoveryExhausted: _notifyChromeChanged,
+    );
+    _relayConnection = RelayConnectionMachine(
+      initialWebResumeReconciled:
+          localHostDriver.isSupported || initialWebResumeSnapshot.isEmpty,
+      onAuthFailed: _onRelayAuthFailed,
+    );
     this.traceRecorder =
         traceRecorder ??
         FtermTraceRecorder(
@@ -545,7 +563,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       backend: automationServerBackend,
     )..addListener(_onAutomationDriverChanged);
     if (repository.transport.isConnected) {
-      _connectionState = ClientConnectionState.connecting;
+      _relayConnection.markConnecting();
     }
     clientConnectingEvent.addListener(repository.bus, _onClientConnecting);
     clientConnectFailedEvent.addListener(
@@ -555,6 +573,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
     clientMessageReceivedEvent.addListener(repository.bus, _onServerMessage);
     clientDisconnectedEvent.addListener(repository.bus, _onClientDisconnected);
   }
+
+  bool get _disposed => _lifecycle.isDisposed;
 
   static TerminalColorResolver _buildColorResolver(
     TerminalThemeSettings settings,
@@ -735,7 +755,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   bool get isLeaderArmed => _leaderArmed;
 
   /// Active modal overlay (`FtermOverlay.none` when workspace is clear).
-  FtermOverlay get activeOverlay => _activeOverlay;
+  FtermOverlay get activeOverlay => _overlayMachine.activeOverlay;
 
   /// Running semantic version used for the What's New pill and modal header.
   String get currentWhatsNewVersion =>
@@ -764,14 +784,19 @@ final class FtermWorkspaceController extends ChangeNotifier {
     showPerfHud: showPerfHud,
   );
 
+  void _ensureWhatsNewPreviewSnapshot() {
+    _whatsNewPreviewSnapshot ??= _captureWhatsNewPreviewSnapshot();
+  }
+
+  void _clearWhatsNewPreviewSnapshot() {
+    _whatsNewPreviewSnapshot = null;
+  }
+
   /// Opens [FtermOverlay.whatsNew], capturing a pre-preview snapshot for
   /// one-click revert and persisting [currentWhatsNewVersion] so the tab-bar
   /// `NEW` pill clears once viewed.
   void openWhatsNew() {
     if (_disposed) return;
-    if (_activeOverlay != FtermOverlay.whatsNew) {
-      _whatsNewPreviewSnapshot = _captureWhatsNewPreviewSnapshot();
-    }
     final version = currentWhatsNewVersion;
     if (_preferences.lastSeenWhatsNewVersion != version) {
       updatePreferences(
@@ -845,7 +870,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
   String? get statusBanner => _statusBanner;
 
   /// Queued files staged for the [FtermOverlay.fileUpload] dialog.
-  List<DroppedFileSource> get pendingUploadFiles => _pendingUploadFiles;
+  List<DroppedFileSource> get pendingUploadFiles =>
+      _overlayMachine.pendingUploadFiles;
 
   /// Active multi-file upload coordinator.
   FileUploadCoordinator get uploadCoordinator => _uploadCoordinator;
@@ -917,7 +943,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   TerminalShaderConfig get activeShaderConfig => _activeShaderConfig;
 
   /// Whether GPU shaders are currently bypassed by an active Emergency Stop.
-  bool get shadersEmergencyStopped => _shadersEmergencyStopped;
+  bool get shadersEmergencyStopped => _shaderGuard.isEmergencyStopped;
 
   /// Whether the active shader Emergency Stop was triggered automatically by a
   /// GPU frame watchdog and remains eligible for automatic recovery on
@@ -927,11 +953,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// auto-recovery budget ([maxShaderAutoRecoveries] within
   /// [shaderAutoRecoveryWindow]) is exhausted.
   bool get isShaderEmergencyStopAutoRecoverable =>
-      _shadersEmergencyStopped && _shaderEmergencyStopAutoRecoverable;
+      _shaderGuard.isAutoRecoverable;
 
   /// Optional human-readable reason for the active shader Emergency Stop
   /// (for example when triggered automatically by a GPU frame watchdog).
-  String? get shaderEmergencyStopReason => _shaderEmergencyStopReason;
+  String? get shaderEmergencyStopReason => _shaderGuard.reason;
 
   /// Immediately bypasses all GPU shaders without mutating saved shader chains
   /// or background opacity preferences.
@@ -944,41 +970,16 @@ final class FtermWorkspaceController extends ChangeNotifier {
     String? reason,
     bool autoRecoverable = false,
   }) {
-    if (_disposed) return;
-    if (_shadersEmergencyStopped &&
-        !_shaderEmergencyStopAutoRecoverable &&
-        autoRecoverable) {
-      return;
-    }
-    final trimmed = reason?.trim();
-    final nextReason = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
-    final nextAutoRecoverable = _shadersEmergencyStopped
-        ? (_shaderEmergencyStopAutoRecoverable && autoRecoverable)
-        : autoRecoverable;
-    if (_shadersEmergencyStopped &&
-        nextAutoRecoverable == _shaderEmergencyStopAutoRecoverable &&
-        (nextReason == null || _shaderEmergencyStopReason == nextReason)) {
-      return;
-    }
-    _shadersEmergencyStopped = true;
-    _shaderEmergencyStopAutoRecoverable = nextAutoRecoverable;
-    if (nextReason != null) {
-      _shaderEmergencyStopReason = nextReason;
-    } else if (!autoRecoverable) {
-      _shaderEmergencyStopReason = null;
-    }
-    _statusBanner = _shaderEmergencyStopReason == null
-        ? 'Shaders stopped (Ctrl+Shift+F6 to resume).'
-        : 'Shaders stopped: $_shaderEmergencyStopReason';
-    _rebuildActiveShaderConfig();
-    _notifyChromeChanged();
+    _shaderGuard.trigger(reason: reason, autoRecoverable: autoRecoverable);
   }
 
   /// Exits shader Emergency Stop, clears per-pane GPU watchdog quarantines,
   /// resets auto-recovery retry history, and resynchronizes compiled shader
   /// passes with [shaderController].
-  Future<void> resumeShadersFromEmergencyStop() =>
-      _resumeShadersFromEmergencyStop(clearAutoRecoveryHistory: true);
+  Future<void> resumeShadersFromEmergencyStop() async {
+    if (!_shaderGuard.resume()) return;
+    await _syncActiveShaders();
+  }
 
   /// Attempts to automatically recover from a watchdog-triggered shader
   /// Emergency Stop when returning to visibility or window focus.
@@ -988,41 +989,20 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// the budget latches a permanent Emergency Stop until the user manually
   /// resumes.
   bool tryAutoResumeShaders() {
-    if (_disposed ||
-        !_shadersEmergencyStopped ||
-        !_shaderEmergencyStopAutoRecoverable ||
-        !_workspaceVisible) {
+    if (!_shaderGuard.tryAutoResume(workspaceVisible: _workspaceVisible)) {
       return false;
     }
-    final now = _clock.now();
-    _pruneShaderAutoRecoveryHistory(now);
-    if (_shaderAutoRecoveryTimestamps.length >= maxShaderAutoRecoveries) {
-      _shaderEmergencyStopAutoRecoverable = false;
-      _notifyChromeChanged();
-      return false;
-    }
-    _shaderAutoRecoveryTimestamps.add(now);
-    unawaited(_resumeShadersFromEmergencyStop(clearAutoRecoveryHistory: false));
+    unawaited(_syncActiveShaders());
     return true;
   }
 
-  void _pruneShaderAutoRecoveryHistory(DateTime now) {
-    final cutoff = now.subtract(shaderAutoRecoveryWindow);
-    _shaderAutoRecoveryTimestamps.removeWhere(
-      (timestamp) => !timestamp.isAfter(cutoff),
-    );
+  void _onShadersEmergencyStopped(String bannerMessage) {
+    _statusBanner = bannerMessage;
+    _rebuildActiveShaderConfig();
+    _notifyChromeChanged();
   }
 
-  Future<void> _resumeShadersFromEmergencyStop({
-    required bool clearAutoRecoveryHistory,
-  }) async {
-    if (_disposed || !_shadersEmergencyStopped) return;
-    _shadersEmergencyStopped = false;
-    _shaderEmergencyStopAutoRecoverable = false;
-    _shaderEmergencyStopReason = null;
-    if (clearAutoRecoveryHistory) {
-      _shaderAutoRecoveryTimestamps.clear();
-    }
+  void _onShadersResumed() {
     if (_statusBanner?.startsWith('Shaders stopped') ?? false) {
       _statusBanner = null;
     }
@@ -1034,16 +1014,12 @@ final class FtermWorkspaceController extends ChangeNotifier {
     }
     _rebuildActiveShaderConfig();
     _notifyChromeChanged();
-    await _syncActiveShaders();
   }
 
   /// Toggles shader Emergency Stop (`Ctrl+Shift+F6` or `Ctrl+\ 0`).
   void toggleShaderEmergencyStop() {
-    if (_disposed) return;
-    if (_shadersEmergencyStopped) {
-      unawaited(resumeShadersFromEmergencyStop());
-    } else {
-      triggerShaderEmergencyStop();
+    if (_shaderGuard.toggle() && !_shaderGuard.isEmergencyStopped) {
+      unawaited(_syncActiveShaders());
     }
   }
 
@@ -1331,10 +1307,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
   }
 
   /// Relay WebSocket connection state.
-  ClientConnectionState get connectionState => _connectionState;
+  ClientConnectionState get connectionState => _relayConnection.connectionState;
 
   /// Latest authentication rejection message when [connectionState] is `authFailed`.
-  String? get authErrorMessage => _authErrorMessage;
+  String? get authErrorMessage => _relayConnection.authErrorMessage;
 
   /// Current relay subscriber count reported for remote [sessionId], or `0`.
   int subscriberCountFor(SessionId sessionId) {
@@ -1477,8 +1453,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// Starts initial tabs (local shell on Desktop; auto-relay or Connect modal on Web).
   Future<void> start() async {
-    if (_started || _disposed) return;
-    _started = true;
+    if (!_lifecycle.tryStart()) return;
     updateViewModel.start();
     if (localHostDriver.isSupported) {
       try {
@@ -1692,7 +1667,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     }
     if (relayUriChanged) {
       _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
-      _webResumeReconciled = true;
+      _relayConnection.markWebResumeReconciled();
     }
     _cancelAllPendingRemoteSpawns();
     _shouldAutoConnectRelay = true;
@@ -1702,8 +1677,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
       clientToken: clientToken,
       persistCredentials: persistCredentials,
     );
-    if (_activeOverlay == FtermOverlay.connect) {
-      _applyOverlayTransition(FtermOverlay.none);
+    if (_overlayMachine.activeOverlay == FtermOverlay.connect) {
+      _overlayMachine.open(FtermOverlay.none);
     }
     _notifyChromeChanged();
     await repository.reconnect(
@@ -1807,7 +1782,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
     _activeTabIndex = _tabs.length - 1;
     _syncFocusedPaneStates();
-    _applyOverlayTransition(FtermOverlay.none);
+    _overlayMachine.open(FtermOverlay.none);
     _notifyChromeChanged();
     return tabId;
   }
@@ -1819,7 +1794,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     final existingIdx = _findTabIndexForSession(sessionId);
     if (existingIdx >= 0) {
       selectTab(existingIdx);
-      _applyOverlayTransition(FtermOverlay.none);
+      _overlayMachine.open(FtermOverlay.none);
       _notifyChromeChanged();
       return _tabs[existingIdx].tabId;
     }
@@ -1837,7 +1812,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
     _activeTabIndex = _tabs.length - 1;
     _syncFocusedPaneStates();
-    _applyOverlayTransition(FtermOverlay.none);
+    _overlayMachine.open(FtermOverlay.none);
     _persistWebWorkspaceResumeSnapshot();
     _notifyChromeChanged();
     return tabId;
@@ -1868,7 +1843,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       final existing = _findExistingEditorPane(trimmedPath);
       if (existing != null) {
         focusPane(existing.paneId);
-        _applyOverlayTransition(FtermOverlay.none);
+        _overlayMachine.open(FtermOverlay.none);
         _notifyChromeChanged();
         return _tabs[existing.tabIndex].tabId;
       }
@@ -1887,7 +1862,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         final existing = _findExistingEditorPane(trimmedPath);
         if (existing != null) {
           focusPane(existing.paneId);
-          _applyOverlayTransition(FtermOverlay.none);
+          _overlayMachine.open(FtermOverlay.none);
           _notifyChromeChanged();
           return _tabs[existing.tabIndex].tabId;
         }
@@ -1907,7 +1882,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       );
       _activeTabIndex = _tabs.length - 1;
       _syncFocusedPaneStates();
-      _applyOverlayTransition(FtermOverlay.none);
+      _overlayMachine.open(FtermOverlay.none);
       _notifyChromeChanged();
       return tabId;
     } finally {
@@ -2100,7 +2075,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   ) async {
     if (_disposed) return const <ShaderDiagnostic>[];
     final passId = 'editor:$paneId';
-    if (mode != ShaderEditorPreviewMode.off && !_shadersEmergencyStopped) {
+    if (mode != ShaderEditorPreviewMode.off &&
+        !_shaderGuard.isEmergencyStopped) {
       await _syncActiveShaders();
       final error = _shaderController.compileErrorForPass(passId);
       if (error != null) throw error;
@@ -2528,7 +2504,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           : (trimmed.isNotEmpty ? trimmed : remote.displayTitle);
       remote.rename(wireTitle, clearPin: clearPin || trimmed.isEmpty);
     }
-    _applyOverlayTransition(FtermOverlay.none);
+    _overlayMachine.open(FtermOverlay.none);
     _persistWebWorkspaceResumeSnapshot();
     _notifyChromeChanged();
   }
@@ -2638,12 +2614,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   /// Last sidebar section selected in [FtermOverlay.settings] during this
   /// session (defaults to [FtermSettingsSection.interface]).
-  FtermSettingsSection get lastSettingsSection => _lastSettingsSection;
+  FtermSettingsSection get lastSettingsSection =>
+      _overlayMachine.lastSettingsSection;
 
   /// Records [section] as the last visited Settings sidebar section for this
   /// session so reopening Settings restores the user's place.
   void rememberSettingsSection(FtermSettingsSection section) {
-    _lastSettingsSection = section;
+    _overlayMachine.rememberSettingsSection(section);
   }
 
   /// Opens [FtermOverlay.settings] focused on [initialSection], or switches
@@ -2651,62 +2628,37 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   void openSettingsOverlay({
     FtermSettingsSection initialSection = FtermSettingsSection.interface,
   }) {
-    if (_disposed) return;
-    _requestedSettingsSection = initialSection;
-    _lastSettingsSection = initialSection;
-    if (_activeOverlay != FtermOverlay.settings) {
-      _setOverlay(FtermOverlay.settings);
-      return;
+    if (_overlayMachine.openSettings(initialSection: initialSection)) {
+      _notifyChromeChanged();
     }
-    _notifyChromeChanged();
   }
 
   /// Returns and clears the most recent section requested via
   /// [openSettingsOverlay], or `null` if none is pending.
-  FtermSettingsSection? consumeRequestedSettingsSection() {
-    final requested = _requestedSettingsSection;
-    _requestedSettingsSection = null;
-    return requested;
-  }
+  FtermSettingsSection? consumeRequestedSettingsSection() =>
+      _overlayMachine.consumeRequestedSettingsSection();
 
   /// Session-only recently executed Command Palette command IDs, newest first
   /// (capped at 20 entries).
-  List<String> get recentCommandIds =>
-      List<String>.unmodifiable(_recentCommandIds);
+  List<String> get recentCommandIds => _overlayMachine.recentCommandIds;
 
   /// Records [commandId] at the front of the session-only MRU list.
   void recordRecentCommand(String commandId) {
-    if (_disposed || commandId.isEmpty) return;
-    _recentCommandIds
-      ..remove(commandId)
-      ..insert(0, commandId);
-    if (_recentCommandIds.length > _maxRecentCommands) {
-      _recentCommandIds.removeRange(
-        _maxRecentCommands,
-        _recentCommandIds.length,
-      );
-    }
+    _overlayMachine.recordRecentCommand(commandId);
   }
 
   /// Opens [FtermOverlay.commandPalette] pre-filled with [initialInput], or
   /// updates the requested input when already visible.
   void openCommandPalette({String initialInput = '>'}) {
-    if (_disposed) return;
-    _requestedCommandPaletteInput = initialInput;
-    if (_activeOverlay != FtermOverlay.commandPalette) {
-      _setOverlay(FtermOverlay.commandPalette);
-      return;
+    if (_overlayMachine.openCommandPalette(initialInput: initialInput)) {
+      _notifyChromeChanged();
     }
-    _notifyChromeChanged();
   }
 
   /// Returns and clears the most recent initial input requested via
   /// [openCommandPalette], or `null` if none is pending.
-  String? consumeRequestedCommandPaletteInput() {
-    final requested = _requestedCommandPaletteInput;
-    _requestedCommandPaletteInput = null;
-    return requested;
-  }
+  String? consumeRequestedCommandPaletteInput() =>
+      _overlayMachine.consumeRequestedCommandPaletteInput();
 
   /// Captures the focused pane scrollback offset or shader editor navigation
   /// snapshot so uncommitted Command Palette previews can roll back cleanly.
@@ -2725,16 +2677,18 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// Commits the current Command Palette preview by discarding the rollback
   /// snapshot and clearing transient terminal search highlights.
   void commitCommandPalettePreview() {
-    if (_disposed) return;
-    _commandPalettePreviewSnapshot = null;
-    _clearAllPaneSearchHighlights();
+    _overlayMachine.commitCommandPalettePreview();
   }
 
   /// Rolls back any uncommitted Command Palette preview (scrollback offset or
   /// shader editor navigation snapshot) and clears transient search highlights.
   void rollbackCommandPalettePreview() {
-    if (_disposed) return;
-    _rollbackCommandPalettePreview();
+    _overlayMachine.rollbackCommandPalettePreview();
+  }
+
+  void _onCommitCommandPalettePreview() {
+    _commandPalettePreviewSnapshot = null;
+    _clearAllPaneSearchHighlights();
   }
 
   void _clearAllPaneSearchHighlights() {
@@ -2760,39 +2714,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
   }
 
-  void _applyOverlayTransition(FtermOverlay overlay) {
-    if (_disposed || _activeOverlay == overlay) return;
-    if (_activeOverlay == FtermOverlay.whatsNew &&
-        overlay != FtermOverlay.whatsNew) {
-      _whatsNewPreviewSnapshot = null;
-    } else if (overlay == FtermOverlay.whatsNew &&
-        _whatsNewPreviewSnapshot == null) {
-      _whatsNewPreviewSnapshot = _captureWhatsNewPreviewSnapshot();
-    }
-    if (_activeOverlay == FtermOverlay.commandPalette &&
-        overlay != FtermOverlay.commandPalette) {
-      _rollbackCommandPalettePreview();
-    } else if (overlay == FtermOverlay.commandPalette &&
-        _commandPalettePreviewSnapshot == null) {
-      captureCommandPalettePreviewSnapshot();
-    }
-    _activeOverlay = overlay;
-    _leaderArmed = false;
-    switch (overlay) {
-      case FtermOverlay.about || FtermOverlay.feedback || FtermOverlay.licenses:
-        unawaited(aboutViewModel.ensureInitialized());
-        if (overlay == FtermOverlay.licenses) {
-          unawaited(aboutViewModel.ensureLicensesLoaded());
-        }
-      default:
-        break;
-    }
-  }
-
   void _setOverlay(FtermOverlay overlay) {
-    if (_disposed || _activeOverlay == overlay) return;
-    _applyOverlayTransition(overlay);
-    _notifyChromeChanged();
+    if (_overlayMachine.open(overlay)) {
+      _notifyChromeChanged();
+    }
   }
 
   /// Builds an allowlisted, opt-in diagnostic summary of workspace state for
@@ -2809,7 +2734,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     final usesRelay =
         isWeb ||
         hasRemoteOrSharedPane ||
-        _connectionState != ClientConnectionState.unconnected;
+        connectionState != ClientConnectionState.unconnected;
     return FtermWorkspaceDiagnosticSummary(
       tabCount: _tabs.length,
       paneCount: activeSplitTree?.paneCount ?? 0,
@@ -2824,7 +2749,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       appearanceMode: _workspaceSettings.themeSettings.appearanceMode.name,
       fontSize: effectiveFontSize,
       dockPosition: _workspaceSettings.dockPosition.name,
-      connectionState: _connectionState.name,
+      connectionState: connectionState.name,
       audioInitialized: audioController.isInitialized,
       isWeb: isWeb,
       updateStatus: isWeb ? null : updateViewModel.status.name,
@@ -2833,30 +2758,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   /// Dismisses the transient banner and active modal overlay.
   void dismissOverlay() {
+    if (_disposed) return;
     _statusBanner = null;
-    if (_activeOverlay == FtermOverlay.fileUpload) {
-      cancelFileUpload();
-      return;
-    }
-    _leaderArmed = false;
-    if (_activeOverlay == FtermOverlay.licenses) {
-      _applyOverlayTransition(FtermOverlay.about);
-      _notifyChromeChanged();
-      return;
-    }
-    _applyOverlayTransition(FtermOverlay.none);
+    _overlayMachine.dismiss();
     _notifyChromeChanged();
   }
 
   /// Cancels any active or staged file upload, clears pending files, and closes the overlay.
   void cancelFileUpload() {
-    _leaderArmed = false;
-    _uploadCoordinator.cancel();
-    _pendingUploadFiles = const [];
-    _stagedUploadSessionId = null;
-    if (_activeOverlay == FtermOverlay.fileUpload) {
-      _applyOverlayTransition(FtermOverlay.none);
-    }
+    if (_disposed) return;
+    _overlayMachine.cancelFileUpload();
     _notifyChromeChanged();
   }
 
@@ -2868,21 +2779,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       _setStatusBanner('Drop uploads target remote shared panes.');
       return;
     }
-    _stagedUploadSessionId = target;
-    _pendingUploadFiles = List<DroppedFileSource>.unmodifiable(files);
-    _setOverlay(FtermOverlay.fileUpload);
+    if (_overlayMachine.stageFileUpload(sessionId: target, files: files)) {
+      _notifyChromeChanged();
+    }
   }
 
   /// Uploads staged [pendingUploadFiles] to the remote session pinned at drop time.
   Future<bool> confirmFileUpload() async {
-    final sessionId = _stagedUploadSessionId;
-    final files = _pendingUploadFiles;
+    final sessionId = _overlayMachine.stagedUploadSessionId;
+    final files = _overlayMachine.pendingUploadFiles;
     if (sessionId == null || files.isEmpty) return false;
     final ok = await _uploadCoordinator.uploadFiles(sessionId, files);
     if (ok && !_disposed) {
-      _stagedUploadSessionId = null;
-      _pendingUploadFiles = const [];
-      _applyOverlayTransition(FtermOverlay.none);
+      _overlayMachine.clearStagedUploadFiles();
+      _overlayMachine.open(FtermOverlay.none);
       _notifyChromeChanged();
     }
     return ok;
@@ -3672,7 +3582,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       animationMode: shaderAnimationMode,
       backgroundOpacity: backgroundOpacity,
       backgroundImage: _shaderController.wallpaperImage,
-      enabled: !_shadersEmergencyStopped,
+      enabled: !_shaderGuard.isEmergencyStopped,
     );
   }
 
@@ -3888,15 +3798,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   Future<bool> applyStartupWindowGeometry() async {
     if (_disposed) return false;
     final target = _preferences.resolveStartupWindowGeometry();
-    if (target == null) return false;
-    _applyingStartupGeometry = true;
+    if (target == null || !_lifecycle.beginStartupGeometry()) return false;
     try {
       final snapshot = await _windowBridge.setBounds(target.toBoundsRequest());
       return snapshot.supported;
     } on Object {
       return false;
     } finally {
-      _applyingStartupGeometry = false;
+      _lifecycle.endStartupGeometry();
     }
   }
 
@@ -3905,7 +3814,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// [WindowStartupPolicy.rememberLast].
   Future<bool> captureAndPersistWindowGeometry({bool flush = false}) async {
     if (_disposed ||
-        _applyingStartupGeometry ||
+        _lifecycle.isApplyingStartupGeometry ||
         _preferences.windowStartupPolicy != .rememberLast) {
       return false;
     }
@@ -3915,7 +3824,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     } on Object {
       return false;
     }
-    if (_disposed || _applyingStartupGeometry) return false;
+    if (_disposed || _lifecycle.isApplyingStartupGeometry) return false;
     final captured = WindowGeometry.tryFromSnapshot(snapshot);
     if (captured == null) return false;
     final next = _mergeMaximizedWithRestored(captured);
@@ -4465,15 +4374,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _onClientConnecting(Uri _) {
     if (_disposed) return;
-    _connectionState = ClientConnectionState.connecting;
+    _relayConnection.markConnecting();
     _notifyChromeChanged();
   }
 
   void _onClientConnectFailed(bool _) {
     if (_disposed) return;
-    if (_connectionState != ClientConnectionState.authFailed) {
-      _connectionState = ClientConnectionState.reconnecting;
-    }
+    _relayConnection.markConnectFailed();
     _notifyChromeChanged();
   }
 
@@ -4481,9 +4388,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (_disposed) return;
     _cancelAllPendingRemoteSpawns();
     diagnosticLog.record(DiagnosticEventKind.relayDisconnected);
-    if (_connectionState != ClientConnectionState.authFailed) {
-      _connectionState = ClientConnectionState.reconnecting;
-    }
+    _relayConnection.markDisconnected();
     _notifyChromeChanged();
   }
 
@@ -4506,8 +4411,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   void _handleAuthAccepted() {
-    _connectionState = ClientConnectionState.authenticated;
-    _authErrorMessage = null;
+    _relayConnection.markAuthAccepted();
     _statusBanner = null;
     if (!localHostDriver.isSupported &&
         _persistWebCredentialsOnAuth &&
@@ -4521,18 +4425,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _notifyChromeChanged();
   }
 
+  void _onRelayAuthFailed(String message) {
+    _statusBanner = message;
+    if (!localHostDriver.isSupported) {
+      _relayCredentials = RelayCredentials.empty;
+      saveStoredRelayCredentials(_storage, RelayCredentials.empty);
+      _overlayMachine.open(FtermOverlay.connect);
+    }
+  }
+
   void _handleServerErrorFrame(String code, String message) {
     if (CastClientRepository.isFatalAuthErrorCode(code)) {
       diagnosticLog.record(DiagnosticEventKind.relayAuthFailed);
       _cancelAllPendingRemoteSpawns();
-      _connectionState = ClientConnectionState.authFailed;
-      _authErrorMessage = message;
-      _statusBanner = message;
-      if (!localHostDriver.isSupported) {
-        _relayCredentials = RelayCredentials.empty;
-        saveStoredRelayCredentials(_storage, RelayCredentials.empty);
-        _applyOverlayTransition(FtermOverlay.connect);
-      }
+      _relayConnection.markAuthFailed(message);
       _notifyChromeChanged();
       return;
     }
@@ -4544,12 +4450,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   void _handleSessionDirectory(List<SessionSummary> sessions) {
-    _connectionState = ClientConnectionState.authenticated;
-    _authErrorMessage = null;
+    _relayConnection.markSessionDirectoryReceived();
     _remoteDirectorySessions
       ..clear()
       ..addAll(sessions);
-    if (!localHostDriver.isSupported && !_webResumeReconciled) {
+    if (!localHostDriver.isSupported && !_relayConnection.webResumeReconciled) {
       _reconcileWebWorkspaceResume();
     }
     _fulfillPendingRemoteSpawns();
@@ -4622,7 +4527,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   void _reconcileWebWorkspaceResume() {
-    _webResumeReconciled = true;
+    _relayConnection.markWebResumeReconciled();
     final snapshot = _pendingWebResumeSnapshot;
     _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
     if (snapshot.isEmpty) return;
@@ -4774,7 +4679,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   void _persistWebWorkspaceResumeSnapshot() {
-    if (_disposed || localHostDriver.isSupported || !_webResumeReconciled) {
+    if (_disposed ||
+        localHostDriver.isSupported ||
+        !_relayConnection.webResumeReconciled) {
       return;
     }
     saveWebWorkspaceResumeSnapshot(
@@ -4918,10 +4825,15 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   static String _allocateTabId() => 'tab-${++_idCounter}';
   static String _allocateResumeSplitId() => 'resume-split-${++_idCounter}';
 
+  void _disposeStateMachines() {
+    _overlayMachine.dispose();
+    _shaderGuard.dispose();
+    _relayConnection.dispose();
+  }
+
   @override
   Future<void> dispose() async {
-    if (_disposed) return;
-    _disposed = true;
+    if (!_lifecycle.tryDispose()) return;
     _cancelAllPendingRemoteSpawns();
     _uploadCoordinator.cancel();
     clientConnectingEvent.removeListener(repository.bus, _onClientConnecting);
