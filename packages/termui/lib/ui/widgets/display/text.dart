@@ -101,6 +101,8 @@ String padOrTruncate(String text, int width) {
 /// | `textAlign` | [TextAlign] | Alignment option (left, center, right, justify). |
 /// | `maxLines` | [int]? | Optional maximum height limits. |
 class Text extends Widget {
+  static final _lineBreakPattern = RegExp(r'\r?\n');
+
   /// The text characters to render.
   final String data;
 
@@ -132,7 +134,7 @@ class Text extends Widget {
   @override
   int getIntrinsicWidth(int height) {
     var maxWidth = 0;
-    for (final line in data.split('\n')) {
+    for (final line in data.split(_lineBreakPattern)) {
       final w = measureStringWidth(line);
       if (w > maxWidth) maxWidth = w;
     }
@@ -165,7 +167,7 @@ class Text extends Widget {
   List<String> _wrapText(String text, int maxWidth) {
     if (maxWidth <= 0) return [];
     final lines = <String>[];
-    for (final paragraph in text.split('\n')) {
+    for (final paragraph in text.split(_lineBreakPattern)) {
       _wrapParagraph(paragraph, maxWidth, lines);
     }
     return lines;
