@@ -56,6 +56,46 @@ final class MouseCursorsExample extends WidgetBookExample {
     core.MousePointer.allScroll: 'All Scroll / Pan',
   };
 
+  static const List<Constraint> _rowConstraints = [
+    FlexConstraint(1),
+    FlexConstraint(1),
+    FlexConstraint(1),
+    FlexConstraint(1),
+    FlexConstraint(1),
+    FlexConstraint(1),
+    FlexConstraint(1),
+  ];
+
+  static const List<Constraint> _colConstraints = [
+    FlexConstraint(1),
+    FlexConstraint(1),
+    FlexConstraint(1),
+  ];
+
+  static int _findSpanIndex(
+    List<Rect> rects,
+    int coord,
+    LayoutDirection direction,
+  ) {
+    final isHorizontal = direction == LayoutDirection.horizontal;
+    for (var i = 0; i < rects.length; i++) {
+      final rect = rects[i];
+      final start = isHorizontal ? rect.x : rect.y;
+      final length = isHorizontal ? rect.width : rect.height;
+      if (coord >= start && coord < start + length) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  void _clearHover() {
+    if (_hoveredIndex != null) {
+      _hoveredIndex = null;
+      terminal?.resetMousePointer();
+    }
+  }
+
   @override
   void handleMouseEvent(
     ui.MouseEvent event,
@@ -64,38 +104,38 @@ final class MouseCursorsExample extends WidgetBookExample {
     int width,
     int height,
   ) {
-    // 3 columns, 7 rows grid (21 cells total)
-    final colWidth = width ~/ 3;
-    final rowHeight = height ~/ 7;
-    if (colWidth == 0 || rowHeight == 0) return;
-
-    if (localX < 0 || localY < 0 || localX >= width || localY >= height) {
-      if (_hoveredIndex != null) {
-        _hoveredIndex = null;
-        terminal?.resetMousePointer();
-      }
+    if (width <= 0 || height <= 0) {
+      _clearHover();
       return;
     }
 
-    final col = localX ~/ colWidth;
-    final row = localY ~/ rowHeight;
-
-    if (col >= 0 && col < 3 && row >= 0 && row < 7) {
-      final index = row * 3 + col;
-      if (index >= 0 && index < _pointers.length) {
-        if (_hoveredIndex != index) {
-          _hoveredIndex = index;
-          final pointer = _pointers[index];
-          terminal?.setMousePointer(pointer);
-        }
-        return;
-      }
+    if (localX < 0 || localY < 0 || localX >= width || localY >= height) {
+      _clearHover();
+      return;
     }
 
-    // Reset area or outside valid pointers
-    if (_hoveredIndex != null) {
-      _hoveredIndex = null;
-      terminal?.resetMousePointer();
+    // Match the exact 3x7 flex layout split used by build().
+    final area = Rect(0, 0, width, height);
+    final col = _findSpanIndex(
+      splitRect(area, _colConstraints, LayoutDirection.horizontal),
+      localX,
+      LayoutDirection.horizontal,
+    );
+    final row = _findSpanIndex(
+      splitRect(area, _rowConstraints, LayoutDirection.vertical),
+      localY,
+      LayoutDirection.vertical,
+    );
+
+    final index = row * _colConstraints.length + col;
+    if (col < 0 || row < 0 || index >= _pointers.length) {
+      _clearHover();
+      return;
+    }
+
+    if (_hoveredIndex != index) {
+      _hoveredIndex = index;
+      terminal?.setMousePointer(_pointers[index]);
     }
   }
 

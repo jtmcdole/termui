@@ -941,10 +941,14 @@ final class PreviewPaneWidget extends Widget {
   /// Optional callback executed when focus status transitions.
   final void Function(bool hasFocus)? onFocusChange;
 
-  /// The width allocated to the preview pane.
+  /// The estimated width passed to [WidgetBookExample.build], also used as
+  /// the fallback hit-testing width before layout resolves the pane's actual
+  /// [Element.size].
   final int contentWidth;
 
-  /// The height allocated to the preview pane.
+  /// The estimated height passed to [WidgetBookExample.build], also used as
+  /// the fallback hit-testing height before layout resolves the pane's actual
+  /// [Element.size].
   final int contentHeight;
 
   /// Creates a new [PreviewPaneWidget].
@@ -1040,11 +1044,14 @@ final class _PreviewPaneElement extends Element implements MouseEventHandler {
   @override
   void handleMouseEvent(term.MouseEvent event, int localX, int localY) {
     final w = widget as PreviewPaneWidget;
+    final hasLayout = constraints != null;
+    final actualWidth = hasLayout ? size.width : w.contentWidth;
+    final actualHeight = hasLayout ? size.height : w.contentHeight;
     final inBounds =
         localX >= 0 &&
-        localX < w.contentWidth &&
+        localX < actualWidth &&
         localY >= 0 &&
-        localY < w.contentHeight;
+        localY < actualHeight;
     if (event.type == term.MouseEventType.press &&
         inBounds &&
         !w.focusNode.hasFocus) {
@@ -1058,8 +1065,8 @@ final class _PreviewPaneElement extends Element implements MouseEventHandler {
       event,
       localX,
       localY,
-      w.contentWidth,
-      w.contentHeight,
+      actualWidth,
+      actualHeight,
     );
     markNeedsBuild();
   }
