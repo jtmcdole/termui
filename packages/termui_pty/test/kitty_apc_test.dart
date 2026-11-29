@@ -1251,5 +1251,74 @@ void main() {
         expect(session.terminal.allowLocalKittyShm, isFalse);
       },
     );
+
+    test(
+      'Chunked base64 decoder handles whitespace, split == padding, and rejects invalid or post-padding data',
+      () {
+        final replies = <String>[];
+        final vt = VirtualTerminal(width: 10, height: 5, onReply: replies.add);
+
+        // 1. Embedded whitespace + split '==' padding across chunks (1x1 RGB24 = 3 bytes -> 4 base64 chars;
+        //    2x1 RGBA32 = 8 bytes -> 12 chars; 1x1 RGBA32 = 4 bytes -> 8 chars; use 1x1 RGB24 + 1 extra?
+        //    Actually 1x1 RGBA32 = 4 bytes -> 'AQID/w==' (has '==' padding!)).
+        final rgba = Uint8List.fromList([1, 2, 3, 255]);
+        final b64 = base64Encode(rgba); // 'AQID/w=='
+        expect(b64, equals('AQID/w=='));
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=350,m=1; A Q I \n\x1b\\');
+        vt.writeString('\x1b_Gm=1;D / w =\x1b\\');
+        vt.writeString('\x1b_Gm=0; = \t\r\n\x1b\\');
+        expect(replies.last, equals('\x1b_Gi=350;OK\x1b\\'));
+        expect(vt.imageRegistry.lookupImage(350)?.rgbaPixels, equals(rgba));
+
+        // 2. Whitespace-only trailing chunk after '=' padding is accepted.
+        replies.clear();
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=351,m=1;AQID/w==\x1b\\');
+        vt.writeString('\x1b_Gm=0;  \r\n \x1b\\');
+        expect(replies.single, equals('\x1b_Gi=351;OK\x1b\\'));
+        expect(vt.imageRegistry.lookupImage(351)?.rgbaPixels, equals(rgba));
+
+        // 3. Non-whitespace data after '=' in a subsequent chunk is rejected.
+        replies.clear();
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=352,m=1;AQID/w==\x1b\\');
+        vt.writeString('\x1b_Gm=0;AAAA\x1b\\');
+        expect(replies.single, startsWith('\x1b_Gi=352;EINVAL:'));
+
+        // 4. Invalid base64 character in a chunk is rejected.
+        replies.clear();
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=353,m=1;AQID\x1b\\');
+        vt.writeString('\x1b_Gm=0;!!!!\x1b\\');
+        expect(replies.single, startsWith('\x1b_Gi=353;EINVAL:'));
+
+        // 5. Length-1 dangling carry on final chunk is rejected.
+        replies.clear();
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=354,m=1;AQID\x1b\\');
+        vt.writeString('\x1b_Gm=0;A\x1b\\');
+        expect(replies.single, startsWith('\x1b_Gi=354;EINVAL:'));
+
+        // 6. Unpadded 2-char carry in finish() normalizes and decodes cleanly.
+        replies.clear();
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=355,m=1;AQID\x1b\\');
+        vt.writeString('\x1b_Gm=0;/w\x1b\\');
+        expect(replies.single, equals('\x1b_Gi=355;OK\x1b\\'));
+        expect(vt.imageRegistry.lookupImage(355)?.rgbaPixels, equals(rgba));
+
+        // 7. Malformed 3-char carry with single '=' is rejected.
+        replies.clear();
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=356,m=1;AQID\x1b\\');
+        vt.writeString('\x1b_Gm=0;/w=\x1b\\');
+        expect(replies.single, startsWith('\x1b_Gi=356;EINVAL:'));
+
+        // 8. Same-chunk trailing data after '=' padding is rejected.
+        replies.clear();
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=357,m=0;AQID/w==AA\x1b\\');
+        expect(replies.single, startsWith('\x1b_Gi=357;EINVAL:'));
+
+        // 9. Trailing data after percent-escaped '%3D%3D' padding is rejected.
+        replies.clear();
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=358,m=1;AQID/w%3D%3D\x1b\\');
+        vt.writeString('\x1b_Gm=0;AAAA\x1b\\');
+        expect(replies.single, startsWith('\x1b_Gi=358;EINVAL:'));
+      },
+    );
   });
 }

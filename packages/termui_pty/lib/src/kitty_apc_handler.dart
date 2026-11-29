@@ -110,6 +110,79 @@ final class _FrameUploadParams {
   });
 }
 
+final class _ChunkedBase64Decoder {
+  static final RegExp _whitespaceRegex = RegExp(r'\s+');
+
+  final BytesBuilder _bytes = BytesBuilder(copy: false);
+  String _carry = '';
+  bool _sawPadding = false;
+  bool _invalid = false;
+
+  static bool _hasWhitespaceOrNonAscii(String s) {
+    final len = s.length;
+    for (var i = 0; i < len; i++) {
+      final c = s.codeUnitAt(i);
+      if (c <= 0x20 || c >= 0x7F) return true;
+    }
+    return false;
+  }
+
+  static String _stripWhitespaceFast(String s) =>
+      _hasWhitespaceOrNonAscii(s) ? s.replaceAll(_whitespaceRegex, '') : s;
+
+  void addChunk(String raw) {
+    if (_invalid || raw.isEmpty) return;
+    final cleaned = _stripWhitespaceFast(raw);
+    if (cleaned.isEmpty) return;
+    if (_sawPadding) {
+      _invalid = true;
+      return;
+    }
+    final input = _carry.isEmpty ? cleaned : '$_carry$cleaned';
+    final fullLen = input.length & ~3;
+    if (fullLen > 0) {
+      final block = fullLen == input.length
+          ? input
+          : input.substring(0, fullLen);
+      try {
+        _bytes.add(base64.decode(block));
+      } on FormatException {
+        _invalid = true;
+        return;
+      }
+      if (block.codeUnitAt(fullLen - 1) == 0x3D ||
+          (fullLen >= 3 && block.codeUnitAt(fullLen - 3) == 0x25)) {
+        _sawPadding = true;
+      }
+    }
+    _carry = fullLen == input.length ? '' : input.substring(fullLen);
+    if (_sawPadding && _carry.isNotEmpty) {
+      _invalid = true;
+    }
+  }
+
+  Uint8List finish() {
+    if (_invalid) throw const _InvalidPayloadException();
+    if (_carry.isNotEmpty) {
+      if (_carry.length == 1) throw const _InvalidPayloadException();
+      try {
+        _bytes.add(base64.decode(base64.normalize(_carry)));
+      } on FormatException {
+        throw const _InvalidPayloadException();
+      }
+      _carry = '';
+    }
+    return _bytes.takeBytes();
+  }
+
+  void clear() {
+    _bytes.clear();
+    _carry = '';
+    _sawPadding = false;
+    _invalid = false;
+  }
+}
+
 final class _PendingUpload {
   final int imageId;
   final int explicitNumber;
@@ -132,7 +205,7 @@ final class _PendingUpload {
   final String? validationError;
   final _PlacementParams? placementParams;
   final _FrameUploadParams? frameParams;
-  final StringBuffer base64Data = StringBuffer();
+  final _ChunkedBase64Decoder base64Decoder = _ChunkedBase64Decoder();
   int byteCount = 0;
   bool overflowed = false;
 
@@ -182,7 +255,6 @@ final class KittyApcHandler {
     0x1A,
     0x0A,
   ];
-  static final RegExp _whitespaceRegex = RegExp(r'\s+');
 
   /// Scoped [KittyImageRegistry] owned by the enclosing [VirtualTerminal].
   final KittyImageRegistry registry;
@@ -586,7 +658,7 @@ final class KittyApcHandler {
   }
 
   static Uint8List _decodeBase64Payload(String raw) {
-    final cleaned = raw.replaceAll(_whitespaceRegex, '');
+    final cleaned = _ChunkedBase64Decoder._stripWhitespaceFast(raw);
     if (cleaned.isEmpty) return Uint8List(0);
     if (cleaned.length % 4 == 1) throw const _InvalidPayloadException();
     return base64.decode(base64.normalize(cleaned));
@@ -646,7 +718,7 @@ final class KittyApcHandler {
       _verifyQueryBytes(
         replyPrefix,
         quiet,
-        dataPart,
+        () => _decodeBase64Payload(dataPart),
         medium: _parseMedium(control),
         compressed: control['o'] == 'z',
         dataOffset: dataOffset,
@@ -674,7 +746,7 @@ final class KittyApcHandler {
     _verifyQueryBytes(
       pending.replyPrefix,
       quiet,
-      pending.base64Data.toString(),
+      pending.base64Decoder.finish,
       medium: pending.medium,
       compressed: pending.compressed,
       dataOffset: pending.dataOffset,
@@ -724,14 +796,14 @@ final class KittyApcHandler {
   void _verifyQueryBytes(
     String? replyPrefix,
     int quiet,
-    String base64Payload, {
+    Uint8List Function() decode, {
     required String medium,
     required bool compressed,
     required int dataOffset,
     required int? dataSize,
   }) {
     try {
-      final decoded = _decodeBase64Payload(base64Payload);
+      final decoded = decode();
       final payloadBytes = _readMediumBytes(
         medium,
         decoded,
@@ -1257,11 +1329,11 @@ final class KittyApcHandler {
         nextTotalBytes > _maxTotalPendingBase64) {
       _totalPendingBase64 -= pending.byteCount;
       pending.byteCount = 0;
-      pending.base64Data.clear();
+      pending.base64Decoder.clear();
       pending.overflowed = true;
       return;
     }
-    pending.base64Data.write(dataPart);
+    pending.base64Decoder.addChunk(dataPart);
     pending.byteCount = nextUploadBytes;
     _totalPendingBase64 = nextTotalBytes;
   }
@@ -1379,7 +1451,7 @@ final class KittyApcHandler {
   }
 
   KittyImageData _decodeAndBuildImageData(_PendingUpload pending) {
-    final decoded = _decodeBase64Payload(pending.base64Data.toString());
+    final decoded = pending.base64Decoder.finish();
     if (pending.medium == 'd') {
       final rawBytes = pending.compressed
           ? _inflateZlibBytes(decoded)
@@ -1909,7 +1981,7 @@ final class KittyApcHandler {
     required _FrameUploadParams params,
     required int targetNum,
   }) {
-    final decoded = _decodeBase64Payload(pending.base64Data.toString());
+    final decoded = pending.base64Decoder.finish();
     if (pending.medium == 'd') {
       final raw = pending.compressed ? _inflateZlibBytes(decoded) : decoded;
       return _buildAnimationFrameData(
