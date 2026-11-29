@@ -93,7 +93,7 @@ jobs:
   build-web:
     name: Build web viewer (WASM)
     needs: preflight
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
       contents: read
@@ -144,7 +144,7 @@ jobs:
             archive_ext: tar.gz
             build_desktop: true
           - target: linux-x64
-            os: ubuntu-22.04
+            os: ubuntu-24.04
             archive_ext: tar.gz
             build_desktop: true
           - target: windows-x64
@@ -447,7 +447,7 @@ jobs:
   release:
     name: Tag and Publish fterm Release
     needs: [preflight, build-web, build]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
