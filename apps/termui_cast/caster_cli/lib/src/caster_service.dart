@@ -898,6 +898,8 @@ final class CasterService {
   bool _revisionProbeInFlight = false;
   bool _revisionProbePending = false;
   bool _revisionReconnectDeferred = false;
+  HttpClient? _activeRevisionProbeClient;
+  Completer<void>? _activeRevisionProbeAbort;
   String? _pendingClipboardText;
   bool _pendingClipboardReadBlocked = false;
   int _subscriberCount = 0;
@@ -1171,7 +1173,7 @@ final class CasterService {
     };
   }
 
-  static RevisionProber _buildDefaultRevisionProber(
+  RevisionProber _buildDefaultRevisionProber(
     CasterConfig config,
     IapTokenProvider? tokenProvider,
   ) {
@@ -1185,27 +1187,77 @@ final class CasterService {
     return () => _probeRevisionOverHttp(probeUri, tokenProvider: tokenProvider);
   }
 
-  static Future<String?> _probeRevisionOverHttp(
+  Future<String?> _probeRevisionOverHttp(
     Uri probeUri, {
     required IapTokenProvider? tokenProvider,
   }) async {
+    final abortSignal = _activeRevisionProbeAbort;
     HttpClient? client;
     try {
-      final bearer = tokenProvider == null
-          ? null
-          : await tokenProvider().timeout(const Duration(seconds: 5));
+      String? bearer;
+      if (tokenProvider != null) {
+        bearer = await _awaitWithAbortAndTimeout(
+          tokenProvider(),
+          timeout: const Duration(seconds: 5),
+          abortSignal: abortSignal,
+        );
+        if (bearer == null || (abortSignal?.isCompleted ?? false)) return null;
+      }
       final activeClient = HttpClient();
       client = activeClient;
+      _activeRevisionProbeClient = activeClient;
       activeClient.connectionTimeout = const Duration(seconds: 5);
-      return await _executeRevisionHeadRequest(
-        activeClient,
-        probeUri,
-        bearer,
-      ).timeout(const Duration(seconds: 5));
+      return await _awaitWithAbortAndTimeout(
+        _executeRevisionHeadRequest(activeClient, probeUri, bearer),
+        timeout: const Duration(seconds: 5),
+        abortSignal: abortSignal,
+      );
     } on Object {
       return null;
     } finally {
+      if (identical(_activeRevisionProbeClient, client)) {
+        _activeRevisionProbeClient = null;
+      }
       client?.close(force: true);
+    }
+  }
+
+  void _abortActiveRevisionProbe() {
+    final abort = _activeRevisionProbeAbort;
+    _activeRevisionProbeAbort = null;
+    if (abort != null && !abort.isCompleted) {
+      abort.complete();
+    }
+    final client = _activeRevisionProbeClient;
+    _activeRevisionProbeClient = null;
+    client?.close(force: true);
+  }
+
+  static Future<T?> _awaitWithAbortAndTimeout<T>(
+    Future<T?> future, {
+    required Duration timeout,
+    required Completer<void>? abortSignal,
+  }) async {
+    if (abortSignal?.isCompleted ?? false) return null;
+    final result = Completer<T?>();
+    void completeOnce(T? value) {
+      if (!result.isCompleted) result.complete(value);
+    }
+
+    final timer = Timer(timeout, () => completeOnce(null));
+    if (abortSignal != null) {
+      unawaited(abortSignal.future.then((_) => completeOnce(null)));
+    }
+    unawaited(
+      future.then(
+        completeOnce,
+        onError: (Object _, StackTrace _) => completeOnce(null),
+      ),
+    );
+    try {
+      return await result.future;
+    } finally {
+      timer.cancel();
     }
   }
 
@@ -1973,11 +2025,19 @@ final class CasterService {
       return;
     }
     _revisionProbeInFlight = true;
+    final abortSignal = Completer<void>();
+    _activeRevisionProbeAbort = abortSignal;
     try {
-      final probed = await _runRevisionProberSafely(prober);
+      final probed = await _runRevisionProberSafely(
+        prober,
+        abortSignal: abortSignal,
+      );
       if (!_isStreamingChannel(channelAtStart)) return;
       _applyProbedRevision(probed);
     } finally {
+      if (identical(_activeRevisionProbeAbort, abortSignal)) {
+        _activeRevisionProbeAbort = null;
+      }
       _completeRevisionProbeTurn(channelAtStart);
     }
   }
@@ -1988,14 +2048,17 @@ final class CasterService {
       identical(_activeChannel, expected) &&
       stateMachine.state == .streaming;
 
-  static Future<String?> _runRevisionProberSafely(RevisionProber prober) async {
-    try {
-      final raw = await prober().timeout(const Duration(seconds: 12));
-      final trimmed = raw?.trim();
-      return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
-    } on Object {
-      return null;
-    }
+  static Future<String?> _runRevisionProberSafely(
+    RevisionProber prober, {
+    required Completer<void> abortSignal,
+  }) async {
+    final raw = await _awaitWithAbortAndTimeout(
+      Future<String?>.sync(prober),
+      timeout: const Duration(seconds: 12),
+      abortSignal: abortSignal,
+    );
+    final trimmed = raw?.trim();
+    return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
   }
 
   void _applyProbedRevision(String? activeRevision) {
@@ -2581,10 +2644,13 @@ final class CasterService {
     }
     _authTimer?.cancel();
     _authTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _cancelFrameTimers(clearPendingTitle: true);
     _lastBellSentAt = null;
     _revisionTimer?.cancel();
     _revisionTimer = null;
+    _abortActiveRevisionProbe();
     _uploadIdleTimer?.cancel();
     _uploadIdleTimer = null;
     _replyDrainTimer?.cancel();
@@ -2653,10 +2719,13 @@ final class CasterService {
     final killFuture = killPty ? _killPtyWithEscalation() : null;
     _authTimer?.cancel();
     _authTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _cancelFrameTimers(clearPendingTitle: true);
     _lastBellSentAt = null;
     _revisionTimer?.cancel();
     _revisionTimer = null;
+    _abortActiveRevisionProbe();
     _uploadIdleTimer?.cancel();
     _uploadIdleTimer = null;
     _replyDrainTimer?.cancel();

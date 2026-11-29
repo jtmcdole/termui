@@ -3034,6 +3034,269 @@ void main() {
     );
 
     test(
+      'aborts in-flight blackholed HEAD revision probe on checkIn and child exit without leaking timers',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final heldHeadSockets = <Socket>[];
+        addTearDown(() async {
+          for (final sock in heldHeadSockets) {
+            sock.destroy();
+          }
+          await server.close(force: true);
+        });
+
+        final headReceived = <Completer<void>>[
+          Completer<void>(),
+          Completer<void>(),
+        ];
+        final headClosed = <Completer<void>>[
+          Completer<void>(),
+          Completer<void>(),
+        ];
+        var headIndex = 0;
+
+        server.listen((req) async {
+          if (req.uri.path == '/v1/caster' &&
+              req.method == 'HEAD' &&
+              !WebSocketTransformer.isUpgradeRequest(req)) {
+            final idx = headIndex++;
+            final rawSock = await req.response.detachSocket(
+              writeHeaders: false,
+            );
+            heldHeadSockets.add(rawSock);
+            if (idx < headReceived.length && !headReceived[idx].isCompleted) {
+              headReceived[idx].complete();
+            }
+            rawSock.listen(
+              (_) {},
+              onError: (Object _) {
+                if (idx < headClosed.length && !headClosed[idx].isCompleted) {
+                  headClosed[idx].complete();
+                }
+              },
+              onDone: () {
+                if (idx < headClosed.length && !headClosed[idx].isCompleted) {
+                  headClosed[idx].complete();
+                }
+              },
+            );
+            return;
+          }
+          final (:channel, closeWithCode: _) = await upgradeCastWebSocket(req);
+          channel.stream.listen((bytes) {
+            if (BufferFrameCodec.decode(bytes) is AuthFrame) {
+              channel.sink.add(
+                BufferFrameCodec.encode(const AuthAcceptedFrame(role: .caster)),
+              );
+            }
+          });
+        });
+
+        final trackedTimers = <(Duration, Timer)>[];
+        await runZoned(
+          () async {
+            final pty = _FakePtySession();
+            final service = CasterService(
+              config: CasterConfig(
+                serverUri: Uri.parse('ws://127.0.0.1:${server.port}/v1/caster'),
+                token: 'tok',
+                sessionId: const SessionId('abort-head-probe'),
+                title: 'sh',
+                command: const ['sh'],
+              ),
+              pty: pty,
+              baseReconnectDelay: const Duration(milliseconds: 20),
+            );
+            addTearDown(service.stop);
+
+            await service.start();
+            await headReceived[0].future.timeout(const Duration(seconds: 3));
+
+            // SIGHUP check-in must abort the blackholed HEAD probe immediately.
+            await service.checkIn();
+            await headClosed[0].future.timeout(const Duration(seconds: 2));
+
+            // Second connection starts a fresh HEAD probe; child exit must abort it
+            // and cancel all >= 5s probe timers before returning.
+            await headReceived[1].future.timeout(const Duration(seconds: 3));
+            await pty.finish(0);
+            final code = await service.done.timeout(const Duration(seconds: 3));
+            check(code).equals(0);
+            await headClosed[1].future.timeout(const Duration(seconds: 2));
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, f) {
+              final timer = parent.createTimer(zone, duration, f);
+              if (duration >= const Duration(seconds: 5)) {
+                trackedTimers.add((duration, timer));
+              }
+              return timer;
+            },
+          ),
+        );
+
+        check(trackedTimers).isNotEmpty();
+        final leaked = [
+          for (final (dur, timer) in trackedTimers)
+            if (timer.isActive) dur,
+        ];
+        check(
+          leaked,
+          because: 'All >= 5s probe/socket timers must be cancelled on exit',
+        ).isEmpty();
+      },
+    );
+
+    test(
+      'cancels pending reconnect timer and hung revision prober/token timers on child exit',
+      () async {
+        final trackedTimers = <(Duration, Timer)>[];
+        await runZoned(
+          () async {
+            // 1. Hung custom revisionProber must not leave its 12s safety timer active.
+            final proberStarted = Completer<void>();
+            final pty1 = _FakePtySession();
+            final service1 = CasterService(
+              config: CasterConfig(
+                serverUri: Uri.parse('ws://127.0.0.1:1/v1/caster'),
+                token: 'tok',
+                sessionId: const SessionId('hung-prober-exit'),
+                title: 'sh',
+                command: const ['sh'],
+              ),
+              pty: pty1,
+              channelOpener: () async {
+                final ctrl = StreamChannelController<Uint8List>();
+                ctrl.foreign.stream.listen((raw) {
+                  if (BufferFrameCodec.decode(raw) is AuthFrame) {
+                    ctrl.foreign.sink.add(
+                      BufferFrameCodec.encode(
+                        const AuthAcceptedFrame(role: .caster),
+                      ),
+                    );
+                  }
+                });
+                return ctrl.local;
+              },
+              revisionProber: () {
+                if (!proberStarted.isCompleted) proberStarted.complete();
+                return Completer<String?>().future;
+              },
+            );
+            await service1.start();
+            await proberStarted.future.timeout(const Duration(seconds: 3));
+            await pty1.finish(0);
+            check(
+              await service1.done.timeout(const Duration(seconds: 3)),
+            ).equals(0);
+
+            // 2. Child exit during reconnect backoff must cancel the reconnect timer.
+            final connectFailed = Completer<void>();
+            final pty2 = _FakePtySession();
+            final service2 = CasterService(
+              config: CasterConfig(
+                serverUri: Uri.parse('ws://127.0.0.1:1/v1/caster'),
+                token: 'tok',
+                sessionId: const SessionId('backoff-exit'),
+                title: 'sh',
+                command: const ['sh'],
+              ),
+              pty: pty2,
+              baseReconnectDelay: const Duration(seconds: 10),
+              channelOpener: () async {
+                if (!connectFailed.isCompleted) connectFailed.complete();
+                throw const SocketException('unreachable');
+              },
+            );
+            await service2.start();
+            await connectFailed.future.timeout(const Duration(seconds: 3));
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            await pty2.finish(0);
+            check(
+              await service2.done.timeout(const Duration(seconds: 3)),
+            ).equals(0);
+
+            // 3. Default HEAD revision prober awaiting a hung IAP token provider
+            // must abort cleanly on child exit without sending HEAD or leaking timers.
+            var headRequests = 0;
+            final server = await HttpServer.bind(
+              InternetAddress.loopbackIPv4,
+              0,
+            );
+            addTearDown(() => server.close(force: true));
+            server.listen((req) async {
+              if (req.method == 'HEAD') {
+                headRequests++;
+                req.response.statusCode = HttpStatus.ok;
+                await req.response.close();
+                return;
+              }
+              final (:channel, closeWithCode: _) = await upgradeCastWebSocket(
+                req,
+              );
+              channel.stream.listen((bytes) {
+                if (BufferFrameCodec.decode(bytes) is AuthFrame) {
+                  channel.sink.add(
+                    BufferFrameCodec.encode(
+                      const AuthAcceptedFrame(role: .caster),
+                    ),
+                  );
+                }
+              });
+            });
+
+            var iapCalls = 0;
+            final headIapStarted = Completer<void>();
+            final pty3 = _FakePtySession();
+            final service3 = CasterService(
+              config: CasterConfig(
+                serverUri: Uri.parse('ws://127.0.0.1:${server.port}/v1/caster'),
+                token: 'tok',
+                sessionId: const SessionId('hung-iap-head-exit'),
+                title: 'sh',
+                command: const ['sh'],
+              ),
+              pty: pty3,
+              iapTokenProvider: () {
+                iapCalls++;
+                if (iapCalls == 1) return Future<String>.value('ws-jwt');
+                if (!headIapStarted.isCompleted) headIapStarted.complete();
+                return Completer<String>().future;
+              },
+            );
+            await service3.start();
+            await headIapStarted.future.timeout(const Duration(seconds: 3));
+            await pty3.finish(0);
+            check(
+              await service3.done.timeout(const Duration(seconds: 3)),
+            ).equals(0);
+            check(headRequests).equals(0);
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, f) {
+              final timer = parent.createTimer(zone, duration, f);
+              if (duration >= const Duration(seconds: 5)) {
+                trackedTimers.add((duration, timer));
+              }
+              return timer;
+            },
+          ),
+        );
+
+        check(trackedTimers).isNotEmpty();
+        final leaked = [
+          for (final (dur, timer) in trackedTimers)
+            if (timer.isActive) dur,
+        ];
+        check(
+          leaked,
+          because: 'No >= 5s revision or reconnect timer may leak after exit',
+        ).isEmpty();
+      },
+    );
+
+    test(
       'suppresses dirty flushes while outbound channel sink is paused, coalesces in-place on resume, and reconnects on outbound queue overflow',
       () {
         fakeAsync((async) {
