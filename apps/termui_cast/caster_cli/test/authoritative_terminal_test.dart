@@ -2454,5 +2454,51 @@ void _defineAuthoritativeTracerTests() {
         check(stoppedPb.isReplay).isFalse();
       },
     );
+
+    test(
+      'syncs relative KittyPlacement with negative signed int32 gridCol',
+      () {
+        final auth = AuthoritativeTerminal(
+          sessionId: const SessionId('neg-gridcol'),
+          initialCols: 20,
+          initialRows: 6,
+        );
+        final rgba = Uint8List.fromList(const [
+          255, 0, 0, 255, 0, 255, 0, 255, //
+          0, 0, 255, 255, 255, 255, 0, 255,
+        ]);
+        final b64 = base64Encode(rgba);
+        // Parent at col 1, row 1; relative child with H=-5 -> gridCol == -4.
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b[2;2H\x1b_Ga=T,f=32,s=2,v=2,i=90,p=1,c=2,r=1,q=2;$b64\x1b\\'
+            '\x1b_Ga=p,i=90,p=2,P=90,Q=1,H=-5,V=0,c=2,r=1,q=2;\x1b\\',
+          ),
+        );
+        auth.takeNextFrame();
+        final upserts = [
+          for (final f in drainKittyState(auth))
+            if (f.payload case final CastKittyPlacementUpsert u)
+              ...u.placements,
+        ];
+        final child = upserts.singleWhere(
+          (p) => p.imageId == 90 && p.placementId == 2,
+        );
+        check(child.gridCol).equals(-4);
+        check(child.relCols).equals(-5);
+
+        // Also round-trips cleanly through BufferFrameCodec.
+        final wire = BufferFrameCodec.encode(
+          KittyStateFrame(
+            sessionId: const SessionId('neg-gridcol'),
+            payload: CastKittyPlacementUpsert(placements: [child]),
+          ),
+        );
+        final decoded = BufferFrameCodec.decode(wire) as KittyStateFrame;
+        final decodedChild =
+            (decoded.payload as CastKittyPlacementUpsert).placements.single;
+        check(decodedChild).equals(child);
+      },
+    );
   });
 }
