@@ -587,33 +587,31 @@ class Viewport implements Buffer {
         continue;
       }
       if (isZeroWidthGrapheme(char)) {
-        if ((char == '\u200B' || char == '\u00AD') &&
-            lastX != null &&
-            lastY != null) {
-          appendCopySuffix(lastX, lastY, char);
+        if ((char == '\u200B' || char == '\u00AD') && lastX != null) {
+          appendCopySuffix(lastX, lastY!, char);
         }
         continue;
       }
-      if (_isInBounds(currentX, currentY)) {
-        final (advance, wroteGlyph) = _writeCharInBounds(
-          currentX,
-          currentY,
-          char,
-          style,
-        );
-        if (wroteGlyph) {
-          lastX = currentX;
-          lastY = currentY;
-        } else {
-          lastX = null;
-          lastY = null;
-        }
-        currentX += advance;
-      } else {
+      if (!_isInBounds(currentX, currentY)) {
         lastX = null;
         lastY = null;
         currentX += 1;
+        continue;
       }
+      final (advance, wroteGlyph) = _writeCharInBounds(
+        currentX,
+        currentY,
+        char,
+        style,
+      );
+      if (wroteGlyph) {
+        lastX = currentX;
+        lastY = currentY;
+      } else {
+        lastX = null;
+        lastY = null;
+      }
+      currentX += advance;
     }
   }
 
