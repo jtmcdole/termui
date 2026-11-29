@@ -1936,12 +1936,18 @@ void _defineAuthoritativeTracerTests() {
         auth.takeSnapshot();
         drainKittyState(auth);
 
-        // Build a 64x64 RGBA frame with pseudo-random bytes so wire payload > 2048 bytes.
+        // Build a compressible 64x64 RGBA repeating-band pattern whose
+        // deflateRaw output is smaller than raw bytes yet > 512 bytes.
         final rgba = Uint8List(64 * 64 * 4);
-        var seed = 0x2468ACE1;
-        for (var i = 0; i < rgba.length; i++) {
-          seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF;
-          rgba[i] = (seed >> 16) & 0xFF;
+        for (var y = 0; y < 64; y++) {
+          for (var x = 0; x < 64; x++) {
+            final off = (y * 64 + x) * 4;
+            final band = x & 7;
+            rgba[off] = ((y * 19 + band * 29) ^ (y >> 1)) & 0xFF;
+            rgba[off + 1] = ((y * 37 + band * 13 + (x >> 3) * 7) ^ y) & 0xFF;
+            rgba[off + 2] = ((y * 53 + band * 41) + (x >> 4) * 11) & 0xFF;
+            rgba[off + 3] = 255;
+          }
         }
         final rootB64 = base64Encode(Uint8List(64 * 64 * 4));
         final frameB64 = base64Encode(rgba);
@@ -1952,28 +1958,29 @@ void _defineAuthoritativeTracerTests() {
           ),
         );
 
-        final frames = drainKittyState(auth, maxChunkBytes: 2048);
+        final frames = drainKittyState(auth, maxChunkBytes: 512);
         final chunks = [
           for (final f in frames)
             if (f.payload is CastKittyAnimationFrameChunk)
               f.payload as CastKittyAnimationFrameChunk,
         ];
         check(chunks.length).isGreaterThan(1);
+        check(chunks.first.encoding).equals(KittyChunkEncoding.deflateRaw);
+        check(chunks.first.totalWireBytes).isLessThan(rgba.length);
         final reassembled = BytesBuilder(copy: false);
         for (var i = 0; i < chunks.length; i++) {
+          check(chunks[i].encoding).equals(KittyChunkEncoding.deflateRaw);
           check(chunks[i].chunkIndex).equals(i);
           check(chunks[i].chunkCount).equals(chunks.length);
-          check(chunks[i].data.length).isLessOrEqual(2048);
+          check(chunks[i].data.length).isLessOrEqual(512);
           reassembled.add(chunks[i].data);
         }
         final wire = reassembled.takeBytes();
         check(wire.length).equals(chunks.first.totalWireBytes);
-        final decoded = chunks.first.encoding == .deflateRaw
-            ? BufferFrameCodec.inflateKittyBytes(
-                wire,
-                expectedBytes: chunks.first.totalDecodedBytes,
-              )
-            : wire;
+        final decoded = BufferFrameCodec.inflateKittyBytes(
+          wire,
+          expectedBytes: chunks.first.totalDecodedBytes,
+        );
         check(decoded).deepEquals(rgba);
       },
     );
@@ -2089,6 +2096,362 @@ void _defineAuthoritativeTracerTests() {
         check(auth.hasPendingKittyStateFrames).isTrue();
         auth.forceKeyframe();
         check(auth.hasPendingKittyStateFrames).isFalse();
+      },
+    );
+
+    test(
+      'H1: snapshotCurrent preserves pending removals, clears, and non-replay playback seeks without duplicating diffs',
+      () {
+        final auth = AuthoritativeTerminal(
+          sessionId: const SessionId('kitty-h1'),
+          initialCols: 20,
+          initialRows: 6,
+        );
+        addTearDown(auth.dispose);
+
+        final redB64 = encodeRgba(255, 0, 0, 255);
+        final greenB64 = encodeRgba(0, 255, 0, 255);
+        final blueB64 = encodeRgba(0, 0, 255, 255);
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=T,i=50,p=1,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b_Ga=f,i=50,r=2,f=32,s=2,v=2,z=50,q=2;$greenB64\x1b\\'
+            '\x1b_Ga=a,i=50,s=3,v=1,q=2;\x1b\\'
+            '\x1b_Ga=T,i=51,p=1,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b_Ga=f,i=51,r=2,f=32,s=2,v=2,z=50,q=2;$blueB64\x1b\\'
+            '\x1b_Ga=a,i=51,s=3,v=1,q=2;\x1b\\'
+            '\x1b_Ga=T,i=52,p=1,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b_Ga=f,i=52,r=2,f=32,s=2,v=2,z=50,q=2;$greenB64\x1b\\'
+            '\x1b_Ga=a,i=52,s=3,v=1,q=2;\x1b\\',
+          ),
+        );
+        auth.takeSnapshot();
+        drainKittyState(auth);
+
+        // Case A: unsynced diffs exist when takeNextFrame() clears isDirty
+        // immediately before snapshotCurrent() (late-joiner keyframe).
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=d,d=i,i=51,p=1,q=2;\x1b\\'
+            '\x1b_Ga=d,d=f,i=51,q=2;\x1b\\'
+            '\x1b_Ga=a,i=50,c=2,q=2;\x1b\\',
+          ),
+        );
+        auth.takeNextFrame();
+        check(auth.isDirty).isFalse();
+        auth.snapshotCurrent();
+
+        final payloadsA = [for (final f in drainKittyState(auth)) f.payload];
+        final removeIdx = payloadsA.indexWhere(
+          (p) => p is CastKittyPlacementRemove,
+        );
+        final clearIdx = payloadsA.indexWhere(
+          (p) => p is CastKittyAnimationClear,
+        );
+        final upsertIdx = payloadsA.indexWhere(
+          (p) => p is CastKittyPlacementUpsert,
+        );
+        check(removeIdx).isGreaterOrEqual(0);
+        check(clearIdx).isGreaterOrEqual(0);
+        check(upsertIdx).isGreaterThan(removeIdx);
+        check(upsertIdx).isGreaterThan(clearIdx);
+
+        final removeA = payloadsA[removeIdx] as CastKittyPlacementRemove;
+        check(removeA.clearAll).isFalse();
+        check(removeA.removals).deepEquals([(imageId: 51, placementId: 1)]);
+        final clearA = payloadsA[clearIdx] as CastKittyAnimationClear;
+        check(clearA.imageId).equals(51);
+
+        final playbacksA = [
+          for (final p in payloadsA)
+            if (p is CastKittyAnimationPlayback) p,
+        ];
+        final pb50A = playbacksA.singleWhere((p) => p.imageId == 50);
+        final pb52A = playbacksA.singleWhere((p) => p.imageId == 52);
+        check(pb50A.isReplay).isFalse();
+        check(pb50A.currentFrameNumber).equals(2);
+        check(pb52A.isReplay).isTrue();
+
+        // No duplicate animation frame chunks appended after replay.
+        final chunks50 = [
+          for (final p in payloadsA)
+            if (p is CastKittyAnimationFrameChunk && p.imageId == 50) p,
+        ];
+        check(chunks50).length.equals(1);
+        check(auth.hasPendingKittyStateFrames).isFalse();
+
+        // Case B: syncIfNeeded already ran before snapshotCurrent(), so
+        // removals/clears/non-replay playback ops are already queued in _pending.
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=d,d=i,i=52,p=1,q=2;\x1b\\'
+            '\x1b_Ga=d,d=f,i=52,q=2;\x1b\\'
+            '\x1b_Ga=a,i=50,c=1,q=2;\x1b\\',
+          ),
+        );
+        auth.takeNextFrame();
+        check(auth.hasPendingKittyStateFrames).isTrue();
+        auth.snapshotCurrent();
+
+        final payloadsB = [for (final f in drainKittyState(auth)) f.payload];
+        final removeB = payloadsB.whereType<CastKittyPlacementRemove>().single;
+        check(removeB.removals).deepEquals([(imageId: 52, placementId: 1)]);
+        final clearB = payloadsB.whereType<CastKittyAnimationClear>().single;
+        check(clearB.imageId).equals(52);
+        final pb50B = payloadsB.whereType<CastKittyAnimationPlayback>().single;
+        check(pb50B.imageId).equals(50);
+        check(pb50B.currentFrameNumber).equals(1);
+        check(pb50B.isReplay).isFalse();
+      },
+    );
+
+    test(
+      'H2: prunes stale in-flight animation frame chunks on delete, replacement, or gapMs change',
+      () {
+        final auth = AuthoritativeTerminal(
+          sessionId: const SessionId('kitty-h2'),
+          initialCols: 20,
+          initialRows: 6,
+        );
+        addTearDown(auth.dispose);
+        auth.takeSnapshot();
+        drainKittyState(auth);
+
+        String makeLargeFrameB64(int salt) {
+          final rgba = Uint8List(64 * 64 * 4);
+          for (var y = 0; y < 64; y++) {
+            for (var x = 0; x < 64; x++) {
+              final off = (y * 64 + x) * 4;
+              final band = x & 7;
+              rgba[off] = ((y * 19 + band * 29 + salt) ^ (y >> 1)) & 0xFF;
+              rgba[off + 1] = ((y * 37 + band * 13 + (x >> 3) * 7) ^ y) & 0xFF;
+              rgba[off + 2] = ((y * 53 + band * 41) + (x >> 4) * 11) & 0xFF;
+              rgba[off + 3] = 255;
+            }
+          }
+          return base64Encode(rgba);
+        }
+
+        final rootB64 = base64Encode(Uint8List(64 * 64 * 4));
+        final frameA = makeLargeFrameB64(1);
+        final frameB = makeLargeFrameB64(77);
+
+        // 1) Delete animation mid-transfer.
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=t,i=60,f=32,s=64,v=64,c=4,r=2,q=2;$rootB64\x1b\\'
+            '\x1b_Ga=f,i=60,r=2,X=1,f=32,s=64,v=64,z=40,q=2;$frameA\x1b\\',
+          ),
+        );
+        final first60 =
+            auth.takeNextKittyStateFrame(maxChunkBytes: 512)!.payload
+                as CastKittyAnimationFrameChunk;
+        check(first60.chunkIndex).equals(0);
+        check(first60.chunkCount).isGreaterThan(1);
+
+        auth.writeOutput(utf8.encode('\x1b_Ga=d,d=f,i=60,q=2;\x1b\\'));
+        final afterDelete = [
+          for (final f in drainKittyState(auth, maxChunkBytes: 512)) f.payload,
+        ];
+        check(afterDelete.whereType<CastKittyAnimationFrameChunk>()).isEmpty();
+        final clear60 = afterDelete.whereType<CastKittyAnimationClear>().single;
+        check(clear60.imageId).equals(60);
+
+        // 2) Replace frame pixels mid-transfer.
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=t,i=61,f=32,s=64,v=64,c=4,r=2,q=2;$rootB64\x1b\\'
+            '\x1b_Ga=f,i=61,r=2,X=1,f=32,s=64,v=64,z=40,q=2;$frameA\x1b\\',
+          ),
+        );
+        final first61 =
+            auth.takeNextKittyStateFrame(maxChunkBytes: 512)!.payload
+                as CastKittyAnimationFrameChunk;
+        check(first61.chunkIndex).equals(0);
+        check(first61.chunkCount).isGreaterThan(1);
+
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=f,i=61,r=2,X=1,f=32,s=64,v=64,z=40,q=2;$frameB\x1b\\',
+          ),
+        );
+        final afterReplace = [
+          for (final f in drainKittyState(auth, maxChunkBytes: 512))
+            if (f.payload is CastKittyAnimationFrameChunk)
+              f.payload as CastKittyAnimationFrameChunk,
+        ];
+        check(afterReplace).isNotEmpty();
+        check(afterReplace.first.chunkIndex).equals(0);
+        for (var i = 0; i < afterReplace.length; i++) {
+          check(afterReplace[i].chunkIndex).equals(i);
+        }
+
+        // 3) Change frame gapMs mid-transfer.
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=t,i=62,f=32,s=64,v=64,c=4,r=2,q=2;$rootB64\x1b\\'
+            '\x1b_Ga=f,i=62,r=2,X=1,f=32,s=64,v=64,z=40,q=2;$frameA\x1b\\',
+          ),
+        );
+        final first62 =
+            auth.takeNextKittyStateFrame(maxChunkBytes: 512)!.payload
+                as CastKittyAnimationFrameChunk;
+        check(first62.chunkIndex).equals(0);
+        check(first62.gapMs).equals(40);
+        check(first62.chunkCount).isGreaterThan(1);
+
+        auth.writeOutput(utf8.encode('\x1b_Ga=a,i=62,r=2,z=120,q=2;\x1b\\'));
+        final afterGapChange = [
+          for (final f in drainKittyState(auth, maxChunkBytes: 512))
+            if (f.payload is CastKittyAnimationFrameChunk)
+              f.payload as CastKittyAnimationFrameChunk,
+        ];
+        check(afterGapChange).isNotEmpty();
+        check(afterGapChange.first.chunkIndex).equals(0);
+        for (var i = 0; i < afterGapChange.length; i++) {
+          check(afterGapChange[i].chunkIndex).equals(i);
+          check(afterGapChange[i].gapMs).equals(120);
+        }
+      },
+    );
+
+    test(
+      'H3: validates and clamps imageId, loopCount, frame1GapMs, and currentFrameNumber for wire encoding',
+      () {
+        final vt = VirtualTerminal(width: 20, height: 6);
+        addTearDown(vt.dispose);
+        final auth = AuthoritativeTerminal.wrapping(
+          vt,
+          sessionId: const SessionId('kitty-h3'),
+        );
+        addTearDown(auth.dispose);
+        auth.takeSnapshot();
+        drainKittyState(auth);
+
+        final redB64 = encodeRgba(255, 0, 0, 255);
+        final blueB64 = encodeRgba(0, 0, 255, 255);
+
+        // Register an invalid imageId=0 animation directly in the registry;
+        // it must be skipped in both diff and replay paths.
+        final dummyImg = KittyImageData(
+          imageId: 0,
+          rgbaPixels: Uint8List(16),
+          pixelWidth: 2,
+          pixelHeight: 2,
+          gridCols: 2,
+          gridRows: 1,
+        );
+        vt.imageRegistry.registerImage(dummyImg);
+        vt.imageRegistry.registerAnimationFrame(
+          0,
+          KittyAnimationFrame(frameNumber: 2, imageData: dummyImg, gapMs: 50),
+        );
+
+        // Send valid PTY sequences with out-of-range loopCount (v=5000000000)
+        // and frameNumber > 64 (r=100, c=100), plus huge frame1 gapMs.
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=t,i=70,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b_Ga=f,i=70,r=100,f=32,s=2,v=2,z=50,q=2;$blueB64\x1b\\'
+            '\x1b_Ga=a,i=70,v=5000000000,c=100,s=3,q=2;\x1b\\',
+          ),
+        );
+        vt.imageRegistry.setAnimationPlayback(
+          70,
+          frameGapNumber: 1,
+          frameGapMs: 0x100000000,
+        );
+
+        void verifyFrames(List<KittyStateFrame> frames) {
+          for (final frame in frames) {
+            final encoded = BufferFrameCodec.encode(frame);
+            final decoded = BufferFrameCodec.decode(encoded);
+            check(decoded).isA<KittyStateFrame>();
+          }
+          final playbacks = [
+            for (final f in frames)
+              if (f.payload is CastKittyAnimationPlayback)
+                f.payload as CastKittyAnimationPlayback,
+          ];
+          check(playbacks.where((p) => p.imageId == 0)).isEmpty();
+          final pb70 = playbacks.singleWhere((p) => p.imageId == 70);
+          check(pb70.loopCount).equals(0xFFFFFFFF);
+          check(pb70.currentFrameNumber).equals(1);
+          check(pb70.frame1GapMs).equals(0x7FFFFFFF);
+        }
+
+        // Diff path.
+        verifyFrames(drainKittyState(auth));
+
+        // Replay path (snapshotCurrent & takeSnapshot).
+        auth.takeNextFrame();
+        auth.snapshotCurrent();
+        verifyFrames(drainKittyState(auth));
+
+        auth.takeSnapshot();
+        verifyFrames(drainKittyState(auth));
+      },
+    );
+
+    test(
+      'M1: wrapped advanceAnimations ticks do not emit spurious playback resets while explicit seeks and stops do',
+      () {
+        final vt = VirtualTerminal(width: 20, height: 6);
+        addTearDown(vt.dispose);
+        final auth = AuthoritativeTerminal.wrapping(
+          vt,
+          sessionId: const SessionId('kitty-m1'),
+        );
+        addTearDown(auth.dispose);
+
+        final redB64 = encodeRgba(255, 0, 0, 255);
+        final greenB64 = encodeRgba(0, 255, 0, 255);
+        final blueB64 = encodeRgba(0, 0, 255, 255);
+        auth.writeOutput(
+          utf8.encode(
+            '\x1b_Ga=T,i=80,p=1,f=32,s=2,v=2,c=2,r=1,q=2;$redB64\x1b\\'
+            '\x1b_Ga=f,i=80,r=2,f=32,s=2,v=2,z=50,q=2;$greenB64\x1b\\'
+            '\x1b_Ga=f,i=80,r=3,f=32,s=2,v=2,z=50,q=2;$blueB64\x1b\\'
+            '\x1b_Ga=a,i=80,r=1,z=50,q=2;\x1b\\'
+            '\x1b_Ga=a,i=80,s=3,v=3,q=2;\x1b\\',
+          ),
+        );
+        auth.takeSnapshot();
+        drainKittyState(auth);
+
+        // Seed clock and advance from frame 1 -> 2 -> 3 on the shared registry.
+        vt.imageRegistry.advanceAnimations(1000);
+        check(vt.imageRegistry.advanceAnimations(1060)).isTrue();
+        final anim = vt.imageRegistry.lookupAnimation(80)!;
+        check(anim.currentFrameNumber).equals(2);
+        check(anim.lastStepMs).isNotNull();
+        check(auth.hasPendingKittyStateFrames).isFalse();
+        check(drainKittyState(auth)).isEmpty();
+
+        check(vt.imageRegistry.advanceAnimations(1120)).isTrue();
+        check(anim.currentFrameNumber).equals(3);
+        check(auth.hasPendingKittyStateFrames).isFalse();
+        check(drainKittyState(auth)).isEmpty();
+
+        // Explicit seek (a=a,c=1) clears lastStepMs and must emit playback.
+        auth.writeOutput(utf8.encode('\x1b_Ga=a,i=80,c=1,q=2;\x1b\\'));
+        final afterSeek = [for (final f in drainKittyState(auth)) f.payload];
+        final seekPb = afterSeek.whereType<CastKittyAnimationPlayback>().single;
+        check(seekPb.imageId).equals(80);
+        check(seekPb.currentFrameNumber).equals(1);
+        check(seekPb.isReplay).isFalse();
+
+        // Stopping playback and seeking while stopped must emit playback.
+        auth.writeOutput(utf8.encode('\x1b_Ga=a,i=80,s=1,q=2;\x1b\\'));
+        drainKittyState(auth);
+        auth.writeOutput(utf8.encode('\x1b_Ga=a,i=80,c=2,q=2;\x1b\\'));
+        final stoppedSeek = [for (final f in drainKittyState(auth)) f.payload];
+        final stoppedPb = stoppedSeek
+            .whereType<CastKittyAnimationPlayback>()
+            .single;
+        check(stoppedPb.playback).equals(KittyAnimationPlayback.stopped);
+        check(stoppedPb.currentFrameNumber).equals(2);
+        check(stoppedPb.isReplay).isFalse();
       },
     );
   });

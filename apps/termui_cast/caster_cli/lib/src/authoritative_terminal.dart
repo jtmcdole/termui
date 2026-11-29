@@ -485,6 +485,7 @@ final class AuthoritativeTerminal {
     _kittyStateSync.syncIfNeeded(_terminal.imageRegistry, onLog: onLog);
     return _kittyStateSync.takeNextFrame(
       sessionId,
+      _terminal.imageRegistry,
       maxChunkBytes: maxChunkBytes,
     );
   }
@@ -2170,6 +2171,7 @@ final class _KittyStateSync {
     KittyImageRegistry registry, {
     void Function(String message)? onLog,
   }) {
+    _pruneStaleChunks(registry);
     final rev = registry.revision;
     if (rev == _lastRevision) return;
     _lastRevision = rev;
@@ -2177,17 +2179,89 @@ final class _KittyStateSync {
     _diffAnimations(registry, onLog: onLog);
   }
 
+  void _pruneStaleChunks(KittyImageRegistry registry) {
+    if (_pending.isEmpty) return;
+    _pending.removeWhere(
+      (op) =>
+          op is _ChunkedAnimationFrameOp &&
+          _isStaleAnimationChunk(registry, op),
+    );
+  }
+
+  static bool _isStaleAnimationChunk(
+    KittyImageRegistry registry,
+    _ChunkedAnimationFrameOp op,
+  ) {
+    final anim = registry.lookupAnimation(op.imageId);
+    if (anim == null) return true;
+    final idx = anim.indexOfFrame(op.frameNumber);
+    if (idx < 0) return true;
+    final frame = anim.frames[idx];
+    return !identical(frame.imageData, op.data) ||
+        _clampInt32(frame.gapMs) != op.gapMs;
+  }
+
   void stageReplay(
     KittyImageRegistry registry, {
     required bool syncTracking,
     void Function(String message)? onLog,
   }) {
-    _pending.clear();
+    var preservedOps = const <_ImmediateKittyStateOp>[];
+    var nonReplayPlaybackIds = const <int>{};
     if (syncTracking) {
+      _pending.clear();
       _syncedPlacements.clear();
       _syncedAnimations.clear();
       _lastRevision = registry.revision;
+    } else {
+      syncIfNeeded(registry, onLog: onLog);
+      (:preservedOps, :nonReplayPlaybackIds) = _extractPreservedPendingOps();
+      _pending.clear();
+      _pending.addAll(preservedOps);
     }
+    _stagePlacementReplay(registry, syncTracking: syncTracking);
+    for (final id in registry.registeredImageIds) {
+      if (!_isValidImageId(id)) continue;
+      final anim = registry.lookupAnimation(id);
+      if (anim == null) continue;
+      _stageAnimationReplay(
+        id,
+        registry.lookupImage(id),
+        anim,
+        syncTracking: syncTracking,
+        isReplay: !syncTracking && !nonReplayPlaybackIds.contains(id),
+        onLog: onLog,
+      );
+    }
+  }
+
+  ({List<_ImmediateKittyStateOp> preservedOps, Set<int> nonReplayPlaybackIds})
+  _extractPreservedPendingOps() {
+    final preservedOps = <_ImmediateKittyStateOp>[];
+    final nonReplayPlaybackIds = <int>{};
+    for (final op in _pending) {
+      if (op is! _ImmediateKittyStateOp) continue;
+      switch (op.payload) {
+        case CastKittyPlacementRemove() || CastKittyAnimationClear():
+          preservedOps.add(op);
+        case CastKittyAnimationPlayback(:final imageId, isReplay: false):
+          nonReplayPlaybackIds.add(imageId);
+        case CastKittyPlacementUpsert() ||
+            CastKittyAnimationPlayback() ||
+            CastKittyAnimationFrameChunk():
+          break;
+      }
+    }
+    return (
+      preservedOps: preservedOps,
+      nonReplayPlaybackIds: nonReplayPlaybackIds,
+    );
+  }
+
+  void _stagePlacementReplay(
+    KittyImageRegistry registry, {
+    required bool syncTracking,
+  }) {
     final placements = <KittyPlacement>[];
     for (final p in registry.allPlacements) {
       if (!_canEncodeKittyPlacement(p)) continue;
@@ -2199,17 +2273,6 @@ final class _KittyStateSync {
     if (placements.isNotEmpty) {
       _enqueuePlacementUpserts(placements);
     }
-    for (final id in registry.registeredImageIds) {
-      final anim = registry.lookupAnimation(id);
-      if (anim == null) continue;
-      _stageAnimationReplay(
-        id,
-        registry.lookupImage(id),
-        anim,
-        syncTracking: syncTracking,
-        onLog: onLog,
-      );
-    }
   }
 
   void _stageAnimationReplay(
@@ -2217,26 +2280,30 @@ final class _KittyStateSync {
     KittyImageData? rootImage,
     KittyAnimationState anim, {
     required bool syncTracking,
+    required bool isReplay,
     void Function(String message)? onLog,
   }) {
+    if (!_isValidImageId(id)) return;
     final syncedFrames = <int, _SyncedAnimationFrame>{};
     for (final frame in anim.frames) {
       if (!_isValidFrameNumber(frame.frameNumber)) continue;
       syncedFrames[frame.frameNumber] = (
         data: frame.imageData,
-        gapMs: frame.gapMs,
+        gapMs: _clampInt32(frame.gapMs),
       );
       if (frame.frameNumber > 1 || !identical(frame.imageData, rootImage)) {
         _enqueueAnimationFrame(id, frame, onLog: onLog);
       }
     }
+    final wireLoopCount = _clampUint32(anim.loopCount);
+    final wireFrameNumber = _wireFrameNumber(anim.currentFrameNumber);
     final frame1GapMs = _frame1GapMs(anim);
     if (syncTracking) {
       _syncedAnimations[id] = _SyncedAnimation(
         frames: syncedFrames,
         playback: anim.playback,
-        loopCount: anim.loopCount,
-        currentFrameNumber: anim.currentFrameNumber,
+        loopCount: wireLoopCount,
+        currentFrameNumber: wireFrameNumber,
         frame1GapMs: frame1GapMs,
       );
     }
@@ -2245,10 +2312,10 @@ final class _KittyStateSync {
         CastKittyAnimationPlayback(
           imageId: id,
           playback: anim.playback,
-          loopCount: anim.loopCount,
-          currentFrameNumber: anim.currentFrameNumber,
+          loopCount: wireLoopCount,
+          currentFrameNumber: wireFrameNumber,
           frame1GapMs: frame1GapMs,
-          isReplay: !syncTracking,
+          isReplay: isReplay,
         ),
       ),
     );
@@ -2298,6 +2365,7 @@ final class _KittyStateSync {
   }) {
     final active = <int, KittyAnimationState>{};
     for (final id in registry.registeredImageIds) {
+      if (!_isValidImageId(id)) continue;
       final anim = registry.lookupAnimation(id);
       if (anim != null) {
         active[id] = anim;
@@ -2336,13 +2404,14 @@ final class _KittyStateSync {
     KittyAnimationState anim, {
     void Function(String message)? onLog,
   }) {
+    if (!_isValidImageId(id)) return;
     final prev = _syncedAnimations[id];
     final nextFrames = <int, _SyncedAnimationFrame>{};
     for (final frame in anim.frames) {
       if (!_isValidFrameNumber(frame.frameNumber)) continue;
       nextFrames[frame.frameNumber] = (
         data: frame.imageData,
-        gapMs: frame.gapMs,
+        gapMs: _clampInt32(frame.gapMs),
       );
       if (_shouldEmitFrameChunk(
         frame,
@@ -2352,18 +2421,21 @@ final class _KittyStateSync {
         _enqueueAnimationFrame(id, frame, onLog: onLog);
       }
     }
+    final wireLoopCount = _clampUint32(anim.loopCount);
+    final wireFrameNumber = _wireFrameNumber(anim.currentFrameNumber);
     final frame1GapMs = _frame1GapMs(anim);
+    final explicitSeek = anim.playback == .stopped || anim.lastStepMs == null;
     final playbackChanged =
         prev == null ||
         prev.playback != anim.playback ||
-        prev.loopCount != anim.loopCount ||
-        prev.currentFrameNumber != anim.currentFrameNumber ||
+        prev.loopCount != wireLoopCount ||
+        (explicitSeek && prev.currentFrameNumber != wireFrameNumber) ||
         prev.frame1GapMs != frame1GapMs;
     _syncedAnimations[id] = _SyncedAnimation(
       frames: nextFrames,
       playback: anim.playback,
-      loopCount: anim.loopCount,
-      currentFrameNumber: anim.currentFrameNumber,
+      loopCount: wireLoopCount,
+      currentFrameNumber: wireFrameNumber,
       frame1GapMs: frame1GapMs,
     );
     if (playbackChanged) {
@@ -2372,8 +2444,8 @@ final class _KittyStateSync {
           CastKittyAnimationPlayback(
             imageId: id,
             playback: anim.playback,
-            loopCount: anim.loopCount,
-            currentFrameNumber: anim.currentFrameNumber,
+            loopCount: wireLoopCount,
+            currentFrameNumber: wireFrameNumber,
             frame1GapMs: frame1GapMs,
             isReplay: false,
           ),
@@ -2393,7 +2465,7 @@ final class _KittyStateSync {
     }
     return prevFrame == null ||
         !identical(prevFrame.data, frame.imageData) ||
-        prevFrame.gapMs != frame.gapMs;
+        prevFrame.gapMs != _clampInt32(frame.gapMs);
   }
 
   void _enqueueAnimationFrame(
@@ -2422,7 +2494,7 @@ final class _KittyStateSync {
       _ChunkedAnimationFrameOp(
         imageId: imageId,
         frameNumber: frame.frameNumber,
-        gapMs: frame.gapMs,
+        gapMs: _clampInt32(frame.gapMs),
         data: data,
         encoding: encoding,
         wireBytes: wireBytes,
@@ -2458,9 +2530,11 @@ final class _KittyStateSync {
   }
 
   KittyStateFrame? takeNextFrame(
-    SessionId sessionId, {
+    SessionId sessionId,
+    KittyImageRegistry registry, {
     required int maxChunkBytes,
   }) {
+    _pruneStaleChunks(registry);
     if (_pending.isEmpty) return null;
     return switch (_pending.first) {
       _ImmediateKittyStateOp(:final payload) => _popImmediate(
@@ -2526,13 +2600,23 @@ final class _KittyStateSync {
   static (int, int) _placementKey(KittyPlacement p) =>
       (p.imageId & 0xFFFFFFFF, p.placementId & 0xFFFFFFFF);
 
+  static bool _isValidImageId(int imageId) =>
+      imageId >= 1 && imageId <= 0xFFFFFFFF;
+
   static bool _isValidFrameNumber(int frameNumber) =>
       frameNumber >= 1 &&
       frameNumber <= CastKittyStatePayload.maxKittyAnimationFrames;
 
+  static int _wireFrameNumber(int frameNumber) =>
+      _isValidFrameNumber(frameNumber) ? frameNumber : 1;
+
+  static int _clampUint32(int value) => value.clamp(0, 0xFFFFFFFF);
+
+  static int _clampInt32(int value) => value.clamp(-0x80000000, 0x7FFFFFFF);
+
   static int? _frame1GapMs(KittyAnimationState anim) {
     final idx = anim.indexOfFrame(1);
-    return idx >= 0 ? anim.frames[idx].gapMs : null;
+    return idx >= 0 ? _clampInt32(anim.frames[idx].gapMs) : null;
   }
 
   static bool _canEncodeKittyPlacement(KittyPlacement p) =>
