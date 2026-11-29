@@ -265,6 +265,9 @@ final class CasterSupervisor {
       maxUploadBytes: primaryConfig.maxUploadBytes,
       keepAliveOnHup: primaryConfig.keepAliveOnHup,
       allowSpawn: true,
+      allowLocalKittyMedia: primaryConfig.allowLocalKittyMedia,
+      allowLocalKittyShm: primaryConfig.allowLocalKittyShm,
+      allowLocalKittyFiles: primaryConfig.allowLocalKittyFiles,
       command: CasterConfig.resolveDefaultShellCommand(
         environment,
         isWindows: _isWindows,
