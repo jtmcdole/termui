@@ -502,6 +502,183 @@ Future<bool> _renameWithRetry(
   return false;
 }
 
+/// Opaque rollback handle returned by [performWindowsCompanionSwaps] or
+/// [performPosixCompanionSwaps].
+final class AppliedCompanionSwaps {
+  final List<_AppliedCompanionRecord> _records;
+
+  const AppliedCompanionSwaps._(this._records);
+}
+
+final class _AppliedCompanionRecord {
+  final StagedCompanionUpdate staged;
+  final List<_SwappedEntry> completed;
+
+  const _AppliedCompanionRecord({
+    required this.staged,
+    required this.completed,
+  });
+}
+
+/// Swaps [companions] into their target portable install directory on Windows
+/// using `.fterm-new` staging copies, retry renames, and full rollback on error.
+Future<AppliedCompanionSwaps> performWindowsCompanionSwaps(
+  List<StagedCompanionUpdate> companions, {
+  int retryAttempts = 8,
+  Duration retryDelay = const Duration(milliseconds: 150),
+}) async {
+  final applied = <_AppliedCompanionRecord>[];
+  for (final companion in companions) {
+    _assertNoSymlinkedTargetParents(
+      companion.targetRootPath,
+      companion.swapEntries,
+    );
+    if (!_stageWindowsNewCopies(
+      companion.stagedPayloadPath,
+      companion.targetRootPath,
+      companion.swapEntries,
+    )) {
+      _deleteWindowsNewCopiesQuietly(
+        companion.targetRootPath,
+        companion.swapEntries,
+      );
+      await rollbackWindowsCompanionSwaps(
+        AppliedCompanionSwaps._(applied),
+        retryAttempts: retryAttempts,
+        retryDelay: retryDelay,
+      );
+      throw UpdateException(
+        'Failed staging ${companion.binary.displayName} update files.',
+      );
+    }
+    final completed = await _swapWindowsNewIntoTarget(
+      targetDir: companion.targetRootPath,
+      entries: companion.swapEntries,
+      retryAttempts: retryAttempts,
+      retryDelay: retryDelay,
+    );
+    if (completed == null) {
+      _deleteWindowsNewCopiesQuietly(
+        companion.targetRootPath,
+        companion.swapEntries,
+      );
+      await rollbackWindowsCompanionSwaps(
+        AppliedCompanionSwaps._(applied),
+        retryAttempts: retryAttempts,
+        retryDelay: retryDelay,
+      );
+      throw UpdateException(
+        'Failed swapping ${companion.binary.displayName}; close running '
+        '${companion.binary.displayName} processes and retry.',
+      );
+    }
+    applied.add(
+      _AppliedCompanionRecord(staged: companion, completed: completed),
+    );
+  }
+  return AppliedCompanionSwaps._(applied);
+}
+
+/// Rolls back previously applied Windows companion swaps in reverse order.
+Future<void> rollbackWindowsCompanionSwaps(
+  AppliedCompanionSwaps swaps, {
+  int retryAttempts = 8,
+  Duration retryDelay = const Duration(milliseconds: 150),
+}) async {
+  for (final record in swaps._records.reversed) {
+    await _rollbackWindowsCompleted(
+      record.staged.targetRootPath,
+      record.completed,
+      retryAttempts: retryAttempts,
+      retryDelay: retryDelay,
+    );
+  }
+}
+
+/// Swaps [companions] into their target portable install directory on POSIX
+/// (macOS/Linux), rolling back any earlier companion swaps on failure.
+AppliedCompanionSwaps performPosixCompanionSwaps(
+  List<StagedCompanionUpdate> companions,
+) {
+  final applied = <_AppliedCompanionRecord>[];
+  for (final companion in companions) {
+    final completed = <_SwappedEntry>[];
+    try {
+      _assertNoSymlinkedTargetParents(
+        companion.targetRootPath,
+        companion.swapEntries,
+      );
+      for (final rel in companion.swapEntries) {
+        completed.add(
+          _swapSinglePosixEntry(
+            companion.stagedPayloadPath,
+            companion.targetRootPath,
+            rel,
+          ),
+        );
+      }
+      applied.add(
+        _AppliedCompanionRecord(staged: companion, completed: completed),
+      );
+    } on Object catch (e) {
+      _rollbackPosixCompleted(
+        companion.stagedPayloadPath,
+        companion.targetRootPath,
+        completed,
+      );
+      rollbackPosixCompanionSwaps(AppliedCompanionSwaps._(applied));
+      if (e is UpdateException) rethrow;
+      throw UpdateException(
+        'Failed swapping ${companion.binary.displayName}: $e',
+      );
+    }
+  }
+  return AppliedCompanionSwaps._(applied);
+}
+
+/// Rolls back previously applied POSIX companion swaps in reverse order.
+void rollbackPosixCompanionSwaps(AppliedCompanionSwaps swaps) {
+  for (final record in swaps._records.reversed) {
+    _rollbackPosixCompleted(
+      record.staged.stagedPayloadPath,
+      record.staged.targetRootPath,
+      record.completed,
+    );
+  }
+}
+
+/// Best-effort removes `.fterm-bak` backup files created for [staged] during a
+/// standalone companion install/upgrade.
+void deleteCompanionBackupsQuietly(StagedCompanionUpdate staged) {
+  for (final rel in staged.swapEntries) {
+    try {
+      _deleteEntitySyncIfPresent(
+        '${_joinRelPath(staged.targetRootPath, rel)}.fterm-bak',
+      );
+    } on Object {
+      // Ignore locked backup files; next startup cleanup will retry.
+    }
+  }
+}
+
+void _assertNoSymlinkedTargetParents(String targetRoot, List<String> entries) {
+  final checked = <String>{};
+  for (final rel in entries) {
+    final segments = rel.split('/');
+    var current = targetRoot;
+    for (var i = 0; i < segments.length; i++) {
+      current = p.join(current, segments[i]);
+      if (!checked.add(current)) continue;
+      if (FileSystemEntity.typeSync(current, followLinks: false) ==
+          FileSystemEntityType.link) {
+        throw UpdateException(
+          'Refusing to update symlinked companion path "$current".',
+        );
+      }
+    }
+  }
+}
+
 /// Performs an in-process pure-Dart macOS `.app` bundle swap and optional
 /// `/usr/bin/open -n` relaunch, rolling back `.fterm-bak` on failure.
 ///
@@ -512,6 +689,7 @@ Future<void> performMacosInProcessSwap({
   required String targetAppPath,
   required bool relaunch,
   List<String> relaunchArgs = const [],
+  List<StagedCompanionUpdate> companionSwaps = const [],
   DetachedProcessLauncher? detachedLauncher,
 }) async {
   final bakPath = '$targetAppPath.fterm-bak';
@@ -529,6 +707,18 @@ Future<void> performMacosInProcessSwap({
     throw _wrapMacosSwapException('Failed moving staged app into place', e);
   }
 
+  final AppliedCompanionSwaps appliedCompanions;
+  try {
+    appliedCompanions = performPosixCompanionSwaps(companionSwaps);
+  } on Object {
+    _rollbackMacosPlacedAppQuietly(
+      stagedAppPath: stagedAppPath,
+      targetAppPath: targetAppPath,
+      bakPath: bakPath,
+    );
+    rethrow;
+  }
+
   if (!relaunch) return;
   final launcher = detachedLauncher ?? _defaultDetachedLauncher;
   try {
@@ -538,6 +728,7 @@ Future<void> performMacosInProcessSwap({
       if (relaunchArgs.isNotEmpty) ...['--args', ...relaunchArgs],
     ], Directory.systemTemp.path);
   } on Object catch (e) {
+    rollbackPosixCompanionSwaps(appliedCompanions);
     _rollbackMacosPlacedAppQuietly(
       stagedAppPath: stagedAppPath,
       targetAppPath: targetAppPath,
@@ -599,6 +790,7 @@ Future<void> performLinuxInProcessSwap({
   required String targetDirPath,
   required bool relaunch,
   List<String> relaunchArgs = const [],
+  List<StagedCompanionUpdate> companionSwaps = const [],
   DetachedProcessLauncher? detachedLauncher,
 }) async {
   final entries = mergeUpdateManifests(
@@ -615,11 +807,20 @@ Future<void> performLinuxInProcessSwap({
     throw UpdateException('Failed swapping Linux portable bundle: $e');
   }
 
+  final AppliedCompanionSwaps appliedCompanions;
+  try {
+    appliedCompanions = performPosixCompanionSwaps(companionSwaps);
+  } on Object {
+    _rollbackPosixCompleted(stagedDirPath, targetDirPath, completed);
+    rethrow;
+  }
+
   if (!relaunch) return;
   final launcher = detachedLauncher ?? _defaultDetachedLauncher;
   try {
     await launcher(p.join(targetDirPath, 'fterm'), relaunchArgs, targetDirPath);
   } on Object catch (e) {
+    rollbackPosixCompanionSwaps(appliedCompanions);
     _rollbackPosixCompleted(stagedDirPath, targetDirPath, completed);
     throw UpdateException('Failed relaunching updated Linux binary: $e');
   }
@@ -714,17 +915,26 @@ void _deleteStaleArtifactsSync({
   required int windowsRetryCount,
   required Duration windowsRetryDelay,
 }) {
-  final dir = Directory(cleanupParentDir);
-  if (!dir.existsSync()) return;
-  for (final entity in dir.listSync(followLinks: false)) {
-    final name = p.basename(entity.path);
-    if (!_isStaleUpdateArtifactName(name)) continue;
-    _deleteArtifactWithPlatformRetry(
-      entity.path,
-      isWindows: isWindows,
-      windowsRetryCount: windowsRetryCount,
-      windowsRetryDelay: windowsRetryDelay,
-    );
+  final scanDirs = <String>[
+    cleanupParentDir,
+    p.join(cleanupParentDir, 'bin'),
+    p.join(cleanupParentDir, 'lib'),
+  ];
+  for (final dirPath in scanDirs) {
+    if (FileSystemEntity.typeSync(dirPath, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      continue;
+    }
+    for (final entity in Directory(dirPath).listSync(followLinks: false)) {
+      final name = p.basename(entity.path);
+      if (!_isStaleUpdateArtifactName(name)) continue;
+      _deleteArtifactWithPlatformRetry(
+        entity.path,
+        isWindows: isWindows,
+        windowsRetryCount: windowsRetryCount,
+        windowsRetryDelay: windowsRetryDelay,
+      );
+    }
   }
 }
 

@@ -105,8 +105,18 @@ final class _StubUpdateService implements UpdateService {
   }) => throw UnimplementedError();
 
   @override
+  Future<Set<CompanionBinary>> detectInstalledCompanions() async => const {};
+
+  @override
   Future<StagedUpdate> stageUpdate(
     AvailableUpdate update, {
+    Set<CompanionBinary> companions = const {},
+    void Function(DownloadProgress progress)? onProgress,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<void> installCompanion(
+    CompanionBinary binary, {
     void Function(DownloadProgress progress)? onProgress,
   }) => throw UnimplementedError();
 

@@ -58,6 +58,55 @@ enum DesktopTargetPlatform {
   unsupported,
 }
 
+/// Companion CLI/server binaries installed beside `fterm` under `<root>/bin/`.
+enum CompanionBinary {
+  /// Portable `termui_cast` CLI caster (`bin/termui_cast` or `bin/termui_cast.exe`).
+  caster(
+    id: 'termui_cast',
+    assetPrefix: 'termui_cast',
+    executableBaseName: 'termui_cast',
+    displayName: 'termui_cast',
+    description: 'Local PTY caster CLI',
+  ),
+
+  /// Self-hosted `termui_cast_server` relay and WASM web viewer
+  /// (`bin/termui_cast_server` or `bin/termui_cast_server.exe` + `web/`).
+  server(
+    id: 'termui_cast_server',
+    assetPrefix: 'termui_cast_server',
+    executableBaseName: 'termui_cast_server',
+    displayName: 'termui_cast_server',
+    description: 'Self-hosted relay server & web viewer',
+  );
+
+  /// Stable identifier used for staging directories and UI widget keys.
+  final String id;
+
+  /// Release archive filename prefix (`<assetPrefix>-<target>.<ext>`).
+  final String assetPrefix;
+
+  /// Executable basename without platform extension.
+  final String executableBaseName;
+
+  /// User-facing tool name.
+  final String displayName;
+
+  /// Concise description shown in the Companion Binaries panel.
+  final String description;
+
+  const CompanionBinary({
+    required this.id,
+    required this.assetPrefix,
+    required this.executableBaseName,
+    required this.displayName,
+    required this.description,
+  });
+
+  /// Platform-specific executable filename (`termui_cast.exe` or `termui_cast`).
+  String executableName({required bool isWindows}) =>
+      isWindows ? '$executableBaseName.exe' : executableBaseName;
+}
+
 /// Validated GitHub Release binary archive asset metadata.
 final class ReleaseAssetInfo {
   /// Archive filename (e.g. `fterm-windows-x64.zip`).
@@ -107,8 +156,11 @@ final class AvailableUpdate {
   /// Human-readable reason when [asset] is `null` (e.g. `linux-arm64`).
   final String? unavailableAssetReason;
 
+  /// Validated companion archive assets matched in the same GitHub Release.
+  final Map<CompanionBinary, ReleaseAssetInfo> companionAssets;
+
   /// Creates an immutable [AvailableUpdate] description.
-  const AvailableUpdate({
+  AvailableUpdate({
     required this.version,
     required this.tagName,
     required this.htmlUrl,
@@ -117,7 +169,38 @@ final class AvailableUpdate {
     this.publishedAt,
     this.asset,
     this.unavailableAssetReason,
-  });
+    Map<CompanionBinary, ReleaseAssetInfo> companionAssets = const {},
+  }) : companionAssets = companionAssets.isEmpty
+           ? const {}
+           : Map<CompanionBinary, ReleaseAssetInfo>.unmodifiable(
+               companionAssets,
+             );
+}
+
+/// Verified and extracted companion archive staged under `<stagingDir>/companions/<id>`.
+final class StagedCompanionUpdate {
+  /// Companion tool being upgraded or installed.
+  final CompanionBinary binary;
+
+  /// Extracted payload directory (`<stagingDir>/companions/<id>`).
+  final String stagedPayloadPath;
+
+  /// Target portable install directory containing `bin/` (`lockAndCleanupDirPath`).
+  final String targetRootPath;
+
+  /// Validated relative entry paths to swap (files under `bin/` and `lib/`,
+  /// plus whole `web` directory for `termui_cast_server`).
+  final List<String> swapEntries;
+
+  /// Creates an immutable [StagedCompanionUpdate].
+  StagedCompanionUpdate({
+    required this.binary,
+    required this.stagedPayloadPath,
+    required this.targetRootPath,
+    required List<String> swapEntries,
+  }) : swapEntries = swapEntries.isEmpty
+           ? const []
+           : List<String>.unmodifiable(swapEntries);
 }
 
 /// Verified and extracted release staged beside the portable installation.
@@ -137,6 +220,9 @@ final class StagedUpdate {
   /// Validated relative manifest paths owned by the bundle (empty for macOS `.app`).
   final List<String> manifestEntries;
 
+  /// Companion bundles verified and staged to swap alongside `fterm`.
+  final List<StagedCompanionUpdate> stagedCompanions;
+
   /// Creates an immutable [StagedUpdate] handle.
   StagedUpdate({
     required this.update,
@@ -144,9 +230,13 @@ final class StagedUpdate {
     required this.stagedPayloadPath,
     required this.portableRootPath,
     List<String> manifestEntries = const [],
+    List<StagedCompanionUpdate> stagedCompanions = const [],
   }) : manifestEntries = manifestEntries.isEmpty
            ? const []
-           : List<String>.unmodifiable(manifestEntries);
+           : List<String>.unmodifiable(manifestEntries),
+       stagedCompanions = stagedCompanions.isEmpty
+           ? const []
+           : List<StagedCompanionUpdate>.unmodifiable(stagedCompanions);
 }
 
 /// Byte-level download progress snapshot.
@@ -183,15 +273,22 @@ final class UpdateCheckOutcome {
   /// tag returned `404` or is still a `draft`).
   final bool cacheTagState;
 
+  /// Companion binaries detected locally in `<installRoot>/bin/`.
+  final Set<CompanionBinary> installedCompanions;
+
   /// Creates an [UpdateCheckOutcome].
   UpdateCheckOutcome({
     required this.availableUpdate,
     required this.tagEtag,
     required List<String> cachedTags,
     required this.cacheTagState,
+    Set<CompanionBinary> installedCompanions = const {},
   }) : cachedTags = cachedTags.isEmpty
            ? const []
-           : List<String>.unmodifiable(cachedTags);
+           : List<String>.unmodifiable(cachedTags),
+       installedCompanions = installedCompanions.isEmpty
+           ? const {}
+           : Set<CompanionBinary>.unmodifiable(installedCompanions);
 }
 
 /// Domain exception thrown when update discovery, verification, or swap fails.

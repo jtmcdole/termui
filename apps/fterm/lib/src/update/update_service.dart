@@ -23,10 +23,23 @@ abstract interface class UpdateService {
     List<String> cachedTags = const [],
   });
 
-  /// Downloads, verifies (`sha256:`), and extracts [update] into a private
-  /// staging directory while holding `.fterm-update.lock`.
+  /// Detects which [CompanionBinary] executables are installed locally under
+  /// `<installRoot>/bin/`.
+  Future<Set<CompanionBinary>> detectInstalledCompanions();
+
+  /// Downloads, verifies (`sha256:`), and extracts [update] (and any requested
+  /// [companions]) into a private staging directory while holding
+  /// `.fterm-update.lock`.
   Future<StagedUpdate> stageUpdate(
     AvailableUpdate update, {
+    Set<CompanionBinary> companions = const {},
+    void Function(DownloadProgress progress)? onProgress,
+  });
+
+  /// Downloads, verifies (`sha256:`), and installs a missing [binary] in-place
+  /// from the immutable GitHub Release matching [currentVersion].
+  Future<void> installCompanion(
+    CompanionBinary binary, {
     void Function(DownloadProgress progress)? onProgress,
   });
 

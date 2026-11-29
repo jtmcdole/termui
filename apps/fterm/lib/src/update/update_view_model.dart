@@ -41,6 +41,12 @@ final class UpdateViewModel extends ChangeNotifier {
   DownloadProgress? _downloadProgress;
   String? _statusMessage;
   String? _errorMessage;
+  Set<CompanionBinary> _installedCompanions = const {};
+  Set<CompanionBinary> _selectedCompanions = const {};
+  int _companionStateGeneration = 0;
+  CompanionBinary? _installingCompanion;
+  DownloadProgress? _companionProgress;
+  final Map<CompanionBinary, String> _companionErrors = {};
   bool _applyOnQuit = false;
   bool _disposed = false;
   bool _started = false;
@@ -100,6 +106,45 @@ final class UpdateViewModel extends ChangeNotifier {
   /// Whether a staged update should be applied automatically when quitting.
   bool get applyOnQuit => _applyOnQuit;
 
+  /// Companion binaries detected locally under `<installRoot>/bin/`.
+  Set<CompanionBinary> get installedCompanions => _installedCompanions;
+
+  /// Detected local companions that have a matching verified archive in
+  /// [availableUpdate], ordered deterministically.
+  List<CompanionBinary> get availableCompanionUpgrades {
+    final update = _availableUpdate;
+    if (update == null || _installedCompanions.isEmpty) return const [];
+    return [
+      for (final binary in CompanionBinary.values)
+        if (_installedCompanions.contains(binary) &&
+            update.companionAssets.containsKey(binary))
+          binary,
+    ];
+  }
+
+  /// Currently selected companions to upgrade alongside `fterm`.
+  Set<CompanionBinary> get selectedCompanions {
+    final eligible = availableCompanionUpgrades;
+    if (eligible.isEmpty) return const {};
+    return {
+      for (final binary in eligible)
+        if (_selectedCompanions.contains(binary)) binary,
+    };
+  }
+
+  /// Whether [binary] is currently selected to upgrade alongside `fterm`.
+  bool isCompanionSelected(CompanionBinary binary) =>
+      _selectedCompanions.contains(binary);
+
+  /// Companion binary currently being downloaded/installed standalone, or `null`.
+  CompanionBinary? get installingCompanion => _installingCompanion;
+
+  /// Download progress for [installingCompanion], or `null`.
+  DownloadProgress? get companionProgress => _companionProgress;
+
+  /// Latest standalone install failure message for [binary], or `null`.
+  String? companionError(CompanionBinary binary) => _companionErrors[binary];
+
   /// Whether an update badge dot or corner pill token should be displayed.
   bool get hasActionableUpdate =>
       _status == UpdateStatus.available ||
@@ -113,11 +158,115 @@ final class UpdateViewModel extends ChangeNotifier {
     _ => null,
   };
 
-  /// Arms automatic `daily` cadence after startup (waiting 10 seconds).
+  /// Arms automatic `daily` cadence after startup (waiting 10 seconds) and
+  /// scans `<installRoot>/bin/` asynchronously for companion binaries.
   void start() {
     if (_started || _disposed || !isSupportedDesktop) return;
     _started = true;
+    unawaited(refreshInstalledCompanions());
     _scheduleStartupCheckIfNeeded();
+  }
+
+  /// Asynchronously refreshes [installedCompanions] from `<installRoot>/bin/`.
+  Future<void> refreshInstalledCompanions() async {
+    if (_disposed || !isSupportedDesktop) return;
+    final gen = ++_companionStateGeneration;
+    try {
+      final detected = await _service.detectInstalledCompanions();
+      if (_disposed || gen != _companionStateGeneration) return;
+      final previous = _installedCompanions;
+      _installedCompanions = detected.isEmpty
+          ? const {}
+          : Set<CompanionBinary>.unmodifiable(detected);
+      _reconcileSelectedCompanions(previouslyInstalled: previous);
+      notifyListeners();
+    } on Object {
+      // Best-effort companion probe.
+    }
+  }
+
+  /// Selects or deselects [binary] for lockstep upgrade with [availableUpdate].
+  void setCompanionSelected(CompanionBinary binary, bool selected) {
+    if (_disposed ||
+        _status == UpdateStatus.downloading ||
+        _status == UpdateStatus.readyToRestart) {
+      return;
+    }
+    if (!availableCompanionUpgrades.contains(binary)) return;
+    final next = {..._selectedCompanions};
+    if (selected) {
+      next.add(binary);
+    } else {
+      next.remove(binary);
+    }
+    _selectedCompanions = Set<CompanionBinary>.unmodifiable(next);
+    notifyListeners();
+  }
+
+  /// Downloads, verifies, and installs a missing [binary] in-place from the
+  /// immutable release matching [currentVersion].
+  Future<void> installCompanion(CompanionBinary binary) async {
+    if (_disposed ||
+        capability != SelfUpdateCapability.supported ||
+        _installingCompanion != null ||
+        _status == UpdateStatus.downloading ||
+        _status == UpdateStatus.checking ||
+        _busyApplying) {
+      return;
+    }
+    _installingCompanion = binary;
+    _companionProgress = null;
+    _companionErrors.remove(binary);
+    notifyListeners();
+
+    try {
+      await _service.installCompanion(
+        binary,
+        onProgress: _handleCompanionProgress,
+      );
+      if (_disposed) return;
+      _companionStateGeneration += 1;
+      final previous = _installedCompanions;
+      _installedCompanions = Set<CompanionBinary>.unmodifiable({
+        ..._installedCompanions,
+        binary,
+      });
+      _reconcileSelectedCompanions(previouslyInstalled: previous);
+    } on Object catch (e) {
+      if (_disposed) return;
+      _companionErrors[binary] = '$e';
+    } finally {
+      if (!_disposed) {
+        _installingCompanion = null;
+        _companionProgress = null;
+        notifyListeners();
+      }
+    }
+  }
+
+  void _handleCompanionProgress(DownloadProgress progress) {
+    if (_disposed || _installingCompanion == null) return;
+    _companionProgress = progress;
+    notifyListeners();
+  }
+
+  void _reconcileSelectedCompanions({
+    required Set<CompanionBinary> previouslyInstalled,
+  }) {
+    final update = _availableUpdate;
+    if (update == null) {
+      _selectedCompanions = const {};
+      return;
+    }
+    final next = <CompanionBinary>{
+      for (final binary in availableCompanionUpgrades)
+        if (_selectedCompanions.contains(binary) ||
+            !previouslyInstalled.contains(binary))
+          binary,
+    };
+    _selectedCompanions = next.isEmpty
+        ? const {}
+        : Set<CompanionBinary>.unmodifiable(next);
   }
 
   /// Notifies the ViewModel that update-related preferences changed (such as
@@ -208,6 +357,7 @@ final class UpdateViewModel extends ChangeNotifier {
       _persistCheckOutcome(outcome);
       _applyDiscoveredUpdate(
         outcome.availableUpdate,
+        installedCompanions: outcome.installedCompanions,
         isBackground: isBackground,
       );
     } on Object catch (e) {
@@ -239,10 +389,16 @@ final class UpdateViewModel extends ChangeNotifier {
 
   void _applyDiscoveredUpdate(
     AvailableUpdate? candidate, {
+    required Set<CompanionBinary> installedCompanions,
     required bool isBackground,
   }) {
+    _companionStateGeneration += 1;
+    _installedCompanions = installedCompanions.isEmpty
+        ? const {}
+        : Set<CompanionBinary>.unmodifiable(installedCompanions);
     if (candidate == null) {
       _availableUpdate = null;
+      _selectedCompanions = const {};
       _statusMessage = isBackground ? null : 'Up to date (v$currentVersion)';
       _transitionStatus(UpdateStatus.idle);
       return;
@@ -250,10 +406,14 @@ final class UpdateViewModel extends ChangeNotifier {
     final skipped = _readPreferences().skippedUpdateVersion;
     if (isBackground && skipped == candidate.version.toString()) {
       _availableUpdate = null;
+      _selectedCompanions = const {};
       _transitionStatus(UpdateStatus.idle);
       return;
     }
     _availableUpdate = candidate;
+    _selectedCompanions = Set<CompanionBinary>.unmodifiable(
+      availableCompanionUpgrades,
+    );
     _statusMessage = null;
     _transitionStatus(UpdateStatus.available);
   }
@@ -270,30 +430,39 @@ final class UpdateViewModel extends ChangeNotifier {
       prefs.copyWith(skippedUpdateVersion: update.version.toString()),
     );
     _availableUpdate = null;
+    _selectedCompanions = const {};
     _statusMessage = 'Skipped v${update.version}';
     _errorMessage = null;
     _transitionStatus(UpdateStatus.idle);
   }
 
-  /// Downloads, verifies, and extracts [availableUpdate] into staging.
+  /// Downloads, verifies, and extracts [availableUpdate] (plus any selected
+  /// local companion binaries) into staging.
   Future<void> downloadAvailableUpdate() async {
     final update = _availableUpdate;
     if (_disposed || update == null) return;
     if (_status == UpdateStatus.downloading ||
-        _status == UpdateStatus.readyToRestart) {
+        _status == UpdateStatus.readyToRestart ||
+        _installingCompanion != null) {
       return;
+    }
+    final chosenCompanions = selectedCompanions;
+    var totalBytes = update.asset?.size ?? 0;
+    for (final binary in chosenCompanions) {
+      totalBytes += update.companionAssets[binary]?.size ?? 0;
     }
     _errorMessage = null;
     _statusMessage = null;
     _downloadProgress = DownloadProgress(
       receivedBytes: 0,
-      totalBytes: update.asset?.size ?? 0,
+      totalBytes: totalBytes,
     );
     _transitionStatus(UpdateStatus.downloading);
 
     try {
       final staged = await _service.stageUpdate(
         update,
+        companions: chosenCompanions,
         onProgress: _handleDownloadProgress,
       );
       if (_disposed) return;

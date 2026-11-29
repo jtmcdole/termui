@@ -57,6 +57,7 @@ List<String> extractAndValidateWindowsZip({
   required String zipPath,
   required String outputDirPath,
   int maxUncompressedBytes = kDefaultMaxZipUncompressedBytes,
+  List<String> requiredFiles = kRequiredWindowsStagedFiles,
 }) {
   final input = InputFileStream(zipPath);
   try {
@@ -77,8 +78,83 @@ List<String> extractAndValidateWindowsZip({
   } finally {
     input.closeSync();
   }
-  _verifyRequiredFilesExist(outputDirPath, kRequiredWindowsStagedFiles);
+  _verifyRequiredFilesExist(outputDirPath, requiredFiles);
   return readOrSynthesizeBundleManifest(outputDirPath);
+}
+
+/// Required relative files that must exist inside a staged companion bundle.
+List<String> requiredCompanionFiles(
+  CompanionBinary binary, {
+  required bool isWindows,
+}) => switch ((binary, isWindows)) {
+  (.caster, true) => const [
+    'bin/termui_cast.exe',
+    'bin/conpty.dll',
+    'bin/OpenConsole.exe',
+  ],
+  (.caster, false) => const ['bin/termui_cast'],
+  (.server, true) => const ['bin/termui_cast_server.exe'],
+  (.server, false) => const ['bin/termui_cast_server'],
+};
+
+/// Validates an extracted companion archive under [companionRoot] and returns
+/// normalized relative entry paths to swap into the portable install root.
+///
+/// Entries under `bin/` and `lib/` are collected as individual leaf files so
+/// companion installs never overwrite sibling tools or `fterm`'s own `lib/`
+/// directory. For [CompanionBinary.server], `web` is swapped as a directory so
+/// stale hashed `.gz` assets are cleanly replaced.
+List<String> collectCompanionSwapEntries(
+  String companionRoot,
+  CompanionBinary binary, {
+  required bool isWindows,
+}) {
+  _verifyRequiredFilesExist(
+    companionRoot,
+    requiredCompanionFiles(binary, isWindows: isWindows),
+  );
+  final entries = <String>[];
+  _collectLeafEntriesUnder(companionRoot, 'bin', entries);
+  switch (binary) {
+    case .caster:
+      _collectLeafEntriesUnder(companionRoot, 'lib', entries);
+    case .server:
+      final webPath = p.join(companionRoot, 'web');
+      if (FileSystemEntity.typeSync(webPath, followLinks: false) ==
+          FileSystemEntityType.directory) {
+        entries.add('web');
+      }
+  }
+  if (entries.isEmpty) {
+    throw UpdateException(
+      'Staged ${binary.displayName} archive contains no swappable entries.',
+    );
+  }
+  return deduplicateAndPruneAncestors(entries);
+}
+
+void _collectLeafEntriesUnder(
+  String rootPath,
+  String subdirRel,
+  List<String> out,
+) {
+  final subdirPath = p.joinAll([rootPath, ...subdirRel.split('/')]);
+  if (FileSystemEntity.typeSync(subdirPath, followLinks: false) !=
+      FileSystemEntityType.directory) {
+    return;
+  }
+  for (final entity in Directory(subdirPath).listSync(followLinks: false)) {
+    final rel = normalizeSafeRelativePath(
+      '$subdirRel/${p.basename(entity.path)}',
+    );
+    final type = FileSystemEntity.typeSync(entity.path, followLinks: false);
+    if (type == FileSystemEntityType.directory) {
+      _collectLeafEntriesUnder(rootPath, rel, out);
+    } else if (type == FileSystemEntityType.file ||
+        type == FileSystemEntityType.link) {
+      out.add(rel);
+    }
+  }
 }
 
 void _extractSingleZipEntry(

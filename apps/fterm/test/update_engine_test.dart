@@ -2085,8 +2085,12 @@ final class _ScenarioUpdateService implements UpdateService {
   }
 
   @override
+  Future<Set<CompanionBinary>> detectInstalledCompanions() async => const {};
+
+  @override
   Future<StagedUpdate> stageUpdate(
     AvailableUpdate update, {
+    Set<CompanionBinary> companions = const {},
     void Function(DownloadProgress progress)? onProgress,
   }) async {
     if (throwOnStage) throw const UpdateException('disk error');
@@ -2097,6 +2101,12 @@ final class _ScenarioUpdateService implements UpdateService {
       portableRootPath: '/tmp/app',
     );
   }
+
+  @override
+  Future<void> installCompanion(
+    CompanionBinary binary, {
+    void Function(DownloadProgress progress)? onProgress,
+  }) async {}
 
   @override
   bool hasSiblingInstances() => siblingOpen;
