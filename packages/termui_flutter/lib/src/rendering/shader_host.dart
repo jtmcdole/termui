@@ -243,6 +243,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   bool _backgroundDirty = true;
   bool _directFallbackActive = false;
   bool _directFallbackScheduled = false;
+  bool _canvasOnlyRecoveryProbeScheduled = false;
   bool _directPrepareInFlight = false;
   bool _directPrimingSucceededWithoutFrame = false;
   int _directPrepareGeneration = 0;
@@ -766,9 +767,8 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     if (_directFallbackActive &&
         _canUseDirectTerminalRender &&
         !_directPrepareInFlight &&
-        _directFallbackReason == _DirectFallbackReason.canvasOnly &&
-        _probeCanvasOnlyRecovery(callSetState: true)) {
-      return;
+        _directFallbackReason == _DirectFallbackReason.canvasOnly) {
+      _scheduleCanvasOnlyRecoveryProbe();
     }
     _frameNotifier.notify();
     if (_hasActiveRegionSupport) {
@@ -1715,6 +1715,10 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       _enterDirectFallbackPostFrame(_DirectFallbackReason.canvasOnly);
       return _directBridgeImageFor(logicalSize);
     }
+    if (batch.hasPendingKittyDecode) {
+      final bridge = _directBridgeImageFor(logicalSize);
+      if (bridge != null) return bridge;
+    }
 
     _beginFrameUniformScratch();
     final layouts =
@@ -2072,6 +2076,27 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     _frameNotifier.notify();
     for (final old in previous) {
       _scheduleImageDisposal(old.image);
+    }
+  }
+
+  void _scheduleCanvasOnlyRecoveryProbe() {
+    if (_canvasOnlyRecoveryProbeScheduled) return;
+    _canvasOnlyRecoveryProbeScheduled = true;
+    final scheduler = SchedulerBinding.instance;
+    scheduler.addPostFrameCallback((_) {
+      _canvasOnlyRecoveryProbeScheduled = false;
+      if (!mounted ||
+          !_directFallbackActive ||
+          !_canUseDirectTerminalRender ||
+          _directPrepareInFlight ||
+          _directFallbackReason != _DirectFallbackReason.canvasOnly) {
+        return;
+      }
+      _probeCanvasOnlyRecovery(callSetState: true);
+    });
+    if (scheduler.schedulerPhase == SchedulerPhase.idle ||
+        scheduler.schedulerPhase == SchedulerPhase.postFrameCallbacks) {
+      scheduler.ensureVisualUpdate();
     }
   }
 

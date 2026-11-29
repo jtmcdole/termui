@@ -176,10 +176,16 @@ final class GpuAtlasQuadBatch {
       kittyQuads.isNotEmpty;
 
   /// True when the frame contains Canvas-only elements (unbaked non-Kitty
-  /// fallback glyphs, raw RGBA subpixel Kitty cells without a decoded GPU
-  /// image, `OSC 66` scaled text anchor cells, multi-cell ligature runs, or
-  /// inline IME composing text) that require falling back to `TuiAtlasPainter`.
+  /// fallback glyphs, `OSC 66` scaled text anchor cells, multi-cell ligature
+  /// runs, or inline IME composing text) that require falling back to
+  /// `TuiAtlasPainter`.
   final bool hasCanvasOnlyContent;
+
+  /// True when at least one visible Kitty placement is waiting on an in-flight
+  /// asynchronous image decode (`ui.decodeImageFromPixels` / PNG decode).
+  /// Direct GPU hosts hold the previous completed output image until decoding
+  /// finishes instead of rendering a 1-frame hole.
+  final bool hasPendingKittyDecode;
 
   /// Separate `zLayer`-sorted transformed-cell instance slice uploaded
   /// independently from the static grid so 120 Hz tweens upload only moving
@@ -230,6 +236,7 @@ final class GpuAtlasQuadBatch {
     this.bgKittyQuads = const <GpuKittyQuad>[],
     required this.kittyQuads,
     required this.hasCanvasOnlyContent,
+    this.hasPendingKittyDecode = false,
     Float32List? transformedInstanceData,
     this.transformedInstanceCount = 0,
     this.transformedUnderGlyphCount = 0,
@@ -256,6 +263,7 @@ final class GpuAtlasQuadBatch {
     List<GpuRegionMaskSlice>? regionMaskSlices,
     List<ShaderRegionPassInvocation>? regionPasses,
     bool? hasCanvasOnlyContent,
+    bool? hasPendingKittyDecode,
     String? paneKey,
   }) => GpuAtlasQuadBatch(
     instanceData: instanceData,
@@ -269,6 +277,7 @@ final class GpuAtlasQuadBatch {
     bgKittyQuads: bgKittyQuads,
     kittyQuads: kittyQuads,
     hasCanvasOnlyContent: hasCanvasOnlyContent ?? this.hasCanvasOnlyContent,
+    hasPendingKittyDecode: hasPendingKittyDecode ?? this.hasPendingKittyDecode,
     transformedInstanceData:
         transformedInstanceData ?? this.transformedInstanceData,
     transformedInstanceCount:
@@ -327,6 +336,7 @@ final class GpuAtlasBatchBuilder {
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
     Map<KittyImageData, Uint8List> kittyDecodedRgba =
         const <KittyImageData, Uint8List>{},
+    Set<KittyImageData> kittyDecodingImages = const <KittyImageData>{},
     int? activePtyCols,
     int? activePtyRows,
     int? outOfBoundsDimArgb,
@@ -349,6 +359,7 @@ final class GpuAtlasBatchBuilder {
       composingText.isNotEmpty,
       kittyImages.length,
       kittyImagesById.length,
+      kittyDecodingImages.length,
       kittyRevisionHash,
       buffer.hasTextSizing,
     );
@@ -360,7 +371,8 @@ final class GpuAtlasBatchBuilder {
         staged.fallbackCount == 0 &&
         staged.ligatureCount == 0 &&
         !buffer.hasKittyImages &&
-        !cached.hasAnyKittyQuads) {
+        !cached.hasAnyKittyQuads &&
+        !cached.hasPendingKittyDecode) {
       return cached;
     }
 
@@ -441,6 +453,7 @@ final class GpuAtlasBatchBuilder {
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
       kittyDecodedRgba: kittyDecodedRgba,
+      kittyDecodingImages: kittyDecodingImages,
     );
     final directLayers = _collectDirectLayeredKittyQuads(
       buffer: buffer,
@@ -450,6 +463,7 @@ final class GpuAtlasBatchBuilder {
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
       kittyDecodedRgba: kittyDecodedRgba,
+      kittyDecodingImages: kittyDecodingImages,
     );
     final fgKittyQuads = directLayers.fgQuads.isEmpty
         ? fallbackResult.kittyQuads
@@ -480,7 +494,6 @@ final class GpuAtlasBatchBuilder {
 
     final hasCanvasOnly =
         fallbackResult.hasCanvasOnlyFallback ||
-        directLayers.hasCanvasOnlyFallback ||
         staged.ligatureCount > 0 ||
         composingText.isNotEmpty;
     final kittyQuadSig = _computeKittyQuadSignature(
@@ -501,6 +514,9 @@ final class GpuAtlasBatchBuilder {
       _lastKittyQuadSignature = kittyQuadSig;
     }
 
+    final hasPendingKittyDecode =
+        fallbackResult.hasPendingKittyDecode ||
+        directLayers.hasPendingKittyDecode;
     final batch = GpuAtlasQuadBatch(
       instanceData: _buffer,
       instanceCount: _instanceCount,
@@ -513,6 +529,7 @@ final class GpuAtlasBatchBuilder {
       bgKittyQuads: directLayers.bgQuads,
       kittyQuads: fgKittyQuads,
       hasCanvasOnlyContent: hasCanvasOnly,
+      hasPendingKittyDecode: hasPendingKittyDecode,
     );
     _lastBatch = batch;
     return batch;
@@ -722,7 +739,11 @@ final class GpuAtlasBatchBuilder {
     return ts.isAnchor ? 2 : 0;
   }
 
-  ({List<GpuKittyQuad> kittyQuads, bool hasCanvasOnlyFallback})
+  ({
+    List<GpuKittyQuad> kittyQuads,
+    bool hasCanvasOnlyFallback,
+    bool hasPendingKittyDecode,
+  })
   _collectKittyQuads({
     required StagingBufferSet staged,
     required Buffer buffer,
@@ -730,15 +751,21 @@ final class GpuAtlasBatchBuilder {
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
     required Map<KittyImageData, Uint8List> kittyDecodedRgba,
+    required Set<KittyImageData> kittyDecodingImages,
   }) {
     final count = staged.fallbackCount;
     if (count <= 0) {
-      return (kittyQuads: const <GpuKittyQuad>[], hasCanvasOnlyFallback: false);
+      return (
+        kittyQuads: const <GpuKittyQuad>[],
+        hasCanvasOnlyFallback: false,
+        hasPendingKittyDecode: false,
+      );
     }
 
     final hasTextSizing = buffer.hasTextSizing;
     List<GpuKittyQuad>? quads;
     var hasCanvasOnly = false;
+    var hasPendingDecode = false;
     var index = 0;
     while (index < count) {
       final osc66Kind = hasTextSizing
@@ -766,12 +793,13 @@ final class GpuAtlasBatchBuilder {
         kittyImages: kittyImages,
         kittyImagesById: kittyImagesById,
         kittyDecodedRgba: kittyDecodedRgba,
+        kittyDecodingImages: kittyDecodingImages,
       );
       if (step.quad != null) {
         (quads ??= <GpuKittyQuad>[]).add(step.quad!);
       }
-      if (step.needsCanvasFallback) {
-        hasCanvasOnly = true;
+      if (step.pendingDecode) {
+        hasPendingDecode = true;
       }
       index = step.nextIndex;
     }
@@ -779,6 +807,7 @@ final class GpuAtlasBatchBuilder {
     return (
       kittyQuads: quads ?? const <GpuKittyQuad>[],
       hasCanvasOnlyFallback: hasCanvasOnly,
+      hasPendingKittyDecode: hasPendingDecode,
     );
   }
 
@@ -786,7 +815,7 @@ final class GpuAtlasBatchBuilder {
     List<GpuKittyQuad> underBgQuads,
     List<GpuKittyQuad> bgQuads,
     List<GpuKittyQuad> fgQuads,
-    bool hasCanvasOnlyFallback,
+    bool hasPendingKittyDecode,
   })
   _collectDirectLayeredKittyQuads({
     required Buffer buffer,
@@ -796,6 +825,7 @@ final class GpuAtlasBatchBuilder {
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
     required Map<KittyImageData, Uint8List> kittyDecodedRgba,
+    required Set<KittyImageData> kittyDecodingImages,
   }) {
     final layered = collectLayeredDirectKittyPlacements(
       buffer,
@@ -810,7 +840,7 @@ final class GpuAtlasBatchBuilder {
         underBgQuads: const <GpuKittyQuad>[],
         bgQuads: const <GpuKittyQuad>[],
         fgQuads: const <GpuKittyQuad>[],
-        hasCanvasOnlyFallback: false,
+        hasPendingKittyDecode: false,
       );
     }
     final underBg = _buildDirectLayerQuads(
@@ -819,6 +849,7 @@ final class GpuAtlasBatchBuilder {
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
       kittyDecodedRgba: kittyDecodedRgba,
+      kittyDecodingImages: kittyDecodingImages,
     );
     final bg = _buildDirectLayerQuads(
       layered.bgPlacements,
@@ -826,6 +857,7 @@ final class GpuAtlasBatchBuilder {
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
       kittyDecodedRgba: kittyDecodedRgba,
+      kittyDecodingImages: kittyDecodingImages,
     );
     final fg = _buildDirectLayerQuads(
       layered.fgPlacements,
@@ -833,40 +865,47 @@ final class GpuAtlasBatchBuilder {
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
       kittyDecodedRgba: kittyDecodedRgba,
+      kittyDecodingImages: kittyDecodingImages,
     );
     return (
       underBgQuads: underBg.quads,
       bgQuads: bg.quads,
       fgQuads: fg.quads,
-      hasCanvasOnlyFallback:
-          underBg.hasCanvasOnlyFallback ||
-          bg.hasCanvasOnlyFallback ||
-          fg.hasCanvasOnlyFallback,
+      hasPendingKittyDecode:
+          underBg.hasPendingKittyDecode ||
+          bg.hasPendingKittyDecode ||
+          fg.hasPendingKittyDecode,
     );
   }
 
-  ({List<GpuKittyQuad> quads, bool hasCanvasOnlyFallback})
+  ({List<GpuKittyQuad> quads, bool hasPendingKittyDecode})
   _buildDirectLayerQuads(
     List<ResolvedKittyDirectPlacement> placements, {
     required double dpr,
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
     required Map<KittyImageData, Uint8List> kittyDecodedRgba,
+    required Set<KittyImageData> kittyDecodingImages,
   }) {
     if (placements.isEmpty) {
-      return (quads: const <GpuKittyQuad>[], hasCanvasOnlyFallback: false);
+      return (quads: const <GpuKittyQuad>[], hasPendingKittyDecode: false);
     }
     List<GpuKittyQuad>? quads;
-    var needsCanvasFallback = false;
+    var hasPendingDecode = false;
     for (final item in placements) {
-      final exactImage = kittyImages[item.imageData];
+      final data = item.imageData;
+      final exactImage = kittyImages[data];
+      final isDecoding =
+          exactImage == null && kittyDecodingImages.contains(data);
       final gpuImage =
           exactImage ??
           kittyImagesById[(item.registry, item.placement.imageId)];
+      if (isDecoding) {
+        hasPendingDecode = true;
+      }
       if (gpuImage == null) {
-        if (item.imageData.format != KittyImageData.formatPng) {
-          needsCanvasFallback = true;
-        }
+        // Wait for async ui.decodeImageFromPixels / PNG decode instead of
+        // dropping the whole pane into Canvas fallback for one frame.
         continue;
       }
       (quads ??= <GpuKittyQuad>[]).add(
@@ -874,7 +913,7 @@ final class GpuAtlasBatchBuilder {
           image: gpuImage,
           rawRgbaPixels: _resolveRawRgbaPixels(
             exactImage,
-            item.imageData,
+            data,
             kittyDecodedRgba,
           ),
           cacheSlot: _resolveKittyCacheSlot(
@@ -895,7 +934,7 @@ final class GpuAtlasBatchBuilder {
     }
     return (
       quads: quads ?? const <GpuKittyQuad>[],
-      hasCanvasOnlyFallback: needsCanvasFallback,
+      hasPendingKittyDecode: hasPendingDecode,
     );
   }
 
@@ -930,8 +969,7 @@ final class GpuAtlasBatchBuilder {
     return h;
   }
 
-  ({int nextIndex, GpuKittyQuad? quad, bool needsCanvasFallback})
-  _resolveKittyRun({
+  ({int nextIndex, GpuKittyQuad? quad, bool pendingDecode}) _resolveKittyRun({
     required StagingBufferSet staged,
     required Buffer buffer,
     required int index,
@@ -939,11 +977,12 @@ final class GpuAtlasBatchBuilder {
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
     required Map<KittyImageData, Uint8List> kittyDecodedRgba,
+    required Set<KittyImageData> kittyDecodingImages,
   }) {
     final char = staged.fallbackChars[index];
     final coords = parseKittyPlaceholderCell(char);
     if (coords == null) {
-      return (nextIndex: index + 1, quad: null, needsCanvasFallback: false);
+      return (nextIndex: index + 1, quad: null, pendingDecode: false);
     }
 
     final gBase = index << 1;
@@ -974,7 +1013,7 @@ final class GpuAtlasBatchBuilder {
         gridRows <= 0 ||
         coords.row >= gridRows ||
         coords.col >= gridCols) {
-      return (nextIndex: index + 1, quad: null, needsCanvasFallback: false);
+      return (nextIndex: index + 1, quad: null, pendingDecode: false);
     }
 
     final endIdx = measureKittyRunEnd(
@@ -992,14 +1031,12 @@ final class GpuAtlasBatchBuilder {
     final runCols = endIdx - index;
 
     final exactImage = kittyImages[data];
+    final isDecoding = exactImage == null && kittyDecodingImages.contains(data);
     final gpuImage = exactImage ?? kittyImagesById[(registry, imageId)];
     if (gpuImage == null) {
-      final needsSubpixelCanvas = data.format != KittyImageData.formatPng;
-      return (
-        nextIndex: endIdx,
-        quad: null,
-        needsCanvasFallback: needsSubpixelCanvas,
-      );
+      // Wait for async image decode instead of triggering a Canvas fallback
+      // storm while ui.decodeImageFromPixels is in flight.
+      return (nextIndex: endIdx, quad: null, pendingDecode: isDecoding);
     }
 
     final uv = resolveKittySourceUv(
@@ -1037,7 +1074,7 @@ final class GpuAtlasBatchBuilder {
         u1: uv.u1,
         v1: uv.v1,
       ),
-      needsCanvasFallback: false,
+      pendingDecode: isDecoding,
     );
   }
 

@@ -840,6 +840,10 @@ void _defineThemePalettePainterTests() {
       'TuiAtlasPainter ignores Modifier.reverse on Kitty U+10EEEE placeholders',
       _testKittyReverseModifierIgnoresFgBackground,
     );
+    test(
+      'TuiAtlasPainter caps drawRect count for large undecoded direct Kitty placements',
+      _testDirectKittySubpixelsCapsDrawRectCount,
+    );
   });
 }
 
@@ -1626,4 +1630,103 @@ Future<void> _testKittyReverseModifierIgnoresFgBackground() async {
   // Both cells keep their black background (0, 0, 0, 255) instead of inverting fgArgb imageIds.
   expect(bytes.sublist(col0Center, col0Center + 4), equals([0, 0, 0, 255]));
   expect(bytes.sublist(col1Center, col1Center + 4), equals([0, 0, 0, 255]));
+}
+
+final class _CountingCanvas extends Fake implements Canvas {
+  int drawRectCalls = 0;
+
+  @override
+  void drawRect(Rect rect, Paint paint) {
+    drawRectCalls++;
+  }
+
+  @override
+  void save() {}
+
+  @override
+  void restore() {}
+
+  @override
+  void clipRect(
+    Rect rect, {
+    ui.ClipOp clipOp = ui.ClipOp.intersect,
+    bool doAntiAlias = true,
+  }) {}
+
+  @override
+  void drawRawAtlas(
+    ui.Image atlas,
+    Float32List rstTransforms,
+    Float32List rects,
+    Int32List? colors,
+    BlendMode? blendMode,
+    Rect? cullRect,
+    Paint paint,
+  ) {}
+
+  @override
+  void drawAtlas(
+    ui.Image atlas,
+    List<RSTransform> transforms,
+    List<Rect> rects,
+    List<ui.Color>? colors,
+    BlendMode? blendMode,
+    Rect? cullRect,
+    Paint paint,
+  ) {}
+
+  @override
+  void drawImageRect(ui.Image image, Rect src, Rect dst, Paint paint) {}
+}
+
+Future<void> _testDirectKittySubpixelsCapsDrawRectCount() async {
+  final atlas = await GlyphAtlasGenerator.generateEmpty(
+    fontSize: 16.0,
+    fontFamily: 'Roboto Mono',
+  );
+  addTearDown(atlas.image.dispose);
+
+  const imageId = 99;
+  const imgW = 1280;
+  const imgH = 720;
+  final opaqueRgba = Uint8List(imgW * imgH * 4)
+    ..fillRange(0, imgW * imgH * 4, 255);
+  final kittyData = KittyImageData(
+    imageId: imageId,
+    pixelWidth: imgW,
+    pixelHeight: imgH,
+    rgbaPixels: opaqueRgba,
+    gridCols: 128,
+    gridRows: 36,
+  );
+  final registry = KittyImageRegistry()
+    ..registerImage(kittyData)
+    ..registerPlacement(
+      const KittyPlacement(
+        imageId: imageId,
+        placementId: 1,
+        gridCol: 0,
+        gridRow: 0,
+        cols: 128,
+        rows: 36,
+        zIndex: 1,
+      ),
+    );
+  final buffer = Buffer(128, 36)
+    ..registerKittyRegistry(const tui_geo.Rect(0, 0, 128, 36), registry);
+
+  final painter = TuiAtlasPainter(
+    buffer: buffer,
+    atlas: atlas,
+    fontFamily: 'Roboto Mono',
+    fallbackPainters: const {},
+    onMissingGlyphs: null,
+  );
+
+  final canvas = _CountingCanvas();
+  painter.paint(canvas, Size(atlas.cellWidth * 128, atlas.cellHeight * 36));
+  // Bounded subpixel preview should still draw something (> 1 bg rect) while
+  // staying well under 4,096 + 1 drawRect calls instead of ~57,600+ rects.
+  expect(canvas.drawRectCalls, greaterThan(1));
+  expect(canvas.drawRectCalls, lessThanOrEqualTo(4097));
 }

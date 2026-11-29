@@ -1876,6 +1876,193 @@ void main() {
     );
 
     testWidgets(
+      'coalesces canvasOnly recovery probes to at most once per frame during activity bursts',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final atlasImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 32,
+            height: 32,
+            color: const Color(0xFFFFFFFF),
+          ),
+        );
+        addTearDown(() => atlasImg?.dispose());
+        final outputImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 100,
+            height: 50,
+            color: const Color(0xFFAA44CC),
+          ),
+        );
+        addTearDown(() => outputImg?.dispose());
+
+        final backend = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+        );
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+        final activity = _TestPaintNotifier();
+        addTearDown(activity.dispose);
+
+        var hasCanvasOnly = true;
+        var batchCalls = 0;
+        GpuAtlasQuadBatch batchProvider(Size _, double _) {
+          batchCalls++;
+          return GpuAtlasQuadBatch(
+            instanceData: Float32List(16),
+            instanceCount: 1,
+            italicStartInstanceIndex: 1,
+            kittyInsertInstanceIndex: 1,
+            generation: 1,
+            defaultBackgroundArgb: 0xFF000000,
+            kittyQuads: const <GpuKittyQuad>[],
+            hasCanvasOnlyContent: hasCanvasOnly,
+          );
+        }
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: TerminalShaderHost(
+              controller: controller,
+              config: TerminalShaderConfig.empty,
+              activityListenable: activity,
+              atlasImage: atlasImg,
+              atlasDevicePixelRatio: 1.0,
+              directLogicalSize: const Size(100, 50),
+              directTerminalBatchProvider: batchProvider,
+              child: const SizedBox(
+                key: ValueKey<String>('fallback-burst-child'),
+                width: 100,
+                height: 50,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(hostState.debugIsDirectModeActive, isFalse);
+
+        // Simulate a rapid burst of 35 PTY chunks before the next frame paints.
+        batchCalls = 0;
+        for (var i = 0; i < 35; i++) {
+          activity.fire();
+        }
+        await tester.pump();
+        expect(
+          batchCalls,
+          lessThanOrEqualTo(1),
+          reason:
+              'Multiple activity notifications in one frame should coalesce '
+              'canvasOnly recovery probes instead of re-staging synchronously.',
+        );
+        expect(hostState.debugIsDirectModeActive, isFalse);
+        expect(backend.directSyncRenderCount, equals(0));
+
+        // Clearing canvas-only content + activity still recovers to direct mode.
+        hasCanvasOnly = false;
+        activity.fire();
+        await tester.pump();
+        await tester.pump();
+        expect(hostState.debugIsDirectModeActive, isTrue);
+        expect(backend.directSyncRenderCount, greaterThanOrEqualTo(1));
+      },
+    );
+
+    testWidgets(
+      'holds previous direct output image while hasPendingKittyDecode is true, then renders once decoded',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final atlasImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 32,
+            height: 32,
+            color: const Color(0xFFFFFFFF),
+          ),
+        );
+        addTearDown(() => atlasImg?.dispose());
+        final outputImg = await tester.runAsync(
+          () => _createSolidImage(
+            width: 100,
+            height: 50,
+            color: const Color(0xFFAA44CC),
+          ),
+        );
+        addTearDown(() => outputImg?.dispose());
+
+        final backend = _FakeDirectShaderBackend(
+          syncOutputFactory: () => outputImg!.clone(),
+        );
+        final controller = TerminalShaderController(backend: backend);
+        addTearDown(controller.dispose);
+        final activity = _TestPaintNotifier();
+        addTearDown(activity.dispose);
+
+        var hasPendingKittyDecode = false;
+        var generation = 1;
+        GpuAtlasQuadBatch batchProvider(Size _, double _) => GpuAtlasQuadBatch(
+          instanceData: Float32List(16),
+          instanceCount: 1,
+          italicStartInstanceIndex: 1,
+          kittyInsertInstanceIndex: 1,
+          generation: generation,
+          defaultBackgroundArgb: 0xFF000000,
+          kittyQuads: const <GpuKittyQuad>[],
+          hasCanvasOnlyContent: false,
+          hasPendingKittyDecode: hasPendingKittyDecode,
+        );
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: TerminalShaderHost(
+              controller: controller,
+              config: TerminalShaderConfig.empty,
+              activityListenable: activity,
+              atlasImage: atlasImg,
+              atlasDevicePixelRatio: 1.0,
+              directLogicalSize: const Size(100, 50),
+              directTerminalBatchProvider: batchProvider,
+              child: const SizedBox(
+                key: ValueKey<String>('pending-kitty-child'),
+                width: 100,
+                height: 50,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(hostState.debugIsDirectModeActive, isTrue);
+        final initialRenders = backend.directSyncRenderCount;
+        expect(initialRenders, greaterThanOrEqualTo(1));
+
+        // While a new Kitty image is decoding, hold the previous output image
+        // without rendering a 1-frame hole or dropping out of direct mode.
+        hasPendingKittyDecode = true;
+        generation++;
+        activity.fire();
+        await tester.pump();
+        expect(hostState.debugIsDirectModeActive, isTrue);
+        expect(backend.directSyncRenderCount, equals(initialRenders));
+
+        // Once the decode completes, render the new frame cleanly.
+        hasPendingKittyDecode = false;
+        generation++;
+        activity.fire();
+        await tester.pump();
+        expect(hostState.debugIsDirectModeActive, isTrue);
+        expect(backend.directSyncRenderCount, equals(initialRenders + 1));
+      },
+    );
+
+    testWidgets(
       'TerminalSurface direct GPU integration preserves hit-testing, F12 screenshot, and IME overlay',
       (tester) async {
         tester.view.devicePixelRatio = 1.0;

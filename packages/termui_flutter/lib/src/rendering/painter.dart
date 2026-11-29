@@ -465,6 +465,10 @@ final class TuiAtlasPainter extends CustomPainter {
   /// Optional CPU-decoded straight RGBA8888 pixel buffers for PNG [KittyImageData] entries so direct GPU backends can upload them without GPU-to-CPU readbacks.
   final Map<KittyImageData, Uint8List> kittyDecodedRgba;
 
+  /// Optional set of [KittyImageData] entries whose asynchronous GPU decode is
+  /// currently in flight.
+  final Set<KittyImageData> kittyDecodingImages;
+
   /// Enables multi-cell ligatures. Defaults to false.
   final bool enableLigatures;
 
@@ -532,6 +536,7 @@ final class TuiAtlasPainter extends CustomPainter {
     this.kittyImages = const {},
     this.kittyImagesById = const {},
     this.kittyDecodedRgba = const {},
+    this.kittyDecodingImages = const {},
     this.defaultForegroundArgb = 0xFFFFFFFF,
     this.defaultBackgroundArgb = 0xFF000000,
     this.faintOpacity = 140 / 255,
@@ -668,6 +673,7 @@ final class TuiAtlasPainter extends CustomPainter {
         kittyImages: kittyImages,
         kittyImagesById: kittyImagesById,
         kittyDecodedRgba: kittyDecodedRgba,
+        kittyDecodingImages: kittyDecodingImages,
         activePtyCols: activePtyCols,
         activePtyRows: activePtyRows,
         outOfBoundsDimArgb: outOfBoundsDimColor?.toARGB32(),
@@ -2917,13 +2923,14 @@ final class TuiAtlasPainter extends CustomPainter {
       return;
     }
     final rgba = data.rgbaPixels;
+    const maxSubpixelSteps = 64;
     final stepsX = math.min(
-      data.pixelWidth,
-      math.max(1, (item.dstWidth / 4.0).ceil()),
+      maxSubpixelSteps,
+      math.min(data.pixelWidth, math.max(1, (item.dstWidth / 4.0).ceil())),
     );
     final stepsY = math.min(
-      data.pixelHeight,
-      math.max(1, (item.dstHeight / 4.0).ceil()),
+      maxSubpixelSteps,
+      math.min(data.pixelHeight, math.max(1, (item.dstHeight / 4.0).ceil())),
     );
     final subW = item.dstWidth / stepsX;
     final subH = item.dstHeight / stepsY;

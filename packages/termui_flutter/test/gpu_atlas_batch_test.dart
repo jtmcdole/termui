@@ -437,7 +437,7 @@ void main() {
       expect(batch.kittyQuads[1].dstWidth, closeTo(20.25, 1e-4));
     });
 
-    test('flags hasCanvasOnlyContent for non-Kitty fallback, raw subpixel Kitty, ligatures, and composingText', () {
+    test('flags hasCanvasOnlyContent for non-Kitty fallback, ligatures, and composingText', () {
       final buffer = Buffer(4, 2);
       final builder = GpuAtlasBatchBuilder();
 
@@ -479,57 +479,7 @@ void main() {
         isTrue,
       );
 
-      // 2. Raw RGBA Kitty cell with undecoded gpuImage -> subpixel Canvas fallback.
-      const rawId = 7;
-      final rawData = KittyImageData(
-        imageId: rawId,
-        pixelWidth: 2,
-        pixelHeight: 2,
-        rgbaPixels: Uint8List(16),
-        gridCols: 1,
-        gridRows: 1,
-      );
-      final registry = KittyImageRegistry()..registerImage(rawData);
-      final kittyBuffer = Buffer(4, 2)
-        ..registerKittyRegistry(const tui_geo.Rect(0, 0, 4, 2), registry);
-      final rawStaged = StagingBufferSet()..ensureGridCapacity(2, 8);
-      rawStaged.addFallbackCell(
-        char: kittyPlaceholderCell(0, 0),
-        gridCol: 0,
-        gridRow: 0,
-        modifiers: Modifier.kittyPlaceholder,
-        fgArgb: 0xFF000000 | rawId,
-        bgArgb: 0xFF000000,
-        resolvedFg: 0xFF000000 | rawId,
-        x: 0.0,
-        y: 0.0,
-        w: 10.0,
-        h: 20.0,
-      );
-      expect(
-        builder
-            .build(
-              staged: rawStaged,
-              buffer: kittyBuffer,
-              logicalSize: const ui.Size(40.0, 40.0),
-              devicePixelRatio: 1.0,
-              cellWidth: 10.0,
-              cellHeight: 20.0,
-              atlasPhysWidth: 128.0,
-              atlasPhysHeight: 128.0,
-              fgScaleBlock: 1.0,
-              overhangFgPhysical: 0.0,
-              overhangFgLogical: 0.0,
-              defaultBackgroundArgb: 0xFF000000,
-              stagingGeneration: 2,
-              kittyImages: const <KittyImageData, ui.Image>{},
-              kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
-            )
-            .hasCanvasOnlyContent,
-        isTrue,
-      );
-
-      // 3. Multi-cell ligature run.
+      // 2. Multi-cell ligature run.
       final ligStaged = StagingBufferSet()..ensureGridCapacity(2, 8);
       ligStaged.addLigatureCell(
         text: '->',
@@ -589,6 +539,144 @@ void main() {
             .hasCanvasOnlyContent,
         isTrue,
       );
+    });
+
+    test('keeps undecoded raw RGBA Kitty direct and placeholder placements on the direct GPU path', () async {
+      final builder = GpuAtlasBatchBuilder();
+      const rawId = 42;
+      final rawData = KittyImageData(
+        imageId: rawId,
+        pixelWidth: 8,
+        pixelHeight: 8,
+        rgbaPixels: Uint8List(8 * 8 * 4)..fillRange(0, 8 * 8 * 4, 255),
+        gridCols: 2,
+        gridRows: 2,
+      );
+
+      // 1. Direct Kitty placement while ui.decodeImageFromPixels is still in flight.
+      final directRegistry = KittyImageRegistry()
+        ..registerImage(rawData)
+        ..registerPlacement(
+          const KittyPlacement(
+            imageId: rawId,
+            placementId: 1,
+            gridCol: 0,
+            gridRow: 0,
+            cols: 2,
+            rows: 2,
+            zIndex: 1,
+          ),
+        );
+      final directBuffer = Buffer(4, 2)
+        ..registerKittyRegistry(const tui_geo.Rect(0, 0, 4, 2), directRegistry);
+      final emptyStaged = StagingBufferSet()..ensureGridCapacity(2, 8);
+      expect(
+        builder
+            .build(
+              staged: emptyStaged,
+              buffer: directBuffer,
+              logicalSize: const ui.Size(40.0, 40.0),
+              devicePixelRatio: 1.0,
+              cellWidth: 10.0,
+              cellHeight: 20.0,
+              atlasPhysWidth: 128.0,
+              atlasPhysHeight: 128.0,
+              fgScaleBlock: 1.0,
+              overhangFgPhysical: 0.0,
+              overhangFgLogical: 0.0,
+              defaultBackgroundArgb: 0xFF000000,
+              stagingGeneration: 1,
+              kittyImages: const <KittyImageData, ui.Image>{},
+              kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+            )
+            .hasCanvasOnlyContent,
+        isFalse,
+      );
+
+      // 2. Placeholder-cell Kitty run while ui.decodeImageFromPixels is still in flight.
+      final placeholderRegistry = KittyImageRegistry()..registerImage(rawData);
+      final placeholderBuffer = Buffer(4, 2)
+        ..registerKittyRegistry(
+          const tui_geo.Rect(0, 0, 4, 2),
+          placeholderRegistry,
+        );
+      final placeholderStaged = StagingBufferSet()..ensureGridCapacity(2, 8);
+      placeholderStaged.addFallbackCell(
+        char: kittyPlaceholderCell(0, 0),
+        gridCol: 0,
+        gridRow: 0,
+        modifiers: Modifier.kittyPlaceholder,
+        fgArgb: 0xFF000000 | rawId,
+        bgArgb: 0xFF000000,
+        resolvedFg: 0xFF000000 | rawId,
+        x: 0.0,
+        y: 0.0,
+        w: 10.0,
+        h: 20.0,
+      );
+      final placeholderBatch = builder.build(
+        staged: placeholderStaged,
+        buffer: placeholderBuffer,
+        logicalSize: const ui.Size(40.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 128.0,
+        atlasPhysHeight: 128.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 2,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+      );
+      expect(placeholderBatch.hasCanvasOnlyContent, isFalse);
+      expect(placeholderBatch.hasPendingKittyDecode, isFalse);
+
+      // 3. Actively decoding placements set hasPendingKittyDecode so the
+      // host holds the previous frame instead of flashing a 1-frame hole.
+      final pendingDirectBatch = builder.build(
+        staged: emptyStaged,
+        buffer: directBuffer,
+        logicalSize: const ui.Size(40.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 128.0,
+        atlasPhysHeight: 128.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 3,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyDecodingImages: <KittyImageData>{rawData},
+      );
+      expect(pendingDirectBatch.hasCanvasOnlyContent, isFalse);
+      expect(pendingDirectBatch.hasPendingKittyDecode, isTrue);
+
+      final pendingPlaceholderBatch = builder.build(
+        staged: placeholderStaged,
+        buffer: placeholderBuffer,
+        logicalSize: const ui.Size(40.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 128.0,
+        atlasPhysHeight: 128.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 4,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyDecodingImages: <KittyImageData>{rawData},
+      );
+      expect(pendingPlaceholderBatch.hasCanvasOnlyContent, isFalse);
+      expect(pendingPlaceholderBatch.hasPendingKittyDecode, isTrue);
     });
 
     test('reuses cached batch on unchanged generation and grows buffer cleanly beyond 256 instances', () {
