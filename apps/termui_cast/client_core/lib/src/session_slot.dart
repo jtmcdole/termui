@@ -59,6 +59,9 @@ final class SessionSlot {
   /// Maximum cumulative buffered wire bytes across pending Kitty assemblies (`32 MiB`).
   static const int maxPendingKittyAssemblyBytes = 32 * 1024 * 1024;
 
+  /// Maximum deferred Kitty animation playback entries retained per slot.
+  static const int maxDeferredKittyPlayback = 64;
+
   /// Remote session identifier.
   final SessionId id;
 
@@ -163,8 +166,8 @@ final class SessionSlot {
   _pendingKittyAnimAssemblies =
       LinkedHashMap<(int, int), _PendingKittyAnimAssembly>();
   int _pendingKittyAnimAssemblyBytes = 0;
-  final Map<int, _DeferredKittyPlayback> _deferredKittyPlayback =
-      <int, _DeferredKittyPlayback>{};
+  final LinkedHashMap<int, _DeferredKittyPlayback> _deferredKittyPlayback =
+      LinkedHashMap<int, _DeferredKittyPlayback>();
 
   /// Backing hierarchical state machine.
   late final Machine<ClientSessionSyncState, SessionSyncEvent> machine;
@@ -1209,6 +1212,14 @@ final class SessionSlot {
     );
   }
 
+  void _putDeferredKittyPlayback(int imageId, _DeferredKittyPlayback entry) {
+    _deferredKittyPlayback.remove(imageId);
+    while (_deferredKittyPlayback.length >= maxDeferredKittyPlayback) {
+      _deferredKittyPlayback.remove(_deferredKittyPlayback.keys.first);
+    }
+    _deferredKittyPlayback[imageId] = entry;
+  }
+
   void _ingestKittyAnimationPlayback(CastKittyAnimationPlayback payload) {
     if (_tryHandleReplayPlayback(payload)) return;
     final applied = kittyRegistry.setAnimationPlayback(
@@ -1219,20 +1230,28 @@ final class SessionSlot {
       frameGapNumber: payload.frame1GapMs != null ? 1 : null,
       frameGapMs: payload.frame1GapMs,
     );
+    final prior = _deferredKittyPlayback[payload.imageId];
+    final mergedFrame1GapMs = payload.frame1GapMs ?? prior?.frame1GapMs;
     if (!applied) {
-      _deferredKittyPlayback[payload.imageId] = _DeferredKittyPlayback(
-        playback: payload.playback,
-        loopCount: payload.loopCount,
-        currentFrameNumber: payload.currentFrameNumber,
-        frame1GapMs: payload.frame1GapMs,
+      _putDeferredKittyPlayback(
+        payload.imageId,
+        _DeferredKittyPlayback(
+          playback: payload.playback,
+          loopCount: payload.loopCount,
+          currentFrameNumber: payload.currentFrameNumber,
+          frame1GapMs: mergedFrame1GapMs,
+        ),
       );
       return;
     }
     final anim = kittyRegistry.lookupAnimation(payload.imageId);
     if (anim != null && anim.indexOfFrame(1) < 0) {
-      _deferredKittyPlayback[payload.imageId] = _DeferredKittyPlayback(
-        currentFrameNumber: payload.currentFrameNumber,
-        frame1GapMs: payload.frame1GapMs,
+      _putDeferredKittyPlayback(
+        payload.imageId,
+        _DeferredKittyPlayback(
+          currentFrameNumber: payload.currentFrameNumber,
+          frame1GapMs: mergedFrame1GapMs,
+        ),
       );
     } else {
       _deferredKittyPlayback.remove(payload.imageId);
@@ -1255,11 +1274,14 @@ final class SessionSlot {
     final idx1 = existing.indexOfFrame(1);
     if (idx1 < 0) {
       final prior = _deferredKittyPlayback[payload.imageId];
-      _deferredKittyPlayback[payload.imageId] = _DeferredKittyPlayback(
-        playback: prior?.playback,
-        loopCount: prior?.loopCount,
-        currentFrameNumber: prior?.currentFrameNumber,
-        frame1GapMs: frame1GapMs,
+      _putDeferredKittyPlayback(
+        payload.imageId,
+        _DeferredKittyPlayback(
+          playback: prior?.playback,
+          loopCount: prior?.loopCount,
+          currentFrameNumber: prior?.currentFrameNumber,
+          frame1GapMs: frame1GapMs,
+        ),
       );
       return true;
     }
