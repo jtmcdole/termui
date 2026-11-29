@@ -306,10 +306,36 @@ Future<int> _executeWindowsSwapFlow(
     return 1;
   }
 
+  final stagedCompanions = _discoverWindowsStagedCompanions(
+    stagedDir: opts.stagedDir,
+    targetDir: opts.targetDir,
+  );
+  final AppliedCompanionSwaps appliedCompanions;
+  try {
+    appliedCompanions = await performWindowsCompanionSwaps(
+      stagedCompanions,
+      retryAttempts: retryAttempts,
+      retryDelay: retryDelay,
+    );
+  } on Object {
+    await _rollbackWindowsCompleted(
+      opts.targetDir,
+      completed,
+      retryAttempts: retryAttempts,
+      retryDelay: retryDelay,
+    );
+    return 1;
+  }
+
   if (opts.relaunchExe case final exePath?) {
     try {
       await detachedLauncher(exePath, opts.forwardedArgs, opts.targetDir);
     } on Object {
+      await rollbackWindowsCompanionSwaps(
+        appliedCompanions,
+        retryAttempts: retryAttempts,
+        retryDelay: retryDelay,
+      );
       await _rollbackWindowsCompleted(
         opts.targetDir,
         completed,
@@ -320,6 +346,39 @@ Future<int> _executeWindowsSwapFlow(
     }
   }
   return 0;
+}
+
+List<StagedCompanionUpdate> _discoverWindowsStagedCompanions({
+  required String stagedDir,
+  required String targetDir,
+}) {
+  final companionsRoot = p.join(p.dirname(stagedDir), 'companions');
+  if (FileSystemEntity.typeSync(companionsRoot, followLinks: false) !=
+      FileSystemEntityType.directory) {
+    return const [];
+  }
+  final discovered = <StagedCompanionUpdate>[];
+  for (final binary in CompanionBinary.values) {
+    final compDir = p.join(companionsRoot, binary.id);
+    if (FileSystemEntity.typeSync(compDir, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      continue;
+    }
+    final entries = collectCompanionSwapEntries(
+      compDir,
+      binary,
+      isWindows: true,
+    );
+    discovered.add(
+      StagedCompanionUpdate(
+        binary: binary,
+        stagedPayloadPath: compDir,
+        targetRootPath: targetDir,
+        swapEntries: entries,
+      ),
+    );
+  }
+  return discovered;
 }
 
 List<String> _readOptionalManifest(String dirPath) {
@@ -527,12 +586,14 @@ Future<AppliedCompanionSwaps> performWindowsCompanionSwaps(
   int retryAttempts = 8,
   Duration retryDelay = const Duration(milliseconds: 150),
 }) async {
-  final applied = <_AppliedCompanionRecord>[];
   for (final companion in companions) {
     _assertNoSymlinkedTargetParents(
       companion.targetRootPath,
       companion.swapEntries,
     );
+  }
+  final applied = <_AppliedCompanionRecord>[];
+  for (final companion in companions) {
     final stagedOk = _stageWindowsNewCopies(
       companion.stagedPayloadPath,
       companion.targetRootPath,
@@ -591,14 +652,16 @@ Future<void> rollbackWindowsCompanionSwaps(
 AppliedCompanionSwaps performPosixCompanionSwaps(
   List<StagedCompanionUpdate> companions,
 ) {
+  for (final companion in companions) {
+    _assertNoSymlinkedTargetParents(
+      companion.targetRootPath,
+      companion.swapEntries,
+    );
+  }
   final applied = <_AppliedCompanionRecord>[];
   for (final companion in companions) {
     final completed = <_SwappedEntry>[];
     try {
-      _assertNoSymlinkedTargetParents(
-        companion.targetRootPath,
-        companion.swapEntries,
-      );
       for (final rel in companion.swapEntries) {
         completed.add(
           _swapSinglePosixEntry(
@@ -654,7 +717,8 @@ void deleteCompanionBackupsQuietly(StagedCompanionUpdate staged) {
 
 void _assertNoSymlinkedTargetParents(String targetRoot, List<String> entries) {
   final checked = <String>{};
-  for (final rel in entries) {
+  for (final rawRel in entries) {
+    final rel = normalizeSafeRelativePath(rawRel);
     final segments = rel.split('/');
     var current = targetRoot;
     for (var i = 0; i < segments.length; i++) {
@@ -906,21 +970,52 @@ void _deleteStaleArtifactsSync({
   required int windowsRetryCount,
   required Duration windowsRetryDelay,
 }) {
-  final scanDirs = <String>[
+  _deleteStaleArtifactsInDir(
     cleanupParentDir,
-    p.join(cleanupParentDir, 'bin'),
-    p.join(cleanupParentDir, 'lib'),
-  ];
-  for (final dirPath in scanDirs) {
-    if (FileSystemEntity.typeSync(dirPath, followLinks: false) !=
-        FileSystemEntityType.directory) {
-      continue;
-    }
-    for (final entity in Directory(dirPath).listSync(followLinks: false)) {
-      final name = p.basename(entity.path);
-      if (!_isStaleUpdateArtifactName(name)) continue;
+    recursive: false,
+    isWindows: isWindows,
+    windowsRetryCount: windowsRetryCount,
+    windowsRetryDelay: windowsRetryDelay,
+  );
+  for (final subdir in const ['bin', 'lib']) {
+    _deleteStaleArtifactsInDir(
+      p.join(cleanupParentDir, subdir),
+      recursive: true,
+      isWindows: isWindows,
+      windowsRetryCount: windowsRetryCount,
+      windowsRetryDelay: windowsRetryDelay,
+    );
+  }
+}
+
+void _deleteStaleArtifactsInDir(
+  String dirPath, {
+  required bool recursive,
+  required bool isWindows,
+  required int windowsRetryCount,
+  required Duration windowsRetryDelay,
+}) {
+  if (FileSystemEntity.typeSync(dirPath, followLinks: false) !=
+      FileSystemEntityType.directory) {
+    return;
+  }
+  for (final entity in Directory(dirPath).listSync(followLinks: false)) {
+    final name = p.basename(entity.path);
+    if (_isStaleUpdateArtifactName(name)) {
       _deleteArtifactWithPlatformRetry(
         entity.path,
+        isWindows: isWindows,
+        windowsRetryCount: windowsRetryCount,
+        windowsRetryDelay: windowsRetryDelay,
+      );
+      continue;
+    }
+    if (recursive &&
+        FileSystemEntity.typeSync(entity.path, followLinks: false) ==
+            FileSystemEntityType.directory) {
+      _deleteStaleArtifactsInDir(
+        entity.path,
+        recursive: true,
         isWindows: isWindows,
         windowsRetryCount: windowsRetryCount,
         windowsRetryDelay: windowsRetryDelay,

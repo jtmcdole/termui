@@ -1933,6 +1933,7 @@ final class _UpdatesApplicationPanel extends StatelessWidget {
     final isBusy =
         vm.status == .checking ||
         vm.status == .downloading ||
+        vm.status == .readyToRestart ||
         vm.installingCompanion != null;
     return BlenderSettingsPanel(
       id: 'updates-application',
@@ -2363,6 +2364,7 @@ final class _CompanionBinaryRow extends StatelessWidget {
     final isBusy =
         vm.status == .checking ||
         vm.status == .downloading ||
+        vm.status == .readyToRestart ||
         vm.installingCompanion != null;
     final errorMsg = vm.companionError(binary);
     final buttonLabel = switch ((isInstallingThis, errorMsg != null)) {
