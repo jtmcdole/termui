@@ -268,6 +268,73 @@ void main() {
     });
 
     test(
+      'gates 0x1E inspection on kittyStateProtocolVersion and expectedProtocolVersion',
+      () {
+        check(BufferFrameCodec.kittyStateProtocolVersion).equals(10);
+
+        final wire = BufferFrameCodec.encode(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationClear(imageId: 1),
+          ),
+          protocolVersion: BufferFrameCodec.kittyStateProtocolVersion,
+        );
+        final v9Wire = Uint8List.fromList([
+          BufferFrameCodec.legacyProtocolVersion,
+          ...wire.sublist(1),
+        ]);
+
+        // expectedProtocolVersion: null accepts supported versions >= floor.
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            wire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: null,
+          ),
+        ).isTrue();
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            v9Wire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: null,
+          ),
+        ).isFalse();
+
+        // Explicit floor version accepts matching frames and rejects lower ones.
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            wire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: BufferFrameCodec.kittyStateProtocolVersion,
+          ),
+        ).isTrue();
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            v9Wire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: BufferFrameCodec.kittyStateProtocolVersion,
+          ),
+        ).isFalse();
+
+        // Rejecting legacyProtocolVersion even when wire matches legacyProtocolVersion.
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            wire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        ).isFalse();
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            v9Wire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        ).isFalse();
+      },
+    );
+
+    test(
       'rejects invalid kind, trailing bytes, and oversized frames on encode, decode, and inspect',
       () {
         final clearWire = BufferFrameCodec.encode(

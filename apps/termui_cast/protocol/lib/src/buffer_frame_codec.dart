@@ -264,6 +264,9 @@ abstract final class BufferFrameCodec {
   /// capability flags (`shaderFrames`), and remote spawn (`0x1D`, `allowSpawn`).
   static const int shaderProtocolVersion = 9;
 
+  /// Lowest wire protocol version supporting `0x1E` [KittyStateFrame] messages (`10`).
+  static const int kittyStateProtocolVersion = 10;
+
   /// Returns `true` when [version] is either [protocolVersion] or [legacyProtocolVersion].
   static bool isSupportedProtocolVersion(int version) =>
       version == protocolVersion || version == legacyProtocolVersion;
@@ -482,7 +485,7 @@ abstract final class BufferFrameCodec {
           ..writeUint8(_tagSpawnSession)
           ..writeSessionId(sessionId);
       case KittyStateFrame frame:
-        _requireV10Frame(protocolVersion, 'KittyStateFrame');
+        _requireKittyStateFrame(protocolVersion, 'KittyStateFrame');
         _encodeKittyStateFrame(writer, frame);
     }
     final bytes = writer.takeBytes();
@@ -800,11 +803,11 @@ abstract final class BufferFrameCodec {
   static bool inspectRelayKittyStateFrame(
     Uint8List frame, {
     required SessionId expectedSession,
-    int expectedProtocolVersion = protocolVersion,
+    int? expectedProtocolVersion,
   }) {
     if (frame.length < 2 ||
-        expectedProtocolVersion != protocolVersion ||
-        frame[0] != expectedProtocolVersion ||
+        !_matchesExpectedVersion(frame[0], expectedProtocolVersion) ||
+        frame[0] < kittyStateProtocolVersion ||
         frame[1] != _tagKittyState) {
       return false;
     }
@@ -3033,10 +3036,10 @@ void _requireV9Frame(int protocolVersion, String frameName) {
   }
 }
 
-void _requireV10Frame(int protocolVersion, String frameName) {
-  if (protocolVersion < BufferFrameCodec.protocolVersion) {
+void _requireKittyStateFrame(int protocolVersion, String frameName) {
+  if (protocolVersion < BufferFrameCodec.kittyStateProtocolVersion) {
     throw ProtocolFormatException(
-      '$frameName requires protocol v${BufferFrameCodec.protocolVersion}, got v$protocolVersion',
+      '$frameName requires protocol v${BufferFrameCodec.kittyStateProtocolVersion}, got v$protocolVersion',
     );
   }
 }
@@ -3134,7 +3137,7 @@ KittyStateFrame _decodeKittyStateFrameForVersion(
   _FrameReader reader,
   int protocolVersion,
 ) {
-  _requireV10Frame(protocolVersion, 'KittyStateFrame');
+  _requireKittyStateFrame(protocolVersion, 'KittyStateFrame');
   if (reader._bytes.length > BufferFrameCodec.maxKittyStateFrameBytes) {
     throw ProtocolFormatException(
       'Incoming KittyStateFrame exceeds ${BufferFrameCodec.maxKittyStateFrameBytes} bytes: ${reader._bytes.length}',
