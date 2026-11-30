@@ -655,6 +655,18 @@ final class FlutterGpuShaderBackend
   gpu.PixelFormat get _renderColorFormat =>
       resolveSafeGpuColorFormat(_context.defaultColorFormat);
 
+  /// Default value for `useTextureRingSurface` when omitted by callers.
+  ///
+  /// Uses bounded 3-texture round-robin rings (`GpuPaneTextureRingPool`) on
+  /// every desktop platform (macOS, Linux, Windows) instead of
+  /// `gpu.GpuImageSurface`. In Flutter 3.50's `flutter/lib/gpu/surface.cc`,
+  /// `Surface::IsReusable` rejects any texture whose native `use_count()`
+  /// exceeds `3`, whereas submitted `CommandBuffer`s and `RenderPass` wrappers
+  /// keep extra references alive until Dart GC runs — and
+  /// `Surface::PruneTextureRecords` never evicts matching-size records, causing
+  /// unbounded VRAM growth across rendered frames.
+  static const bool defaultUseTextureRingSurface = true;
+
   /// Creates a Desktop `flutter_gpu` shader backend.
   FlutterGpuShaderBackend({
     ImpellercCompiler? compiler,
@@ -667,8 +679,7 @@ final class FlutterGpuShaderBackend
            usePixelUploadForImages ??
            (defaultTargetPlatform == TargetPlatform.windows),
        _useTextureRingSurface =
-           useTextureRingSurface ??
-           (defaultTargetPlatform == TargetPlatform.windows);
+           useTextureRingSurface ?? defaultUseTextureRingSurface;
 
   /// Probes `gpu.gpuContext` and returns a [FlutterGpuShaderBackend], or
   /// `null` without throwing if Impeller/`flutter_gpu` is unavailable (such as
