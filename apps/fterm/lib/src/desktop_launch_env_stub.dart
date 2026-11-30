@@ -12,6 +12,7 @@ IapTokenProvider? buildPlatformIapTokenProvider({
   String? serviceAccount,
   String? keyFilePath,
   String? gcloudPath,
+  Map<String, String> gcloudEnvironment = const <String, String>{},
 }) => null;
 
 /// Returns `null` on Web where local `gcloud` execution is unavailable.

@@ -118,6 +118,7 @@ IapTokenProvider? buildPlatformIapTokenProvider({
   String? serviceAccount,
   String? keyFilePath,
   String? gcloudPath,
+  Map<String, String> gcloudEnvironment = const <String, String>{},
   Clock clock = const Clock(),
   ProcessRunner? processRunner,
 }) {
@@ -135,6 +136,7 @@ IapTokenProvider? buildPlatformIapTokenProvider({
     serviceAccountKey: parsedKey,
     targetAudienceUrl: TokenAuthenticator.iapAudienceForWebSocketUri(serverUri),
     gcloudExecutable: resolvedGcloud,
+    gcloudEnvironment: gcloudEnvironment,
     clock: clock,
     processRunner: processRunner,
   ).getBearerToken;

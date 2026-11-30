@@ -65,6 +65,7 @@ final class FtermOverlayHost extends StatelessWidget {
       FtermOverlay.feedback => (560.0, 620.0),
       FtermOverlay.whatsNew => (580.0, 580.0),
       FtermOverlay.help => (560.0, 620.0),
+      FtermOverlay.connect => (540.0, 620.0),
       FtermOverlay.commandPalette => (620.0, 420.0),
       _ => (520.0, 540.0),
     };
@@ -354,6 +355,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
   late final TextEditingController _iapSaCtrl;
   late final TextEditingController _iapKeyCtrl;
   late final TextEditingController _gcloudPathCtrl;
+  late final TextEditingController _gcloudEnvCtrl;
   late _ConnectIapMode _iapMode;
   String? _probedGcloudPath;
   String? _validationError;
@@ -369,6 +371,9 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     _iapSaCtrl = TextEditingController(text: ws.activeIapServiceAccount);
     _iapKeyCtrl = TextEditingController(text: ws.activeIapKeyFilePath);
     _gcloudPathCtrl = TextEditingController(text: ws.activeGcloudPath);
+    _gcloudEnvCtrl = TextEditingController(
+      text: formatGcloudEnvironmentText(ws.activeGcloudEnvironment),
+    );
     if (ws.activeIapKeyFilePath.isNotEmpty) {
       _iapMode = _ConnectIapMode.keyFile;
     } else if (ws.activeIapServiceAccount.isNotEmpty) {
@@ -389,21 +394,34 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     _iapSaCtrl.dispose();
     _iapKeyCtrl.dispose();
     _gcloudPathCtrl.dispose();
+    _gcloudEnvCtrl.dispose();
     super.dispose();
   }
 
-  ({String? serviceAccount, String? keyFilePath, String? gcloudPath})
+  ({
+    String? serviceAccount,
+    String? keyFilePath,
+    String? gcloudPath,
+    Map<String, String>? gcloudEnvironment,
+  })
   _resolveSubmitIapFields() {
     if (!widget.workspace.isDesktopHost) {
-      return (serviceAccount: null, keyFilePath: null, gcloudPath: null);
+      return (
+        serviceAccount: null,
+        keyFilePath: null,
+        gcloudPath: null,
+        gcloudEnvironment: null,
+      );
     }
     final gcloudOverride = _gcloudPathCtrl.text.trim();
+    final gcloudEnvironment = parseGcloudEnvironmentText(_gcloudEnvCtrl.text);
     switch (_iapMode) {
       case _ConnectIapMode.none:
         return (
           serviceAccount: '',
           keyFilePath: '',
           gcloudPath: gcloudOverride,
+          gcloudEnvironment: gcloudEnvironment,
         );
       case _ConnectIapMode.serviceAccount:
         final sa = _iapSaCtrl.text.trim();
@@ -416,6 +434,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
           serviceAccount: sa,
           keyFilePath: '',
           gcloudPath: gcloudOverride,
+          gcloudEnvironment: gcloudEnvironment,
         );
       case _ConnectIapMode.keyFile:
         final keyPath = _iapKeyCtrl.text.trim();
@@ -428,6 +447,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
           serviceAccount: '',
           keyFilePath: keyPath,
           gcloudPath: gcloudOverride,
+          gcloudEnvironment: gcloudEnvironment,
         );
     }
   }
@@ -435,7 +455,12 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
   Future<void> _submit() async {
     if (_submitting) return;
     final Uri parsed;
-    final ({String? serviceAccount, String? keyFilePath, String? gcloudPath})
+    final ({
+      String? serviceAccount,
+      String? keyFilePath,
+      String? gcloudPath,
+      Map<String, String>? gcloudEnvironment,
+    })
     iapFields;
     try {
       parsed = CastLaunchConfig.parseRelayUri(_urlCtrl.text);
@@ -456,6 +481,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
         iapServiceAccount: iapFields.serviceAccount,
         iapKeyFilePath: iapFields.keyFilePath,
         gcloudPath: iapFields.gcloudPath,
+        gcloudEnvironment: iapFields.gcloudEnvironment,
       );
     } on FormatException catch (e) {
       if (mounted) {
@@ -475,7 +501,10 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
   @override
   Widget build(BuildContext context) {
     final p = widget.palette;
-    final statusMsg = _validationError ?? widget.workspace.statusBanner;
+    final statusMsg =
+        _validationError ??
+        widget.workspace.statusBanner ??
+        widget.workspace.lastConnectError;
     final remoteCount = widget.workspace.availableRemoteSessions.length;
     final showSessionsButton =
         widget.workspace.connectionState ==
@@ -535,6 +564,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
                 saController: _iapSaCtrl,
                 keyController: _iapKeyCtrl,
                 gcloudPathController: _gcloudPathCtrl,
+                gcloudEnvController: _gcloudEnvCtrl,
                 probedGcloudPath: _probedGcloudPath,
                 onModeChanged: (next) => setState(() {
                   _iapMode = next;
@@ -596,6 +626,7 @@ final class _ConnectIapSection extends StatelessWidget {
   final TextEditingController saController;
   final TextEditingController keyController;
   final TextEditingController gcloudPathController;
+  final TextEditingController gcloudEnvController;
   final String? probedGcloudPath;
   final ValueChanged<_ConnectIapMode> onModeChanged;
   final ValueChanged<String> onGcloudPathChanged;
@@ -607,6 +638,7 @@ final class _ConnectIapSection extends StatelessWidget {
     required this.saController,
     required this.keyController,
     required this.gcloudPathController,
+    required this.gcloudEnvController,
     required this.probedGcloudPath,
     required this.onModeChanged,
     required this.onGcloudPathChanged,
@@ -684,6 +716,21 @@ final class _ConnectIapSection extends StatelessWidget {
               style: TextStyle(color: helperColor, fontSize: 10),
             ),
           ],
+          const SizedBox(height: 10),
+          TextField(
+            key: const ValueKey('connect-gcloud-env-field'),
+            controller: gcloudEnvController,
+            minLines: 2,
+            maxLines: 5,
+            keyboardType: TextInputType.multiline,
+            decoration: _ConnectOverlayState._inputDeco(
+              'gcloud Environment (optional, KEY=VALUE per line)',
+              p,
+              hint:
+                  'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE=true\n'
+                  'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH=/etc/certificate_config.json',
+            ),
+          ),
         ],
         if (mode == _ConnectIapMode.keyFile) ...[
           const SizedBox(height: 10),
@@ -794,7 +841,11 @@ final class _SessionPickerOverlay extends StatelessWidget {
                   'Connected to ${workspace.activeRelayUri.host} — no remote sessions active.',
                 ClientConnectionState.connecting ||
                 ClientConnectionState.reconnecting =>
-                  'Connecting to ${workspace.activeRelayUri.host}...',
+                  switch (workspace.lastConnectError) {
+                    final err? =>
+                      'Connecting to ${workspace.activeRelayUri.host}...\n$err',
+                    null => 'Connecting to ${workspace.activeRelayUri.host}...',
+                  },
                 ClientConnectionState.authFailed =>
                   workspace.authErrorMessage ??
                       'Relay authentication failed — open Relay Settings.',

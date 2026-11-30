@@ -7,7 +7,7 @@ import 'dart:ui' as ui show AppExitType;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart'
-    show ChangeNotifier, VoidCallback, listEquals;
+    show ChangeNotifier, VoidCallback, listEquals, mapEquals;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, ServicesBinding;
 import 'package:path/path.dart' as p;
@@ -326,12 +326,14 @@ final class FtermWorkspaceController extends ChangeNotifier {
   int _audioEventsCount = 0;
   int _titleEventsCount = 0;
   String? _statusBanner;
+  String? _lastConnectError;
   Uri _activeRelayUri;
   String _activeClientToken;
   String _activeCasterToken;
   String _activeIapServiceAccount;
   String _activeIapKeyFilePath;
   String _activeGcloudPath;
+  Map<String, String> _activeGcloudEnvironment = const <String, String>{};
   bool _hasRuntimeIapOverride = false;
   bool _shouldAutoConnectRelay = false;
 
@@ -651,6 +653,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
         _relayCredentials.gcloudPath.trim().isNotEmpty) {
       _activeGcloudPath = _relayCredentials.gcloudPath.trim();
     }
+    if (_activeGcloudEnvironment.isEmpty &&
+        _relayCredentials.gcloudEnvironment.isNotEmpty) {
+      _activeGcloudEnvironment = _relayCredentials.gcloudEnvironment;
+    }
   }
 
   /// Sub-listenable notified on tab/focus/overlay/theme/settings changes.
@@ -869,6 +875,28 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Optional transient status message shown in corner pill / modal header.
   String? get statusBanner => _statusBanner;
 
+  /// Latest local-only transport or IAP dial failure message, cleared on
+  /// authentication or explicit reconnect (never written to diagnostic logs).
+  String? get lastConnectError => _lastConnectError;
+
+  /// Records a transport or IAP connect [error] into the zero-PII diagnostic
+  /// log and exposes a concise local error message for the Connect UI.
+  void recordRelayConnectError(Object error) {
+    if (_disposed) return;
+    diagnosticLog.record(DiagnosticEventKind.relayConnectFailed);
+    final formatted = _formatConnectError(error);
+    if (_lastConnectError == formatted) return;
+    _lastConnectError = formatted;
+    _notifyChromeChanged();
+  }
+
+  static String _formatConnectError(Object error) {
+    final raw = '$error'.trim();
+    if (raw.isEmpty) return 'Relay connection failed.';
+    const maxLength = 400;
+    return raw.length <= maxLength ? raw : '${raw.substring(0, maxLength)}...';
+  }
+
   /// Queued files staged for the [FtermOverlay.fileUpload] dialog.
   List<DroppedFileSource> get pendingUploadFiles =>
       _overlayMachine.pendingUploadFiles;
@@ -895,6 +923,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     iapServiceAccount: _activeIapServiceAccount,
     iapKeyFilePath: _activeIapKeyFilePath,
     gcloudPath: _activeGcloudPath,
+    gcloudEnvironment: _activeGcloudEnvironment,
   );
 
   /// Active relay `/v1/client` URI.
@@ -914,6 +943,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// Active custom `gcloud` executable path override (`''` for auto-probing).
   String get activeGcloudPath => _activeGcloudPath;
+
+  /// Active extra environment variables passed to the `gcloud` IAP signer.
+  Map<String, String> get activeGcloudEnvironment => _activeGcloudEnvironment;
 
   /// Probes `PATH` and standard SDK locations for an installed `gcloud`
   /// executable on desktop, returning `null` when unavailable or on Web.
@@ -1515,7 +1547,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
     final endpointChanged =
         _activeRelayUri != launchConfig.serverUri ||
         _activeClientToken != launchConfig.token;
-    final gcloudHydrated = _activeGcloudPath != launchConfig.gcloudPath.trim();
+    final gcloudHydrated =
+        _activeGcloudPath != launchConfig.gcloudPath.trim() ||
+        _activeGcloudEnvironment.isNotEmpty;
     IapTokenProvider? startupIap;
     var replaceIap = false;
     if (_activeRelayUri.scheme == 'wss' &&
@@ -1572,6 +1606,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
         serviceAccount: serviceAccount,
         keyFilePath: keyFilePath,
         gcloudPath: _activeGcloudPath.isEmpty ? null : _activeGcloudPath,
+        gcloudEnvironment: _activeGcloudEnvironment,
       ),
     );
   }
@@ -1580,7 +1615,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
     if (_hasRuntimeIapOverride) return null;
     if (_activeIapServiceAccount != launchConfig.iapServiceAccount.trim() ||
         _activeIapKeyFilePath != launchConfig.iapKeyFilePath.trim() ||
-        _activeGcloudPath != launchConfig.gcloudPath.trim()) {
+        _activeGcloudPath != launchConfig.gcloudPath.trim() ||
+        _activeGcloudEnvironment.isNotEmpty) {
       return null;
     }
     if (launchConfig.iapTokenProviderFactory != null) {
@@ -1606,58 +1642,18 @@ final class FtermWorkspaceController extends ChangeNotifier {
     String? iapServiceAccount,
     String? iapKeyFilePath,
     String? gcloudPath,
+    Map<String, String>? gcloudEnvironment,
     bool persistCredentials = true,
   }) async {
     if (_disposed) return;
-    final hasIapUpdate =
-        iapServiceAccount != null ||
-        iapKeyFilePath != null ||
-        gcloudPath != null;
-    final nextSa = iapServiceAccount != null
-        ? iapServiceAccount.trim()
-        : _activeIapServiceAccount;
-    final nextKey = iapKeyFilePath != null
-        ? iapKeyFilePath.trim()
-        : _activeIapKeyFilePath;
-    final nextGcloud = gcloudPath != null
-        ? gcloudPath.trim()
-        : _activeGcloudPath;
-
-    if (hasIapUpdate) {
-      _validateRelayIapSelection(
-        serverUri: serverUri,
-        serviceAccount: nextSa,
-        keyFilePath: nextKey,
-      );
-    }
-    final iapChanged =
-        nextSa != _activeIapServiceAccount ||
-        nextKey != _activeIapKeyFilePath ||
-        nextGcloud != _activeGcloudPath;
-    final nextIapProvider = _buildRelayIapProvider(
+    final iap = _prepareRelayIapUpdate(
       serverUri: serverUri,
-      hasIapUpdate: hasIapUpdate,
-      iapChanged: iapChanged,
-      serviceAccount: nextSa,
-      keyFilePath: nextKey,
-      gcloudPath: nextGcloud,
+      iapServiceAccount: iapServiceAccount,
+      iapKeyFilePath: iapKeyFilePath,
+      gcloudPath: gcloudPath,
+      gcloudEnvironment: gcloudEnvironment,
     );
-
-    if (iapChanged || nextKey.isNotEmpty) {
-      _iapProviderCache.clear();
-    }
-    if (hasIapUpdate) {
-      _hasRuntimeIapOverride = true;
-    }
-    _activeIapServiceAccount = nextSa;
-    _activeIapKeyFilePath = nextKey;
-    _activeGcloudPath = nextGcloud;
-    if (nextIapProvider != null && serverUri.scheme == 'wss') {
-      _iapProviderCache[TokenAuthenticator.iapAudienceForWebSocketUri(
-            serverUri,
-          )] =
-          nextIapProvider;
-    }
+    _commitRelayIapUpdate(serverUri: serverUri, update: iap);
 
     final relayUriChanged = _activeRelayUri != serverUri;
     _activeRelayUri = serverUri;
@@ -1672,6 +1668,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     _cancelAllPendingRemoteSpawns();
     _shouldAutoConnectRelay = true;
     _statusBanner = null;
+    _lastConnectError = null;
     _applyRelayCredentialPersistence(
       serverUri: serverUri,
       clientToken: clientToken,
@@ -1683,9 +1680,119 @@ final class FtermWorkspaceController extends ChangeNotifier {
     _notifyChromeChanged();
     await repository.reconnect(
       (serverUri: serverUri, token: clientToken),
-      iapTokenProvider: nextIapProvider,
+      iapTokenProvider: iap.provider,
       replaceIapTokenProvider: true,
     );
+  }
+
+  ({
+    bool hasUpdate,
+    bool changed,
+    String serviceAccount,
+    String keyFilePath,
+    String gcloudPath,
+    Map<String, String> gcloudEnvironment,
+    IapTokenProvider? provider,
+  })
+  _prepareRelayIapUpdate({
+    required Uri serverUri,
+    required String? iapServiceAccount,
+    required String? iapKeyFilePath,
+    required String? gcloudPath,
+    required Map<String, String>? gcloudEnvironment,
+  }) {
+    final hasUpdate =
+        iapServiceAccount != null ||
+        iapKeyFilePath != null ||
+        gcloudPath != null ||
+        gcloudEnvironment != null;
+    final nextSa = iapServiceAccount?.trim() ?? _activeIapServiceAccount;
+    final nextKey = iapKeyFilePath?.trim() ?? _activeIapKeyFilePath;
+    final nextGcloud = gcloudPath?.trim() ?? _activeGcloudPath;
+    final nextGcloudEnv = gcloudEnvironment != null
+        ? _normalizeGcloudEnvironment(gcloudEnvironment)
+        : _activeGcloudEnvironment;
+    if (hasUpdate) {
+      _validateRelayIapSelection(
+        serverUri: serverUri,
+        serviceAccount: nextSa,
+        keyFilePath: nextKey,
+      );
+    }
+    final changed =
+        nextSa != _activeIapServiceAccount ||
+        nextKey != _activeIapKeyFilePath ||
+        nextGcloud != _activeGcloudPath ||
+        !mapEquals(nextGcloudEnv, _activeGcloudEnvironment);
+    final provider = _buildRelayIapProvider(
+      serverUri: serverUri,
+      hasIapUpdate: hasUpdate,
+      iapChanged: changed,
+      serviceAccount: nextSa,
+      keyFilePath: nextKey,
+      gcloudPath: nextGcloud,
+      gcloudEnvironment: nextGcloudEnv,
+    );
+    return (
+      hasUpdate: hasUpdate,
+      changed: changed,
+      serviceAccount: nextSa,
+      keyFilePath: nextKey,
+      gcloudPath: nextGcloud,
+      gcloudEnvironment: nextGcloudEnv,
+      provider: provider,
+    );
+  }
+
+  void _commitRelayIapUpdate({
+    required Uri serverUri,
+    required ({
+      bool hasUpdate,
+      bool changed,
+      String serviceAccount,
+      String keyFilePath,
+      String gcloudPath,
+      Map<String, String> gcloudEnvironment,
+      IapTokenProvider? provider,
+    })
+    update,
+  }) {
+    if (update.changed || update.keyFilePath.isNotEmpty) {
+      _iapProviderCache.clear();
+    }
+    if (update.hasUpdate) {
+      _hasRuntimeIapOverride = true;
+    }
+    _activeIapServiceAccount = update.serviceAccount;
+    _activeIapKeyFilePath = update.keyFilePath;
+    _activeGcloudPath = update.gcloudPath;
+    _activeGcloudEnvironment = update.gcloudEnvironment;
+    if (update.provider != null && serverUri.scheme == 'wss') {
+      _iapProviderCache[TokenAuthenticator.iapAudienceForWebSocketUri(
+            serverUri,
+          )] =
+          update.provider;
+    }
+  }
+
+  static Map<String, String> _normalizeGcloudEnvironment(
+    Map<String, String> raw,
+  ) {
+    if (raw.isEmpty) return const <String, String>{};
+    final out = <String, String>{};
+    for (final MapEntry(:key, :value) in raw.entries) {
+      final trimmedKey = key.trim();
+      if (!isValidEnvironmentVariableName(trimmedKey)) {
+        throw FormatException('Invalid environment variable name "$key".');
+      }
+      if (value.contains('\x00')) {
+        throw FormatException(
+          'Environment variable "$trimmedKey" must not contain NUL bytes.',
+        );
+      }
+      out[trimmedKey] = value;
+    }
+    return Map<String, String>.unmodifiable(out);
   }
 
   void _applyRelayCredentialPersistence({
@@ -1705,6 +1812,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       iapServiceAccount: _activeIapServiceAccount,
       iapKeyFilePath: _activeIapKeyFilePath,
       gcloudPath: _activeGcloudPath,
+      gcloudEnvironment: _activeGcloudEnvironment,
     );
     saveStoredRelayCredentials(_storage, _relayCredentials);
   }
@@ -1738,6 +1846,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     required String serviceAccount,
     required String keyFilePath,
     required String gcloudPath,
+    required Map<String, String> gcloudEnvironment,
   }) {
     if (serverUri.scheme != 'wss') return null;
     if (!hasIapUpdate) {
@@ -1757,6 +1866,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       serviceAccount: serviceAccount.isEmpty ? null : serviceAccount,
       keyFilePath: keyFilePath.isEmpty ? null : keyFilePath,
       gcloudPath: gcloudPath.isEmpty ? null : gcloudPath,
+      gcloudEnvironment: gcloudEnvironment,
     );
   }
 
@@ -4413,6 +4523,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   void _handleAuthAccepted() {
     _relayConnection.markAuthAccepted();
     _statusBanner = null;
+    _lastConnectError = null;
     if (!localHostDriver.isSupported &&
         _persistWebCredentialsOnAuth &&
         _activeClientToken.isNotEmpty) {
@@ -4451,6 +4562,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _handleSessionDirectory(List<SessionSummary> sessions) {
     _relayConnection.markSessionDirectoryReceived();
+    _lastConnectError = null;
     _remoteDirectorySessions
       ..clear()
       ..addAll(sessions);

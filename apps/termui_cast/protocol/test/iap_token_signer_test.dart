@@ -480,6 +480,209 @@ void main() {
         check('${childResult.stdout}'.trim()).equals('spaced-path-jwt');
       },
     );
+
+    test(
+      'gcloudEnvironment injects custom env vars and PATH overrides into gcloud subprocess and validates entries',
+      () async {
+        check(
+          () => IapJwtSigner(
+            serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+            targetAudienceUrl: 'https://relay.run.app/v1/client',
+            gcloudEnvironment: const {'BAD-KEY': '1'},
+          ),
+        ).throws<ArgumentError>();
+        check(
+          () => IapJwtSigner(
+            serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+            targetAudienceUrl: 'https://relay.run.app/v1/client',
+            gcloudEnvironment: const {'GOOD_KEY': 'has\x00nul'},
+          ),
+        ).throws<ArgumentError>();
+
+        final sandbox = Directory.systemTemp.createTempSync('iap_custom_env_');
+        addTearDown(() async {
+          if (sandbox.existsSync()) {
+            await sandbox.delete(recursive: true);
+          }
+        });
+
+        final sdkBin = Directory(
+          '${sandbox.path}${Platform.pathSeparator}sdk${Platform.pathSeparator}bin',
+        )..createSync(recursive: true);
+        final checkerDart =
+            File(
+              '${sdkBin.path}${Platform.pathSeparator}checker.dart',
+            )..writeAsStringSync(
+              'import "dart:io";\n'
+              'void main(List<String> args) {\n'
+              '  final env = Platform.environment;\n'
+              '  if (env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] != "true" ||\n'
+              '      env["CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH"] != "/etc/certificate_config.json") {\n'
+              '    stderr.writeln("ERROR: (gcloud.iam.service-accounts.sign-jwt) Access was blocked by Context Aware Access.");\n'
+              '    exit(1);\n'
+              '  }\n'
+              '  File(args.last).writeAsStringSync("signed-env-jwt\\n");\n'
+              '}\n',
+            );
+
+        final String fakeGcloudPath;
+        if (Platform.isWindows) {
+          fakeGcloudPath = '${sdkBin.path}\\gcloud.cmd';
+          File(fakeGcloudPath).writeAsStringSync(
+            '@echo off\r\n"${Platform.resolvedExecutable}" "${checkerDart.path}" %*\r\n',
+          );
+        } else {
+          fakeGcloudPath = '${sdkBin.path}/gcloud';
+          File(fakeGcloudPath).writeAsStringSync(
+            '#!/bin/sh\nexec "${Platform.resolvedExecutable}" "${checkerDart.path}" "\$@"\n',
+          );
+          Process.runSync('chmod', ['+x', fakeGcloudPath]);
+        }
+
+        // In-process run with explicit gcloudEnvironment covers both
+        // validation/immutability and PATH-based gcloud resolution.
+        final pathSep = Platform.isWindows ? ';' : ':';
+        final inProcessEnv = <String, String>{
+          'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'true',
+          'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH':
+              '/etc/certificate_config.json',
+          'PATH': '${sdkBin.path}$pathSep${Platform.environment['PATH'] ?? ''}',
+        };
+        final inProcessSigner = IapJwtSigner(
+          serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+          targetAudienceUrl: 'https://relay.run.app/v1/client',
+          gcloudEnvironment: inProcessEnv,
+        );
+        check(await inProcessSigner.getBearerToken()).equals('signed-env-jwt');
+
+        // Without gcloudEnvironment in a stripped env, gcloud fails with CAA error.
+        final probeScript =
+            File(
+              '${sandbox.path}${Platform.pathSeparator}run_env_signer.dart',
+            )..writeAsStringSync(
+              'import "dart:io";\n'
+              'import "package:termui_cast_protocol/termui_cast_protocol_io.dart";\n'
+              'Future<void> main(List<String> args) async {\n'
+              '  final explicitPath = args[0];\n'
+              '  final sdkBin = args[1];\n'
+              '  final pathSep = Platform.isWindows ? ";" : ":";\n'
+              '  final envMap = <String, String>{\n'
+              '    "CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE": "true",\n'
+              '    "CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH": "/etc/certificate_config.json",\n'
+              '    "PATH": "\$sdkBin\$pathSep\${Platform.environment["PATH"] ?? ""}",\n'
+              '  };\n'
+              '  final explicitSigner = IapJwtSigner(\n'
+              '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
+              '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
+              '    gcloudExecutable: explicitPath,\n'
+              '    gcloudEnvironment: envMap,\n'
+              '  );\n'
+              '  final t1 = await explicitSigner.getBearerToken();\n'
+              '  final autoSigner = IapJwtSigner(\n'
+              '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
+              '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
+              '    gcloudEnvironment: envMap,\n'
+              '  );\n'
+              '  final t2 = await autoSigner.getBearerToken();\n'
+              '  stdout.write("\$t1|\$t2");\n'
+              '}\n',
+            );
+
+        final packageConfigPath = Uri.parse(
+          Platform.packageConfig!,
+        ).toFilePath();
+        final childEnv = Platform.isWindows
+            ? <String, String>{
+                for (final MapEntry(:key, :value)
+                    in Platform.environment.entries)
+                  if (!key.toUpperCase().startsWith('CLOUDSDK_')) key: value,
+              }
+            : <String, String>{
+                'HOME': sandbox.path,
+                'USER': Platform.environment['USER'] ?? 'tester',
+                'PATH': '/usr/bin:/bin:/usr/sbin:/sbin',
+                'TMPDIR': sandbox.path,
+              };
+        final childResult = await Process.run(
+          Platform.resolvedExecutable,
+          <String>[
+            'run',
+            '--packages=$packageConfigPath',
+            probeScript.path,
+            fakeGcloudPath,
+            sdkBin.path,
+          ],
+          workingDirectory: Directory.current.path,
+          environment: childEnv,
+          includeParentEnvironment: false,
+        );
+        check(
+          childResult.exitCode,
+          because: 'stdout=${childResult.stdout}\nstderr=${childResult.stderr}',
+        ).equals(0);
+        check(
+          '${childResult.stdout}'.trim(),
+        ).equals('signed-env-jwt|signed-env-jwt');
+      },
+    );
+  });
+
+  group('gcloud environment text parsing and formatting', () {
+    test(
+      'parses KEY=VALUE lines with comments, export prefix, and quotes, and round-trips losslessly',
+      () {
+        const raw = '''
+# Context Aware Access flags from /etc/zshrc
+export CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE=true
+CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH="/etc/certificate_config.json"
+QUOTED_SINGLE='a=b=c'
+SPACED="  keep spaces  "
+EMPTY=
+''';
+        final parsed = parseGcloudEnvironmentText(raw);
+        check(parsed).deepEquals(<String, String>{
+          'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'true',
+          'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH':
+              '/etc/certificate_config.json',
+          'QUOTED_SINGLE': 'a=b=c',
+          'SPACED': '  keep spaces  ',
+          'EMPTY': '',
+        });
+
+        final formatted = formatGcloudEnvironmentText(parsed);
+        check(parseGcloudEnvironmentText(formatted)).deepEquals(parsed);
+        check(formatGcloudEnvironmentText(const {})).equals('');
+
+        // Outer-quote values round-trip cleanly too.
+        const quotedLiteral = <String, String>{
+          'DOUBLE_Q': '"literal"',
+          'SINGLE_Q': "'literal'",
+        };
+        check(
+          parseGcloudEnvironmentText(
+            formatGcloudEnvironmentText(quotedLiteral),
+          ),
+        ).deepEquals(quotedLiteral);
+      },
+    );
+
+    test('rejects malformed lines, invalid variable names, and NUL bytes', () {
+      check(
+        () => parseGcloudEnvironmentText('NO_EQUALS_SIGN'),
+      ).throws<FormatException>();
+      check(
+        () => parseGcloudEnvironmentText('=missing-key'),
+      ).throws<FormatException>();
+      check(
+        () => parseGcloudEnvironmentText('1INVALID=value'),
+      ).throws<FormatException>();
+      check(
+        () => parseGcloudEnvironmentText('BAD-NAME=value'),
+      ).throws<FormatException>();
+      check(
+        () => parseGcloudEnvironmentText('GOOD=bad\x00value'),
+      ).throws<FormatException>();
+    });
   });
 
   group('gcloud executable probing and resolution', () {

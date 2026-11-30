@@ -502,6 +502,11 @@ final class IapJwtSigner {
   /// Executable invoked for `gcloud` signing when no custom [ProcessRunner] is provided.
   final String gcloudExecutable;
 
+  /// Extra environment variables merged onto `Platform.environment` when
+  /// spawning the `gcloud` subprocess (e.g. `CLOUDSDK_CONTEXT_AWARE_*` or
+  /// `HTTPS_PROXY` on GUI launches that do not source shell init files).
+  final Map<String, String> gcloudEnvironment;
+
   final Clock _clock;
   final ProcessRunner? _customProcessRunner;
 
@@ -518,9 +523,11 @@ final class IapJwtSigner {
     this.refreshMargin = const Duration(minutes: 5),
     this.signTimeout = const Duration(seconds: 10),
     this.gcloudExecutable = 'gcloud',
+    Map<String, String> gcloudEnvironment = const <String, String>{},
     Clock clock = const Clock(),
     ProcessRunner? processRunner,
   }) : serviceAccount = _normalizeOptional(serviceAccount),
+       gcloudEnvironment = _validateGcloudEnvironment(gcloudEnvironment),
        _clock = clock,
        _customProcessRunner = processRunner {
     if ((this.serviceAccount == null) == (serviceAccountKey == null)) {
@@ -553,11 +560,35 @@ final class IapJwtSigner {
     }
   }
 
+  static Map<String, String> _validateGcloudEnvironment(
+    Map<String, String> raw,
+  ) {
+    if (raw.isEmpty) return const <String, String>{};
+    for (final MapEntry(:key, :value) in raw.entries) {
+      if (!isValidEnvironmentVariableName(key)) {
+        throw ArgumentError.value(
+          key,
+          'gcloudEnvironment',
+          'Invalid environment variable name.',
+        );
+      }
+      if (value.contains('\x00')) {
+        throw ArgumentError.value(
+          key,
+          'gcloudEnvironment',
+          'Environment variable value must not contain NUL bytes.',
+        );
+      }
+    }
+    return Map<String, String>.unmodifiable(raw);
+  }
+
   static Future<ProcessResult> _runProcessWithTimeout(
     String executable,
     List<String> arguments,
     Duration timeout, {
     String? workingDirectory,
+    Map<String, String>? environment,
   }) async {
     final Process process;
     try {
@@ -566,12 +597,14 @@ final class IapJwtSigner {
               'cmd.exe',
               <String>['/d', '/c', 'call', executable, ...arguments],
               workingDirectory: workingDirectory,
+              environment: environment,
               runInShell: false,
             )
           : await Process.start(
               executable,
               arguments,
               workingDirectory: workingDirectory,
+              environment: environment,
             );
     } on ProcessException catch (e) {
       throw ProcessException(
@@ -581,6 +614,7 @@ final class IapJwtSigner {
         e.errorCode,
       );
     }
+    unawaited(process.stdin.close().catchError((Object _) {}));
     final stdoutFuture = process.stdout
         .transform(systemEncoding.decoder)
         .join()
@@ -672,7 +706,12 @@ final class IapJwtSigner {
 
   String _resolveSignerExecutable(ProcessRunner? runner) {
     if (runner != null) return gcloudExecutable;
-    if (gcloudExecutable == 'gcloud') return resolveGcloudExecutable();
+    if (gcloudExecutable == 'gcloud') {
+      final env = gcloudEnvironment.isEmpty
+          ? null
+          : <String, String>{...Platform.environment, ...gcloudEnvironment};
+      return resolveGcloudExecutable(environment: env);
+    }
     return expandHomePath(gcloudExecutable);
   }
 
@@ -708,6 +747,7 @@ final class IapJwtSigner {
               args,
               signTimeout,
               workingDirectory: tempDir.path,
+              environment: gcloudEnvironment.isEmpty ? null : gcloudEnvironment,
             );
       if (result.exitCode != 0) {
         final stderrText = '${result.stderr}'.trim();

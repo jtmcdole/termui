@@ -161,7 +161,13 @@ void _definePreferencesAndCliHygieneTests() {
         environment: const {},
         canonicalizePath: (raw) => '/abs/work/${raw.replaceFirst('./', '')}',
         iapProviderBuilder:
-            ({required serverUri, serviceAccount, keyFilePath, gcloudPath}) =>
+            ({
+              required serverUri,
+              serviceAccount,
+              keyFilePath,
+              gcloudPath,
+              gcloudEnvironment = const {},
+            }) =>
                 () async => 'iap-jwt:$keyFilePath',
         onCliSecretWarning: (_) {},
       );
@@ -193,7 +199,13 @@ void _definePreferencesAndCliHygieneTests() {
         canonicalizePath: (raw) => '/home/dev/$raw',
         secretFileReader: (path) => 'secret-from-$path',
         iapProviderBuilder:
-            ({required serverUri, serviceAccount, keyFilePath, gcloudPath}) =>
+            ({
+              required serverUri,
+              serviceAccount,
+              keyFilePath,
+              gcloudPath,
+              gcloudEnvironment = const {},
+            }) =>
                 () async => 'jwt',
       );
       expect(
