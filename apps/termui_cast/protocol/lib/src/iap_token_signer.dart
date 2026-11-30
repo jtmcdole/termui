@@ -691,7 +691,11 @@ final class IapJwtSigner {
     if (runner != null) return gcloudExecutable;
     final env = gcloudEnvironment.isEmpty
         ? null
-        : <String, String>{...Platform.environment, ...gcloudEnvironment};
+        : EnvironmentOverrides.merge(
+            Platform.environment,
+            gcloudEnvironment,
+            caseInsensitive: Platform.isWindows,
+          );
     if (gcloudExecutable == 'gcloud') {
       return resolveGcloudExecutable(environment: env);
     }

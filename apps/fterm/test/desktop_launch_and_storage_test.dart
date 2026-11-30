@@ -2697,6 +2697,28 @@ void _definePersistentIapAndGcloudTests() {
           ),
         );
 
+        // Leaving invalid text in the hidden Service Account env field does not
+        // block connecting after switching to None, and preserves saved env.
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-gcloud-env-field')),
+          'INVALID_HIDDEN_LINE',
+        );
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('connect-iap-mode-none')),
+        );
+        await tester.tap(find.byKey(const ValueKey('connect-iap-mode-none')));
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('connect-submit-button')),
+        );
+        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await settleCastApp(tester, cycles: 3);
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-connect')),
+          findsNothing,
+        );
+        expect(workspace!.activeGcloudEnvironment, equals(expectedEnv));
+
         await tester.pumpWidget(const SizedBox.shrink());
         await settleCastApp(tester, cycles: 2);
       },

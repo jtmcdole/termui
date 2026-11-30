@@ -44,6 +44,30 @@ abstract final class EnvironmentOverrides {
     return Map<String, String>.unmodifiable(environment);
   }
 
+  /// Merges [overrides] on top of [base], replacing matching keys
+  /// case-insensitively when [caseInsensitive] is `true` (Windows).
+  static Map<String, String> merge(
+    Map<String, String> base,
+    Map<String, String> overrides, {
+    bool caseInsensitive = false,
+  }) {
+    if (overrides.isEmpty) return Map<String, String>.unmodifiable(base);
+    if (!caseInsensitive) {
+      return Map<String, String>.unmodifiable(<String, String>{
+        ...base,
+        ...overrides,
+      });
+    }
+    final overrideKeysLower = <String>{
+      for (final key in overrides.keys) key.toLowerCase(),
+    };
+    return Map<String, String>.unmodifiable(<String, String>{
+      for (final MapEntry(:key, :value) in base.entries)
+        if (!overrideKeysLower.contains(key.toLowerCase())) key: value,
+      ...overrides,
+    });
+  }
+
   /// Parses newline-delimited `KEY=VALUE` environment overrides.
   ///
   /// Blank lines and `#` comments are ignored. An optional leading `export `

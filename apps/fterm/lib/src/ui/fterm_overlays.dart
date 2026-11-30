@@ -414,16 +414,13 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
       );
     }
     final gcloudOverride = _gcloudPathCtrl.text.trim();
-    final gcloudEnvironment = EnvironmentOverrides.parseText(
-      _gcloudEnvCtrl.text,
-    );
     switch (_iapMode) {
       case _ConnectIapMode.none:
         return (
           serviceAccount: '',
           keyFilePath: '',
           gcloudPath: gcloudOverride,
-          gcloudEnvironment: gcloudEnvironment,
+          gcloudEnvironment: null,
         );
       case _ConnectIapMode.serviceAccount:
         final sa = _iapSaCtrl.text.trim();
@@ -432,6 +429,9 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
             'Enter a GCP service account email or select None.',
           );
         }
+        final gcloudEnvironment = EnvironmentOverrides.parseText(
+          _gcloudEnvCtrl.text,
+        );
         return (
           serviceAccount: sa,
           keyFilePath: '',
@@ -449,7 +449,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
           serviceAccount: '',
           keyFilePath: keyPath,
           gcloudPath: gcloudOverride,
-          gcloudEnvironment: gcloudEnvironment,
+          gcloudEnvironment: null,
         );
     }
   }

@@ -715,6 +715,43 @@ EMPTY=
         ).throws<ArgumentError>();
       },
     );
+
+    test(
+      'merge replaces mixed-case keys on Windows so PATH/USERPROFILE overrides win',
+      () {
+        final mergedWin = EnvironmentOverrides.merge(
+          const {
+            'Path': r'C:\Windows\System32',
+            'UserProfile': r'C:\Users\old',
+            'KEEP': 'yes',
+          },
+          const {'PATH': r'C:\Custom\sdk\bin', 'USERPROFILE': r'C:\Users\new'},
+          caseInsensitive: true,
+        );
+        check(mergedWin).deepEquals(<String, String>{
+          'KEEP': 'yes',
+          'PATH': r'C:\Custom\sdk\bin',
+          'USERPROFILE': r'C:\Users\new',
+        });
+        check(
+          probeGcloudExecutable(
+            environment: mergedWin,
+            fileExists: (p) => p == r'C:\Custom\sdk\bin\gcloud.cmd',
+            operatingSystem: 'windows',
+          ),
+        ).equals(r'C:\Custom\sdk\bin\gcloud.cmd');
+
+        // Case-sensitive POSIX merge keeps distinct casing intact.
+        final mergedPosix = EnvironmentOverrides.merge(
+          const {'Path': '/old', 'PATH': '/usr/bin'},
+          const {'PATH': '/custom/bin'},
+          caseInsensitive: false,
+        );
+        check(
+          mergedPosix,
+        ).deepEquals(<String, String>{'Path': '/old', 'PATH': '/custom/bin'});
+      },
+    );
   });
 
   group('gcloud executable probing and resolution', () {
