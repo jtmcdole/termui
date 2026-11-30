@@ -1,3 +1,7 @@
+## 0.10.2
+
+ - **FEAT**(fterm): add gcloud environment overrides and surface relay connect errors (#585).
+
 ## 0.10.1
 
  - **FIX**(test): dispose winSvc lock handle before Windows swap rollback test.

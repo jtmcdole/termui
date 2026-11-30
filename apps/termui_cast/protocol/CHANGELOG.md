@@ -1,3 +1,7 @@
+## 0.7.1
+
+ - **FEAT**(fterm): add gcloud environment overrides and surface relay connect errors (#585).
+
 ## 0.7.0
 
 > Note: This release has breaking changes.

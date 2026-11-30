@@ -1,3 +1,7 @@
+## 0.6.2
+
+ - Update a dependency to the latest release.
+
 ## 0.6.1
 
  - **FIX**(review): allow signed int32 KittyPlacement.gridCol in AuthoritativeTerminal.

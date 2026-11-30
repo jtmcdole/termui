@@ -15,6 +15,43 @@ Packages with breaking changes:
 
 Packages with other changes:
 
+ - [`fterm` - `v0.10.2`](#fterm---v0102)
+ - [`termui_cast_protocol` - `v0.7.1`](#termui_cast_protocol---v071)
+ - [`termui_cast_server` - `v0.5.2`](#termui_cast_server---v052)
+ - [`termui_caster_cli` - `v0.6.2`](#termui_caster_cli---v062)
+ - [`termui_cast_client_core` - `v0.6.2`](#termui_cast_client_core---v062)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_cast_server` - `v0.5.2`
+ - `termui_caster_cli` - `v0.6.2`
+ - `termui_cast_client_core` - `v0.6.2`
+
+---
+
+#### `fterm` - `v0.10.2`
+
+ - **FEAT**(fterm): add gcloud environment overrides and surface relay connect errors (#585).
+
+#### `termui_cast_protocol` - `v0.7.1`
+
+ - **FEAT**(fterm): add gcloud environment overrides and surface relay connect errors (#585).
+
+
+## 2026-11-30
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
  - [`termui_flutter` - `v0.19.1`](#termui_flutter---v0191)
 
 ---
