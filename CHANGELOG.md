@@ -3,6 +3,28 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-11-30
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`termui_flutter` - `v0.19.1`](#termui_flutter---v0191)
+
+---
+
+#### `termui_flutter` - `v0.19.1`
+
+ - **FIX**(termui_flutter): default FlutterGpuShaderBackend to texture ring on all desktop platforms (#587).
+ - **FIX**(termui_flutter): stop Kitty canvasOnly fallback storms and cap subpixel drawRects.
+
+
 ## 2026-11-29
 
 ### Changes

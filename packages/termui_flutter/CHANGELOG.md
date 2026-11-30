@@ -1,3 +1,8 @@
+## 0.19.1
+
+ - **FIX**(termui_flutter): default FlutterGpuShaderBackend to texture ring on all desktop platforms (#587).
+ - **FIX**(termui_flutter): stop Kitty canvasOnly fallback storms and cap subpixel drawRects.
+
 ## 0.19.0
 
 > Note: This release has breaking changes.
