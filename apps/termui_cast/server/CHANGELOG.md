@@ -1,3 +1,7 @@
+## 0.5.2
+
+ - Update a dependency to the latest release.
+
 ## 0.5.1
 
  - **REFACTOR**(termui_cast_server): gate 0x1E on kittyStateProtocolVersion and add 2x2 N/N-1 matrix.
