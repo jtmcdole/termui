@@ -576,6 +576,8 @@ void main() {
         check(await tildeSigner.getBearerToken()).equals('signed-env-jwt');
 
         // Without gcloudEnvironment in a stripped env, gcloud fails with CAA error.
+        // With gcloudEnvironment, mixed-case parent collisions on Windows are
+        // deduplicated and overridden cleanly.
         final probeScript =
             File(
               '${sandbox.path}${Platform.pathSeparator}run_env_signer.dart',
@@ -591,6 +593,16 @@ void main() {
               '    "CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH": "/etc/certificate_config.json",\n'
               '    "PATH": "\$sdkBin\$pathSep\${Platform.environment["PATH"] ?? ""}",\n'
               '  };\n'
+              '  final withoutEnvSigner = IapJwtSigner(\n'
+              '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
+              '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
+              '    gcloudExecutable: explicitPath,\n'
+              '  );\n'
+              '  try {\n'
+              '    await withoutEnvSigner.getBearerToken();\n'
+              '    stderr.writeln("Expected failure without gcloudEnvironment");\n'
+              '    exit(1);\n'
+              '  } on ProcessException catch (_) {}\n'
               '  final explicitSigner = IapJwtSigner(\n'
               '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
               '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
@@ -616,12 +628,14 @@ void main() {
                 for (final MapEntry(:key, :value)
                     in Platform.environment.entries)
                   if (!key.toUpperCase().startsWith('CLOUDSDK_')) key: value,
+                'cloudsdk_context_aware_use_client_certificate': 'false',
               }
             : <String, String>{
                 'HOME': sandbox.path,
                 'USER': Platform.environment['USER'] ?? 'tester',
                 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin',
                 'TMPDIR': sandbox.path,
+                'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'false',
               };
         final childResult = await Process.run(
           Platform.resolvedExecutable,

@@ -572,6 +572,7 @@ final class IapJwtSigner {
     Duration timeout, {
     String? workingDirectory,
     Map<String, String>? environment,
+    bool includeParentEnvironment = true,
   }) async {
     final Process process;
     try {
@@ -581,6 +582,7 @@ final class IapJwtSigner {
               <String>['/d', '/c', 'call', executable, ...arguments],
               workingDirectory: workingDirectory,
               environment: environment,
+              includeParentEnvironment: includeParentEnvironment,
               runInShell: false,
             )
           : await Process.start(
@@ -588,6 +590,7 @@ final class IapJwtSigner {
               arguments,
               workingDirectory: workingDirectory,
               environment: environment,
+              includeParentEnvironment: includeParentEnvironment,
             );
     } on ProcessException catch (e) {
       throw ProcessException(
@@ -687,19 +690,15 @@ final class IapJwtSigner {
     return '$signingInput.${_base64UrlNoPad(signature)}';
   }
 
-  String _resolveSignerExecutable(ProcessRunner? runner) {
+  String _resolveSignerExecutable(
+    ProcessRunner? runner, {
+    Map<String, String>? mergedEnvironment,
+  }) {
     if (runner != null) return gcloudExecutable;
-    final env = gcloudEnvironment.isEmpty
-        ? null
-        : EnvironmentOverrides.merge(
-            Platform.environment,
-            gcloudEnvironment,
-            caseInsensitive: Platform.isWindows,
-          );
     if (gcloudExecutable == 'gcloud') {
-      return resolveGcloudExecutable(environment: env);
+      return resolveGcloudExecutable(environment: mergedEnvironment);
     }
-    return expandHomePath(gcloudExecutable, environment: env);
+    return expandHomePath(gcloudExecutable, environment: mergedEnvironment);
   }
 
   Future<String> _signWithGcloud(
@@ -717,7 +716,17 @@ final class IapJwtSigner {
       await claimFile.writeAsString(claimJson, flush: true);
 
       final runner = _customProcessRunner;
-      final attemptedExecutable = _resolveSignerExecutable(runner);
+      final mergedEnvironment = runner == null && gcloudEnvironment.isNotEmpty
+          ? EnvironmentOverrides.merge(
+              Platform.environment,
+              gcloudEnvironment,
+              caseInsensitive: Platform.isWindows,
+            )
+          : null;
+      final attemptedExecutable = _resolveSignerExecutable(
+        runner,
+        mergedEnvironment: mergedEnvironment,
+      );
       final args = <String>[
         'iam',
         'service-accounts',
@@ -734,7 +743,8 @@ final class IapJwtSigner {
               args,
               signTimeout,
               workingDirectory: tempDir.path,
-              environment: gcloudEnvironment.isEmpty ? null : gcloudEnvironment,
+              environment: mergedEnvironment,
+              includeParentEnvironment: mergedEnvironment == null,
             );
       if (result.exitCode != 0) {
         final stderrText = '${result.stderr}'.trim();

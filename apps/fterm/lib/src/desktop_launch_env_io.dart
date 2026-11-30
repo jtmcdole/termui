@@ -127,16 +127,24 @@ IapTokenProvider? buildPlatformIapTokenProvider({
   final parsedKey = (trimmedKey == null || trimmedKey.isEmpty)
       ? null
       : _loadCachedIapKeySync(expandHomePath(trimmedKey));
+  final overrides = gcloudEnvironment ?? const <String, String>{};
+  final mergedEnv = overrides.isEmpty
+      ? null
+      : EnvironmentOverrides.merge(
+          Platform.environment,
+          overrides,
+          caseInsensitive: Platform.isWindows,
+        );
   final trimmedGcloud = gcloudPath?.trim();
   final resolvedGcloud = (trimmedGcloud != null && trimmedGcloud.isNotEmpty)
-      ? expandHomePath(trimmedGcloud)
+      ? expandHomePath(trimmedGcloud, environment: mergedEnv)
       : 'gcloud';
   return IapJwtSigner(
     serviceAccount: serviceAccount,
     serviceAccountKey: parsedKey,
     targetAudienceUrl: TokenAuthenticator.iapAudienceForWebSocketUri(serverUri),
     gcloudExecutable: resolvedGcloud,
-    gcloudEnvironment: gcloudEnvironment ?? const <String, String>{},
+    gcloudEnvironment: overrides,
     clock: clock,
     processRunner: processRunner,
   ).getBearerToken;

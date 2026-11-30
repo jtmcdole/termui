@@ -989,6 +989,37 @@ void _defineDesktopIapLaunchTests() {
         await cliAccountCfg.iapTokenProvider!(),
         equals('gcloud-signed-jwt'),
       );
+
+      // 4. buildPlatformIapTokenProvider expands ~/ gcloudPath using gcloudEnvironment HOME/USERPROFILE overrides.
+      String? capturedGcloudExecutable;
+      final overrideHome = Platform.isWindows
+          ? r'C:\override-home'
+          : '/override-home';
+      final overrideProvider = buildPlatformIapTokenProvider(
+        serverUri: Uri.parse('wss://relay.run.app/v1/client'),
+        serviceAccount: 'cli-sa@proj.iam.gserviceaccount.com',
+        gcloudPath: Platform.isWindows
+            ? r'~\custom-sdk\bin\gcloud.cmd'
+            : '~/custom-sdk/bin/gcloud',
+        gcloudEnvironment: Platform.isWindows
+            ? <String, String>{'USERPROFILE': overrideHome}
+            : <String, String>{'HOME': overrideHome},
+        clock: Clock.fixed(DateTime.utc(2026, 11, 10)),
+        processRunner: (executable, arguments) async {
+          capturedGcloudExecutable = executable;
+          await File(arguments.last).writeAsString('tilde-env-jwt\n');
+          return ProcessResult(1, 0, '', '');
+        },
+      );
+      expect(await overrideProvider!(), equals('tilde-env-jwt'));
+      expect(
+        capturedGcloudExecutable,
+        equals(
+          Platform.isWindows
+              ? r'C:\override-home\custom-sdk\bin\gcloud.cmd'
+              : '/override-home/custom-sdk/bin/gcloud',
+        ),
+      );
     });
 
     test('rejects conflicting flags, ws:// CLI flags, invalid emails, and bad key files', () {
@@ -2586,7 +2617,7 @@ void _definePersistentIapAndGcloudTests() {
           'fterm_gcloud_env_ui_',
         );
         addTearDown(() => tempDir.deleteSync(recursive: true));
-        final settingsFile = File('${tempDir.path}/settings.json');
+        final settingsFile = File(p.join(tempDir.path, 'settings.json'));
         final fileStorage = FileSettingsStorage(settingsFile);
 
         final harness = AppThreeWayWsHarness();
@@ -2666,6 +2697,7 @@ void _definePersistentIapAndGcloudTests() {
         );
         await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
         await settleCastApp(tester, cycles: 4);
+        await tester.runAsync(fileStorage.flush);
 
         const expectedEnv = {
           'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'true',
@@ -2713,6 +2745,7 @@ void _definePersistentIapAndGcloudTests() {
         );
         await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
         await settleCastApp(tester, cycles: 3);
+        await tester.runAsync(fileStorage.flush);
         expect(
           find.byKey(const ValueKey('fterm-overlay-connect')),
           findsNothing,
