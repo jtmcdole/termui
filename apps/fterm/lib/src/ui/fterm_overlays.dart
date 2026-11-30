@@ -372,7 +372,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     _iapKeyCtrl = TextEditingController(text: ws.activeIapKeyFilePath);
     _gcloudPathCtrl = TextEditingController(text: ws.activeGcloudPath);
     _gcloudEnvCtrl = TextEditingController(
-      text: formatGcloudEnvironmentText(ws.activeGcloudEnvironment),
+      text: EnvironmentOverrides.formatText(ws.activeGcloudEnvironment),
     );
     if (ws.activeIapKeyFilePath.isNotEmpty) {
       _iapMode = _ConnectIapMode.keyFile;
@@ -414,7 +414,9 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
       );
     }
     final gcloudOverride = _gcloudPathCtrl.text.trim();
-    final gcloudEnvironment = parseGcloudEnvironmentText(_gcloudEnvCtrl.text);
+    final gcloudEnvironment = EnvironmentOverrides.parseText(
+      _gcloudEnvCtrl.text,
+    );
     switch (_iapMode) {
       case _ConnectIapMode.none:
         return (

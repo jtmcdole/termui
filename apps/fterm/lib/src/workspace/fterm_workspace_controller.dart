@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart'
     show ChangeNotifier, VoidCallback, listEquals, mapEquals;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, ServicesBinding;
+import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_audio_flutter/termui_audio_flutter.dart';
@@ -876,16 +877,31 @@ final class FtermWorkspaceController extends ChangeNotifier {
   String? get statusBanner => _statusBanner;
 
   /// Latest local-only transport or IAP dial failure message, cleared on
-  /// authentication or explicit reconnect (never written to diagnostic logs).
+  /// authentication, fatal auth error, or explicit reconnect (never written to
+  /// diagnostic logs).
   String? get lastConnectError => _lastConnectError;
+
+  /// First non-empty line of [lastConnectError] for compact status tooltips.
+  String? get lastConnectErrorSummary {
+    final error = _lastConnectError;
+    if (error == null) return null;
+    for (final line in error.split('\n')) {
+      final trimmed = line.trim();
+      if (trimmed.isNotEmpty) return trimmed;
+    }
+    return error;
+  }
 
   /// Records a transport or IAP connect [error] into the zero-PII diagnostic
   /// log and exposes a concise local error message for the Connect UI.
+  ///
+  /// Repeated calls with an identical formatted message are idempotent so
+  /// reconnect backoff loops do not flood [diagnosticLog].
   void recordRelayConnectError(Object error) {
     if (_disposed) return;
-    diagnosticLog.record(DiagnosticEventKind.relayConnectFailed);
     final formatted = _formatConnectError(error);
     if (_lastConnectError == formatted) return;
+    diagnosticLog.record(DiagnosticEventKind.relayConnectFailed);
     _lastConnectError = formatted;
     _notifyChromeChanged();
   }
@@ -894,7 +910,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
     final raw = '$error'.trim();
     if (raw.isEmpty) return 'Relay connection failed.';
     const maxLength = 400;
-    return raw.length <= maxLength ? raw : '${raw.substring(0, maxLength)}...';
+    final graphemes = raw.characters;
+    if (graphemes.length <= maxLength) return raw;
+    return '${graphemes.take(maxLength)}...';
   }
 
   /// Queued files staged for the [FtermOverlay.fileUpload] dialog.
@@ -944,7 +962,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Active custom `gcloud` executable path override (`''` for auto-probing).
   String get activeGcloudPath => _activeGcloudPath;
 
-  /// Active extra environment variables passed to the `gcloud` IAP signer.
+  /// Active unmodifiable map of extra environment variables passed to the
+  /// `gcloud` IAP signer.
   Map<String, String> get activeGcloudEnvironment => _activeGcloudEnvironment;
 
   /// Probes `PATH` and standard SDK locations for an installed `gcloud`
@@ -1635,6 +1654,12 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// Connects or reconnects the relay client repository using explicit credentials
   /// and optionally persists them to `0600` desktop storage.
+  ///
+  /// Optional IAP parameters use patch semantics: passing `null` preserves the
+  /// active value, while passing an empty string (or empty map for
+  /// [gcloudEnvironment]) clears it. Throws [FormatException] for invalid relay
+  /// IAP combinations and [ArgumentError] for invalid [gcloudEnvironment] keys
+  /// or values.
   Future<void> connectRelay({
     required Uri serverUri,
     required String clientToken,
@@ -1710,9 +1735,15 @@ final class FtermWorkspaceController extends ChangeNotifier {
     final nextKey = iapKeyFilePath?.trim() ?? _activeIapKeyFilePath;
     final nextGcloud = gcloudPath?.trim() ?? _activeGcloudPath;
     final nextGcloudEnv = gcloudEnvironment != null
-        ? _normalizeGcloudEnvironment(gcloudEnvironment)
+        ? EnvironmentOverrides.validate(
+            gcloudEnvironment,
+            argumentName: 'gcloudEnvironment',
+          )
         : _activeGcloudEnvironment;
-    if (hasUpdate) {
+    final hasExplicitIapCredentialUpdate =
+        iapServiceAccount != null || iapKeyFilePath != null;
+    if (hasExplicitIapCredentialUpdate ||
+        (hasUpdate && serverUri.scheme == 'wss')) {
       _validateRelayIapSelection(
         serverUri: serverUri,
         serviceAccount: nextSa,
@@ -1773,26 +1804,6 @@ final class FtermWorkspaceController extends ChangeNotifier {
           )] =
           update.provider;
     }
-  }
-
-  static Map<String, String> _normalizeGcloudEnvironment(
-    Map<String, String> raw,
-  ) {
-    if (raw.isEmpty) return const <String, String>{};
-    final out = <String, String>{};
-    for (final MapEntry(:key, :value) in raw.entries) {
-      final trimmedKey = key.trim();
-      if (!isValidEnvironmentVariableName(trimmedKey)) {
-        throw FormatException('Invalid environment variable name "$key".');
-      }
-      if (value.contains('\x00')) {
-        throw FormatException(
-          'Environment variable "$trimmedKey" must not contain NUL bytes.',
-        );
-      }
-      out[trimmedKey] = value;
-    }
-    return Map<String, String>.unmodifiable(out);
   }
 
   void _applyRelayCredentialPersistence({
@@ -4549,6 +4560,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (CastClientRepository.isFatalAuthErrorCode(code)) {
       diagnosticLog.record(DiagnosticEventKind.relayAuthFailed);
       _cancelAllPendingRemoteSpawns();
+      _lastConnectError = null;
       _relayConnection.markAuthFailed(message);
       _notifyChromeChanged();
       return;

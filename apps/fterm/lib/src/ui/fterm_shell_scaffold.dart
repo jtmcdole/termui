@@ -2046,9 +2046,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ClientConnectionState.reconnecting => (
         Icons.cloud_sync_outlined,
         Color(theme.resolveAnsi256(3).argb),
-        switch (widget.workspace.lastConnectError) {
-          final err? =>
-            'Relay connecting — ${err.split('\n').first} (Ctrl+\\ c)',
+        switch (widget.workspace.lastConnectErrorSummary) {
+          final summary? => 'Relay connecting — $summary (Ctrl+\\ c)',
           null => 'Relay connecting — configure (Ctrl+\\ c)',
         },
       ),

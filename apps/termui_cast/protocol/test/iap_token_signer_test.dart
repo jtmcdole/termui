@@ -498,6 +498,13 @@ void main() {
             gcloudEnvironment: const {'GOOD_KEY': 'has\x00nul'},
           ),
         ).throws<ArgumentError>();
+        check(
+          () => IapJwtSigner(
+            serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+            targetAudienceUrl: 'https://relay.run.app/v1/client',
+            gcloudEnvironment: const {'GOOD_KEY': 'line1\nINJECT=2'},
+          ),
+        ).throws<ArgumentError>();
 
         final sandbox = Directory.systemTemp.createTempSync('iap_custom_env_');
         addTearDown(() async {
@@ -540,13 +547,16 @@ void main() {
         }
 
         // In-process run with explicit gcloudEnvironment covers both
-        // validation/immutability and PATH-based gcloud resolution.
+        // validation/immutability, ~/ expansion via overridden HOME/USERPROFILE,
+        // and PATH-based gcloud resolution.
         final pathSep = Platform.isWindows ? ';' : ':';
         final inProcessEnv = <String, String>{
           'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'true',
           'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH':
               '/etc/certificate_config.json',
           'PATH': '${sdkBin.path}$pathSep${Platform.environment['PATH'] ?? ''}',
+          'HOME': sandbox.path,
+          if (Platform.isWindows) 'USERPROFILE': sandbox.path,
         };
         final inProcessSigner = IapJwtSigner(
           serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
@@ -554,6 +564,16 @@ void main() {
           gcloudEnvironment: inProcessEnv,
         );
         check(await inProcessSigner.getBearerToken()).equals('signed-env-jwt');
+
+        final tildeSigner = IapJwtSigner(
+          serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+          targetAudienceUrl: 'https://relay.run.app/v1/client',
+          gcloudExecutable: Platform.isWindows
+              ? r'~\sdk\bin\gcloud.cmd'
+              : '~/sdk/bin/gcloud',
+          gcloudEnvironment: inProcessEnv,
+        );
+        check(await tildeSigner.getBearerToken()).equals('signed-env-jwt');
 
         // Without gcloudEnvironment in a stripped env, gcloud fails with CAA error.
         final probeScript =
@@ -627,7 +647,7 @@ void main() {
     );
   });
 
-  group('gcloud environment text parsing and formatting', () {
+  group('EnvironmentOverrides parsing, validation, and formatting', () {
     test(
       'parses KEY=VALUE lines with comments, export prefix, and quotes, and round-trips losslessly',
       () {
@@ -639,7 +659,7 @@ QUOTED_SINGLE='a=b=c'
 SPACED="  keep spaces  "
 EMPTY=
 ''';
-        final parsed = parseGcloudEnvironmentText(raw);
+        final parsed = EnvironmentOverrides.parseText(raw);
         check(parsed).deepEquals(<String, String>{
           'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'true',
           'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH':
@@ -649,9 +669,9 @@ EMPTY=
           'EMPTY': '',
         });
 
-        final formatted = formatGcloudEnvironmentText(parsed);
-        check(parseGcloudEnvironmentText(formatted)).deepEquals(parsed);
-        check(formatGcloudEnvironmentText(const {})).equals('');
+        final formatted = EnvironmentOverrides.formatText(parsed);
+        check(EnvironmentOverrides.parseText(formatted)).deepEquals(parsed);
+        check(EnvironmentOverrides.formatText(const {})).equals('');
 
         // Outer-quote values round-trip cleanly too.
         const quotedLiteral = <String, String>{
@@ -659,30 +679,42 @@ EMPTY=
           'SINGLE_Q': "'literal'",
         };
         check(
-          parseGcloudEnvironmentText(
-            formatGcloudEnvironmentText(quotedLiteral),
+          EnvironmentOverrides.parseText(
+            EnvironmentOverrides.formatText(quotedLiteral),
           ),
         ).deepEquals(quotedLiteral);
       },
     );
 
-    test('rejects malformed lines, invalid variable names, and NUL bytes', () {
-      check(
-        () => parseGcloudEnvironmentText('NO_EQUALS_SIGN'),
-      ).throws<FormatException>();
-      check(
-        () => parseGcloudEnvironmentText('=missing-key'),
-      ).throws<FormatException>();
-      check(
-        () => parseGcloudEnvironmentText('1INVALID=value'),
-      ).throws<FormatException>();
-      check(
-        () => parseGcloudEnvironmentText('BAD-NAME=value'),
-      ).throws<FormatException>();
-      check(
-        () => parseGcloudEnvironmentText('GOOD=bad\x00value'),
-      ).throws<FormatException>();
-    });
+    test(
+      'rejects malformed lines, invalid variable names, line breaks, and NUL bytes',
+      () {
+        check(
+          () => EnvironmentOverrides.parseText('NO_EQUALS_SIGN'),
+        ).throws<FormatException>();
+        check(
+          () => EnvironmentOverrides.parseText('=missing-key'),
+        ).throws<FormatException>();
+        check(
+          () => EnvironmentOverrides.parseText('1INVALID=value'),
+        ).throws<FormatException>();
+        check(
+          () => EnvironmentOverrides.parseText('BAD-NAME=value'),
+        ).throws<FormatException>();
+        check(
+          () => EnvironmentOverrides.parseText('GOOD=bad\x00value'),
+        ).throws<FormatException>();
+        check(
+          () => EnvironmentOverrides.formatText(const {'A': '1\nB=2'}),
+        ).throws<ArgumentError>();
+        check(
+          () => EnvironmentOverrides.formatText(const {'A': '1\r2'}),
+        ).throws<ArgumentError>();
+        check(
+          () => EnvironmentOverrides.formatText(const {'#COMMENT': 'x'}),
+        ).throws<ArgumentError>();
+      },
+    );
   });
 
   group('gcloud executable probing and resolution', () {

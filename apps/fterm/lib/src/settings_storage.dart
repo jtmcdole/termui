@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart'
-    show isValidEnvironmentVariableName;
+    show EnvironmentOverrides;
 import 'package:termui_flutter/termui_flutter.dart'
     show ShaderAnimationMode, ShaderBackendKind;
 
@@ -1151,6 +1151,7 @@ final class FtermPreferences {
 /// Relay connection credentials persisted in `0600` desktop storage (or
 /// tab-scoped `window.sessionStorage` on Web, scoped to the matching relay URL)
 /// when the user connects to a relay from the UI or configures caster sharing.
+@immutable
 final class RelayCredentials {
   /// Empty credentials placeholder.
   static const RelayCredentials empty = RelayCredentials();
@@ -1178,6 +1179,11 @@ final class RelayCredentials {
   final Map<String, String> gcloudEnvironment;
 
   /// Creates an immutable [RelayCredentials] value.
+  ///
+  /// Callers supplying a non-empty [gcloudEnvironment] must pass an unmodifiable
+  /// or never-mutated map with keys satisfying
+  /// [EnvironmentOverrides.isValidName] and values satisfying
+  /// [EnvironmentOverrides.isValidValue].
   const RelayCredentials({
     this.serverUrl = '',
     this.clientToken = '',
@@ -1228,12 +1234,11 @@ final class RelayCredentials {
     final parsed = <String, String>{};
     for (final MapEntry(:key, :value) in raw.entries) {
       if (key is! String || value is! String) continue;
-      final trimmedKey = key.trim();
-      if (!isValidEnvironmentVariableName(trimmedKey) ||
-          value.contains('\x00')) {
+      if (!EnvironmentOverrides.isValidName(key) ||
+          !EnvironmentOverrides.isValidValue(value)) {
         continue;
       }
-      parsed[trimmedKey] = value;
+      parsed[key] = value;
     }
     return parsed.isEmpty
         ? const <String, String>{}
@@ -1241,15 +1246,18 @@ final class RelayCredentials {
   }
 
   /// Serializes these relay credentials as a JSON object string.
-  String toJsonString() => jsonEncode(<String, Object?>{
-    'serverUrl': serverUrl,
-    'clientToken': clientToken,
-    'casterToken': casterToken,
-    if (iapServiceAccount.isNotEmpty) 'iapServiceAccount': iapServiceAccount,
-    if (iapKeyFilePath.isNotEmpty) 'iapKeyFilePath': iapKeyFilePath,
-    if (gcloudPath.isNotEmpty) 'gcloudPath': gcloudPath,
-    if (gcloudEnvironment.isNotEmpty) 'gcloudEnvironment': gcloudEnvironment,
-  });
+  String toJsonString() {
+    final validEnv = _readEnvironmentMap(gcloudEnvironment);
+    return jsonEncode(<String, Object?>{
+      'serverUrl': serverUrl,
+      'clientToken': clientToken,
+      'casterToken': casterToken,
+      if (iapServiceAccount.isNotEmpty) 'iapServiceAccount': iapServiceAccount,
+      if (iapKeyFilePath.isNotEmpty) 'iapKeyFilePath': iapKeyFilePath,
+      if (gcloudPath.isNotEmpty) 'gcloudPath': gcloudPath,
+      if (validEnv.isNotEmpty) 'gcloudEnvironment': validEnv,
+    });
+  }
 
   @override
   bool operator ==(Object other) =>

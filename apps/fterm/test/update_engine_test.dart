@@ -166,7 +166,7 @@ void _definePreferencesAndCliHygieneTests() {
               serviceAccount,
               keyFilePath,
               gcloudPath,
-              gcloudEnvironment = const {},
+              gcloudEnvironment,
             }) =>
                 () async => 'iap-jwt:$keyFilePath',
         onCliSecretWarning: (_) {},
@@ -204,7 +204,7 @@ void _definePreferencesAndCliHygieneTests() {
               serviceAccount,
               keyFilePath,
               gcloudPath,
-              gcloudEnvironment = const {},
+              gcloudEnvironment,
             }) =>
                 () async => 'jwt',
       );

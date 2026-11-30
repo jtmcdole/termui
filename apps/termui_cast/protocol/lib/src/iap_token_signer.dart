@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 
+import 'environment_overrides.dart';
 import 'token_auth.dart';
 
 /// Callback running an external process and returning its [ProcessResult].
@@ -502,9 +503,11 @@ final class IapJwtSigner {
   /// Executable invoked for `gcloud` signing when no custom [ProcessRunner] is provided.
   final String gcloudExecutable;
 
-  /// Extra environment variables merged onto `Platform.environment` when
-  /// spawning the `gcloud` subprocess (e.g. `CLOUDSDK_CONTEXT_AWARE_*` or
-  /// `HTTPS_PROXY` on GUI launches that do not source shell init files).
+  /// Extra environment variables merged onto `Platform.environment` when the
+  /// default subprocess runner spawns `gcloud` (e.g. `CLOUDSDK_CONTEXT_AWARE_*`
+  /// or `HTTPS_PROXY` on GUI launches that do not source shell init files).
+  ///
+  /// Ignored when a custom [ProcessRunner] is injected.
   final Map<String, String> gcloudEnvironment;
 
   final Clock _clock;
@@ -527,7 +530,10 @@ final class IapJwtSigner {
     Clock clock = const Clock(),
     ProcessRunner? processRunner,
   }) : serviceAccount = _normalizeOptional(serviceAccount),
-       gcloudEnvironment = _validateGcloudEnvironment(gcloudEnvironment),
+       gcloudEnvironment = EnvironmentOverrides.validate(
+         gcloudEnvironment,
+         argumentName: 'gcloudEnvironment',
+       ),
        _clock = clock,
        _customProcessRunner = processRunner {
     if ((this.serviceAccount == null) == (serviceAccountKey == null)) {
@@ -558,29 +564,6 @@ final class IapJwtSigner {
         'Must be positive.',
       );
     }
-  }
-
-  static Map<String, String> _validateGcloudEnvironment(
-    Map<String, String> raw,
-  ) {
-    if (raw.isEmpty) return const <String, String>{};
-    for (final MapEntry(:key, :value) in raw.entries) {
-      if (!isValidEnvironmentVariableName(key)) {
-        throw ArgumentError.value(
-          key,
-          'gcloudEnvironment',
-          'Invalid environment variable name.',
-        );
-      }
-      if (value.contains('\x00')) {
-        throw ArgumentError.value(
-          key,
-          'gcloudEnvironment',
-          'Environment variable value must not contain NUL bytes.',
-        );
-      }
-    }
-    return Map<String, String>.unmodifiable(raw);
   }
 
   static Future<ProcessResult> _runProcessWithTimeout(
@@ -706,13 +689,13 @@ final class IapJwtSigner {
 
   String _resolveSignerExecutable(ProcessRunner? runner) {
     if (runner != null) return gcloudExecutable;
+    final env = gcloudEnvironment.isEmpty
+        ? null
+        : <String, String>{...Platform.environment, ...gcloudEnvironment};
     if (gcloudExecutable == 'gcloud') {
-      final env = gcloudEnvironment.isEmpty
-          ? null
-          : <String, String>{...Platform.environment, ...gcloudEnvironment};
       return resolveGcloudExecutable(environment: env);
     }
-    return expandHomePath(gcloudExecutable);
+    return expandHomePath(gcloudExecutable, environment: env);
   }
 
   Future<String> _signWithGcloud(

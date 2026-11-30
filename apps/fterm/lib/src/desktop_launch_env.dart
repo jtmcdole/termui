@@ -12,7 +12,7 @@ typedef DesktopIapProviderBuilder = IapTokenProvider? Function({
   String? serviceAccount,
   String? keyFilePath,
   String? gcloudPath,
-  Map<String, String> gcloudEnvironment,
+  Map<String, String>? gcloudEnvironment,
 });
 
 /// Startup connection overrides resolved from CLI flags or runtime environment
@@ -475,7 +475,7 @@ IapTokenProvider? buildDesktopIapTokenProvider({
   String? serviceAccount,
   String? keyFilePath,
   String? gcloudPath,
-  Map<String, String> gcloudEnvironment = const <String, String>{},
+  Map<String, String>? gcloudEnvironment,
 }) => impl.buildPlatformIapTokenProvider(
   serverUri: serverUri,
   serviceAccount: serviceAccount,

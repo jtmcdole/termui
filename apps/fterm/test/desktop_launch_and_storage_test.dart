@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/desktop_launch_env.dart';
 import 'package:fterm/src/desktop_launch_env_io.dart';
+import 'package:fterm/src/feedback/diagnostic_log.dart';
 import 'package:fterm/src/file_drop_bridge.dart';
 import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/fterm_app.dart';
@@ -32,7 +33,8 @@ import 'package:termui_cast_client_core/termui_cast_client_core.dart'
         DockPosition,
         TerminalThemeSettings,
         ThemeAppearanceMode,
-        WsClientTransport;
+        WsClientTransport,
+        clientMessageReceivedEvent;
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
 import 'package:termui_flutter/termui_flutter.dart';
@@ -969,7 +971,7 @@ void _defineDesktopIapLaunchTests() {
               serviceAccount,
               keyFilePath,
               gcloudPath,
-              gcloudEnvironment = const {},
+              gcloudEnvironment,
             }) => buildPlatformIapTokenProvider(
               serverUri: serverUri,
               serviceAccount: serviceAccount,
@@ -1785,7 +1787,7 @@ void _definePersistentIapAndGcloudTests() {
         String? serviceAccount,
         String? keyFilePath,
         String? gcloudPath,
-        Map<String, String> gcloudEnvironment = const {},
+        Map<String, String>? gcloudEnvironment,
       }) {
         seenCalls.add((
           uri: serverUri,
@@ -1883,7 +1885,7 @@ void _definePersistentIapAndGcloudTests() {
         String? serviceAccount,
         String? keyFilePath,
         String? gcloudPath,
-        Map<String, String> gcloudEnvironment = const {},
+        Map<String, String>? gcloudEnvironment,
       }) {
         builderCalls.add((
           uri: serverUri,
@@ -2088,7 +2090,7 @@ void _definePersistentIapAndGcloudTests() {
                   serviceAccount,
                   keyFilePath,
                   gcloudPath,
-                  gcloudEnvironment = const {},
+                  gcloudEnvironment,
                 }) {
                   builtCalls.add((
                     uri: serverUri,
@@ -2217,7 +2219,7 @@ void _definePersistentIapAndGcloudTests() {
         String? serviceAccount,
         String? keyFilePath,
         String? gcloudPath,
-        Map<String, String> gcloudEnvironment = const {},
+        Map<String, String>? gcloudEnvironment,
       }) {
         builderCalls.add((
           uri: serverUri,
@@ -2282,7 +2284,7 @@ void _definePersistentIapAndGcloudTests() {
         String? serviceAccount,
         String? keyFilePath,
         String? gcloudPath,
-        Map<String, String> gcloudEnvironment = const {},
+        Map<String, String>? gcloudEnvironment,
       }) {
         builderInvocations++;
         if (simulateDeleted) {
@@ -2377,7 +2379,7 @@ void _definePersistentIapAndGcloudTests() {
               serviceAccount,
               keyFilePath,
               gcloudPath,
-              gcloudEnvironment = const {},
+              gcloudEnvironment,
             }) => throw StateError('simulated unexpected IAP builder crash'),
             onWorkspaceCreated: (ws) => workspace = ws,
           ),
@@ -2560,9 +2562,9 @@ void _definePersistentIapAndGcloudTests() {
               serviceAccount,
               keyFilePath,
               gcloudPath,
-              gcloudEnvironment = const {},
+              gcloudEnvironment,
             }) {
-              seenEnvs.add(gcloudEnvironment);
+              seenEnvs.add(gcloudEnvironment ?? const {});
               return () async => 'hydrated-jwt';
             },
       );
@@ -2606,9 +2608,9 @@ void _definePersistentIapAndGcloudTests() {
                   serviceAccount,
                   keyFilePath,
                   gcloudPath,
-                  gcloudEnvironment = const {},
+                  gcloudEnvironment,
                 }) {
-                  builtEnvs.add(gcloudEnvironment);
+                  builtEnvs.add(gcloudEnvironment ?? const {});
                   return () async => 'ui-env-jwt';
                 },
             onWorkspaceCreated: (ws) => workspace = ws,
@@ -2699,6 +2701,98 @@ void _definePersistentIapAndGcloudTests() {
         await settleCastApp(tester, cycles: 2);
       },
     );
+
+    test('recordRelayConnectError deduplicates logs, truncates emojis safely, clears on authFailed, and ws:// switch accepts gcloudEnvironment', () async {
+      // RelayCredentials.toJsonString filters invalid keys & newline values.
+      const dirtyCreds = RelayCredentials(
+        gcloudEnvironment: {'GOOD': 'ok', 'BAD-KEY': 'drop', 'NEWLINE': 'a\nb'},
+      );
+      expect(
+        RelayCredentials.fromJsonString(dirtyCreds.toJsonString())
+            .gcloudEnvironment,
+        equals({'GOOD': 'ok'}),
+      );
+
+      final storage = _CountingSettingsStorage();
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      final repo = CastClientRepository(
+        transport: WsClientTransport(channelFactory: harness.openClientChannel),
+        enableReconnect: false,
+      );
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(
+          serverUri: Uri.parse('wss://iap-relay.run.app/v1/client'),
+          token: 'tok',
+          iapServiceAccount: 'viewer@proj.iam.gserviceaccount.com',
+        ),
+        repository: repo,
+        localHostDriver: _RecordingDesktopHostDriver(),
+        audioController: FtermAudioController(
+          requireUserGesture: false,
+          engineFactory: null,
+        ),
+        storage: storage,
+        resizeDebounce: Duration.zero,
+        iapProviderBuilder:
+            ({
+              required serverUri,
+              serviceAccount,
+              keyFilePath,
+              gcloudPath,
+              gcloudEnvironment,
+            }) =>
+                () async => 'jwt',
+      );
+      addTearDown(ws.dispose);
+
+      // Repeated identical connect errors are idempotent (single diagnostic entry).
+      ws.recordRelayConnectError('Line 1\nLine 2');
+      ws.recordRelayConnectError('Line 1\nLine 2');
+      expect(ws.lastConnectError, equals('Line 1\nLine 2'));
+      expect(ws.lastConnectErrorSummary, equals('Line 1'));
+      expect(
+        ws.diagnosticLog.entries
+            .where((e) => e.kind == DiagnosticEventKind.relayConnectFailed)
+            .length,
+        equals(1),
+      );
+
+      // Long emoji errors truncate on grapheme boundaries without splitting surrogate pairs.
+      final emojiBoom = List<String>.filled(450, '🔥').join();
+      ws.recordRelayConnectError(emojiBoom);
+      expect(ws.lastConnectError, endsWith('...'));
+      expect(() => utf8.encode(ws.lastConnectError!), returnsNormally);
+
+      // Fatal auth error clears stale dial error.
+      clientMessageReceivedEvent.post(
+        repo.bus,
+        const ErrorFrame(code: 'auth_failed', message: 'Invalid token'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(ws.lastConnectError, isNull);
+      expect(ws.lastConnectErrorSummary, isNull);
+
+      // Switching from wss:// (with active SA) to ws:// while passing gcloudEnvironment succeeds.
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+        clientToken: 'tok',
+        gcloudEnvironment: const {},
+        persistCredentials: false,
+      );
+      expect(ws.activeRelayUri.scheme, equals('ws'));
+
+      // Invalid programmatic gcloudEnvironment map throws ArgumentError.
+      await expectLater(
+        () => ws.connectRelay(
+          serverUri: Uri.parse('wss://iap-relay.run.app/v1/client'),
+          clientToken: 'tok',
+          gcloudEnvironment: const {'BAD-KEY': 'x'},
+          persistCredentials: false,
+        ),
+        throwsArgumentError,
+      );
+    });
   });
 }
 
