@@ -741,6 +741,14 @@ EMPTY=
           ),
         ).equals(r'C:\Custom\sdk\bin\gcloud.cmd');
 
+        // Duplicate mixed-case keys within overrides use last-wins on Windows.
+        final dedupedWin = EnvironmentOverrides.merge(
+          const {'Path': r'C:\Windows\System32'},
+          const {'PATH': r'C:\First\bin', 'Path': r'C:\Last\bin'},
+          caseInsensitive: true,
+        );
+        check(dedupedWin).deepEquals(<String, String>{'Path': r'C:\Last\bin'});
+
         // Case-sensitive POSIX merge keeps distinct casing intact.
         final mergedPosix = EnvironmentOverrides.merge(
           const {'Path': '/old', 'PATH': '/usr/bin'},

@@ -58,13 +58,19 @@ abstract final class EnvironmentOverrides {
         ...overrides,
       });
     }
-    final overrideKeysLower = <String>{
-      for (final key in overrides.keys) key.toLowerCase(),
-    };
+    final dedupedOverrides = <String, String>{};
+    final keyByLower = <String, String>{};
+    for (final MapEntry(:key, :value) in overrides.entries) {
+      final lower = key.toLowerCase();
+      final previous = keyByLower[lower];
+      if (previous != null) dedupedOverrides.remove(previous);
+      keyByLower[lower] = key;
+      dedupedOverrides[key] = value;
+    }
     return Map<String, String>.unmodifiable(<String, String>{
       for (final MapEntry(:key, :value) in base.entries)
-        if (!overrideKeysLower.contains(key.toLowerCase())) key: value,
-      ...overrides,
+        if (!keyByLower.containsKey(key.toLowerCase())) key: value,
+      ...dedupedOverrides,
     });
   }
 
