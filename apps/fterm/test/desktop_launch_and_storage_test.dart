@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/desktop_launch_env.dart';
 import 'package:fterm/src/desktop_launch_env_io.dart';
+import 'package:fterm/src/feedback/diagnostic_log.dart';
 import 'package:fterm/src/file_drop_bridge.dart';
 import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/fterm_app.dart';
@@ -21,7 +22,7 @@ import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver_io.dart';
 import 'package:fterm/src/workspace/split_tree_model.dart';
 import 'package:material_ui/material_ui.dart'
-    show Color, FilledButton, Scaffold;
+    show Color, FilledButton, Scaffold, TextField;
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart' show TerminalBrightness, TerminalColorTheme;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
@@ -32,7 +33,8 @@ import 'package:termui_cast_client_core/termui_cast_client_core.dart'
         DockPosition,
         TerminalThemeSettings,
         ThemeAppearanceMode,
-        WsClientTransport;
+        WsClientTransport,
+        clientMessageReceivedEvent;
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
 import 'package:termui_flutter/termui_flutter.dart';
@@ -964,23 +966,59 @@ void _defineDesktopIapLaunchTests() {
         ],
         environment: <String, String>{'TERMUI_CAST_IAP_KEY_FILE': keyFile.path},
         iapProviderBuilder:
-            ({required serverUri, serviceAccount, keyFilePath, gcloudPath}) =>
-                buildPlatformIapTokenProvider(
-                  serverUri: serverUri,
-                  serviceAccount: serviceAccount,
-                  keyFilePath: keyFilePath,
-                  gcloudPath: gcloudPath,
-                  clock: Clock.fixed(DateTime.utc(2026, 11, 10)),
-                  processRunner: (_, arguments) async {
-                    await File(arguments.last)
-                        .writeAsString('gcloud-signed-jwt\n');
-                    return ProcessResult(1, 0, '', '');
-                  },
-                ),
+            ({
+              required serverUri,
+              serviceAccount,
+              keyFilePath,
+              gcloudPath,
+              gcloudEnvironment,
+            }) => buildPlatformIapTokenProvider(
+              serverUri: serverUri,
+              serviceAccount: serviceAccount,
+              keyFilePath: keyFilePath,
+              gcloudPath: gcloudPath,
+              gcloudEnvironment: gcloudEnvironment,
+              clock: Clock.fixed(DateTime.utc(2026, 11, 10)),
+              processRunner: (_, arguments) async {
+                await File(arguments.last).writeAsString('gcloud-signed-jwt\n');
+                return ProcessResult(1, 0, '', '');
+              },
+            ),
       );
       expect(
         await cliAccountCfg.iapTokenProvider!(),
         equals('gcloud-signed-jwt'),
+      );
+
+      // 4. buildPlatformIapTokenProvider expands ~/ gcloudPath using gcloudEnvironment HOME/USERPROFILE overrides.
+      String? capturedGcloudExecutable;
+      final overrideHome = Platform.isWindows
+          ? r'C:\override-home'
+          : '/override-home';
+      final overrideProvider = buildPlatformIapTokenProvider(
+        serverUri: Uri.parse('wss://relay.run.app/v1/client'),
+        serviceAccount: 'cli-sa@proj.iam.gserviceaccount.com',
+        gcloudPath: Platform.isWindows
+            ? r'~\custom-sdk\bin\gcloud.cmd'
+            : '~/custom-sdk/bin/gcloud',
+        gcloudEnvironment: Platform.isWindows
+            ? <String, String>{'USERPROFILE': overrideHome}
+            : <String, String>{'HOME': overrideHome},
+        clock: Clock.fixed(DateTime.utc(2026, 11, 10)),
+        processRunner: (executable, arguments) async {
+          capturedGcloudExecutable = executable;
+          await File(arguments.last).writeAsString('tilde-env-jwt\n');
+          return ProcessResult(1, 0, '', '');
+        },
+      );
+      expect(await overrideProvider!(), equals('tilde-env-jwt'));
+      expect(
+        capturedGcloudExecutable,
+        equals(
+          Platform.isWindows
+              ? r'C:\override-home\custom-sdk\bin\gcloud.cmd'
+              : '/override-home/custom-sdk/bin/gcloud',
+        ),
       );
     });
 
@@ -1780,6 +1818,7 @@ void _definePersistentIapAndGcloudTests() {
         String? serviceAccount,
         String? keyFilePath,
         String? gcloudPath,
+        Map<String, String>? gcloudEnvironment,
       }) {
         seenCalls.add((
           uri: serverUri,
@@ -1877,6 +1916,7 @@ void _definePersistentIapAndGcloudTests() {
         String? serviceAccount,
         String? keyFilePath,
         String? gcloudPath,
+        Map<String, String>? gcloudEnvironment,
       }) {
         builderCalls.add((
           uri: serverUri,
@@ -2081,6 +2121,7 @@ void _definePersistentIapAndGcloudTests() {
                   serviceAccount,
                   keyFilePath,
                   gcloudPath,
+                  gcloudEnvironment,
                 }) {
                   builtCalls.add((
                     uri: serverUri,
@@ -2209,6 +2250,7 @@ void _definePersistentIapAndGcloudTests() {
         String? serviceAccount,
         String? keyFilePath,
         String? gcloudPath,
+        Map<String, String>? gcloudEnvironment,
       }) {
         builderCalls.add((
           uri: serverUri,
@@ -2273,6 +2315,7 @@ void _definePersistentIapAndGcloudTests() {
         String? serviceAccount,
         String? keyFilePath,
         String? gcloudPath,
+        Map<String, String>? gcloudEnvironment,
       }) {
         builderInvocations++;
         if (simulateDeleted) {
@@ -2367,6 +2410,7 @@ void _definePersistentIapAndGcloudTests() {
               serviceAccount,
               keyFilePath,
               gcloudPath,
+              gcloudEnvironment,
             }) => throw StateError('simulated unexpected IAP builder crash'),
             onWorkspaceCreated: (ws) => workspace = ws,
           ),
@@ -2410,6 +2454,400 @@ void _definePersistentIapAndGcloudTests() {
         await settleCastApp(tester, cycles: 2);
       },
     );
+
+    testWidgets(
+      'surfaces async relay connect errors (such as gcloud IAP failures) in Connect overlay and clears them on auth',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(760, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final harness = AppThreeWayWsHarness();
+        addTearDown(harness.dispose);
+        final storage = _CountingSettingsStorage();
+        var shouldFailDial = true;
+
+        FtermWorkspaceController? workspace;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(
+              serverUri: Uri.parse('wss://iap-relay.run.app/v1/client'),
+              token: 'tok',
+              promptForConnection: false,
+            ),
+            channelFactory: () {
+              if (shouldFailDial) {
+                return Future.error(
+                  const ProcessException(
+                    '/Users/codefu/development/google-cloud-sdk/bin/gcloud',
+                    ['iam', 'service-accounts', 'sign-jwt'],
+                    'exit code 1: Access was blocked by Context Aware Access.',
+                    1,
+                  ),
+                );
+              }
+              return harness.openClientChannel();
+            },
+            localHostDriver: _RecordingDesktopHostDriver(),
+            settingsStorage: storage,
+            resizeDebounce: Duration.zero,
+            gcloudPathProber: () => null,
+            onWorkspaceCreated: (ws) => workspace = ws,
+          ),
+        );
+        await settleCastApp(tester, cycles: 4);
+
+        workspace!.setOverlay(FtermOverlay.connect);
+        await tester.pump();
+        expect(
+          find.textContaining('Access was blocked by Context Aware Access.'),
+          findsOneWidget,
+        );
+
+        // Session Picker and cloud button tooltip also reflect the connect error.
+        workspace!.setOverlay(FtermOverlay.sessionPicker);
+        await tester.pump();
+        expect(
+          find.textContaining('Access was blocked by Context Aware Access.'),
+          findsOneWidget,
+        );
+
+        shouldFailDial = false;
+        await workspace!.connectRelay(
+          serverUri: Uri.parse('wss://iap-relay.run.app/v1/client'),
+          clientToken: 'tok',
+          persistCredentials: false,
+        );
+        await settleCastApp(tester, cycles: 4);
+
+        workspace!.setOverlay(FtermOverlay.connect);
+        await tester.pump();
+        expect(
+          find.textContaining('Access was blocked by Context Aware Access.'),
+          findsNothing,
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settleCastApp(tester, cycles: 2);
+      },
+    );
+
+    test('RelayCredentials persists and hydrates gcloudEnvironment and drops malformed stored entries', () async {
+      const creds = RelayCredentials(
+        serverUrl: 'wss://iap-relay.run.app/v1/client',
+        clientToken: 'tok',
+        iapServiceAccount: 'viewer@proj.iam.gserviceaccount.com',
+        gcloudPath: '/Users/codefu/development/google-cloud-sdk/bin/gcloud',
+        gcloudEnvironment: {
+          'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'true',
+          'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH':
+              '/etc/certificate_config.json',
+        },
+      );
+      final decoded = RelayCredentials.fromJsonString(creds.toJsonString());
+      expect(decoded, equals(creds));
+      expect(decoded.hashCode, equals(creds.hashCode));
+      expect(decoded.isEmpty, isFalse);
+
+      final envOnly = const RelayCredentials(
+        gcloudEnvironment: {'HTTPS_PROXY': 'http://proxy:8080'},
+      );
+      expect(envOnly.isEmpty, isFalse);
+
+      // Corrupt entries in hand-edited settings.json are filtered cleanly.
+      final filtered = RelayCredentials.fromJsonString(
+        jsonEncode({
+          'gcloudEnvironment': {
+            'VALID_KEY': 'ok',
+            'BAD-KEY': 'drop',
+            'NUM_VAL': 42,
+            'NUL_VAL': 'a\x00b',
+          },
+        }),
+      );
+      expect(filtered.gcloudEnvironment, equals({'VALID_KEY': 'ok'}));
+
+      // Startup hydration forwards saved gcloudEnvironment to iapProviderBuilder.
+      final storage = _CountingSettingsStorage();
+      saveStoredRelayCredentials(storage, creds);
+      final seenEnvs = <Map<String, String>>[];
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            channelFactory: harness.openClientChannel,
+          ),
+          enableReconnect: false,
+        ),
+        localHostDriver: _RecordingDesktopHostDriver(),
+        audioController: FtermAudioController(
+          requireUserGesture: false,
+          engineFactory: null,
+        ),
+        storage: storage,
+        resizeDebounce: Duration.zero,
+        iapProviderBuilder:
+            ({
+              required serverUri,
+              serviceAccount,
+              keyFilePath,
+              gcloudPath,
+              gcloudEnvironment,
+            }) {
+              seenEnvs.add(gcloudEnvironment ?? const {});
+              return () async => 'hydrated-jwt';
+            },
+      );
+      addTearDown(ws.dispose);
+      await ws.start();
+
+      expect(seenEnvs, hasLength(1));
+      expect(seenEnvs.single, equals(creds.gcloudEnvironment));
+      expect(ws.activeGcloudEnvironment, equals(creds.gcloudEnvironment));
+    });
+
+    testWidgets(
+      'Connect overlay multi-line gcloud Environment box validates, persists, forwards, and restores KEY=VALUE lines',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(760, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final tempDir = Directory.systemTemp.createTempSync(
+          'fterm_gcloud_env_ui_',
+        );
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+        final settingsFile = File(p.join(tempDir.path, 'settings.json'));
+        final fileStorage = FileSettingsStorage(settingsFile);
+
+        final harness = AppThreeWayWsHarness();
+        addTearDown(harness.dispose);
+        final builtEnvs = <Map<String, String>>[];
+
+        FtermWorkspaceController? workspace;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(promptForConnection: true),
+            channelFactory: harness.openClientChannel,
+            localHostDriver: _RecordingDesktopHostDriver(),
+            settingsStorage: fileStorage,
+            resizeDebounce: Duration.zero,
+            gcloudPathProber: () => '/usr/local/bin/gcloud',
+            iapProviderBuilder:
+                ({
+                  required serverUri,
+                  serviceAccount,
+                  keyFilePath,
+                  gcloudPath,
+                  gcloudEnvironment,
+                }) {
+                  builtEnvs.add(gcloudEnvironment ?? const {});
+                  return () async => 'ui-env-jwt';
+                },
+            onWorkspaceCreated: (ws) => workspace = ws,
+          ),
+        );
+        await settleCastApp(tester, cycles: 3);
+
+        workspace!.setOverlay(FtermOverlay.connect);
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('connect-iap-mode-sa')));
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-url-field')),
+          'wss://iap-relay.run.app/v1/client',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-token-field')),
+          'viewer-tok',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-iap-sa-field')),
+          'viewer@proj.iam.gserviceaccount.com',
+        );
+
+        // Invalid env line surfaces inline validation error and keeps overlay open.
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-gcloud-env-field')),
+          'MISSING_EQUALS_LINE',
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('connect-submit-button')),
+        );
+        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await tester.pump();
+        expect(find.textContaining('expected KEY=VALUE'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-connect')),
+          findsOneWidget,
+        );
+        expect(builtEnvs, isEmpty);
+
+        // Valid multi-line KEY=VALUE entries with comments and `export ` submit and persist.
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-gcloud-env-field')),
+          '# Context Aware Access\n'
+          'export CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE=true\n'
+          'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH="/etc/certificate_config.json"\n',
+        );
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('connect-submit-button')),
+        );
+        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await settleCastApp(tester, cycles: 4);
+        await tester.runAsync(fileStorage.flush);
+
+        const expectedEnv = {
+          'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'true',
+          'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH':
+              '/etc/certificate_config.json',
+        };
+        expect(builtEnvs, isNotEmpty);
+        expect(builtEnvs.last, equals(expectedEnv));
+        expect(
+          loadStoredRelayCredentials(FileSettingsStorage(settingsFile))
+              .gcloudEnvironment,
+          equals(expectedEnv),
+        );
+
+        // Re-opening Connect overlay restores the persisted env lines.
+        workspace!.setOverlay(FtermOverlay.connect);
+        await tester.pump();
+        final envField = tester.widget<TextField>(
+          find.byKey(const ValueKey('connect-gcloud-env-field')),
+        );
+        expect(
+          envField.controller!.text,
+          contains('CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE=true'),
+        );
+        expect(
+          envField.controller!.text,
+          contains(
+            'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH=/etc/certificate_config.json',
+          ),
+        );
+
+        // Leaving invalid text in the hidden Service Account env field does not
+        // block connecting after switching to None, and preserves saved env.
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-gcloud-env-field')),
+          'INVALID_HIDDEN_LINE',
+        );
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('connect-iap-mode-none')),
+        );
+        await tester.tap(find.byKey(const ValueKey('connect-iap-mode-none')));
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('connect-submit-button')),
+        );
+        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await settleCastApp(tester, cycles: 3);
+        await tester.runAsync(fileStorage.flush);
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-connect')),
+          findsNothing,
+        );
+        expect(workspace!.activeGcloudEnvironment, equals(expectedEnv));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settleCastApp(tester, cycles: 2);
+      },
+    );
+
+    test('recordRelayConnectError deduplicates logs, truncates emojis safely, clears on authFailed, and ws:// switch accepts gcloudEnvironment', () async {
+      // RelayCredentials.toJsonString filters invalid keys & newline values.
+      const dirtyCreds = RelayCredentials(
+        gcloudEnvironment: {'GOOD': 'ok', 'BAD-KEY': 'drop', 'NEWLINE': 'a\nb'},
+      );
+      expect(
+        RelayCredentials.fromJsonString(dirtyCreds.toJsonString())
+            .gcloudEnvironment,
+        equals({'GOOD': 'ok'}),
+      );
+
+      final storage = _CountingSettingsStorage();
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      final repo = CastClientRepository(
+        transport: WsClientTransport(channelFactory: harness.openClientChannel),
+        enableReconnect: false,
+      );
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(
+          serverUri: Uri.parse('wss://iap-relay.run.app/v1/client'),
+          token: 'tok',
+          iapServiceAccount: 'viewer@proj.iam.gserviceaccount.com',
+        ),
+        repository: repo,
+        localHostDriver: _RecordingDesktopHostDriver(),
+        audioController: FtermAudioController(
+          requireUserGesture: false,
+          engineFactory: null,
+        ),
+        storage: storage,
+        resizeDebounce: Duration.zero,
+        iapProviderBuilder:
+            ({
+              required serverUri,
+              serviceAccount,
+              keyFilePath,
+              gcloudPath,
+              gcloudEnvironment,
+            }) =>
+                () async => 'jwt',
+      );
+      addTearDown(ws.dispose);
+
+      // Repeated identical connect errors are idempotent (single diagnostic entry).
+      ws.recordRelayConnectError('Line 1\nLine 2');
+      ws.recordRelayConnectError('Line 1\nLine 2');
+      expect(ws.lastConnectError, equals('Line 1\nLine 2'));
+      expect(ws.lastConnectErrorSummary, equals('Line 1'));
+      expect(
+        ws.diagnosticLog.entries
+            .where((e) => e.kind == DiagnosticEventKind.relayConnectFailed)
+            .length,
+        equals(1),
+      );
+
+      // Long emoji errors truncate on grapheme boundaries without splitting surrogate pairs.
+      final emojiBoom = List<String>.filled(450, '🔥').join();
+      ws.recordRelayConnectError(emojiBoom);
+      expect(ws.lastConnectError, endsWith('...'));
+      expect(() => utf8.encode(ws.lastConnectError!), returnsNormally);
+
+      // Fatal auth error clears stale dial error.
+      clientMessageReceivedEvent.post(
+        repo.bus,
+        const ErrorFrame(code: 'auth_failed', message: 'Invalid token'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(ws.lastConnectError, isNull);
+      expect(ws.lastConnectErrorSummary, isNull);
+
+      // Switching from wss:// (with active SA) to ws:// while passing gcloudEnvironment succeeds.
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+        clientToken: 'tok',
+        gcloudEnvironment: const {},
+        persistCredentials: false,
+      );
+      expect(ws.activeRelayUri.scheme, equals('ws'));
+
+      // Invalid programmatic gcloudEnvironment map throws ArgumentError.
+      await expectLater(
+        () => ws.connectRelay(
+          serverUri: Uri.parse('wss://iap-relay.run.app/v1/client'),
+          clientToken: 'tok',
+          gcloudEnvironment: const {'BAD-KEY': 'x'},
+          persistCredentials: false,
+        ),
+        throwsArgumentError,
+      );
+    });
   });
 }
 

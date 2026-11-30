@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
+import 'package:termui_cast_protocol/termui_cast_protocol.dart'
+    show EnvironmentOverrides;
 import 'package:termui_flutter/termui_flutter.dart'
     show ShaderAnimationMode, ShaderBackendKind;
 
@@ -1149,6 +1151,7 @@ final class FtermPreferences {
 /// Relay connection credentials persisted in `0600` desktop storage (or
 /// tab-scoped `window.sessionStorage` on Web, scoped to the matching relay URL)
 /// when the user connects to a relay from the UI or configures caster sharing.
+@immutable
 final class RelayCredentials {
   /// Empty credentials placeholder.
   static const RelayCredentials empty = RelayCredentials();
@@ -1171,7 +1174,16 @@ final class RelayCredentials {
   /// Optional custom `gcloud` executable path override for IAP signing.
   final String gcloudPath;
 
+  /// Optional extra environment variables passed to the `gcloud` IAP signing
+  /// subprocess (e.g. `CLOUDSDK_CONTEXT_AWARE_*` or `HTTPS_PROXY`).
+  final Map<String, String> gcloudEnvironment;
+
   /// Creates an immutable [RelayCredentials] value.
+  ///
+  /// Callers supplying a non-empty [gcloudEnvironment] must pass an unmodifiable
+  /// or never-mutated map with keys satisfying
+  /// [EnvironmentOverrides.isValidName] and values satisfying
+  /// [EnvironmentOverrides.isValidValue].
   const RelayCredentials({
     this.serverUrl = '',
     this.clientToken = '',
@@ -1179,6 +1191,7 @@ final class RelayCredentials {
     this.iapServiceAccount = '',
     this.iapKeyFilePath = '',
     this.gcloudPath = '',
+    this.gcloudEnvironment = const <String, String>{},
   });
 
   /// Whether all credential fields are empty.
@@ -1188,7 +1201,8 @@ final class RelayCredentials {
       casterToken.isEmpty &&
       iapServiceAccount.isEmpty &&
       iapKeyFilePath.isEmpty &&
-      gcloudPath.isEmpty;
+      gcloudPath.isEmpty &&
+      gcloudEnvironment.isEmpty;
 
   /// Decodes [RelayCredentials] from JSON string [raw], returning [empty] when
   /// missing or malformed.
@@ -1204,6 +1218,7 @@ final class RelayCredentials {
         iapServiceAccount: _readString(decoded['iapServiceAccount']),
         iapKeyFilePath: _readString(decoded['iapKeyFilePath']),
         gcloudPath: _readString(decoded['gcloudPath']),
+        gcloudEnvironment: _readEnvironmentMap(decoded['gcloudEnvironment']),
       );
     } on Object {
       return empty;
@@ -1212,15 +1227,37 @@ final class RelayCredentials {
 
   static String _readString(Object? raw) => raw is String ? raw : '';
 
+  static Map<String, String> _readEnvironmentMap(Object? raw) {
+    if (raw is! Map<Object?, Object?> || raw.isEmpty) {
+      return const <String, String>{};
+    }
+    final parsed = <String, String>{};
+    for (final MapEntry(:key, :value) in raw.entries) {
+      if (key is! String || value is! String) continue;
+      if (!EnvironmentOverrides.isValidName(key) ||
+          !EnvironmentOverrides.isValidValue(value)) {
+        continue;
+      }
+      parsed[key] = value;
+    }
+    return parsed.isEmpty
+        ? const <String, String>{}
+        : Map<String, String>.unmodifiable(parsed);
+  }
+
   /// Serializes these relay credentials as a JSON object string.
-  String toJsonString() => jsonEncode(<String, Object?>{
-    'serverUrl': serverUrl,
-    'clientToken': clientToken,
-    'casterToken': casterToken,
-    if (iapServiceAccount.isNotEmpty) 'iapServiceAccount': iapServiceAccount,
-    if (iapKeyFilePath.isNotEmpty) 'iapKeyFilePath': iapKeyFilePath,
-    if (gcloudPath.isNotEmpty) 'gcloudPath': gcloudPath,
-  });
+  String toJsonString() {
+    final validEnv = _readEnvironmentMap(gcloudEnvironment);
+    return jsonEncode(<String, Object?>{
+      'serverUrl': serverUrl,
+      'clientToken': clientToken,
+      'casterToken': casterToken,
+      if (iapServiceAccount.isNotEmpty) 'iapServiceAccount': iapServiceAccount,
+      if (iapKeyFilePath.isNotEmpty) 'iapKeyFilePath': iapKeyFilePath,
+      if (gcloudPath.isNotEmpty) 'gcloudPath': gcloudPath,
+      if (validEnv.isNotEmpty) 'gcloudEnvironment': validEnv,
+    });
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -1231,7 +1268,8 @@ final class RelayCredentials {
           other.casterToken == casterToken &&
           other.iapServiceAccount == iapServiceAccount &&
           other.iapKeyFilePath == iapKeyFilePath &&
-          other.gcloudPath == gcloudPath;
+          other.gcloudPath == gcloudPath &&
+          mapEquals(other.gcloudEnvironment, gcloudEnvironment);
 
   @override
   int get hashCode => Object.hash(
@@ -1241,6 +1279,10 @@ final class RelayCredentials {
     iapServiceAccount,
     iapKeyFilePath,
     gcloudPath,
+    Object.hashAllUnordered([
+      for (final MapEntry(:key, :value) in gcloudEnvironment.entries)
+        Object.hash(key, value),
+    ]),
   );
 }
 

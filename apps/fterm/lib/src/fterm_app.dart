@@ -13,7 +13,6 @@ import 'automation/automation_http_server_stub.dart';
 import 'automation/automation_models.dart';
 import 'automation/window_channel_bridge.dart';
 import 'desktop_launch_env.dart';
-import 'feedback/diagnostic_log.dart';
 import 'file_drop_bridge.dart';
 import 'font_loader.dart';
 import 'launch_config.dart';
@@ -214,13 +213,12 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       transport: transport,
       onConnectError: (error) {
         final formatted = '$error';
-        if (formatted == lastLoggedError) return;
-        lastLoggedError = formatted;
-        logDesktopConnectError(error);
+        if (formatted != lastLoggedError) {
+          lastLoggedError = formatted;
+          logDesktopConnectError(error);
+        }
         if (mounted) {
-          _workspace.diagnosticLog.record(
-            DiagnosticEventKind.relayConnectFailed,
-          );
+          _workspace.recordRelayConnectError(error);
         }
       },
     );

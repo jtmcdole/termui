@@ -480,6 +480,300 @@ void main() {
         check('${childResult.stdout}'.trim()).equals('spaced-path-jwt');
       },
     );
+
+    test(
+      'gcloudEnvironment injects custom env vars and PATH overrides into gcloud subprocess and validates entries',
+      () async {
+        check(
+          () => IapJwtSigner(
+            serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+            targetAudienceUrl: 'https://relay.run.app/v1/client',
+            gcloudEnvironment: const {'BAD-KEY': '1'},
+          ),
+        ).throws<ArgumentError>();
+        check(
+          () => IapJwtSigner(
+            serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+            targetAudienceUrl: 'https://relay.run.app/v1/client',
+            gcloudEnvironment: const {'GOOD_KEY': 'has\x00nul'},
+          ),
+        ).throws<ArgumentError>();
+        check(
+          () => IapJwtSigner(
+            serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+            targetAudienceUrl: 'https://relay.run.app/v1/client',
+            gcloudEnvironment: const {'GOOD_KEY': 'line1\nINJECT=2'},
+          ),
+        ).throws<ArgumentError>();
+
+        final sandbox = Directory.systemTemp.createTempSync('iap_custom_env_');
+        addTearDown(() async {
+          if (sandbox.existsSync()) {
+            await sandbox.delete(recursive: true);
+          }
+        });
+
+        final sdkBin = Directory(
+          '${sandbox.path}${Platform.pathSeparator}sdk${Platform.pathSeparator}bin',
+        )..createSync(recursive: true);
+        final checkerDart =
+            File(
+              '${sdkBin.path}${Platform.pathSeparator}checker.dart',
+            )..writeAsStringSync(
+              'import "dart:io";\n'
+              'void main(List<String> args) {\n'
+              '  final env = Platform.environment;\n'
+              '  if (env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] != "true" ||\n'
+              '      env["CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH"] != "/etc/certificate_config.json") {\n'
+              '    stderr.writeln("ERROR: (gcloud.iam.service-accounts.sign-jwt) Access was blocked by Context Aware Access.");\n'
+              '    exit(1);\n'
+              '  }\n'
+              '  File(args.last).writeAsStringSync("signed-env-jwt\\n");\n'
+              '}\n',
+            );
+
+        final String fakeGcloudPath;
+        if (Platform.isWindows) {
+          fakeGcloudPath = '${sdkBin.path}\\gcloud.cmd';
+          File(fakeGcloudPath).writeAsStringSync(
+            '@echo off\r\n"${Platform.resolvedExecutable}" "${checkerDart.path}" %*\r\n',
+          );
+        } else {
+          fakeGcloudPath = '${sdkBin.path}/gcloud';
+          File(fakeGcloudPath).writeAsStringSync(
+            '#!/bin/sh\nexec "${Platform.resolvedExecutable}" "${checkerDart.path}" "\$@"\n',
+          );
+          Process.runSync('chmod', ['+x', fakeGcloudPath]);
+        }
+
+        // In-process run with explicit gcloudEnvironment covers both
+        // validation/immutability, ~/ expansion via overridden HOME/USERPROFILE,
+        // and PATH-based gcloud resolution.
+        final pathSep = Platform.isWindows ? ';' : ':';
+        final inProcessEnv = <String, String>{
+          'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'true',
+          'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH':
+              '/etc/certificate_config.json',
+          'PATH': '${sdkBin.path}$pathSep${Platform.environment['PATH'] ?? ''}',
+          'HOME': sandbox.path,
+          if (Platform.isWindows) 'USERPROFILE': sandbox.path,
+        };
+        final inProcessSigner = IapJwtSigner(
+          serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+          targetAudienceUrl: 'https://relay.run.app/v1/client',
+          gcloudEnvironment: inProcessEnv,
+        );
+        check(await inProcessSigner.getBearerToken()).equals('signed-env-jwt');
+
+        final tildeSigner = IapJwtSigner(
+          serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+          targetAudienceUrl: 'https://relay.run.app/v1/client',
+          gcloudExecutable: Platform.isWindows
+              ? r'~\sdk\bin\gcloud.cmd'
+              : '~/sdk/bin/gcloud',
+          gcloudEnvironment: inProcessEnv,
+        );
+        check(await tildeSigner.getBearerToken()).equals('signed-env-jwt');
+
+        // Without gcloudEnvironment in a stripped env, gcloud fails with CAA error.
+        // With gcloudEnvironment, mixed-case parent collisions on Windows are
+        // deduplicated and overridden cleanly.
+        final probeScript =
+            File(
+              '${sandbox.path}${Platform.pathSeparator}run_env_signer.dart',
+            )..writeAsStringSync(
+              'import "dart:io";\n'
+              'import "package:termui_cast_protocol/termui_cast_protocol_io.dart";\n'
+              'Future<void> main(List<String> args) async {\n'
+              '  final explicitPath = args[0];\n'
+              '  final sdkBin = args[1];\n'
+              '  final pathSep = Platform.isWindows ? ";" : ":";\n'
+              '  final envMap = <String, String>{\n'
+              '    "CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE": "true",\n'
+              '    "CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH": "/etc/certificate_config.json",\n'
+              '    "PATH": "\$sdkBin\$pathSep\${Platform.environment["PATH"] ?? ""}",\n'
+              '  };\n'
+              '  final withoutEnvSigner = IapJwtSigner(\n'
+              '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
+              '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
+              '    gcloudExecutable: explicitPath,\n'
+              '  );\n'
+              '  try {\n'
+              '    await withoutEnvSigner.getBearerToken();\n'
+              '    stderr.writeln("Expected failure without gcloudEnvironment");\n'
+              '    exit(1);\n'
+              '  } on ProcessException catch (_) {}\n'
+              '  final explicitSigner = IapJwtSigner(\n'
+              '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
+              '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
+              '    gcloudExecutable: explicitPath,\n'
+              '    gcloudEnvironment: envMap,\n'
+              '  );\n'
+              '  final t1 = await explicitSigner.getBearerToken();\n'
+              '  final autoSigner = IapJwtSigner(\n'
+              '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
+              '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
+              '    gcloudEnvironment: envMap,\n'
+              '  );\n'
+              '  final t2 = await autoSigner.getBearerToken();\n'
+              '  stdout.write("\$t1|\$t2");\n'
+              '}\n',
+            );
+
+        final packageConfigPath = Uri.parse(
+          Platform.packageConfig!,
+        ).toFilePath();
+        final childEnv = Platform.isWindows
+            ? <String, String>{
+                for (final MapEntry(:key, :value)
+                    in Platform.environment.entries)
+                  if (!key.toUpperCase().startsWith('CLOUDSDK_')) key: value,
+                'cloudsdk_context_aware_use_client_certificate': 'false',
+              }
+            : <String, String>{
+                'HOME': sandbox.path,
+                'USER': Platform.environment['USER'] ?? 'tester',
+                'PATH': '/usr/bin:/bin:/usr/sbin:/sbin',
+                'TMPDIR': sandbox.path,
+                'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'false',
+              };
+        final childResult = await Process.run(
+          Platform.resolvedExecutable,
+          <String>[
+            'run',
+            '--packages=$packageConfigPath',
+            probeScript.path,
+            fakeGcloudPath,
+            sdkBin.path,
+          ],
+          workingDirectory: Directory.current.path,
+          environment: childEnv,
+          includeParentEnvironment: false,
+        );
+        check(
+          childResult.exitCode,
+          because: 'stdout=${childResult.stdout}\nstderr=${childResult.stderr}',
+        ).equals(0);
+        check(
+          '${childResult.stdout}'.trim(),
+        ).equals('signed-env-jwt|signed-env-jwt');
+      },
+    );
+  });
+
+  group('EnvironmentOverrides parsing, validation, and formatting', () {
+    test(
+      'parses KEY=VALUE lines with comments, export prefix, and quotes, and round-trips losslessly',
+      () {
+        const raw = '''
+# Context Aware Access flags from /etc/zshrc
+export CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE=true
+CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH="/etc/certificate_config.json"
+QUOTED_SINGLE='a=b=c'
+SPACED="  keep spaces  "
+EMPTY=
+''';
+        final parsed = EnvironmentOverrides.parseText(raw);
+        check(parsed).deepEquals(<String, String>{
+          'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE': 'true',
+          'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH':
+              '/etc/certificate_config.json',
+          'QUOTED_SINGLE': 'a=b=c',
+          'SPACED': '  keep spaces  ',
+          'EMPTY': '',
+        });
+
+        final formatted = EnvironmentOverrides.formatText(parsed);
+        check(EnvironmentOverrides.parseText(formatted)).deepEquals(parsed);
+        check(EnvironmentOverrides.formatText(const {})).equals('');
+
+        // Outer-quote values round-trip cleanly too.
+        const quotedLiteral = <String, String>{
+          'DOUBLE_Q': '"literal"',
+          'SINGLE_Q': "'literal'",
+        };
+        check(
+          EnvironmentOverrides.parseText(
+            EnvironmentOverrides.formatText(quotedLiteral),
+          ),
+        ).deepEquals(quotedLiteral);
+      },
+    );
+
+    test(
+      'rejects malformed lines, invalid variable names, line breaks, and NUL bytes',
+      () {
+        check(
+          () => EnvironmentOverrides.parseText('NO_EQUALS_SIGN'),
+        ).throws<FormatException>();
+        check(
+          () => EnvironmentOverrides.parseText('=missing-key'),
+        ).throws<FormatException>();
+        check(
+          () => EnvironmentOverrides.parseText('1INVALID=value'),
+        ).throws<FormatException>();
+        check(
+          () => EnvironmentOverrides.parseText('BAD-NAME=value'),
+        ).throws<FormatException>();
+        check(
+          () => EnvironmentOverrides.parseText('GOOD=bad\x00value'),
+        ).throws<FormatException>();
+        check(
+          () => EnvironmentOverrides.formatText(const {'A': '1\nB=2'}),
+        ).throws<ArgumentError>();
+        check(
+          () => EnvironmentOverrides.formatText(const {'A': '1\r2'}),
+        ).throws<ArgumentError>();
+        check(
+          () => EnvironmentOverrides.formatText(const {'#COMMENT': 'x'}),
+        ).throws<ArgumentError>();
+      },
+    );
+
+    test(
+      'merge replaces mixed-case keys on Windows so PATH/USERPROFILE overrides win',
+      () {
+        final mergedWin = EnvironmentOverrides.merge(
+          const {
+            'Path': r'C:\Windows\System32',
+            'UserProfile': r'C:\Users\old',
+            'KEEP': 'yes',
+          },
+          const {'PATH': r'C:\Custom\sdk\bin', 'USERPROFILE': r'C:\Users\new'},
+          caseInsensitive: true,
+        );
+        check(mergedWin).deepEquals(<String, String>{
+          'KEEP': 'yes',
+          'PATH': r'C:\Custom\sdk\bin',
+          'USERPROFILE': r'C:\Users\new',
+        });
+        check(
+          probeGcloudExecutable(
+            environment: mergedWin,
+            fileExists: (p) => p == r'C:\Custom\sdk\bin\gcloud.cmd',
+            operatingSystem: 'windows',
+          ),
+        ).equals(r'C:\Custom\sdk\bin\gcloud.cmd');
+
+        // Duplicate mixed-case keys within overrides use last-wins on Windows.
+        final dedupedWin = EnvironmentOverrides.merge(
+          const {'Path': r'C:\Windows\System32'},
+          const {'PATH': r'C:\First\bin', 'Path': r'C:\Last\bin'},
+          caseInsensitive: true,
+        );
+        check(dedupedWin).deepEquals(<String, String>{'Path': r'C:\Last\bin'});
+
+        // Case-sensitive POSIX merge keeps distinct casing intact.
+        final mergedPosix = EnvironmentOverrides.merge(
+          const {'Path': '/old', 'PATH': '/usr/bin'},
+          const {'PATH': '/custom/bin'},
+          caseInsensitive: false,
+        );
+        check(
+          mergedPosix,
+        ).deepEquals(<String, String>{'Path': '/old', 'PATH': '/custom/bin'});
+      },
+    );
   });
 
   group('gcloud executable probing and resolution', () {

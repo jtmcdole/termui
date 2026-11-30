@@ -113,6 +113,8 @@ flutter run -d macos
   --iap-service-account viewer@my-project.iam.gserviceaccount.com
 ```
 
+Desktop launchers often skip shell init files. Open **Connect to Relay** (click the cloud icon in the tab bar, or press `Ctrl+\ c` and select **Relay Settings**), select **Service Account**, and fill in **gcloud Path Override** and **gcloud Environment** with one `KEY=VALUE` per line. On Context-Aware Access hosts, add `CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE=true` and `CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH=/etc/certificate_config.json`. Lines starting with `#` are ignored, and a leading `export ` prefix is stripped. Connection and `gcloud` signing errors appear in the Connect modal, Session Picker, and cloud status tooltip.
+
 When running on Web without a server/token, `fterm` opens a Flutter **Connect to Relay** modal dialog (dismissible with `Escape`). Desktop settings and saved relay credentials persist to `~/.config/fterm/settings.json` (`0700` dir, `0600` atomic file on POSIX; migrating legacy `~/.config/termui_cast/settings.json` cleanly) and `%APPDATA%\fterm\settings.json` on Windows.
 
 ## Build and Test
