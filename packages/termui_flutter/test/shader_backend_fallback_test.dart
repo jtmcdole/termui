@@ -870,9 +870,14 @@ void main() {
         ),
       );
     });
+  });
+
+  group('FlutterGpuShaderBackend texture ring bounds', () {
+    test('defaultUseTextureRingSurface defaults to true', () {
+      expect(FlutterGpuShaderBackend.defaultUseTextureRingSurface, isTrue);
+    });
 
     test('default FlutterGpuShaderBackend uses texture ring and bounds backing textures across repeated frames', () async {
-      expect(FlutterGpuShaderBackend.defaultUseTextureRingSurface, isTrue);
       TestWidgetsFlutterBinding.ensureInitialized();
       final tempCache = Directory.systemTemp.createTempSync(
         'termui_gpu_ring_leak_cache_',
@@ -882,8 +887,13 @@ void main() {
       final compiler = gpu_compiler.ImpellercCompiler(
         cacheDirectoryPath: tempCache.path,
       );
+      if (!compiler.isAvailable) {
+        markTestSkipped('impellerc is unavailable');
+        return;
+      }
       final backend = FlutterGpuShaderBackend.tryCreate(compiler: compiler);
-      if (backend == null || !compiler.isAvailable) {
+      if (backend == null) {
+        markTestSkipped('Requires --enable-impeller --enable-flutter-gpu');
         return;
       }
       addTearDown(backend.dispose);
@@ -951,8 +961,13 @@ void main() {
       final compiler = gpu_compiler.ImpellercCompiler(
         cacheDirectoryPath: tempCache.path,
       );
+      if (!compiler.isAvailable) {
+        markTestSkipped('impellerc is unavailable');
+        return;
+      }
       final backend = FlutterGpuShaderBackend.tryCreate(compiler: compiler);
-      if (backend == null || !compiler.isAvailable) {
+      if (backend == null) {
+        markTestSkipped('Requires --enable-impeller --enable-flutter-gpu');
         return;
       }
       addTearDown(backend.dispose);
@@ -989,10 +1004,16 @@ void main() {
       final deadline = Stopwatch()..start();
       try {
         for (var i = 0; i < 40; i++) {
+          deadline.reset();
           while (backend.readDiagnostics().inFlightFrames >= 2 &&
               deadline.elapsed < const Duration(seconds: 5)) {
-            await Future<void>(() {});
+            await Future<void>.delayed(const Duration(milliseconds: 1));
           }
+          expect(
+            backend.readDiagnostics().inFlightFrames,
+            lessThan(2),
+            reason: 'Timed out waiting for GPU completion before frame $i',
+          );
           final image = backend.renderTerminalFrameSync(
             backgroundPasses: const <ShaderPassInvocation>[],
             foregroundPasses: const <ShaderPassInvocation>[],
