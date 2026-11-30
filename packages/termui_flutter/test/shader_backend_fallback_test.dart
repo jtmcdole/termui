@@ -1,8 +1,10 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:termui_flutter/src/rendering/builtin_shaders.dart';
+import 'package:termui_flutter/src/rendering/gpu_atlas_batch.dart';
 import 'package:termui_flutter/src/rendering/gpu_frame_watchdog.dart';
 import 'package:termui_flutter/src/rendering/impellerc_compiler_io.dart';
 import 'package:termui_flutter/src/rendering/impellerc_compiler_stub.dart'
@@ -867,6 +869,183 @@ void main() {
           ),
         ),
       );
+    });
+  });
+
+  group('FlutterGpuShaderBackend texture ring bounds', () {
+    test('defaultUseTextureRingSurface defaults to true', () {
+      expect(FlutterGpuShaderBackend.defaultUseTextureRingSurface, isTrue);
+    });
+
+    test('default FlutterGpuShaderBackend uses texture ring and bounds backing textures across repeated frames', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tempCache = Directory.systemTemp.createTempSync(
+        'termui_gpu_ring_leak_cache_',
+      );
+      addTearDown(() => tempCache.deleteSync(recursive: true));
+
+      final compiler = gpu_compiler.ImpellercCompiler(
+        cacheDirectoryPath: tempCache.path,
+      );
+      if (!compiler.isAvailable) {
+        markTestSkipped('impellerc is unavailable');
+        return;
+      }
+      final backend = FlutterGpuShaderBackend.tryCreate(compiler: compiler);
+      if (backend == null) {
+        markTestSkipped('Requires --enable-impeller --enable-flutter-gpu');
+        return;
+      }
+      addTearDown(backend.dispose);
+
+      final handle = await backend.compile(
+        'ring_leak_regression',
+        BuiltinShaders.wallpaperWaveGlsl,
+      );
+      addTearDown(handle.dispose);
+
+      ui.Image? lastImage;
+      try {
+        for (var i = 0; i < 40; i++) {
+          final image = await backend.renderPassesAsync(
+            passes: <ShaderPassInvocation>[
+              (
+                handle: handle,
+                uniforms: TerminalShaderUniforms(
+                  width: 64,
+                  height: 64,
+                  timeSeconds: i * 0.016,
+                  frameIndex: i,
+                ),
+                prevFrameKey: 'pane-1:bg',
+              ),
+            ],
+            physicalSize: const ui.Size(64, 64),
+          );
+          expect(image, isNotNull);
+          lastImage?.dispose();
+          lastImage = image;
+        }
+
+        final pixels = await lastImage!.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        );
+        expect(pixels, isNotNull);
+        expect(pixels!.lengthInBytes, 64 * 64 * 4);
+        // Verify rendered output is non-empty (has opaque pixels).
+        final bytes = pixels.buffer.asUint8List();
+        var hasOpaquePixel = false;
+        for (var i = 3; i < bytes.length; i += 4) {
+          if (bytes[i] > 0) {
+            hasOpaquePixel = true;
+            break;
+          }
+        }
+        expect(hasOpaquePixel, isTrue);
+      } finally {
+        lastImage?.dispose();
+      }
+
+      final diag = backend.readDiagnostics();
+      expect(diag.surfaceCount, 1);
+      expect(diag.backingTextureCount, 3);
+    });
+
+    test('direct terminal sync render bounds backing textures to 3 across repeated frames', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tempCache = Directory.systemTemp.createTempSync(
+        'termui_gpu_direct_ring_cache_',
+      );
+      addTearDown(() => tempCache.deleteSync(recursive: true));
+
+      final compiler = gpu_compiler.ImpellercCompiler(
+        cacheDirectoryPath: tempCache.path,
+      );
+      if (!compiler.isAvailable) {
+        markTestSkipped('impellerc is unavailable');
+        return;
+      }
+      final backend = FlutterGpuShaderBackend.tryCreate(compiler: compiler);
+      if (backend == null) {
+        markTestSkipped('Requires --enable-impeller --enable-flutter-gpu');
+        return;
+      }
+      addTearDown(backend.dispose);
+
+      final atlasImage = await _createSoftwareImage(width: 16, height: 16);
+      addTearDown(atlasImage.dispose);
+      final ready = await backend.prepareDirectResources(
+        atlasImage: atlasImage,
+      );
+      expect(ready, isTrue);
+
+      // One solid background quad filling the 64x64 viewport.
+      final instanceData = Float32List.fromList(<double>[
+        0.0, 0.0, 64.0, 64.0, // dstRect
+        0.0, 0.0, 1.0, 1.0, // uvRect
+        0.2, 0.4, 0.8, 1.0, // color (RGBA)
+        0.0, 0.0, GpuAtlasQuadBatch.modeSolid, 0.0, // extra
+      ]);
+      final batch = GpuAtlasQuadBatch(
+        instanceData: instanceData,
+        instanceCount: 1,
+        bgEndInstanceIndex: 1,
+        italicStartInstanceIndex: 1,
+        kittyInsertInstanceIndex: 1,
+        generation: 1,
+        defaultBackgroundArgb: 0xFF3366CC,
+        kittyQuads: const <GpuKittyQuad>[],
+        hasCanvasOnlyContent: false,
+        paneKey: 'pane-direct',
+      );
+
+      ui.Image? lastImage;
+      var renderedFrames = 0;
+      final deadline = Stopwatch()..start();
+      try {
+        for (var i = 0; i < 40; i++) {
+          deadline.reset();
+          while (backend.readDiagnostics().inFlightFrames >= 2 &&
+              deadline.elapsed < const Duration(seconds: 5)) {
+            await Future<void>.delayed(const Duration(milliseconds: 1));
+          }
+          expect(
+            backend.readDiagnostics().inFlightFrames,
+            lessThan(2),
+            reason: 'Timed out waiting for GPU completion before frame $i',
+          );
+          final image = backend.renderTerminalFrameSync(
+            backgroundPasses: const <ShaderPassInvocation>[],
+            foregroundPasses: const <ShaderPassInvocation>[],
+            physicalSize: const ui.Size(64, 64),
+            atlasImage: atlasImage,
+            batch: batch,
+          );
+          expect(image, isNotNull);
+          renderedFrames++;
+          lastImage?.dispose();
+          lastImage = image;
+        }
+
+        expect(renderedFrames, 40);
+        expect(lastImage, isNotNull);
+        final pixels = await lastImage!.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        );
+        expect(pixels, isNotNull);
+        expect(pixels!.lengthInBytes, 64 * 64 * 4);
+        // Verify rendered solid quad matches premultiplied RGBA (0.2, 0.4, 0.8, 1.0).
+        expect(pixels.getUint8(0), closeTo(51, 2));
+        expect(pixels.getUint8(1), closeTo(102, 2));
+        expect(pixels.getUint8(2), closeTo(204, 2));
+        expect(pixels.getUint8(3), 255);
+      } finally {
+        lastImage?.dispose();
+      }
+
+      final diag = backend.readDiagnostics();
+      expect(diag.surfaceCount, 1);
+      expect(diag.backingTextureCount, 3);
     });
   });
 }
