@@ -44,7 +44,11 @@ flutter:
     - fonts/LICENSE-SymbolsNerdFont.txt
     - fonts/OFL-CascadiaMonoPL.txt
     - fonts/OFL-NotoColorEmoji.txt
-    - fonts/NotoColorEmoji-COLRv1.ttf
+    - path: fonts/NotoColorEmoji-COLRv1.ttf
+      platforms:
+        - linux
+        - web
+        - android
     - assets/thanks/
     - web/favicon.svg
   fonts:

@@ -21,6 +21,8 @@ A multiplatform, low-latency game audio engine designed for the `termui` termina
 * **`CliAudioEngine`:** Uses `dart:ffi` and Native Assets to link against `libsoloud` (returned by `createAudioEngine()` on Dart VM/CLI).
 * **`termui_audio_flutter`:** Companion package providing `FlutterAudioEngine` (`package:termui_audio_flutter/termui_audio_flutter.dart`) wrapping `flutter_soloud` for Flutter Desktop, Mobile, and Web.
 
+> **Note on native asset tree-shaking (`hook/link.dart`):** `termui_audio` keeps both the pure-Dart interface and the native CLI `soloud_cli` backend in one package rather than publishing a separate `termui_audio_interface` package. `CliAudioEngine` is annotated with `@RecordUse()`, and `hook/link.dart` drops `soloud_cli` (and its Xiph libraries) from AOT/release bundles when `CliAudioEngine` is unreachable—so Flutter apps using `termui_audio_flutter` do not ship a duplicate SoLoud library. Trade-off: `hook/build.dart` still runs CMake during build/debug/test before the link hook prunes unused assets in release builds.
+
 ## Usage
 
 ### 1. Initialization

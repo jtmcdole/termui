@@ -204,11 +204,16 @@ jobs:
         run: |
           mkdir -p dist
           if [ "$BUILD_DESKTOP" = "true" ]; then
+            rm -rf apps/fterm/build/fterm-symbols
+            mkdir -p apps/fterm/build/fterm-symbols
             if [ "$DESKTOP_OS" = "linux" ] && [ "$TARGET" = "linux-arm64" ]; then
-              (cd apps/fterm && TRY_SYSTEM_LIBS_FIRST=1 flutter build "$DESKTOP_OS" --release --build-name="$RELEASE_VERSION" --dart-define="FTERM_BUILD_DATE=$BUILD_DATE")
+              (cd apps/fterm && TRY_SYSTEM_LIBS_FIRST=1 flutter build "$DESKTOP_OS" --release --split-debug-info=build/fterm-symbols --build-name="$RELEASE_VERSION" --dart-define="FTERM_BUILD_DATE=$BUILD_DATE")
             else
-              (cd apps/fterm && flutter build "$DESKTOP_OS" --release --build-name="$RELEASE_VERSION" --dart-define="FTERM_BUILD_DATE=$BUILD_DATE")
+              (cd apps/fterm && flutter build "$DESKTOP_OS" --release --split-debug-info=build/fterm-symbols --build-name="$RELEASE_VERSION" --dart-define="FTERM_BUILD_DATE=$BUILD_DATE")
             fi
+            COPYFILE_DISABLE=1 tar -C apps/fterm/build/fterm-symbols -czf "dist/fterm-${TARGET}-symbols.tar.gz" .
+            tar -tzf "dist/fterm-${TARGET}-symbols.tar.gz" > apps/fterm/build/fterm-symbols.archive.list
+            grep -Eq '^(\./)?app\.[^/]+\.symbols$' apps/fterm/build/fterm-symbols.archive.list
             FLUTTER_BIN_DIR="$(dirname "$(command -v flutter)")"
             if [ "$DESKTOP_OS" = "macos" ]; then
               IMPELLERC_SRC=""
@@ -228,13 +233,32 @@ jobs:
               MACOS_APP="apps/fterm/build/macos/Build/Products/Release/fterm.app"
               mkdir -p "${MACOS_APP}/Contents/Helpers"
               cp "$IMPELLERC_SRC" "${MACOS_APP}/Contents/Helpers/impellerc"
-              chmod +x "${MACOS_APP}/Contents/Helpers/impellerc"
+              chmod u+w,a+x "${MACOS_APP}/Contents/Helpers/impellerc"
+              strip "${MACOS_APP}/Contents/Helpers/impellerc"
               codesign --force --sign - "${MACOS_APP}/Contents/Helpers/impellerc"
+              "${MACOS_APP}/Contents/Helpers/impellerc" --help > /dev/null
+              if [ -e "${MACOS_APP}/Contents/Frameworks/soloud_cli.framework" ]; then
+                echo "::error::Unexpected duplicate soloud_cli.framework bundled in ${MACOS_APP}" >&2
+                exit 1
+              fi
               codesign --force --sign - --entitlements apps/fterm/macos/Runner/Release.entitlements "${MACOS_APP}"
               codesign --verify --deep --strict "${MACOS_APP}"
               codesign -d --entitlements - --xml "${MACOS_APP}" | grep -q 'com.apple.security.network.client'
+              while IFS= read -r -d '' bin_path; do
+                file_desc="$(file -b "$bin_path")"
+                if [[ "$file_desc" == *Mach-O* ]]; then
+                  archs="$(lipo -archs "$bin_path")"
+                  echo "Mach-O check: ${bin_path} -> ${archs}"
+                  if [ "$archs" != "arm64" ]; then
+                    echo "::error::Expected arm64-only Mach-O binary for ${bin_path}, got: ${archs} (x86_64 must be excluded)" >&2
+                    exit 1
+                  fi
+                fi
+              done < <(find "${MACOS_APP}" -type f -print0)
               COPYFILE_DISABLE=1 tar -C apps/fterm/build/macos/Build/Products/Release -czf "dist/fterm-${TARGET}.tar.gz" fterm.app
-              tar -tzf "dist/fterm-${TARGET}.tar.gz" | grep -qx 'fterm.app/Contents/Helpers/impellerc'
+              tar -tzf "dist/fterm-${TARGET}.tar.gz" > apps/fterm/build/macos/archive.list
+              grep -Fqx 'fterm.app/Contents/Helpers/impellerc' apps/fterm/build/macos/archive.list
+              ! grep -Eq '(soloud_cli\.framework|NotoColorEmoji-COLRv1\.ttf)' apps/fterm/build/macos/archive.list
             else
               LINUX_ARCH="${TARGET#linux-}"
               IMPELLERC_SRC="${FLUTTER_BIN_DIR}/cache/artifacts/engine/${TARGET}/impellerc"
@@ -243,56 +267,53 @@ jobs:
               mkdir -p "${LINUX_BUNDLE}/helpers"
               cp "$IMPELLERC_SRC" "${LINUX_BUNDLE}/helpers/impellerc"
               chmod +x "${LINUX_BUNDLE}/helpers/impellerc"
-              for audio_so in "${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so" "${LINUX_BUNDLE}/lib/libsoloud_cli.so"; do
-                test -f "$audio_so"
-                ldd_out="$(env -u LD_LIBRARY_PATH ldd "$audio_so")"
-                staged_lines="$(
-                  awk '
-                    $1 ~ /^lib(FLAC|ogg|opus|vorbis[^.]*)\.so(\.|$)/ {
-                      if ($2 == "=>" && $3 != "not") {
-                        printf "%s\t%s\n", $1, $3
-                      } else {
-                        printf "%s\t\n", $1
-                      }
+              ! test -e "${LINUX_BUNDLE}/lib/libsoloud_cli.so"
+              AUDIO_SO="${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so"
+              test -f "$AUDIO_SO"
+              ldd_out="$(env -u LD_LIBRARY_PATH ldd "$AUDIO_SO")"
+              staged_lines="$(
+                awk '
+                  $1 ~ /^lib(FLAC|ogg|opus|vorbis[^.]*)\.so(\.|$)/ {
+                    if ($2 == "=>" && $3 != "not") {
+                      printf "%s\t%s\n", $1, $3
+                    } else {
+                      printf "%s\t\n", $1
                     }
-                  ' <<< "$ldd_out"
-                )"
-                while IFS=$'\t' read -r soname resolved_path; do
-                  [ -n "$soname" ] || continue
-                  if [ -z "$resolved_path" ] || [ ! -f "$resolved_path" ]; then
-                    echo "::error::Unresolved Xiph library ${soname} in ${audio_so}" >&2
-                    exit 1
-                  fi
-                  dest="${LINUX_BUNDLE}/lib/${soname}"
-                  if [ ! -e "$dest" ] || [ ! "$resolved_path" -ef "$dest" ]; then
-                    cp -L --remove-destination "$resolved_path" "$dest"
-                  fi
-                done <<< "$staged_lines"
-              done
-              for audio_so in "${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so" "${LINUX_BUNDLE}/lib/libsoloud_cli.so"; do
-                test -f "$audio_so"
-                dyn_out="$(readelf -d "$audio_so")"
-                if ! grep -Eq '\((RUNPATH|RPATH)\).*(\[|:)\$ORIGIN(:|\])' <<< "$dyn_out"; then
-                  echo "::error::${audio_so} is missing \$ORIGIN in RUNPATH/RPATH" >&2
-                  printf '%s\n' "$dyn_out" >&2
+                  }
+                ' <<< "$ldd_out"
+              )"
+              while IFS=$'\t' read -r soname resolved_path; do
+                [ -n "$soname" ] || continue
+                if [ -z "$resolved_path" ] || [ ! -f "$resolved_path" ]; then
+                  echo "::error::Unresolved Xiph library ${soname} in ${AUDIO_SO}" >&2
                   exit 1
                 fi
-                needed_xiph="$(
-                  awk '
-                    /\(NEEDED\)/ && match($0, /\[lib(FLAC|ogg|opus|vorbis[^.]*)\.so(\.[^]]+)?\]/) {
-                      print substr($0, RSTART + 1, RLENGTH - 2)
-                    }
-                  ' <<< "$dyn_out"
-                )"
-                while IFS= read -r soname; do
-                  [ -n "$soname" ] || continue
-                  if [ ! -f "${LINUX_BUNDLE}/lib/${soname}" ]; then
-                    echo "::error::Missing staged DT_NEEDED Xiph library ${soname} for ${audio_so} in ${LINUX_BUNDLE}/lib/" >&2
-                    ls -la "${LINUX_BUNDLE}/lib/" >&2
-                    exit 1
-                  fi
-                done <<< "$needed_xiph"
-              done
+                dest="${LINUX_BUNDLE}/lib/${soname}"
+                if [ ! -e "$dest" ] || [ ! "$resolved_path" -ef "$dest" ]; then
+                  cp -L --remove-destination "$resolved_path" "$dest"
+                fi
+              done <<< "$staged_lines"
+              dyn_out="$(readelf -d "$AUDIO_SO")"
+              if ! grep -Eq '\((RUNPATH|RPATH)\).*(\[|:)\$ORIGIN(:|\])' <<< "$dyn_out"; then
+                echo "::error::${AUDIO_SO} is missing \$ORIGIN in RUNPATH/RPATH" >&2
+                printf '%s\n' "$dyn_out" >&2
+                exit 1
+              fi
+              needed_xiph="$(
+                awk '
+                  /\(NEEDED\)/ && match($0, /\[lib(FLAC|ogg|opus|vorbis[^.]*)\.so(\.[^]]+)?\]/) {
+                    print substr($0, RSTART + 1, RLENGTH - 2)
+                  }
+                ' <<< "$dyn_out"
+              )"
+              while IFS= read -r soname; do
+                [ -n "$soname" ] || continue
+                if [ ! -f "${LINUX_BUNDLE}/lib/${soname}" ]; then
+                  echo "::error::Missing staged DT_NEEDED Xiph library ${soname} for ${AUDIO_SO} in ${LINUX_BUNDLE}/lib/" >&2
+                  ls -la "${LINUX_BUNDLE}/lib/" >&2
+                  exit 1
+                fi
+              done <<< "$needed_xiph"
               for prefix in libFLAC libogg libopus libvorbis libvorbisfile; do
                 if ! compgen -G "${LINUX_BUNDLE}/lib/${prefix}.so.*" > /dev/null; then
                   echo "::error::Missing staged ${prefix}.so.* in ${LINUX_BUNDLE}/lib/" >&2
@@ -302,30 +323,29 @@ jobs:
               done
               if [ "$TARGET" = "linux-arm64" ]; then
                 BUNDLE_LIB_ABS="${PWD}/${LINUX_BUNDLE}/lib"
-                for audio_so in "${BUNDLE_LIB_ABS}/libflutter_soloud_plugin.so" "${BUNDLE_LIB_ABS}/libsoloud_cli.so"; do
-                  test -f "$audio_so"
-                  ldd_out="$(env -u LD_LIBRARY_PATH ldd "$audio_so")"
-                  bad_deps="$(
-                    awk -v bundle_dir="${BUNDLE_LIB_ABS}/" '
-                      $1 ~ /^lib(FLAC|ogg|opus|vorbis[^.]*)\.so(\.|$)/ {
-                        matched++
-                        if ($2 != "=>" || $3 == "not" || index($3, bundle_dir) != 1) {
-                          print
-                        }
+                AUDIO_SO_ABS="${BUNDLE_LIB_ABS}/libflutter_soloud_plugin.so"
+                test -f "$AUDIO_SO_ABS"
+                ldd_out="$(env -u LD_LIBRARY_PATH ldd "$AUDIO_SO_ABS")"
+                bad_deps="$(
+                  awk -v bundle_dir="${BUNDLE_LIB_ABS}/" '
+                    $1 ~ /^lib(FLAC|ogg|opus|vorbis[^.]*)\.so(\.|$)/ {
+                      matched++
+                      if ($2 != "=>" || $3 == "not" || index($3, bundle_dir) != 1) {
+                        print
                       }
-                      END {
-                        if (matched + 0 == 0) {
-                          print "MISSING: no Xiph shared library dependencies found (possible NO_XIPH_LIBS fallback)"
-                        }
+                    }
+                    END {
+                      if (matched + 0 == 0) {
+                        print "MISSING: no Xiph shared library dependencies found (possible NO_XIPH_LIBS fallback)"
                       }
-                    ' <<< "$ldd_out"
-                  )"
-                  if [ -n "$bad_deps" ]; then
-                    echo "::error::Xiph libraries for ${audio_so} must resolve inside ${BUNDLE_LIB_ABS}/:" >&2
-                    printf '%s\n' "$bad_deps" >&2
-                    exit 1
-                  fi
-                done
+                    }
+                  ' <<< "$ldd_out"
+                )"
+                if [ -n "$bad_deps" ]; then
+                  echo "::error::Xiph libraries for ${AUDIO_SO_ABS} must resolve inside ${BUNDLE_LIB_ABS}/:" >&2
+                  printf '%s\n' "$bad_deps" >&2
+                  exit 1
+                fi
               fi
               python3 -c '
           import json, os, sys
@@ -417,7 +437,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           if ($env:BUILD_DESKTOP -eq "true") {
             Push-Location apps/fterm
-            flutter build windows --release --build-name="$env:RELEASE_VERSION" --dart-define="FTERM_BUILD_DATE=$env:BUILD_DATE"
+            if (Test-Path "build/fterm-symbols") {
+              Remove-Item -Path "build/fterm-symbols" -Recurse -Force -ErrorAction Stop
+            }
+            New-Item -ItemType Directory -Force -Path "build/fterm-symbols" | Out-Null
+            flutter build windows --release --split-debug-info="build/fterm-symbols" --build-name="$env:RELEASE_VERSION" --dart-define="FTERM_BUILD_DATE=$env:BUILD_DATE"
             if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed ($LASTEXITCODE)" }
             Pop-Location
           }
@@ -547,8 +571,17 @@ jobs:
               Set-Content -Path (Join-Path $ftermReleaseDir ".fterm-files.json") -Encoding utf8NoBOM
             $ftermZip = "dist/fterm-$($env:TARGET).zip"
             Compress-Archive -Path (Get-ChildItem -Path $ftermReleaseDir -Force).FullName -DestinationPath $ftermZip -Force
-            Assert-ZipEntries -ZipPath $ftermZip -RequiredEntries ($bundleEntries + @("fterm.exe", ".fterm-files.json", "helpers/impellerc.exe"))
+            Assert-ZipEntries -ZipPath $ftermZip -RequiredEntries ($bundleEntries + @("fterm.exe", ".fterm-files.json", "helpers/impellerc.exe")) -ForbiddenEntries @("soloud_cli.dll", "data/flutter_assets/fonts/NotoColorEmoji-COLRv1.ttf")
             Write-Output "Packaged $ftermZip"
+            $symbolsDir = "apps/fterm/build/fterm-symbols"
+            $symbolFiles = @(Get-ChildItem -Path $symbolsDir -Force)
+            if ($symbolFiles.Count -eq 0) {
+              throw "No symbol files generated in $symbolsDir"
+            }
+            $symbolsZip = "dist/fterm-$($env:TARGET)-symbols.zip"
+            Compress-Archive -Path $symbolFiles.FullName -DestinationPath $symbolsZip -Force
+            Assert-ZipEntries -ZipPath $symbolsZip -RequiredEntries @("app.$($env:TARGET).symbols")
+            Write-Output "Packaged $symbolsZip"
           }
         env:
           TARGET: ${{ matrix.target }}
@@ -562,6 +595,14 @@ jobs:
         with:
           name: fterm-${{ matrix.target }}
           path: dist/fterm-${{ matrix.target }}.${{ matrix.archive_ext }}
+          if-no-files-found: error
+
+      - name: Upload fterm debug symbols artifact
+        if: matrix.build_desktop
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fterm-${{ matrix.target }}-symbols
+          path: dist/fterm-${{ matrix.target }}-symbols.${{ matrix.archive_ext }}
           if-no-files-found: error
 
       - name: Upload termui_cast bundle artifact
@@ -669,6 +710,7 @@ jobs:
             ```
           - **Self-Hosted Relay Server (`termui_cast_server-<os>-<arch>.tar.gz` / `.zip`, plus standalone `fterm-web.tar.gz`)**: `termui_cast_server` is now packaged separately from `termui_cast-<os>-<arch>` together with the prebuilt WASM web viewer under `web/` (compressible assets stored as `.gz` without uncompressed duplicates). Extract the archive and run `./bin/termui_cast_server` — it auto-discovers the adjacent `web/` directory with no local Dart/Flutter SDK required. `fterm-web.tar.gz` contains the same gzip-only `web/` directory for `termui_cast_server --web-dir` or proxies configured for gzip-only static files.
           - **Caster CLI (`termui_cast-<os>-<arch>.tar.gz` / `.zip`)**: Lightweight PTY caster bundle containing `bin/termui_cast` and native PTY libraries (`lib/` on Unix, ConPTY binaries on Windows) without `termui_cast_server` or `web/`.
+          - **Debug Symbols (`fterm-<os>-<arch>-symbols.tar.gz` / `.zip`)**: Split Dart AOT symbol files (`app.<platform>-<arch>.symbols`) for symbolicating crash reports with `flutter symbolize -i <stack.txt> -d <symbols-file>`.
           EOF
 
           # Always create as draft first so GitHub Immutable Releases locks the tag

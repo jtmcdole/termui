@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 import 'package:file/file.dart';
 import 'package:file/local.dart';
+import 'package:meta/meta.dart';
 
 import '../../api/audio_engine.dart';
 import '../../api/audio_types.dart';
@@ -42,6 +43,11 @@ final class CliAudioBus implements AudioBus {
 }
 
 /// The CLI implementation of [TermuiAudioEngine].
+///
+/// Annotated with `@RecordUse()` so `hook/link.dart` can detect whether the
+/// native `soloud_cli` backend is reachable in release builds and drop it from
+/// Flutter apps (such as `fterm`) that only use `termui_audio_flutter`.
+@RecordUse()
 final class CliAudioEngine implements TermuiAudioEngine {
   /// The file system to use for loading audio files.
   final FileSystem fileSystem;

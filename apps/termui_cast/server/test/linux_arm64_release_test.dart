@@ -6,6 +6,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:yaml/yaml.dart';
 
+import 'support/repo_root.dart';
+
 final RegExp _linuxArm64MatrixRe = RegExp(
   r'^\s*-\s+target:\s+linux-arm64\s*$\n'
   r'^\s+os:\s+ubuntu-24\.04-arm\s*$\n'
@@ -13,23 +15,6 @@ final RegExp _linuxArm64MatrixRe = RegExp(
   r'^\s+build_desktop:\s+true\s*$',
   multiLine: true,
 );
-
-String _findRepoRoot() {
-  var dir = Directory.current.absolute;
-  while (true) {
-    final workflow = File(
-      p.join(dir.path, '.github', 'workflows', 'release-fterm.yml'),
-    );
-    if (workflow.existsSync()) return dir.path;
-    final parent = dir.parent;
-    if (parent.path == dir.path) {
-      throw StateError(
-        'Unable to locate repository root from ${Directory.current.path}',
-      );
-    }
-    dir = parent;
-  }
-}
 
 bool _hasCommand(String executable, List<String> probeArgs) {
   try {
@@ -352,7 +337,7 @@ Future<void> _verifyInstallerEndToEnd(File installerScript) async {
 }
 
 void main() {
-  final repoRoot = _findRepoRoot();
+  final repoRoot = findRepoRoot();
   final workflowFile = File(
     p.join(repoRoot, '.github', 'workflows', 'release-fterm.yml'),
   );
