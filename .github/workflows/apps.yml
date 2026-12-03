@@ -39,9 +39,11 @@ jobs:
             pubspec.lock
             analysis_options.yaml
             .github/actions/detect-changes/
+            .github/actions/setup-flutter-linux-arm64/
             .github/actions/setup-soloud/
             .github/workflows/apps.yml
             .github/workflows/release-fterm.yml
+            utils/install_flutter_linux_arm64.sh
             utils/package_fterm_web.sh
             apps/
             packages/pty2/

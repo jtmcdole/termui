@@ -43,13 +43,15 @@ Expand-Archive -Path fterm-windows-x64.zip -DestinationPath .\fterm
 
 If Windows Defender SmartScreen shows **"Windows protected your PC"** on first launch, select **More info** and then **Run anyway**. Downloading via `gh release download` or `curl.exe` avoids adding the browser Mark-of-the-Web stream.
 
-### Linux (`fterm-linux-x64.tar.gz`)
+### Linux (`fterm-linux-x64.tar.gz`, `fterm-linux-arm64.tar.gz`)
 
-Extract the bundle into its own directory so `lib/` and `data/` remain adjacent to the `fterm` binary:
+Prebuilt Linux archives target `ubuntu-24.04` and require glibc 2.39 or newer. Extract the archive matching your architecture (`x64` or `arm64`) into its own directory so `lib/` and `data/` remain adjacent to the `fterm` binary:
 
 ```bash
 mkdir -p fterm
 tar -xzf fterm-linux-x64.tar.gz -C fterm
+# or on ARM64 (aarch64):
+# tar -xzf fterm-linux-arm64.tar.gz -C fterm
 ./fterm/fterm
 ```
 
@@ -169,7 +171,7 @@ On GitHub Actions, failed Linux golden runs automatically upload `test/failures/
 
 - `flutter test`, `flutter run`, and `flutter build` read `version:` from `apps/fterm/pubspec.yaml` automatically. Never hardcode a version string in Dart.
 - Pass `--build-name=<x.y.z>` to `flutter build` when testing updates locally (for example, `flutter build windows --release --build-name=0.2.0`). `flutter run` does not accept `--build-name`, and Flutter reserves `FLUTTER_BUILD_NAME` so `--dart-define=FLUTTER_BUILD_NAME=...` is rejected.
-- Copy the release bundle (`build/windows/x64/runner/Release`, `build/linux/x64/release/bundle`, or `build/macos/Build/Products/Release/fterm.app`) into a standalone writable folder (such as `C:\temp\fterm-test` or `~/fterm-test`) before testing self-updates. `resolvePortableInstallLayout` disables in-place updates inside `build/`, in debug/profile builds (`!kReleaseMode`), and under `FLUTTER_TEST`.
+- Copy the release bundle (`build/windows/x64/runner/Release`, `build/linux/<arch>/release/bundle`, or `build/macos/Build/Products/Release/fterm.app`) into a standalone writable folder (such as `C:\temp\fterm-test` or `~/fterm-test`) before testing self-updates. `resolvePortableInstallLayout` disables in-place updates inside `build/`, in debug/profile builds (`!kReleaseMode`), and under `FLUTTER_TEST`.
 
 ## Releasing on GitHub
 
@@ -180,6 +182,6 @@ Releases use a two-step GitHub Actions pipeline powered by Melos and **GitHub Im
    - For a pre-release, set `prerelease: true` (automatic `-dev.N` bump) or pass `manual_version: X.Y.Z-rc.N` with `prerelease: false` (`manual_version` and `prerelease` cannot be combined).
    - To graduate a pre-release to stable, set `graduate: true` (`prerelease: false`, `manual_version: ''`) to promote `-dev.N` / `-rc.N` to `X.Y.Z`.
    - For a standard release, leave all inputs at defaults so Melos bumps from Conventional Commits and opens (or updates) a `chore(fterm-release): release fterm vX.Y.Z` pull request against `main`.
-3. Review and merge that pull request into `main`. **[Release fterm](../../.github/workflows/release-fterm.yml)** builds the `macos-arm64`, `linux-x64`, and `windows-x64` archives with `--build-name`, uploads them to a draft release, and promotes `--draft=false` so GitHub locks the `fterm-vX.Y.Z` tag and `sha256:` asset digests as immutable. Note that `fterm`'s auto-updater requires `immutable: true` and rejects releases published before repository immutability was enabled (`<= v0.2.2`).
+3. Review and merge that pull request into `main`. **[Release fterm](../../.github/workflows/release-fterm.yml)** builds the `macos-arm64`, `linux-x64`, `linux-arm64`, and `windows-x64` archives with `--build-name` (Linux archives are built on `ubuntu-24.04` / `ubuntu-24.04-arm`, requiring glibc 2.39+), uploads them to a draft release, and promotes `--draft=false` so GitHub locks the `fterm-vX.Y.Z` tag and `sha256:` asset digests as immutable. Note that `fterm`'s auto-updater requires `immutable: true` and rejects releases published before repository immutability was enabled (`<= v0.2.2`).
 
 You can also trigger **[Release fterm](../../.github/workflows/release-fterm.yml)** manually via `workflow_dispatch` to cut a draft release or override the version string.

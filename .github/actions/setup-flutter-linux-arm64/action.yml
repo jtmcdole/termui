@@ -1,0 +1,109 @@
+# Removal trigger: replace this composite action and
+# utils/install_flutter_linux_arm64.sh with `subosito/flutter-action`
+# (`architecture: arm64`) once `releases_linux.json` publishes
+# `dart_sdk_arch: arm64` archives.
+name: Setup Flutter (Linux ARM64)
+description: Resolve, cache, and install the stable Flutter SDK on native Linux ARM64 runners
+
+outputs:
+  version:
+    description: Resolved stable Flutter version
+    value: ${{ steps.resolve.outputs.version }}
+  hash:
+    description: Resolved stable Flutter commit hash
+    value: ${{ steps.resolve.outputs.hash }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve stable Flutter Linux ARM64 metadata
+      id: resolve
+      shell: bash
+      run: |
+        set -euo pipefail
+        export LC_ALL=C
+        if [ -z "${RUNNER_TOOL_CACHE:-}" ]; then
+          echo "::error::RUNNER_TOOL_CACHE is not set."
+          exit 1
+        fi
+        resolved="$("${ACTION_PATH}/../../../utils/install_flutter_linux_arm64.sh" --resolve-only)"
+        version=""
+        hash=""
+        while IFS='=' read -r key value; do
+          case "$key" in
+            version) version="$value" ;;
+            hash) hash="$value" ;;
+          esac
+        done <<< "$resolved"
+        if [[ "$version" == *$'\n'* ]] || [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::Invalid resolved Flutter version: '${version}'"
+          exit 1
+        fi
+        if [[ "$hash" == *$'\n'* ]] || [[ ! "$hash" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::Invalid resolved Flutter commit hash: '${hash}'"
+          exit 1
+        fi
+        install_dir="${RUNNER_TOOL_CACHE}/flutter-linux-arm64"
+        if [[ "$install_dir" == *$'\n'* ]]; then
+          echo "::error::Invalid install_dir containing newline."
+          exit 1
+        fi
+        {
+          printf 'version=%s\n' "$version"
+          printf 'hash=%s\n' "$hash"
+          printf 'install_dir=%s\n' "$install_dir"
+        } >> "$GITHUB_OUTPUT"
+
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+
+    - name: Cache Flutter SDK (Linux ARM64)
+      id: cache
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ steps.resolve.outputs.install_dir }}
+        key: flutter-linux-arm64-stable-${{ steps.resolve.outputs.hash }}-${{ hashFiles('utils/install_flutter_linux_arm64.sh') }}
+
+    - name: Install Flutter SDK (Linux ARM64)
+      id: install
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        "${ACTION_PATH}/../../../utils/install_flutter_linux_arm64.sh" \
+          --install-dir "$INSTALL_DIR" \
+          --version "$FLUTTER_VERSION" \
+          --hash "$FLUTTER_HASH"
+
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INSTALL_DIR: ${{ steps.resolve.outputs.install_dir }}
+        FLUTTER_VERSION: ${{ steps.resolve.outputs.version }}
+        FLUTTER_HASH: ${{ steps.resolve.outputs.hash }}
+
+    - name: Export Flutter and Dart SDK to PATH and verify ARM64
+      id: export
+      shell: bash
+      run: |
+        set -euo pipefail
+        FLUTTER_DIR="${INSTALL_DIR}/flutter"
+        FLUTTER_BIN_DIR="${FLUTTER_DIR}/bin"
+        DART_BIN_DIR="${FLUTTER_BIN_DIR}/cache/dart-sdk/bin"
+        {
+          printf '%s\n' "$FLUTTER_BIN_DIR"
+          printf '%s\n' "$DART_BIN_DIR"
+        } >> "$GITHUB_PATH"
+        printf 'FLUTTER_ROOT=%s\n' "$FLUTTER_DIR" >> "$GITHUB_ENV"
+        git config --global --add safe.directory "$FLUTTER_DIR"
+        export PATH="${FLUTTER_BIN_DIR}:${DART_BIN_DIR}:${PATH}"
+        export FLUTTER_ROOT="$FLUTTER_DIR"
+        flutter --version
+        DART_VERSION_OUTPUT="$(dart --version 2>&1)"
+        printf '%s\n' "$DART_VERSION_OUTPUT"
+        if [[ "$DART_VERSION_OUTPUT" != *linux_arm64* ]]; then
+          echo "::error::Expected dart --version to report linux_arm64, got: ${DART_VERSION_OUTPUT}"
+          exit 1
+        fi
+
+      env:
+        INSTALL_DIR: ${{ steps.resolve.outputs.install_dir }}
