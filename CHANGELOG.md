@@ -3,6 +3,35 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-03
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`termui_audio` - `v0.9.1`](#termui_audio---v091)
+ - [`termui_audio_flutter` - `v0.5.2`](#termui_audio_flutter---v052)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_audio_flutter` - `v0.5.2`
+
+---
+
+#### `termui_audio` - `v0.9.1`
+
+ - **PERF**(fterm,termui_audio): cut desktop release size via arm64-only macOS, link-hook SoLoud pruning, stripped impellerc, and split symbols (#596).
+ - **FEAT**(ci,release): build and publish linux-arm64 fterm and termui_cast archives (#595).
+
+
 ## 2026-11-30
 
 ### Changes

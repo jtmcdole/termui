@@ -21,7 +21,7 @@ dependencies:
   source_span: ^1.10.0
   stream_channel: ^2.1.4
   termui: ^0.23.0
-  termui_audio_flutter: ^0.5.1
+  termui_audio_flutter: ^0.5.2
   termui_cast_client_core: ^0.6.2
   termui_cast_protocol: ^0.7.1
   termui_caster_cli: ^0.6.2
