@@ -190,7 +190,7 @@ resolve_from_manifest() {
 
   local manifest_url="${RELEASES_BASE_URL%/}/releases_linux.json"
   local manifest_file="${MANIFEST_DIR}/releases_linux.json"
-  if ! curl -fsSL --retry 3 --retry-delay 1 --max-time 60 -o "$manifest_file" "$manifest_url"; then
+  if ! curl -fsSL --proto '=https,http' --proto-redir '=https,http' --retry 3 --retry-delay 1 --max-time 60 -o "$manifest_file" -- "$manifest_url"; then
     echo "Error: failed to fetch Flutter release manifest from ${manifest_url}" >&2
     exit 1
   fi

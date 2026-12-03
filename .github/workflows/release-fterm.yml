@@ -243,47 +243,60 @@ jobs:
               mkdir -p "${LINUX_BUNDLE}/helpers"
               cp "$IMPELLERC_SRC" "${LINUX_BUNDLE}/helpers/impellerc"
               chmod +x "${LINUX_BUNDLE}/helpers/impellerc"
-              if [ "$TARGET" = "linux-arm64" ]; then
-                for audio_so in "${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so" "${LINUX_BUNDLE}/lib/libsoloud_cli.so"; do
-                  test -f "$audio_so"
-                  ldd_out="$(env -u LD_LIBRARY_PATH ldd "$audio_so")"
-                  staged_lines="$(
-                    awk '
-                      $1 ~ /^lib(FLAC|ogg|opus|vorbis[^.]*)\.so(\.|$)/ {
-                        if ($2 == "=>" && $3 != "not") {
-                          printf "%s\t%s\n", $1, $3
-                        } else {
-                          printf "%s\t\n", $1
-                        }
+              for audio_so in "${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so" "${LINUX_BUNDLE}/lib/libsoloud_cli.so"; do
+                test -f "$audio_so"
+                ldd_out="$(env -u LD_LIBRARY_PATH ldd "$audio_so")"
+                staged_lines="$(
+                  awk '
+                    $1 ~ /^lib(FLAC|ogg|opus|vorbis[^.]*)\.so(\.|$)/ {
+                      if ($2 == "=>" && $3 != "not") {
+                        printf "%s\t%s\n", $1, $3
+                      } else {
+                        printf "%s\t\n", $1
                       }
-                    ' <<< "$ldd_out"
-                  )"
-                  while IFS=$'\t' read -r soname resolved_path; do
-                    [ -n "$soname" ] || continue
-                    if [ -z "$resolved_path" ] || [ ! -f "$resolved_path" ]; then
-                      echo "::error::Unresolved Xiph library ${soname} in ${audio_so}" >&2
-                      exit 1
-                    fi
-                    dest="${LINUX_BUNDLE}/lib/${soname}"
-                    if [ ! -e "$dest" ] || [ ! "$resolved_path" -ef "$dest" ]; then
-                      cp -L "$resolved_path" "$dest"
-                    fi
-                  done <<< "$staged_lines"
-                done
-                for prefix in libFLAC libogg libopus libvorbis libvorbisfile libvorbisenc; do
-                  if ! compgen -G "${LINUX_BUNDLE}/lib/${prefix}.so.*" > /dev/null; then
-                    echo "::error::Missing staged ${prefix}.so.* in ${LINUX_BUNDLE}/lib/" >&2
-                    ls -la "${LINUX_BUNDLE}/lib/" >&2
+                    }
+                  ' <<< "$ldd_out"
+                )"
+                while IFS=$'\t' read -r soname resolved_path; do
+                  [ -n "$soname" ] || continue
+                  if [ -z "$resolved_path" ] || [ ! -f "$resolved_path" ]; then
+                    echo "::error::Unresolved Xiph library ${soname} in ${audio_so}" >&2
                     exit 1
                   fi
-                done
-              fi
+                  dest="${LINUX_BUNDLE}/lib/${soname}"
+                  if [ ! -e "$dest" ] || [ ! "$resolved_path" -ef "$dest" ]; then
+                    cp -L --remove-destination "$resolved_path" "$dest"
+                  fi
+                done <<< "$staged_lines"
+              done
               for audio_so in "${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so" "${LINUX_BUNDLE}/lib/libsoloud_cli.so"; do
                 test -f "$audio_so"
                 dyn_out="$(readelf -d "$audio_so")"
                 if ! grep -Eq '\((RUNPATH|RPATH)\).*(\[|:)\$ORIGIN(:|\])' <<< "$dyn_out"; then
                   echo "::error::${audio_so} is missing \$ORIGIN in RUNPATH/RPATH" >&2
                   printf '%s\n' "$dyn_out" >&2
+                  exit 1
+                fi
+                needed_xiph="$(
+                  awk '
+                    /\(NEEDED\)/ && match($0, /\[lib(FLAC|ogg|opus|vorbis[^.]*)\.so(\.[^]]+)?\]/) {
+                      print substr($0, RSTART + 1, RLENGTH - 2)
+                    }
+                  ' <<< "$dyn_out"
+                )"
+                while IFS= read -r soname; do
+                  [ -n "$soname" ] || continue
+                  if [ ! -f "${LINUX_BUNDLE}/lib/${soname}" ]; then
+                    echo "::error::Missing staged DT_NEEDED Xiph library ${soname} for ${audio_so} in ${LINUX_BUNDLE}/lib/" >&2
+                    ls -la "${LINUX_BUNDLE}/lib/" >&2
+                    exit 1
+                  fi
+                done <<< "$needed_xiph"
+              done
+              for prefix in libFLAC libogg libopus libvorbis libvorbisfile; do
+                if ! compgen -G "${LINUX_BUNDLE}/lib/${prefix}.so.*" > /dev/null; then
+                  echo "::error::Missing staged ${prefix}.so.* in ${LINUX_BUNDLE}/lib/" >&2
+                  ls -la "${LINUX_BUNDLE}/lib/" >&2
                   exit 1
                 fi
               done

@@ -45,7 +45,7 @@ If Windows Defender SmartScreen shows **"Windows protected your PC"** on first l
 
 ### Linux (`fterm-linux-x64.tar.gz`, `fterm-linux-arm64.tar.gz`)
 
-Prebuilt Linux archives target `ubuntu-24.04` and require glibc 2.39 or newer. Extract the archive matching your architecture (`x64` or `arm64`) into its own directory so `lib/` and `data/` remain adjacent to the `fterm` binary:
+Prebuilt Linux archives target `ubuntu-24.04` / `ubuntu-24.04-arm` (Ubuntu 24.04) and require glibc 2.39 or newer. Extract the archive matching your architecture (`x64` or `arm64`) into its own directory so `lib/` and `data/` remain adjacent to the `fterm` binary:
 
 ```bash
 mkdir -p fterm

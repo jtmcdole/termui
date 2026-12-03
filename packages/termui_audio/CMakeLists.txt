@@ -119,8 +119,22 @@ else()
         find_library(VORBISFILE_LIBRARY NAMES vorbisfile)
         find_library(FLAC_LIBRARY NAMES FLAC)
 
-        if(OGG_LIBRARY AND OPUS_LIBRARY AND VORBIS_LIBRARY AND VORBISFILE_LIBRARY AND FLAC_LIBRARY)
+        find_path(OGG_INCLUDE_DIR NAMES ogg/ogg.h)
+        find_path(OPUS_INCLUDE_DIR NAMES opus/opus.h)
+        find_path(VORBIS_INCLUDE_DIR NAMES vorbis/codec.h)
+        find_path(VORBISFILE_INCLUDE_DIR NAMES vorbis/vorbisfile.h)
+        find_path(FLAC_INCLUDE_DIR NAMES FLAC/stream_decoder.h)
+
+        if(OGG_LIBRARY AND OPUS_LIBRARY AND VORBIS_LIBRARY AND VORBISFILE_LIBRARY AND FLAC_LIBRARY
+            AND OGG_INCLUDE_DIR AND OPUS_INCLUDE_DIR AND VORBIS_INCLUDE_DIR AND VORBISFILE_INCLUDE_DIR AND FLAC_INCLUDE_DIR)
             message(STATUS "termui_audio: linking system Xiph libraries on ${CMAKE_SYSTEM_PROCESSOR}")
+            target_include_directories(${PLUGIN_NAME} SYSTEM PRIVATE
+                ${OGG_INCLUDE_DIR}
+                ${OPUS_INCLUDE_DIR}
+                ${VORBIS_INCLUDE_DIR}
+                ${VORBISFILE_INCLUDE_DIR}
+                ${FLAC_INCLUDE_DIR}
+            )
             target_link_libraries(${PLUGIN_NAME} PRIVATE
                 ${OGG_LIBRARY}
                 ${OPUS_LIBRARY}
@@ -130,7 +144,7 @@ else()
                 ${LINK_LIBRARIES}
             )
         else()
-            message(STATUS "termui_audio: system Xiph libraries not all found on ${CMAKE_SYSTEM_PROCESSOR}; disabling Xiph support (NO_XIPH_LIBS)")
+            message(STATUS "termui_audio: system Xiph libraries or headers not all found on ${CMAKE_SYSTEM_PROCESSOR}; disabling Xiph support (NO_XIPH_LIBS)")
             add_definitions(-DNO_XIPH_LIBS)
             target_link_libraries(${PLUGIN_NAME} PRIVATE ${LINK_LIBRARIES})
         endif()

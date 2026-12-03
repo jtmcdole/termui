@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:checks/checks.dart';
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+import 'package:yaml/yaml.dart';
 
 final RegExp _linuxArm64MatrixRe = RegExp(
   r'^\s*-\s+target:\s+linux-arm64\s*$\n'
@@ -11,10 +12,6 @@ final RegExp _linuxArm64MatrixRe = RegExp(
   r'^\s+archive_ext:\s+tar\.gz\s*$\n'
   r'^\s+build_desktop:\s+true\s*$',
   multiLine: true,
-);
-
-final RegExp _yamlRunBlockHeaderRe = RegExp(
-  r'^([ \t]*(?:-\s+)?)run:\s*\|[-+]?\s*$',
 );
 
 String _findRepoRoot() {
@@ -43,28 +40,25 @@ bool _hasCommand(String executable, List<String> probeArgs) {
   }
 }
 
-List<String> _extractYamlRunBlocks(String yaml) {
-  final lines = yaml.replaceAll('\r\n', '\n').split('\n');
-  final blocks = <String>[];
-  for (var i = 0; i < lines.length; i++) {
-    final match = _yamlRunBlockHeaderRe.firstMatch(lines[i]);
-    if (match == null) continue;
-    final runIndent = match.group(1)!.length;
-    final buf = StringBuffer();
-    for (var j = i + 1; j < lines.length; j++) {
-      final line = lines[j];
-      if (line.trim().isEmpty) {
-        buf.writeln();
-        continue;
-      }
-      final indent = line.length - line.trimLeft().length;
-      if (indent <= runIndent) break;
-      buf.writeln(line);
-      i = j;
-    }
-    blocks.add(buf.toString());
-  }
-  return blocks;
+List<String> _extractYamlRunBlocks(String yamlSource) {
+  final doc = loadYaml(yamlSource);
+  if (doc is! YamlMap) return const [];
+
+  final stepLists = <YamlList>[
+    if (doc['runs'] case final YamlMap runs)
+      if (runs['steps'] case final YamlList steps) steps,
+    if (doc['jobs'] case final YamlMap jobs)
+      for (final job in jobs.values)
+        if (job is YamlMap)
+          if (job['steps'] case final YamlList steps) steps,
+  ];
+
+  return [
+    for (final steps in stepLists)
+      for (final step in steps)
+        if (step is YamlMap)
+          if (step['run'] case final String run) run,
+  ];
 }
 
 Future<void> _runChecked(
@@ -109,6 +103,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
 printf '%s\n' "$*" >> "${ROOT_DIR}/invocations.log"
+if [ "${1:-}" = "precache" ] && [ "${MOCK_FLUTTER_FAIL_PRECACHE:-0}" = "1" ]; then
+  echo "mock precache failure" >&2
+  exit 1
+fi
 if [ "${1:-}" = "--version" ]; then
   echo "Flutter 3.50.1 • channel stable"
 fi
@@ -269,6 +267,49 @@ Future<void> _verifyInstallerEndToEnd(File installerScript) async {
     Directory(p.join(badHeadInstallDir.path, 'flutter')).existsSync(),
   ).isFalse();
 
+  // 4b. Rejects non-HTTP(S) schemes and dash-prefixed curl flags.
+  final fileSchemeResult = await Process.run('bash', [
+    installerScript.path,
+    '--resolve-only',
+    '--releases-base-url',
+    'file:///etc',
+  ]);
+  check(fileSchemeResult.exitCode).not((it) => it.equals(0));
+
+  final curlFlagResult = await Process.run('bash', [
+    installerScript.path,
+    '--resolve-only',
+    '--releases-base-url',
+    '-K',
+  ]);
+  check(curlFlagResult.exitCode).not((it) => it.equals(0));
+
+  // 4c. Cleans up moved <install-dir>/flutter and staging dirs if precache fails.
+  final precacheFailDir = Directory(p.join(sandbox.path, 'precache_fail'));
+  final precacheFailResult = await Process.run(
+    'bash',
+    [
+      installerScript.path,
+      '--install-dir',
+      precacheFailDir.path,
+      '--releases-base-url',
+      baseUrl,
+      '--flutter-repo-url',
+      repoUrl,
+    ],
+    environment: const {'MOCK_FLUTTER_FAIL_PRECACHE': '1'},
+  );
+  check(precacheFailResult.exitCode).not((it) => it.equals(0));
+  check(
+    Directory(p.join(precacheFailDir.path, 'flutter')).existsSync(),
+  ).isFalse();
+  final leftoverStageDirs = [
+    if (precacheFailDir.existsSync())
+      for (final entity in precacheFailDir.listSync())
+        if (p.basename(entity.path).startsWith('.flutter-stage.')) entity.path,
+  ];
+  check(leftoverStageDirs).isEmpty();
+
   // 5. Full shallow clone installs <install-dir>/flutter on local stable branch
   //    and runs precache --linux without invoking flutter config.
   final installDir = Directory(p.join(sandbox.path, 'sdk_install'));
@@ -378,11 +419,20 @@ void main() {
         check(yaml).contains('libflac-dev');
         check(yaml).contains('TRY_SYSTEM_LIBS_FIRST=1');
 
-        // Runtime readelf RUNPATH/RPATH + env-scrubbed ldd gate + bundle/lib ELF checks.
+        // Runtime Xiph staging (unconditional across Linux x64/arm64), readelf DT_NEEDED + RUNPATH,
+        // arm64 bundle-local ldd gate, and bundle/lib ELF checks.
         check(yaml).contains('readelf -d');
         check(yaml).contains('env -u LD_LIBRARY_PATH ldd');
+        check(yaml).contains('cp -L --remove-destination');
+        check(yaml).contains(r'\(NEEDED\)');
         check(yaml).contains('libvorbisfile');
-        check(yaml).contains('libvorbisenc');
+        check(yaml).not(
+          (it) => it.contains(
+            'if [ "\$TARGET" = "linux-arm64" ]; then\n'
+            '                for audio_so in "\${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so"',
+          ),
+        );
+        check(yaml).not((it) => it.contains('libvorbisenc'));
         check(yaml).contains('matched + 0 == 0');
         check(yaml).contains(r'"${LINUX_BUNDLE}/lib"/*.so');
         check(yaml).contains('file -b');
@@ -392,6 +442,36 @@ void main() {
         check(yaml).contains('fterm-linux-arm64.tar.gz');
         check(yaml).contains('glibc 2.39');
         check(yaml).contains('24.04');
+      },
+    );
+
+    test(
+      'YAML run-block extractor inspects single-line, folded, commented, and skips outputs.run',
+      () {
+        const sampleWorkflow = '''
+jobs:
+  changes:
+    outputs:
+      run: \${{ steps.filter.outputs.run }}
+    steps:
+      - run: echo safe
+      - run: | # comment on header
+          echo literal
+      - run: >
+          echo folded
+''';
+        _assertNoExpressionInterpolationInRunBlocks(sampleWorkflow);
+        check(_extractYamlRunBlocks(sampleWorkflow).length).equals(3);
+
+        for (final unsafeSnippet in const [
+          'jobs:\n  t:\n    steps:\n      - run: echo \${{ github.head_ref }}\n',
+          'jobs:\n  t:\n    steps:\n      - run: >\n          echo \${{ github.head_ref }}\n',
+          'jobs:\n  t:\n    steps:\n      - run: | # comment\n          echo \${{ github.head_ref }}\n',
+        ]) {
+          check(
+            () => _assertNoExpressionInterpolationInRunBlocks(unsafeSnippet),
+          ).throws<TestFailure>();
+        }
       },
     );
 
@@ -432,7 +512,13 @@ void main() {
         check(readme).contains('fterm-linux-arm64.tar.gz');
         check(readme).contains('linux-arm64');
         check(readme).contains('ubuntu-24.04');
+        check(readme).contains('`ubuntu-24.04` / `ubuntu-24.04-arm`');
         check(readme).contains('glibc 2.39');
+
+        final installer = installerScript.readAsStringSync();
+        check(installer).contains("--proto '=https,http'");
+        check(installer).contains("--proto-redir '=https,http'");
+        check(installer).contains(r'-- "$manifest_url"');
       },
     );
 
@@ -442,6 +528,24 @@ void main() {
         final audioCmake = audioCmakeFile.readAsStringSync();
         check(audioCmake).contains('CMAKE_SYSTEM_PROCESSOR');
         check(audioCmake).contains('find_library');
+        check(
+          audioCmake,
+        ).contains('find_path(OGG_INCLUDE_DIR NAMES ogg/ogg.h)');
+        check(
+          audioCmake,
+        ).contains('find_path(OPUS_INCLUDE_DIR NAMES opus/opus.h)');
+        check(
+          audioCmake,
+        ).contains('find_path(VORBIS_INCLUDE_DIR NAMES vorbis/codec.h)');
+        check(audioCmake).contains(
+          'find_path(VORBISFILE_INCLUDE_DIR NAMES vorbis/vorbisfile.h)',
+        );
+        check(
+          audioCmake,
+        ).contains('find_path(FLAC_INCLUDE_DIR NAMES FLAC/stream_decoder.h)');
+        check(
+          audioCmake,
+        ).contains(r'target_include_directories(${PLUGIN_NAME} SYSTEM PRIVATE');
         check(audioCmake).contains('NO_XIPH_LIBS');
         check(audioCmake).not((it) => it.contains(r'ENV{NO_XIPH_LIBS}'));
         check(
