@@ -57,6 +57,7 @@ Future<void> stageNonX64LinuxXiphAssets({
   required Uri outputDirectory,
   required Uri soloudCliPath,
   required BuildOutputBuilder output,
+  AssetRouting routing = const ToAppBundle(),
   ProcessRunner runProcess = Process.run,
   Logger? logger,
 }) async {
@@ -104,6 +105,7 @@ Future<void> stageNonX64LinuxXiphAssets({
         linkMode: DynamicLoadingBundled(),
         file: destUri,
       ),
+      routing: routing,
     );
   }
 }
@@ -164,6 +166,10 @@ void main(List<String> args) async {
       dllPath = input.outputDirectory.resolve('Release/$fileName');
     }
 
+    final AssetRouting routing = input.config.linkingEnabled
+        ? ToLinkHook(input.packageName)
+        : const ToAppBundle();
+
     output.assets.code.add(
       CodeAsset(
         package: input.packageName,
@@ -171,6 +177,7 @@ void main(List<String> args) async {
         linkMode: DynamicLoadingBundled(),
         file: dllPath,
       ),
+      routing: routing,
     );
 
     // If target OS is Windows, also register the dependent DLLs as code assets
@@ -195,6 +202,7 @@ void main(List<String> args) async {
               linkMode: DynamicLoadingBundled(),
               file: dllUri,
             ),
+            routing: routing,
           );
         }
       }
@@ -231,6 +239,7 @@ void main(List<String> args) async {
                 linkMode: DynamicLoadingBundled(),
                 file: soUri,
               ),
+              routing: routing,
             );
           }
         }
@@ -240,6 +249,7 @@ void main(List<String> args) async {
           outputDirectory: input.outputDirectory,
           soloudCliPath: dllPath,
           output: output,
+          routing: routing,
           logger: logger,
         );
       }

@@ -181,5 +181,50 @@ VORBISFILE_LIBRARY:FILEPATH=${sysLibDir.path}${Platform.pathSeparator}libvorbisf
       expect(output.build().assets.code, isEmpty);
       expect(warnings, contains(contains('libFLAC.so.12')));
     });
+
+    test(
+      'routes staged Xiph SONAMEs to ToLinkHook when linking is enabled',
+      () async {
+        final sonames = const [
+          'libFLAC.so.12',
+          'libogg.so.0',
+          'libopus.so.0',
+          'libvorbis.so.0',
+          'libvorbisfile.so.3',
+        ];
+        for (final name in sonames) {
+          File.fromUri(
+            sysLibDir.uri.resolve(name),
+          ).writeAsBytesSync([0x7f, ...name.codeUnits]);
+        }
+        File.fromUri(outputDir.uri.resolve('CMakeCache.txt')).writeAsStringSync(
+          'FLAC_LIBRARY:FILEPATH=${sysLibDir.path}${Platform.pathSeparator}libFLAC.so\n',
+        );
+
+        final output = BuildOutputBuilder();
+        await stageNonX64LinuxXiphAssets(
+          packageName: 'termui_audio',
+          outputDirectory: outputDir.uri,
+          soloudCliPath: soloudCliSo.uri,
+          output: output,
+          routing: const ToLinkHook('termui_audio'),
+          runProcess: (_, _) async =>
+              ProcessResult(1, 0, _sampleReadelfOutput, ''),
+        );
+
+        final built = output.build();
+        expect(built.assets.code, isEmpty);
+        final linkedAssets =
+            built.assets.encodedAssetsForLinking['termui_audio'] ??
+            const <EncodedAsset>[];
+        final linkedIds = [
+          for (final asset in linkedAssets)
+            if (asset.isCodeAsset) asset.asCodeAsset.id,
+        ];
+        expect(linkedIds, [
+          for (final name in sonames) 'package:termui_audio/src/$name',
+        ]);
+      },
+    );
   });
 }

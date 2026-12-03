@@ -8,22 +8,7 @@ import 'package:termui_cast_server/src/static_web_handler.dart';
 import 'package:termui_cast_server/termui_cast_server.dart';
 import 'package:test/test.dart';
 
-String _findRepoRoot() {
-  var dir = Directory.current.absolute;
-  while (true) {
-    final workflow = File(
-      p.join(dir.path, '.github', 'workflows', 'release-fterm.yml'),
-    );
-    if (workflow.existsSync()) return dir.path;
-    final parent = dir.parent;
-    if (parent.path == dir.path) {
-      throw StateError(
-        'Unable to locate repository root from ${Directory.current.path}',
-      );
-    }
-    dir = parent;
-  }
-}
+import 'support/repo_root.dart';
 
 bool _hasCommand(String executable, List<String> probeArgs) {
   try {
@@ -35,7 +20,7 @@ bool _hasCommand(String executable, List<String> probeArgs) {
 }
 
 void main() {
-  final repoRoot = _findRepoRoot();
+  final repoRoot = findRepoRoot();
   final workflowFile = File(
     p.join(repoRoot, '.github', 'workflows', 'release-fterm.yml'),
   );
