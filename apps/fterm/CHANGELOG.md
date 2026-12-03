@@ -1,3 +1,8 @@
+## 0.10.3
+
+ - **PERF**(fterm,termui_audio): cut desktop release size via arm64-only macOS, link-hook SoLoud pruning, stripped impellerc, and split symbols (#596).
+ - **FEAT**(ci,release): build and publish linux-arm64 fterm and termui_cast archives (#595).
+
 ## 0.10.2
 
  - **FEAT**(fterm): add gcloud environment overrides and surface relay connect errors (#585).
