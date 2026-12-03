@@ -1,6 +1,6 @@
 name: fterm
 description: Flutter web and native desktop monospace terminal client and mux for TermUI PTY casting.
-version: 0.10.2
+version: 0.10.3
 publish_to: none
 resolution: workspace
 
@@ -32,7 +32,7 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  termui_cast_server: ^0.5.2
+  termui_cast_server: ^0.5.3
   termui_shared_examples: any
   termui_test: ^0.4.16
 
