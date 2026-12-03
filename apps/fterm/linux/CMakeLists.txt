@@ -15,6 +15,9 @@ cmake_policy(SET CMP0063 NEW)
 
 # Load bundled libraries from the lib/ directory relative to the binary.
 set(CMAKE_INSTALL_RPATH "$ORIGIN/lib")
+# Plugin .so files installed via install(FILES ...) retain their build RPATH,
+# so $ORIGIN lets them resolve sibling shared libraries in bundle/lib/.
+set(CMAKE_BUILD_RPATH "$ORIGIN")
 
 # Root filesystem for cross-building.
 if(FLUTTER_TARGET_PLATFORM_SYSROOT)
