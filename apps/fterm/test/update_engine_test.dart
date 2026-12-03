@@ -547,6 +547,69 @@ void _defineUpdateRepositoryTests() {
         throwsA(isA<UpdateException>()),
       );
     });
+
+    test('resolves fterm, termui_cast, and termui_cast_server linux-arm64 assets when published', () async {
+      final fakeHttp = _FakeUpdateHttpClient();
+      fakeHttp.jsonRoutes['https://api.github.com/repos/jtmcdole/termui/git/matching-refs/tags/fterm-v'] =
+          (_) => UpdateHttpResponse(
+            statusCode: HttpStatus.ok,
+            body: jsonEncode(<Map<String, Object?>>[
+              <String, Object?>{'ref': 'refs/tags/fterm-v0.10.3'},
+            ]),
+          );
+      fakeHttp.jsonRoutes['https://api.github.com/repos/jtmcdole/termui/releases/tags/fterm-v0.10.3'] =
+          (_) => UpdateHttpResponse(
+            statusCode: HttpStatus.ok,
+            body: jsonEncode(
+              releaseJson(
+                tag: 'fterm-v0.10.3',
+                assets: <Map<String, Object?>>[
+                  <String, Object?>{
+                    'name': 'fterm-linux-arm64.tar.gz',
+                    'size': 2048,
+                    'digest': 'sha256:$validSha',
+                    'browser_download_url': 'https://objects.githubusercontent.com/fterm-v0.10.3/fterm-linux-arm64.tar.gz',
+                  },
+                  <String, Object?>{
+                    'name': 'termui_cast-linux-arm64.tar.gz',
+                    'size': 1024,
+                    'digest': 'sha256:$validSha',
+                    'browser_download_url': 'https://objects.githubusercontent.com/fterm-v0.10.3/termui_cast-linux-arm64.tar.gz',
+                  },
+                  <String, Object?>{
+                    'name': 'termui_cast_server-linux-arm64.tar.gz',
+                    'size': 3072,
+                    'digest': 'sha256:$validSha',
+                    'browser_download_url': 'https://objects.githubusercontent.com/fterm-v0.10.3/termui_cast_server-linux-arm64.tar.gz',
+                  },
+                ],
+              ),
+            ),
+          );
+
+      final repo = IoUpdateRepository(
+        httpClient: fakeHttp,
+        targetPlatform: DesktopTargetPlatform.linuxArm64,
+      );
+      final outcome = await repo.checkForUpdates(
+        currentVersion: FtermSemVer.parse('0.10.2'),
+        includePrereleases: false,
+      );
+
+      final update = outcome.availableUpdate;
+      expect(update, isNotNull);
+      expect(update!.unavailableAssetReason, isNull);
+      expect(update.asset?.name, equals('fterm-linux-arm64.tar.gz'));
+      expect(update.asset?.sha256Hex, equals(validSha));
+      expect(
+        update.companionAssets[CompanionBinary.caster]?.name,
+        equals('termui_cast-linux-arm64.tar.gz'),
+      );
+      expect(
+        update.companionAssets[CompanionBinary.server]?.name,
+        equals('termui_cast_server-linux-arm64.tar.gz'),
+      );
+    });
   });
 }
 

@@ -71,44 +71,84 @@ elseif(APPLE)
     )
 else()
     # Linux and other platforms
-    set(LIBS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/linux/libs")
-    set(INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/linux/include")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        set(LIBS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/linux/libs")
+        set(INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/linux/include")
 
-    target_include_directories(${PLUGIN_NAME} PRIVATE "${INCLUDE_DIR}")
+        target_include_directories(${PLUGIN_NAME} PRIVATE "${INCLUDE_DIR}")
 
-    target_link_libraries(${PLUGIN_NAME} PRIVATE
-        "${LIBS_DIR}/libogg.so"
-        "${LIBS_DIR}/libopus.so"
-        "${LIBS_DIR}/libvorbis.so"
-        "${LIBS_DIR}/libvorbisfile.so"
-        "${LIBS_DIR}/libFLAC.so"
-        ${LINK_LIBRARIES}
-    )
-
-    # Post-build copies of SOs next to the soloud_cli.so target
-    set(SO_FILES
-        "libogg.so"
-        "libogg.so.0"
-        "libogg.so.0.8.5"
-        "libopus.so"
-        "libopus.so.0"
-        "libopus.so.0.10.1"
-        "libvorbis.so"
-        "libvorbis.so.0.4.9"
-        "libvorbisfile.so"
-        "libvorbisfile.so.3.3.8"
-        "libFLAC.so"
-        "libFLAC.so.14"
-        "libFLAC.so.14.0.0"
-    )
-
-    foreach(SO_NAME ${SO_FILES})
-        add_custom_command(TARGET ${PLUGIN_NAME} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${LIBS_DIR}/${SO_NAME}"
-            "$<TARGET_FILE_DIR:${PLUGIN_NAME}>/${SO_NAME}"
+        target_link_libraries(${PLUGIN_NAME} PRIVATE
+            "${LIBS_DIR}/libogg.so"
+            "${LIBS_DIR}/libopus.so"
+            "${LIBS_DIR}/libvorbis.so"
+            "${LIBS_DIR}/libvorbisfile.so"
+            "${LIBS_DIR}/libFLAC.so"
+            ${LINK_LIBRARIES}
         )
-    endforeach()
+
+        # Post-build copies of SOs next to the soloud_cli.so target
+        set(SO_FILES
+            "libogg.so"
+            "libogg.so.0"
+            "libogg.so.0.8.5"
+            "libopus.so"
+            "libopus.so.0"
+            "libopus.so.0.10.1"
+            "libvorbis.so"
+            "libvorbis.so.0.4.9"
+            "libvorbisfile.so"
+            "libvorbisfile.so.3.3.8"
+            "libFLAC.so"
+            "libFLAC.so.14"
+            "libFLAC.so.14.0.0"
+        )
+
+        foreach(SO_NAME ${SO_FILES})
+            add_custom_command(TARGET ${PLUGIN_NAME} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${LIBS_DIR}/${SO_NAME}"
+                "$<TARGET_FILE_DIR:${PLUGIN_NAME}>/${SO_NAME}"
+            )
+        endforeach()
+    else()
+        # Bundled linux/libs/*.so are x86_64-only; resolve system Xiph libraries
+        # on non-x86_64 architectures (e.g. aarch64) or fall back to NO_XIPH_LIBS.
+        find_library(OGG_LIBRARY NAMES ogg)
+        find_library(OPUS_LIBRARY NAMES opus)
+        find_library(VORBIS_LIBRARY NAMES vorbis)
+        find_library(VORBISFILE_LIBRARY NAMES vorbisfile)
+        find_library(FLAC_LIBRARY NAMES FLAC)
+
+        find_path(OGG_INCLUDE_DIR NAMES ogg/ogg.h)
+        find_path(OPUS_INCLUDE_DIR NAMES opus/opus.h)
+        find_path(VORBIS_INCLUDE_DIR NAMES vorbis/codec.h)
+        find_path(VORBISFILE_INCLUDE_DIR NAMES vorbis/vorbisfile.h)
+        find_path(FLAC_INCLUDE_DIR NAMES FLAC/stream_decoder.h)
+
+        if(OGG_LIBRARY AND OPUS_LIBRARY AND VORBIS_LIBRARY AND VORBISFILE_LIBRARY AND FLAC_LIBRARY
+            AND OGG_INCLUDE_DIR AND OPUS_INCLUDE_DIR AND VORBIS_INCLUDE_DIR AND VORBISFILE_INCLUDE_DIR AND FLAC_INCLUDE_DIR)
+            message(STATUS "termui_audio: linking system Xiph libraries on ${CMAKE_SYSTEM_PROCESSOR}")
+            target_include_directories(${PLUGIN_NAME} SYSTEM PRIVATE
+                ${OGG_INCLUDE_DIR}
+                ${OPUS_INCLUDE_DIR}
+                ${VORBIS_INCLUDE_DIR}
+                ${VORBISFILE_INCLUDE_DIR}
+                ${FLAC_INCLUDE_DIR}
+            )
+            target_link_libraries(${PLUGIN_NAME} PRIVATE
+                ${OGG_LIBRARY}
+                ${OPUS_LIBRARY}
+                ${VORBIS_LIBRARY}
+                ${VORBISFILE_LIBRARY}
+                ${FLAC_LIBRARY}
+                ${LINK_LIBRARIES}
+            )
+        else()
+            message(STATUS "termui_audio: system Xiph libraries or headers not all found on ${CMAKE_SYSTEM_PROCESSOR}; disabling Xiph support (NO_XIPH_LIBS)")
+            add_definitions(-DNO_XIPH_LIBS)
+            target_link_libraries(${PLUGIN_NAME} PRIVATE ${LINK_LIBRARIES})
+        endif()
+    endif()
 
     set_target_properties(${PLUGIN_NAME} PROPERTIES
         BUILD_RPATH "$ORIGIN"
