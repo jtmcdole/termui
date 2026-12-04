@@ -1323,10 +1323,16 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                             ),
                           ),
                           Expanded(
-                            child: _WindowDragStrip(
-                              key: const ValueKey('fterm-window-drag-strip'),
-                              enableMacOsDrag: isMacOsDesktop,
-                              windowChannel: _windowChannel,
+                            child: _TrailingTabDropTarget(
+                              indicatorColor: Color(theme.cursorColor.argb),
+                              indexOfTab: _tabIndexById,
+                              tabCount: () => widget.workspace.tabs.length,
+                              onReorder: widget.workspace.reorderTabs,
+                              child: _WindowDragStrip(
+                                key: const ValueKey('fterm-window-drag-strip'),
+                                enableMacOsDrag: isMacOsDesktop,
+                                windowChannel: _windowChannel,
+                              ),
                             ),
                           ),
                         ],
@@ -1449,6 +1455,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         : warning.withValues(alpha: 0.14);
   }
 
+  int _tabIndexById(String tabId) =>
+      widget.workspace.tabs.indexWhere((t) => t.tabId == tabId);
+
   Widget _buildHorizontalTabChip({
     required int index,
     required FtermTabState tab,
@@ -1459,6 +1468,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final selected = index == widget.workspace.activeTabIndex;
     final fg = Color(theme.foreground.argb);
     final warning = Color(theme.resolveAnsi256(3).argb);
+    final accent = Color(theme.cursorColor.argb);
     final title = tab.resolveTitle(panes, editorPanes: editorPanes);
     final exited = tab.isExited(panes, editorPanes: editorPanes);
     final shared = tab.isShared(panes);
@@ -1469,7 +1479,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       dirtyEditor: dirtyEditor,
     );
 
-    return GestureDetector(
+    final chip = GestureDetector(
       key: ValueKey('fterm-tab-${tab.tabId}'),
       behavior: HitTestBehavior.opaque,
       onTap: () => _handleTabTap(index, tab.tabId),
@@ -1547,6 +1557,24 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         ),
       ),
     );
+
+    return _DraggableTabSlot(
+      tabId: tab.tabId,
+      index: index,
+      axis: .horizontal,
+      canDrag: widget.workspace.tabs.length > 1,
+      indicatorColor: accent,
+      indexOfTab: _tabIndexById,
+      onReorder: widget.workspace.reorderTabs,
+      feedback: _TabDragFeedback(
+        title: title,
+        backgroundColor: Color(theme.background.argb),
+        foregroundColor: dirtyEditor ? warning : fg,
+        accentColor: accent,
+        height: tabBarHeight,
+      ),
+      child: chip,
+    );
   }
 
   Widget _buildVerticalTabTile({
@@ -1559,6 +1587,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final selected = index == widget.workspace.activeTabIndex;
     final fg = Color(theme.foreground.argb);
     final warning = Color(theme.resolveAnsi256(3).argb);
+    final accent = Color(theme.cursorColor.argb);
     final title = tab.resolveTitle(panes, editorPanes: editorPanes);
     final exited = tab.isExited(panes, editorPanes: editorPanes);
     final shared = tab.isShared(panes);
@@ -1568,7 +1597,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       selected: selected,
       dirtyEditor: dirtyEditor,
     );
-    return GestureDetector(
+    final tile = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onSecondaryTapDown: (details) =>
           unawaited(_showTabContextMenu(details.globalPosition, index, tab)),
@@ -1644,6 +1673,25 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
           ),
         ),
       ),
+    );
+
+    return _DraggableTabSlot(
+      tabId: tab.tabId,
+      index: index,
+      axis: .vertical,
+      canDrag: widget.workspace.tabs.length > 1,
+      indicatorColor: accent,
+      indexOfTab: _tabIndexById,
+      onReorder: widget.workspace.reorderTabs,
+      feedback: _TabDragFeedback(
+        title: title,
+        backgroundColor: Color(theme.background.argb),
+        foregroundColor: dirtyEditor ? warning : fg,
+        accentColor: accent,
+        height: tabBarHeight,
+        width: leftRailWidth,
+      ),
+      child: tile,
     );
   }
 
@@ -2218,6 +2266,162 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
             fontFamily: castPrimaryFontFamily,
           ),
         ),
+      ),
+    ),
+  );
+}
+
+final class _DraggableTabSlot extends StatelessWidget {
+  static const double _indicatorWidth = 2.0;
+
+  final String tabId;
+  final int index;
+  final Axis axis;
+  final bool canDrag;
+  final Color indicatorColor;
+  final int Function(String draggedTabId) indexOfTab;
+  final void Function(int oldIndex, int newIndex) onReorder;
+  final Widget feedback;
+  final Widget child;
+
+  const _DraggableTabSlot({
+    required this.tabId,
+    required this.index,
+    required this.axis,
+    required this.canDrag,
+    required this.indicatorColor,
+    required this.indexOfTab,
+    required this.onReorder,
+    required this.feedback,
+    required this.child,
+  });
+
+  Border? _buildDropIndicatorBorder(int draggedIndex) {
+    if (draggedIndex < 0 || draggedIndex == index) return null;
+    final side = BorderSide(color: indicatorColor, width: _indicatorWidth);
+    final leading = draggedIndex > index;
+    return switch (axis) {
+      .horizontal => leading ? Border(left: side) : Border(right: side),
+      .vertical => leading ? Border(top: side) : Border(bottom: side),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) => DragTarget<String>(
+    onWillAcceptWithDetails: (details) => details.data != tabId,
+    onAcceptWithDetails: (details) {
+      final oldIndex = indexOfTab(details.data);
+      if (oldIndex < 0 || oldIndex == index) return;
+      final newIndex = index > oldIndex ? index + 1 : index;
+      onReorder(oldIndex, newIndex);
+    },
+    builder: (_, candidateData, _) {
+      final draggedId = candidateData.isNotEmpty ? candidateData.first : null;
+      final draggedIndex = draggedId == null ? -1 : indexOfTab(draggedId);
+      return DecoratedBox(
+        position: .foreground,
+        decoration: BoxDecoration(
+          border: _buildDropIndicatorBorder(draggedIndex),
+        ),
+        child: Draggable<String>(
+          data: tabId,
+          axis: axis,
+          maxSimultaneousDrags: canDrag ? 1 : 0,
+          feedback: Material(color: Colors.transparent, child: feedback),
+          childWhenDragging: Opacity(opacity: 0.35, child: child),
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
+final class _TrailingTabDropTarget extends StatelessWidget {
+  final Color indicatorColor;
+  final int Function(String draggedTabId) indexOfTab;
+  final int Function() tabCount;
+  final void Function(int oldIndex, int newIndex) onReorder;
+  final Widget child;
+
+  const _TrailingTabDropTarget({
+    required this.indicatorColor,
+    required this.indexOfTab,
+    required this.tabCount,
+    required this.onReorder,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) => DragTarget<String>(
+    onWillAcceptWithDetails: (details) {
+      final oldIndex = indexOfTab(details.data);
+      return oldIndex >= 0 && oldIndex < tabCount() - 1;
+    },
+    onAcceptWithDetails: (details) {
+      final oldIndex = indexOfTab(details.data);
+      final count = tabCount();
+      if (oldIndex >= 0 && oldIndex < count - 1) {
+        onReorder(oldIndex, count);
+      }
+    },
+    builder: (_, candidateData, _) => DecoratedBox(
+      position: .foreground,
+      decoration: BoxDecoration(
+        border: candidateData.isNotEmpty
+            ? Border(left: BorderSide(color: indicatorColor, width: 2.0))
+            : null,
+      ),
+      child: child,
+    ),
+  );
+}
+
+final class _TabDragFeedback extends StatelessWidget {
+  final String title;
+  final Color backgroundColor;
+  final Color foregroundColor;
+  final Color accentColor;
+  final double height;
+  final double? width;
+
+  const _TabDragFeedback({
+    required this.title,
+    required this.backgroundColor,
+    required this.foregroundColor,
+    required this.accentColor,
+    required this.height,
+    this.width,
+  });
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: width,
+    height: height,
+    constraints: width == null
+        ? const BoxConstraints(minWidth: 72, maxWidth: 180)
+        : null,
+    padding: const EdgeInsets.symmetric(horizontal: 8),
+    decoration: BoxDecoration(
+      color: backgroundColor.withValues(alpha: 0.92),
+      border: Border.all(color: accentColor.withValues(alpha: 0.8), width: 1),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x55000000),
+          blurRadius: 8,
+          offset: Offset(0, 2),
+        ),
+      ],
+    ),
+    alignment: Alignment.centerLeft,
+    child: Text(
+      title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: foregroundColor,
+        fontSize: 11,
+        fontWeight: FontWeight.w600,
+        fontFamily: castPrimaryFontFamily,
       ),
     ),
   );

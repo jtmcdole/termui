@@ -22,13 +22,41 @@ class MainFlutterWindow: NSWindow {
   override func sendEvent(_ event: NSEvent) {
     switch event.type {
     case .leftMouseDown:
-      lastLeftMouseDownEvent = event
+      if !isPointInStandardWindowButton(event.locationInWindow) {
+        self.isMovable = false
+        lastLeftMouseDownEvent = event
+      } else {
+        self.isMovable = true
+        lastLeftMouseDownEvent = nil
+      }
+      super.sendEvent(event)
     case .leftMouseUp:
       lastLeftMouseDownEvent = nil
+      super.sendEvent(event)
+      self.isMovable = true
     default:
-      break
+      super.sendEvent(event)
     }
-    super.sendEvent(event)
+  }
+
+  override func resignKey() {
+    super.resignKey()
+    lastLeftMouseDownEvent = nil
+    self.isMovable = true
+  }
+
+  private func isPointInStandardWindowButton(_ pointInWindow: NSPoint) -> Bool {
+    let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+    for type in buttons {
+      guard let button = standardWindowButton(type), !button.isHidden else {
+        continue
+      }
+      let pointInButton = button.convert(pointInWindow, from: nil)
+      if button.bounds.contains(pointInButton) {
+        return true
+      }
+    }
+    return false
   }
 
   override func awakeFromNib() {
@@ -74,11 +102,13 @@ class MainFlutterWindow: NSWindow {
         case .leftMouseDown:
           current
         case .leftMouseDragged:
-          self.lastLeftMouseDownEvent
+          self.lastLeftMouseDownEvent ?? current
         default:
-          nil
+          self.lastLeftMouseDownEvent
         }
         if let dragEvent {
+          self.isMovable = true
+          self.lastLeftMouseDownEvent = nil
           self.performDrag(with: dragEvent)
         }
       }
@@ -147,6 +177,9 @@ class MainFlutterWindow: NSWindow {
     moveDebounceWorkItem?.cancel()
     let work = DispatchWorkItem { [weak self] in
       guard let self = self, !self.isApplyingProgrammaticBounds else { return }
+      if (NSEvent.pressedMouseButtons & 1) == 0 {
+        self.isMovable = true
+      }
       self.windowChannel?.invokeMethod("windowSizeMoveChanged", arguments: false)
     }
     moveDebounceWorkItem = work

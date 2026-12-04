@@ -2533,14 +2533,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (oldIndex < 0 ||
         oldIndex >= _tabs.length ||
         newIndex < 0 ||
-        newIndex > _tabs.length ||
-        oldIndex == newIndex) {
+        newIndex > _tabs.length) {
       return;
     }
+    final insertAt = (newIndex > oldIndex ? newIndex - 1 : newIndex).clamp(
+      0,
+      _tabs.length - 1,
+    );
+    if (insertAt == oldIndex) return;
     final activeId = activeTab?.tabId;
     final item = _tabs.removeAt(oldIndex);
-    final insertAt = newIndex > oldIndex ? newIndex - 1 : newIndex;
-    _tabs.insert(insertAt.clamp(0, _tabs.length), item);
+    _tabs.insert(insertAt, item);
     if (activeId != null) {
       final nextActive = _tabs.indexWhere((t) => t.tabId == activeId);
       if (nextActive >= 0) _activeTabIndex = nextActive;

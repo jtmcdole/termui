@@ -591,6 +591,259 @@ void main() {
     );
 
     testWidgets(
+      'dragging tabs reorders horizontally in top bar and vertically in left rail without invoking macOS startDrag, while drag strip still moves window',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 500));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        const channel = MethodChannel('fterm/window');
+        final invokedMethods = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          (call) async {
+            invokedMethods.add(call.method);
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            channel,
+            null,
+          ),
+        );
+
+        final harness = AppThreeWayWsHarness();
+        await tester.runAsync(
+          () => harness.startCaster(id: 'reorder-1', title: 'alpha'),
+        );
+        await tester.runAsync(
+          () => harness.startCaster(id: 'reorder-2', title: 'beta'),
+        );
+        await tester.runAsync(
+          () => harness.startCaster(id: 'reorder-3', title: 'gamma'),
+        );
+
+        FtermWorkspaceController? workspace;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(token: harness.token),
+            channelFactory: harness.openClientChannel,
+            settingsStorage: _MemSettings(),
+            audioControllerFactory: () =>
+                FtermAudioController(engineFactory: _WidgetFakeAudioEngine.new),
+            resizeDebounce: Duration.zero,
+            platformOverride: TargetPlatform.macOS,
+            isWebOverride: false,
+            onWorkspaceCreated: (ws) => workspace = ws,
+          ),
+        );
+        await settleCastApp(tester, cycles: 6);
+
+        final ws = workspace!;
+        expect(ws.tabs, hasLength(3));
+        final [t0, t1, t2] = [for (final tab in ws.tabs) tab.tabId];
+        ws.selectTab(0);
+        await tester.pump();
+        invokedMethods.clear();
+
+        Future<void> dragFromTo(Finder from, Finder to) async {
+          final start = tester.getCenter(from);
+          final end = tester.getCenter(to);
+          final gesture = await tester.startGesture(
+            start,
+            kind: PointerDeviceKind.mouse,
+            buttons: kPrimaryMouseButton,
+          );
+          await tester.pump();
+          await gesture.moveTo(Offset.lerp(start, end, 0.5)!);
+          await tester.pump();
+          await gesture.moveTo(end);
+          await tester.pump();
+          await gesture.up();
+          await tester.pump();
+        }
+
+        // Top bar: drag tab 0 onto tab 2 -> [t1, t2, t0], preserving active tab t0.
+        await dragFromTo(
+          find.byKey(ValueKey('fterm-tab-$t0')),
+          find.byKey(ValueKey('fterm-tab-$t2')),
+        );
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t2, t0]));
+        expect(ws.activeTab?.tabId, equals(t0));
+        expect(ws.activeTabIndex, equals(2));
+        expect(invokedMethods, isNot(contains('startDrag')));
+
+        // Top bar: drag last tab (t0) back onto first tab (t1) -> [t0, t1, t2].
+        await dragFromTo(
+          find.byKey(ValueKey('fterm-tab-$t0')),
+          find.byKey(ValueKey('fterm-tab-$t1')),
+        );
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t0, t1, t2]));
+        expect(ws.activeTab?.tabId, equals(t0));
+        expect(invokedMethods, isNot(contains('startDrag')));
+
+        // Top bar: drag tab 0 past the rightmost tab onto the empty drag strip -> [t1, t2, t0],
+        // still without invoking window startDrag.
+        final dragStripFinder = find.byKey(
+          const ValueKey('fterm-window-drag-strip'),
+        );
+        await dragFromTo(
+          find.byKey(ValueKey('fterm-tab-$t0')),
+          dragStripFinder,
+        );
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t2, t0]));
+        expect(invokedMethods, isNot(contains('startDrag')));
+
+        // Dragging the empty drag strip directly still invokes macOS startDrag.
+        await tester.drag(dragStripFinder, const Offset(40, 0));
+        await tester.pump(kDoubleTapTimeout);
+        expect(invokedMethods, contains('startDrag'));
+
+        // Left rail: vertical drag reorders tabs without invoking startDrag.
+        invokedMethods.clear();
+        ws.setDockPosition(DockPosition.left);
+        await tester.pump();
+        await dragFromTo(
+          find.byKey(ValueKey('fterm-tab-$t1')),
+          find.byKey(ValueKey('fterm-tab-$t0')),
+        );
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t2, t0, t1]));
+        expect(ws.activeTab?.tabId, equals(t0));
+        expect(invokedMethods, isNot(contains('startDrag')));
+
+        await dragFromTo(
+          find.byKey(ValueKey('fterm-tab-$t1')),
+          find.byKey(ValueKey('fterm-tab-$t2')),
+        );
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t2, t0]));
+        expect(invokedMethods, isNot(contains('startDrag')));
+
+        // Tap still selects a tab, double-tap still opens rename, close still closes.
+        await tester.tap(find.byKey(ValueKey('fterm-tab-$t1')));
+        await tester.pump();
+        expect(ws.activeTab?.tabId, equals(t1));
+
+        await tester.tap(find.byKey(ValueKey('fterm-tab-$t1')));
+        await tester.pump();
+        expect(ws.activeOverlay, equals(FtermOverlay.rename));
+        ws.dismissOverlay();
+        await tester.pump();
+
+        await tester.tap(find.byKey(ValueKey('fterm-tab-close-$t2')));
+        await tester.pumpAndSettle();
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t0]));
+
+        await tester.runAsync(() => ws.dispose());
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(harness.dispose);
+      },
+    );
+
+    testWidgets(
+      'Windows tab drag reorders in top bar and left rail, preserves unique keys mid-drag, ignores secondary drag, and disables drag on single tab',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 500));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final harness = AppThreeWayWsHarness();
+        await tester.runAsync(
+          () => harness.startCaster(id: 'win-tab-1', title: 'one'),
+        );
+        await tester.runAsync(
+          () => harness.startCaster(id: 'win-tab-2', title: 'two'),
+        );
+
+        FtermWorkspaceController? workspace;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(token: harness.token),
+            channelFactory: harness.openClientChannel,
+            settingsStorage: _MemSettings(),
+            audioControllerFactory: () =>
+                FtermAudioController(engineFactory: _WidgetFakeAudioEngine.new),
+            resizeDebounce: Duration.zero,
+            platformOverride: TargetPlatform.windows,
+            isWebOverride: false,
+            onWorkspaceCreated: (ws) => workspace = ws,
+          ),
+        );
+        await settleCastApp(tester, cycles: 5);
+
+        final ws = workspace!;
+        final [t0, t1] = [for (final tab in ws.tabs) tab.tabId];
+
+        // Secondary mouse drag must NOT reorder tabs (and still opens context menu).
+        final t0Center = tester.getCenter(
+          find.byKey(ValueKey('fterm-tab-$t0')),
+        );
+        final t1Center = tester.getCenter(
+          find.byKey(ValueKey('fterm-tab-$t1')),
+        );
+        final rightDrag = await tester.startGesture(
+          t0Center,
+          kind: PointerDeviceKind.mouse,
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pump();
+        await rightDrag.moveTo(t1Center);
+        await tester.pump();
+        await rightDrag.up();
+        await tester.pumpAndSettle();
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t0, t1]));
+        expect(find.byKey(const ValueKey('tab-menu-rename')), findsOneWidget);
+        // Dismiss context menu.
+        await tester.tapAt(const Offset(500, 300));
+        await tester.pumpAndSettle();
+
+        // Mid-drag over target keeps ValueKey('fterm-tab-$t0') unique and commits on drop.
+        final drag = await tester.startGesture(
+          t0Center,
+          kind: PointerDeviceKind.mouse,
+          buttons: kPrimaryMouseButton,
+        );
+        await tester.pump();
+        await drag.moveTo(t1Center);
+        await tester.pump();
+        expect(find.byKey(ValueKey('fterm-tab-$t0')), findsOneWidget);
+        await drag.up();
+        await tester.pump();
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t0]));
+
+        // Dragging already-last tab onto trailing drag strip is a clean no-op.
+        final lastCenter = tester.getCenter(
+          find.byKey(ValueKey('fterm-tab-$t0')),
+        );
+        final stripCenter = tester.getCenter(
+          find.byKey(const ValueKey('fterm-window-drag-strip')),
+        );
+        final noopDrag = await tester.startGesture(
+          lastCenter,
+          kind: PointerDeviceKind.mouse,
+          buttons: kPrimaryMouseButton,
+        );
+        await tester.pump();
+        await noopDrag.moveTo(stripCenter);
+        await tester.pump();
+        await noopDrag.up();
+        await tester.pump();
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t0]));
+
+        // Closing down to a single tab disables dragging cleanly.
+        await tester.runAsync(() => ws.closeTab(1));
+        await tester.pump();
+        expect(ws.tabs, hasLength(1));
+        final loneDraggable = tester.widget<Draggable<String>>(
+          find.byType(Draggable<String>),
+        );
+        expect(loneDraggable.maxSimultaneousDrags, equals(0));
+
+        await tester.runAsync(() => ws.dispose());
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(harness.dispose);
+      },
+    );
+
+    testWidgets(
       'fterm/window windowSizeMoveChanged pauses and resumes ambient shader ticks',
       (tester) async {
         final harness = AppThreeWayWsHarness();
