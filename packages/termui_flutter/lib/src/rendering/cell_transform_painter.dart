@@ -411,6 +411,7 @@ final class CellTransformGpuStager {
     required int defaultBackgroundArgb,
     required double faintOpacity,
     required TerminalColorTheme palette,
+    ui.Offset gridOffset = ui.Offset.zero,
   }) {
     _count = 0;
     if (entries.isEmpty) {
@@ -432,6 +433,8 @@ final class CellTransformGpuStager {
     var hasCanvasFallback = false;
     final invAtlasW = atlas.image.width > 0 ? 1.0 / atlas.image.width : 0.0;
     final invAtlasH = atlas.image.height > 0 ? 1.0 / atlas.image.height : 0.0;
+    final originOffsetPhysX = -gridOffset.dx * devicePixelRatio;
+    final originOffsetPhysY = -gridOffset.dy * devicePixelRatio;
 
     for (final entry in entries) {
       if (!entry.pose.isVisible) continue;
@@ -442,8 +445,8 @@ final class CellTransformGpuStager {
         col: entry.col,
         row: entry.row,
         pose: entry.pose,
-        originOffsetPhysX: 0.0,
-        originOffsetPhysY: 0.0,
+        originOffsetPhysX: originOffsetPhysX,
+        originOffsetPhysY: originOffsetPhysY,
         devicePixelRatio: devicePixelRatio,
         invAtlasW: invAtlasW,
         invAtlasH: invAtlasH,
@@ -908,10 +911,12 @@ final class CellTransformPainter {
   int _emojiCap = 0;
   int _emojiCount = 0;
 
-  /// Paints all [entries] clipped strictly to `Offset.zero & viewportSize`.
+  /// Paints all [entries] clipped strictly to [clipRect] (defaulting to
+  /// `Offset.zero & viewportSize`).
   void paintCanvas({
     required Canvas canvas,
     required Size viewportSize,
+    Rect? clipRect,
     required Buffer buffer,
     required GlyphAtlas atlas,
     required List<EvaluatedCellEntry> entries,
@@ -924,11 +929,12 @@ final class CellTransformPainter {
     required Map<(String, bool, bool, bool, Color), TextPainter>
     fallbackPainters,
   }) {
-    if (entries.isEmpty || viewportSize.isEmpty) return;
+    final effectiveClip = clipRect ?? (Offset.zero & viewportSize);
+    if (entries.isEmpty || effectiveClip.isEmpty) return;
 
     canvas.save();
     try {
-      canvas.clipRect(Offset.zero & viewportSize);
+      canvas.clipRect(effectiveClip);
       _paintClippedEntries(
         canvas: canvas,
         buffer: buffer,

@@ -412,7 +412,10 @@ void main() {
         of: find.byType(PrivateTuiView),
         matching: find.byType(CustomPaint),
       );
-      final topLeft = tester.getTopLeft(customPaintFinder);
+      final painter =
+          tester.widget<CustomPaint>(customPaintFinder).painter!
+              as TuiAtlasPainter;
+      final topLeft = tester.getTopLeft(customPaintFinder) + painter.gridOffset;
       final gesture = await tester.startGesture(
         topLeft + const Offset(23.7, 41.2),
         kind: PointerDeviceKind.mouse,
@@ -1219,7 +1222,11 @@ void main() {
           of: find.byType(PrivateTuiView),
           matching: find.byType(CustomPaint),
         );
-        final topLeft = tester.getTopLeft(customPaintFinder);
+        final painter =
+            tester.widget<CustomPaint>(customPaintFinder).painter!
+                as TuiAtlasPainter;
+        final topLeft =
+            tester.getTopLeft(customPaintFinder) + painter.gridOffset;
 
         // Default (?1016 off): intra-cell sub-pixel drags within cell (0,0) emit once on press + first drag, not per pixel!
         expect(terminal.reportPixelMouseEvents, isFalse);

@@ -1176,6 +1176,7 @@ final class ComputedShaderRegionLayout {
     required double cellHeight,
     required ui.Size paneLogicalSize,
     required double devicePixelRatio,
+    ui.Offset gridOffset = ui.Offset.zero,
     Map<int, EvaluatedCellTransform>? activeTransforms,
   }) {
     final all = computeAll(
@@ -1186,6 +1187,7 @@ final class ComputedShaderRegionLayout {
       cellHeight: cellHeight,
       paneLogicalSize: paneLogicalSize,
       devicePixelRatio: devicePixelRatio,
+      gridOffset: gridOffset,
       activeTransforms: activeTransforms,
     );
     return all.isEmpty ? null : all.first;
@@ -1203,6 +1205,7 @@ final class ComputedShaderRegionLayout {
     required double cellHeight,
     required ui.Size paneLogicalSize,
     required double devicePixelRatio,
+    ui.Offset gridOffset = ui.Offset.zero,
     Map<int, EvaluatedCellTransform>? activeTransforms,
   }) {
     if (region.sourceRects.isEmpty ||
@@ -1236,6 +1239,7 @@ final class ComputedShaderRegionLayout {
         cellHeight: cellHeight,
         paneLogicalSize: paneLogicalSize,
         devicePixelRatio: devicePixelRatio,
+        gridOffset: gridOffset,
         activeTransforms: activeTransforms,
       );
       if (layout != null) {
@@ -1338,6 +1342,7 @@ final class ComputedShaderRegionLayout {
     required double cellHeight,
     required ui.Size paneLogicalSize,
     required double devicePixelRatio,
+    required ui.Offset gridOffset,
     required Map<int, EvaluatedCellTransform>? activeTransforms,
   }) {
     final cellIndices = _collectSourceCellIndices(rects, gridCols, gridRows);
@@ -1359,7 +1364,7 @@ final class ComputedShaderRegionLayout {
       cellWidth: cellWidth,
       cellHeight: cellHeight,
       activeTransforms: activeTransforms,
-    );
+    ).shift(gridOffset);
 
     final paddedRect = ui.Rect.fromLTRB(
       expandedUnion.left - pad.left * cellWidth,
@@ -1619,6 +1624,7 @@ final class ShaderRegionGpuStager {
     required int defaultBackgroundArgb,
     required double faintOpacity,
     required TerminalColorTheme palette,
+    ui.Offset gridOffset = ui.Offset.zero,
     Map<int, EvaluatedCellTransform>? activeTransforms,
     bool Function(String shaderId)? isShaderQuarantined,
   }) {
@@ -1647,6 +1653,7 @@ final class ShaderRegionGpuStager {
         cellHeight: atlas.cellHeight,
         paneLogicalSize: paneLogicalSize,
         devicePixelRatio: devicePixelRatio,
+        gridOffset: gridOffset,
         activeTransforms: activeTransforms,
       );
       for (final layout in regionLayouts) {
@@ -1670,6 +1677,7 @@ final class ShaderRegionGpuStager {
         atlas: atlas,
         activeTransforms: activeTransforms,
         dpr: devicePixelRatio,
+        gridOffset: gridOffset,
         invAtlasW: invAtlasW,
         invAtlasH: invAtlasH,
         defaultForegroundArgb: defaultForegroundArgb,
@@ -1706,6 +1714,7 @@ final class ShaderRegionGpuStager {
     required GlyphAtlas atlas,
     required Map<int, EvaluatedCellTransform>? activeTransforms,
     required double dpr,
+    required ui.Offset gridOffset,
     required double invAtlasW,
     required double invAtlasH,
     required int defaultForegroundArgb,
@@ -1715,8 +1724,8 @@ final class ShaderRegionGpuStager {
   }) {
     var allSupported = true;
     final cols = buffer.width;
-    final originX = layout.outputRectPhysical.left;
-    final originY = layout.outputRectPhysical.top;
+    final originX = layout.outputRectPhysical.left - gridOffset.dx * dpr;
+    final originY = layout.outputRectPhysical.top - gridOffset.dy * dpr;
     for (final cellIdx in layout.sourceCellIndices) {
       final pose =
           activeTransforms?[cellIdx] ?? EvaluatedCellTransform.identity;
@@ -2131,6 +2140,7 @@ final class ShaderRegionCanvasStager {
     required List<String>? fontFamilyFallback,
     required Map<(String, bool, bool, bool, Color), TextPainter>
     fallbackPainters,
+    ui.Offset gridOffset = ui.Offset.zero,
     Map<int, EvaluatedCellTransform>? activeTransforms,
     ui.Image? wallpaperImage,
     GpuFrameWatchdog? watchdog,
@@ -2152,6 +2162,7 @@ final class ShaderRegionCanvasStager {
         layout: layout,
         pass: pass,
         dpr: devicePixelRatio,
+        gridOffset: gridOffset,
         defaultForegroundArgb: defaultForegroundArgb,
         defaultBackgroundArgb: defaultBackgroundArgb,
         faintOpacity: faintOpacity,
@@ -2175,6 +2186,7 @@ final class ShaderRegionCanvasStager {
     required ComputedShaderRegionLayout layout,
     required ShaderRegionPassInvocation pass,
     required double dpr,
+    required ui.Offset gridOffset,
     required int defaultForegroundArgb,
     required int defaultBackgroundArgb,
     required double faintOpacity,
@@ -2192,6 +2204,7 @@ final class ShaderRegionCanvasStager {
       atlas: atlas,
       layout: layout,
       dpr: dpr,
+      gridOffset: gridOffset,
       defaultForegroundArgb: defaultForegroundArgb,
       defaultBackgroundArgb: defaultBackgroundArgb,
       faintOpacity: faintOpacity,
@@ -2230,6 +2243,7 @@ final class ShaderRegionCanvasStager {
     required GlyphAtlas atlas,
     required ComputedShaderRegionLayout layout,
     required double dpr,
+    required ui.Offset gridOffset,
     required int defaultForegroundArgb,
     required int defaultBackgroundArgb,
     required double faintOpacity,
@@ -2244,8 +2258,8 @@ final class ShaderRegionCanvasStager {
     final canvas = Canvas(recorder);
     canvas.scale(dpr, dpr);
     canvas.translate(
-      -layout.outputRectLogical.left,
-      -layout.outputRectLogical.top,
+      gridOffset.dx - layout.outputRectLogical.left,
+      gridOffset.dy - layout.outputRectLogical.top,
     );
     final cols = buffer.width;
     final entries = <EvaluatedCellEntry>[
@@ -2259,10 +2273,8 @@ final class ShaderRegionCanvasStager {
     ];
     _transformPainter.paintCanvas(
       canvas: canvas,
-      viewportSize: ui.Size(
-        layout.outputRectLogical.right,
-        layout.outputRectLogical.bottom,
-      ),
+      viewportSize: layout.outputRectLogical.size,
+      clipRect: layout.outputRectLogical.shift(-gridOffset),
       buffer: buffer,
       atlas: atlas,
       entries: entries,
