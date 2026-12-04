@@ -11,7 +11,9 @@ import 'fterm_overlays.dart';
 /// Opens the modal screenshot redaction & highlight editor for [image].
 ///
 /// Returns the committed annotation list when the user clicks **Save PNG**, or
-/// `null` if dismissed/cancelled. Callers retain ownership of [image].
+/// `null` if dismissed/cancelled. Callers retain ownership of [image]; the
+/// dialog clones its own handle so exit animations never paint a disposed
+/// image.
 Future<List<ScreenshotAnnotation>?> showFtermScreenshotEditorDialog({
   required BuildContext context,
   required ui.Image image,
@@ -28,7 +30,8 @@ Future<List<ScreenshotAnnotation>?> showFtermScreenshotEditorDialog({
 );
 
 /// Interactive screenshot editor allowing users to drag blackout redaction
-/// boxes and highlight callouts before saving a feedback PNG.
+/// boxes and highlight callouts (including starting outside the image bounds)
+/// before saving a feedback PNG.
 final class FtermScreenshotEditorDialog extends StatefulWidget {
   /// Captured terminal pane image (caller retains ownership and disposal).
   final ui.Image image;
@@ -55,22 +58,40 @@ final class FtermScreenshotEditorDialog extends StatefulWidget {
 final class _FtermScreenshotEditorDialogState
     extends State<FtermScreenshotEditorDialog> {
   static const double _minDragPixels = 4.0;
+  static const double _canvasGutterPadding = 16.0;
 
+  late ui.Image _image;
   late final List<ScreenshotAnnotation> _annotations;
   final List<ScreenshotAnnotation> _redoStack = [];
-  ScreenshotAnnotationTool _tool = ScreenshotAnnotationTool.redact;
+  ScreenshotAnnotationTool _tool = .redact;
   Offset? _dragStartNormalized;
-  ScreenshotAnnotation? _activeDraft;
+  Offset? _dragCurrentNormalized;
   int _revision = 0;
 
   @override
   void initState() {
     super.initState();
+    _image = widget.image.clone();
     _annotations = List<ScreenshotAnnotation>.of(widget.initialAnnotations);
   }
 
+  @override
+  void didUpdateWidget(FtermScreenshotEditorDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.image, widget.image)) {
+      _image.dispose();
+      _image = widget.image.clone();
+    }
+  }
+
+  @override
+  void dispose() {
+    _image.dispose();
+    super.dispose();
+  }
+
   Size get _imageSize =>
-      Size(widget.image.width.toDouble(), widget.image.height.toDouble());
+      Size(_image.width.toDouble(), _image.height.toDouble());
 
   void _selectTool(ScreenshotAnnotationTool tool) {
     if (_tool == tool) return;
@@ -112,60 +133,60 @@ final class _FtermScreenshotEditorDialogState
     if (start == null) return;
     setState(() {
       _dragStartNormalized = start;
-      _activeDraft = ScreenshotAnnotation.fromNormalizedPoints(
-        tool: _tool,
-        start: start,
-        end: start,
-      );
+      _dragCurrentNormalized = start;
       _revision++;
     });
   }
 
   void _handlePanUpdate(DragUpdateDetails details, Rect imageBounds) {
-    final start = _dragStartNormalized;
-    if (start == null) return;
-    final current = clampPointerToNormalizedImagePoint(
+    if (_dragStartNormalized == null) return;
+    final current = pointerToNormalizedImagePoint(
       details.localPosition,
       imageBounds,
     );
+    if (current == null) return;
     setState(() {
-      _activeDraft = ScreenshotAnnotation.fromNormalizedPoints(
-        tool: _tool,
-        start: start,
-        end: current,
-      );
+      _dragCurrentNormalized = current;
       _revision++;
     });
   }
 
   void _handlePanEnd(Rect imageBounds) {
-    final draft = _activeDraft;
-    if (draft == null) return;
-    final pixelRect = draft.toCanvasRect(imageBounds);
+    final start = _dragStartNormalized;
+    final end = _dragCurrentNormalized;
+    if (start == null || end == null) return;
+    final cropped = ScreenshotAnnotation.fromNormalizedPoints(
+      tool: _tool,
+      start: start,
+      end: end,
+    );
+    final pixelRect = cropped.toCanvasRect(imageBounds);
     final keep =
-        pixelRect.width >= _minDragPixels && pixelRect.height >= _minDragPixels;
+        !cropped.isEmpty &&
+        pixelRect.width >= _minDragPixels &&
+        pixelRect.height >= _minDragPixels;
     setState(() {
       if (keep) {
-        _annotations.add(draft);
+        _annotations.add(cropped);
         _redoStack.clear();
       }
       _dragStartNormalized = null;
-      _activeDraft = null;
+      _dragCurrentNormalized = null;
       _revision++;
     });
   }
 
   void _handlePanCancel() {
-    if (_dragStartNormalized == null && _activeDraft == null) return;
+    if (_dragStartNormalized == null && _dragCurrentNormalized == null) return;
     setState(() {
       _dragStartNormalized = null;
-      _activeDraft = null;
+      _dragCurrentNormalized = null;
       _revision++;
     });
   }
 
   KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent) return .ignored;
     final kb = HardwareKeyboard.instance;
     final primaryMod = kb.isMetaPressed || kb.isControlPressed;
     final plainKey = !primaryMod && !kb.isAltPressed;
@@ -175,22 +196,22 @@ final class _FtermScreenshotEditorDialogState
         _dragStartNormalized != null
             ? _handlePanCancel()
             : Navigator.of(context).pop();
-        return KeyEventResult.handled;
+        return .handled;
       case (LogicalKeyboardKey.keyZ, true, false, _):
         _undo();
-        return KeyEventResult.handled;
+        return .handled;
       case (LogicalKeyboardKey.keyZ, true, true, _) ||
           (LogicalKeyboardKey.keyY, true, _, _):
         _redo();
-        return KeyEventResult.handled;
+        return .handled;
       case (LogicalKeyboardKey.keyB, _, _, true):
-        _selectTool(ScreenshotAnnotationTool.redact);
-        return KeyEventResult.handled;
+        _selectTool(.redact);
+        return .handled;
       case (LogicalKeyboardKey.keyH, _, _, true):
-        _selectTool(ScreenshotAnnotationTool.highlight);
-        return KeyEventResult.handled;
+        _selectTool(.highlight);
+        return .handled;
       default:
-        return KeyEventResult.ignored;
+        return .ignored;
     }
   }
 
@@ -201,7 +222,7 @@ final class _FtermScreenshotEditorDialogState
       key: const ValueKey('fterm-screenshot-editor'),
       insetPadding: const EdgeInsets.all(24),
       backgroundColor: p.surface,
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: .antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
         side: BorderSide(color: p.border),
@@ -220,7 +241,7 @@ final class _FtermScreenshotEditorDialogState
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                crossAxisAlignment: .stretch,
                 children: [
                   buildFtermOverlayHeader(
                     title: 'Edit Screenshot',
@@ -229,8 +250,9 @@ final class _FtermScreenshotEditorDialogState
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Drag on the image to black out private text or highlight '
-                    'an area before saving.',
+                    'Drag across the image (or start outside the edges) to '
+                    'black out private text or highlight an area; boxes crop '
+                    'to the image on release.',
                     style: TextStyle(color: p.muted, fontSize: 11),
                   ),
                   const SizedBox(height: 10),
@@ -251,20 +273,21 @@ final class _FtermScreenshotEditorDialogState
                         borderRadius: BorderRadius.circular(6),
                         border: Border.all(color: p.border),
                       ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(5),
                         child: LayoutBuilder(
                           builder: (_, constraints) {
                             final viewport = constraints.biggest;
                             final imageBounds = computeFittedImageRect(
                               viewport,
                               _imageSize,
+                              padding: _canvasGutterPadding,
                             );
                             return MouseRegion(
                               cursor: SystemMouseCursors.precise,
                               child: GestureDetector(
                                 key: const ValueKey('screenshot-editor-canvas'),
-                                behavior: HitTestBehavior.opaque,
+                                behavior: .opaque,
                                 onPanStart: (d) =>
                                     _handlePanStart(d, imageBounds),
                                 onPanUpdate: (d) =>
@@ -274,10 +297,13 @@ final class _FtermScreenshotEditorDialogState
                                 child: CustomPaint(
                                   size: viewport,
                                   painter: _ScreenshotEditorPainter(
-                                    image: widget.image,
+                                    image: _image,
                                     imageBounds: imageBounds,
                                     annotations: _annotations,
-                                    activeDraft: _activeDraft,
+                                    activeTool: _tool,
+                                    dragStartNormalized: _dragStartNormalized,
+                                    dragCurrentNormalized:
+                                        _dragCurrentNormalized,
                                     revision: _revision,
                                     frameBorderColor: p.border,
                                   ),
@@ -293,8 +319,7 @@ final class _FtermScreenshotEditorDialogState
                   _ScreenshotEditorFooter(
                     palette: p,
                     summary: formatAnnotationSummary(_annotations),
-                    dimensionsLabel:
-                        '${widget.image.width}×${widget.image.height}px',
+                    dimensionsLabel: '${_image.width}×${_image.height}px',
                     onCancel: () => Navigator.of(context).pop(),
                     onSave: () => Navigator.of(context).pop(
                       List<ScreenshotAnnotation>.unmodifiable(_annotations),
@@ -334,21 +359,21 @@ final class _ScreenshotEditorToolbar extends StatelessWidget {
     return Wrap(
       spacing: 8,
       runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
+      crossAxisAlignment: .center,
       children: [
         ChoiceChip(
           key: const ValueKey('screenshot-tool-redact'),
           avatar: const Icon(Icons.visibility_off_outlined, size: 14),
           label: const Text('Black Out (B)'),
-          selected: activeTool == ScreenshotAnnotationTool.redact,
-          onSelected: (_) => onSelectTool(ScreenshotAnnotationTool.redact),
+          selected: activeTool == .redact,
+          onSelected: (_) => onSelectTool(.redact),
         ),
         ChoiceChip(
           key: const ValueKey('screenshot-tool-highlight'),
           avatar: const Icon(Icons.highlight_alt, size: 14),
           label: const Text('Highlight (H)'),
-          selected: activeTool == ScreenshotAnnotationTool.highlight,
-          onSelected: (_) => onSelectTool(ScreenshotAnnotationTool.highlight),
+          selected: activeTool == .highlight,
+          onSelected: (_) => onSelectTool(.highlight),
         ),
         const SizedBox(width: 8),
         OutlinedButton.icon(
@@ -392,8 +417,8 @@ final class _ScreenshotEditorFooter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Wrap(
-      alignment: WrapAlignment.spaceBetween,
-      crossAxisAlignment: WrapCrossAlignment.center,
+      alignment: .spaceBetween,
+      crossAxisAlignment: .center,
       spacing: 12,
       runSpacing: 8,
       children: [
@@ -428,7 +453,9 @@ final class _ScreenshotEditorPainter extends CustomPainter {
   final ui.Image image;
   final Rect imageBounds;
   final List<ScreenshotAnnotation> annotations;
-  final ScreenshotAnnotation? activeDraft;
+  final ScreenshotAnnotationTool activeTool;
+  final Offset? dragStartNormalized;
+  final Offset? dragCurrentNormalized;
   final int revision;
   final Color frameBorderColor;
 
@@ -436,7 +463,9 @@ final class _ScreenshotEditorPainter extends CustomPainter {
     required this.image,
     required this.imageBounds,
     required this.annotations,
-    required this.activeDraft,
+    required this.activeTool,
+    required this.dragStartNormalized,
+    required this.dragCurrentNormalized,
     required this.revision,
     required this.frameBorderColor,
   });
@@ -450,32 +479,42 @@ final class _ScreenshotEditorPainter extends CustomPainter {
       image.width.toDouble(),
       image.height.toDouble(),
     );
-    canvas.drawImageRect(
-      image,
-      src,
-      imageBounds,
-      Paint()..filterQuality = FilterQuality.medium,
-    );
-    canvas.drawRect(
-      imageBounds,
-      Paint()
-        ..color = frameBorderColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0,
-    );
+    canvas
+      ..drawImageRect(image, src, imageBounds, Paint()..filterQuality = .medium)
+      ..drawRect(
+        imageBounds,
+        Paint()
+          ..color = frameBorderColor
+          ..style = .stroke
+          ..strokeWidth = 1.0,
+      );
     paintScreenshotAnnotations(
       canvas,
       imageBounds,
       annotations,
-      activeDraft: activeDraft,
       showRedactOutline: true,
     );
+    if ((dragStartNormalized, dragCurrentNormalized) case (
+      final start?,
+      final current?,
+    )) {
+      paintScreenshotDraftBox(
+        canvas,
+        imageBounds,
+        tool: activeTool,
+        startNormalized: start,
+        endNormalized: current,
+      );
+    }
   }
 
   @override
   bool shouldRepaint(_ScreenshotEditorPainter oldDelegate) =>
       !identical(oldDelegate.image, image) ||
       oldDelegate.imageBounds != imageBounds ||
+      oldDelegate.activeTool != activeTool ||
+      oldDelegate.dragStartNormalized != dragStartNormalized ||
+      oldDelegate.dragCurrentNormalized != dragCurrentNormalized ||
       oldDelegate.revision != revision ||
       oldDelegate.frameBorderColor != frameBorderColor;
 }
