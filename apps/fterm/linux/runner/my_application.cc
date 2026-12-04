@@ -363,6 +363,46 @@ gboolean OnWindowStateEvent(GtkWidget* /*widget*/, GdkEventWindowState* event,
   return FALSE;
 }
 
+gboolean StoreClipboardIdle(gpointer user_data) {
+  GtkClipboard* clipboard = GTK_CLIPBOARD(user_data);
+  gtk_clipboard_store(clipboard);
+  g_object_unref(clipboard);
+  return G_SOURCE_REMOVE;
+}
+
+bool CopyPngToClipboard(const uint8_t* data, size_t length) {
+  if (data == nullptr || length == 0) {
+    return false;
+  }
+  GError* error = nullptr;
+  GdkPixbufLoader* loader = gdk_pixbuf_loader_new_with_type("png", &error);
+  if (loader == nullptr) {
+    g_warning("Failed to create PNG pixbuf loader: %s",
+              error ? error->message : "unknown error");
+    g_clear_error(&error);
+    return false;
+  }
+  const gboolean wrote =
+      gdk_pixbuf_loader_write(loader, data, length, &error);
+  const gboolean closed =
+      gdk_pixbuf_loader_close(loader, wrote ? &error : nullptr);
+  bool copied = false;
+  if (wrote && closed) {
+    GdkPixbuf* pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
+    GtkClipboard* clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    if (pixbuf != nullptr && clipboard != nullptr) {
+      gtk_clipboard_set_image(clipboard, pixbuf);
+      g_idle_add(StoreClipboardIdle, g_object_ref(clipboard));
+      copied = true;
+    }
+  } else if (error != nullptr) {
+    g_warning("Failed to decode PNG for clipboard: %s", error->message);
+  }
+  g_clear_error(&error);
+  g_object_unref(loader);
+  return copied;
+}
+
 void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
                         gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
@@ -382,6 +422,19 @@ void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
       g_autoptr(FlValue) bounds = ApplyWindowBounds(self, args);
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(bounds));
     }
+  } else if (g_strcmp0(method, "copyPngToClipboard") == 0) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    bool copied = false;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      FlValue* png_val = fl_value_lookup_string(args, "png");
+      if (png_val != nullptr &&
+          fl_value_get_type(png_val) == FL_VALUE_TYPE_UINT8_LIST) {
+        copied = CopyPngToClipboard(fl_value_get_uint8_list(png_val),
+                                    fl_value_get_length(png_val));
+      }
+    }
+    g_autoptr(FlValue) result = fl_value_new_bool(copied ? TRUE : FALSE);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   }

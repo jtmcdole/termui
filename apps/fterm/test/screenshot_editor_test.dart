@@ -52,7 +52,7 @@ Future<({int r, int g, int b, int a})> _readPngPixel(
   }
 }
 
-Future<({Rect canvasRect, List<ScreenshotAnnotation>? Function() readResult})>
+Future<({Rect canvasRect, ScreenshotEditorResult? Function() readResult})>
 _mountAndOpenEditor(
   WidgetTester tester, {
   required ui.Image image,
@@ -64,7 +64,7 @@ _mountAndOpenEditor(
   final palette = FtermOverlayPalette.fromTerminalTheme(
     tui.TerminalColorTheme.presets.first,
   );
-  List<ScreenshotAnnotation>? result;
+  ScreenshotEditorResult? result;
   await tester.pumpWidget(
     MaterialApp(
       debugShowCheckedModeBanner: false,
@@ -337,9 +337,17 @@ void main() {
           findsNothing,
         );
         final saved = readResult();
-        expect(saved, hasLength(2));
-        expect(saved![0].tool, equals(ScreenshotAnnotationTool.redact));
-        expect(saved[1].tool, equals(ScreenshotAnnotationTool.highlight));
+        expect(saved, isNotNull);
+        expect(saved!.action, equals(ScreenshotEditorAction.savePng));
+        expect(saved.annotations, hasLength(2));
+        expect(
+          saved.annotations[0].tool,
+          equals(ScreenshotAnnotationTool.redact),
+        );
+        expect(
+          saved.annotations[1].tool,
+          equals(ScreenshotAnnotationTool.highlight),
+        );
 
         // 7. Re-open and cancel via Escape returns null.
         await tester.tap(find.byKey(const ValueKey('open-editor')));
@@ -424,14 +432,22 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('screenshot-editor-save')));
         await tester.pumpAndSettle();
         final saved = readResult();
-        expect(saved, hasLength(2));
-        expect(saved![0].tool, equals(ScreenshotAnnotationTool.highlight));
-        expect(saved[0].normalizedRect.left, equals(0.0));
-        expect(saved[0].normalizedRect.right, greaterThan(0.3));
-        expect(saved[0].normalizedRect.right, lessThan(0.7));
-        expect(saved[1].tool, equals(ScreenshotAnnotationTool.redact));
+        expect(saved, isNotNull);
+        expect(saved!.action, equals(ScreenshotEditorAction.savePng));
+        expect(saved.annotations, hasLength(2));
         expect(
-          saved[1].normalizedRect,
+          saved.annotations[0].tool,
+          equals(ScreenshotAnnotationTool.highlight),
+        );
+        expect(saved.annotations[0].normalizedRect.left, equals(0.0));
+        expect(saved.annotations[0].normalizedRect.right, greaterThan(0.3));
+        expect(saved.annotations[0].normalizedRect.right, lessThan(0.7));
+        expect(
+          saved.annotations[1].tool,
+          equals(ScreenshotAnnotationTool.redact),
+        );
+        expect(
+          saved.annotations[1].normalizedRect,
           equals(const Rect.fromLTRB(0.0, 0.0, 1.0, 1.0)),
         );
       },
@@ -458,6 +474,33 @@ void main() {
           find.byKey(const ValueKey('fterm-screenshot-editor')),
           findsNothing,
         );
+      },
+    );
+
+    testWidgets(
+      'Copy Image button in editor footer returns copyToClipboard action with annotations',
+      (tester) async {
+        final image = await tester.runAsync(
+          () => _createSolidImage(320, 200, const Color(0xFF1E293B)),
+        );
+        addTearDown(() => image!.dispose());
+
+        final (:canvasRect, :readResult) = await _mountAndOpenEditor(
+          tester,
+          image: image!,
+        );
+        await tester.dragFrom(
+          canvasRect.center - const Offset(50, 30),
+          const Offset(100, 60),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey('screenshot-editor-copy')));
+        await tester.pumpAndSettle();
+        final result = readResult();
+        expect(result, isNotNull);
+        expect(result!.action, equals(ScreenshotEditorAction.copyToClipboard));
+        expect(result.annotations, hasLength(1));
       },
     );
   });

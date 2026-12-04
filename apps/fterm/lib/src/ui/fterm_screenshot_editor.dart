@@ -8,18 +8,42 @@ import '../feedback/screenshot_annotations.dart';
 import '../font_loader.dart';
 import 'fterm_overlays.dart';
 
+/// Commit action chosen when closing [FtermScreenshotEditorDialog].
+enum ScreenshotEditorAction {
+  /// Persist the annotated screenshot as a PNG file.
+  savePng,
+
+  /// Copy the annotated screenshot image directly to the clipboard.
+  copyToClipboard,
+}
+
+/// Result returned when the user commits edits in [FtermScreenshotEditorDialog].
+final class ScreenshotEditorResult {
+  /// Whether the user chose to save a PNG file or copy the image to clipboard.
+  final ScreenshotEditorAction action;
+
+  /// Committed annotations in draw order.
+  final List<ScreenshotAnnotation> annotations;
+
+  /// Creates a [ScreenshotEditorResult].
+  const ScreenshotEditorResult({
+    required this.action,
+    required this.annotations,
+  });
+}
+
 /// Opens the modal screenshot redaction & highlight editor for [image].
 ///
-/// Returns the committed annotation list when the user clicks **Save PNG**, or
-/// `null` if dismissed/cancelled. Callers retain ownership of [image]; the
-/// dialog clones its own handle so exit animations never paint a disposed
-/// image.
-Future<List<ScreenshotAnnotation>?> showFtermScreenshotEditorDialog({
+/// Returns a [ScreenshotEditorResult] when the user clicks **Save PNG** or
+/// **Copy Image**, or `null` if dismissed/cancelled. Callers retain ownership
+/// of [image]; the dialog clones its own handle so exit animations never paint
+/// a disposed image.
+Future<ScreenshotEditorResult?> showFtermScreenshotEditorDialog({
   required BuildContext context,
   required ui.Image image,
   required FtermOverlayPalette palette,
   List<ScreenshotAnnotation> initialAnnotations = const [],
-}) => showDialog<List<ScreenshotAnnotation>>(
+}) => showDialog<ScreenshotEditorResult>(
   context: context,
   barrierColor: const Color(0xB8000000),
   builder: (_) => FtermScreenshotEditorDialog(
@@ -185,6 +209,15 @@ final class _FtermScreenshotEditorDialogState
     });
   }
 
+  void _finish(ScreenshotEditorAction action) {
+    Navigator.of(context).pop(
+      ScreenshotEditorResult(
+        action: action,
+        annotations: List<ScreenshotAnnotation>.unmodifiable(_annotations),
+      ),
+    );
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
     if (event is! KeyDownEvent) return .ignored;
     final kb = HardwareKeyboard.instance;
@@ -321,9 +354,8 @@ final class _FtermScreenshotEditorDialogState
                     summary: formatAnnotationSummary(_annotations),
                     dimensionsLabel: '${_image.width}×${_image.height}px',
                     onCancel: () => Navigator.of(context).pop(),
-                    onSave: () => Navigator.of(context).pop(
-                      List<ScreenshotAnnotation>.unmodifiable(_annotations),
-                    ),
+                    onCopyImage: () => _finish(.copyToClipboard),
+                    onSave: () => _finish(.savePng),
                   ),
                 ],
               ),
@@ -404,6 +436,7 @@ final class _ScreenshotEditorFooter extends StatelessWidget {
   final String summary;
   final String dimensionsLabel;
   final VoidCallback onCancel;
+  final VoidCallback onCopyImage;
   final VoidCallback onSave;
 
   const _ScreenshotEditorFooter({
@@ -411,6 +444,7 @@ final class _ScreenshotEditorFooter extends StatelessWidget {
     required this.summary,
     required this.dimensionsLabel,
     required this.onCancel,
+    required this.onCopyImage,
     required this.onSave,
   });
 
@@ -435,6 +469,12 @@ final class _ScreenshotEditorFooter extends StatelessWidget {
               key: const ValueKey('screenshot-editor-cancel'),
               onPressed: onCancel,
               child: const Text('Cancel'),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey('screenshot-editor-copy'),
+              onPressed: onCopyImage,
+              icon: const Icon(Icons.copy_outlined, size: 14),
+              label: const Text('Copy Image'),
             ),
             FilledButton.icon(
               key: const ValueKey('screenshot-editor-save'),

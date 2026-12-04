@@ -5,12 +5,17 @@
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
 #include <shlobj.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
@@ -540,6 +545,141 @@ bool RevealFileInExplorer(const flutter::EncodableMap& args) {
   return SUCCEEDED(hr);
 }
 
+const std::vector<uint8_t>* TryGetBytes(const flutter::EncodableMap& map,
+                                        const char* key) {
+  const auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) {
+    return nullptr;
+  }
+  return std::get_if<std::vector<uint8_t>>(&it->second);
+}
+
+std::vector<uint8_t> DecodePngToDib(const std::vector<uint8_t>& png) {
+  if (png.empty() || png.size() > (std::numeric_limits<DWORD>::max)()) {
+    return {};
+  }
+  Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                              CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
+    return {};
+  }
+  Microsoft::WRL::ComPtr<IWICStream> stream;
+  if (FAILED(factory->CreateStream(&stream)) ||
+      FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(png.data()),
+                                          static_cast<DWORD>(png.size())))) {
+    return {};
+  }
+  Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
+  if (FAILED(factory->CreateDecoderFromStream(
+          stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder))) {
+    return {};
+  }
+  Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+  if (FAILED(decoder->GetFrame(0, &frame))) {
+    return {};
+  }
+  UINT width = 0;
+  UINT height = 0;
+  if (FAILED(frame->GetSize(&width, &height)) || width == 0 || height == 0 ||
+      width > 16384 || height > 16384) {
+    return {};
+  }
+  Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
+  if (FAILED(factory->CreateFormatConverter(&converter)) ||
+      FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA,
+                                   WICBitmapDitherTypeNone, nullptr, 0.0,
+                                   WICBitmapPaletteTypeCustom))) {
+    return {};
+  }
+  Microsoft::WRL::ComPtr<IWICBitmapFlipRotator> flipper;
+  if (FAILED(factory->CreateBitmapFlipRotator(&flipper)) ||
+      FAILED(flipper->Initialize(converter.Get(),
+                                 WICBitmapTransformFlipVertical))) {
+    return {};
+  }
+  const uint64_t stride64 = static_cast<uint64_t>(width) * 4ULL;
+  const uint64_t pixel_bytes64 = stride64 * static_cast<uint64_t>(height);
+  if (pixel_bytes64 > (std::numeric_limits<UINT>::max)()) {
+    return {};
+  }
+  const UINT stride = static_cast<UINT>(stride64);
+  const UINT pixel_bytes = static_cast<UINT>(pixel_bytes64);
+
+  std::vector<uint8_t> dib(sizeof(BITMAPINFOHEADER) + pixel_bytes, 0);
+  BITMAPINFOHEADER header{};
+  header.biSize = sizeof(BITMAPINFOHEADER);
+  header.biWidth = static_cast<LONG>(width);
+  header.biHeight = static_cast<LONG>(height);  // Positive = bottom-up CF_DIB.
+  header.biPlanes = 1;
+  header.biBitCount = 32;
+  header.biCompression = BI_RGB;
+  header.biSizeImage = pixel_bytes;
+  std::memcpy(dib.data(), &header, sizeof(header));
+
+  if (FAILED(flipper->CopyPixels(nullptr, stride, pixel_bytes,
+                                 dib.data() + sizeof(BITMAPINFOHEADER)))) {
+    return {};
+  }
+  return dib;
+}
+
+bool SetClipboardBytes(UINT format, const std::vector<uint8_t>& bytes) {
+  if (format == 0 || bytes.empty()) {
+    return false;
+  }
+  HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes.size());
+  if (mem == nullptr) {
+    return false;
+  }
+  void* dst = GlobalLock(mem);
+  if (dst == nullptr) {
+    GlobalFree(mem);
+    return false;
+  }
+  std::memcpy(dst, bytes.data(), bytes.size());
+  GlobalUnlock(mem);
+  if (SetClipboardData(format, mem) == nullptr) {
+    GlobalFree(mem);
+    return false;
+  }
+  return true;
+}
+
+bool CopyPngToClipboard(HWND hwnd, const flutter::EncodableMap& args) {
+  if (hwnd == nullptr) {
+    return false;
+  }
+  const auto* png = TryGetBytes(args, "png");
+  if (png == nullptr || png->empty()) {
+    return false;
+  }
+  const std::vector<uint8_t> dib = DecodePngToDib(*png);
+
+  bool opened = false;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    if (OpenClipboard(hwnd) != 0) {
+      opened = true;
+      break;
+    }
+    if (attempt + 1 < 3) {
+      Sleep(10);
+    }
+  }
+  if (!opened) {
+    return false;
+  }
+
+  bool ok = false;
+  if (EmptyClipboard() != 0) {
+    const UINT png_format = RegisterClipboardFormatW(L"PNG");
+    const bool wrote_png = SetClipboardBytes(png_format, *png);
+    const bool wrote_dib = !dib.empty() && SetClipboardBytes(CF_DIB, dib);
+    ok = wrote_png || wrote_dib;
+  }
+  CloseClipboard();
+  return ok;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -607,6 +747,19 @@ bool FlutterWindow::OnCreate() {
             return;
           }
           result->Success(flutter::EncodableValue(RevealFileInExplorer(*args)));
+          return;
+        }
+        if (call.method_name() == "copyPngToClipboard") {
+          const auto* args = call.arguments() != nullptr
+                                 ? std::get_if<flutter::EncodableMap>(
+                                       call.arguments())
+                                 : nullptr;
+          if (args == nullptr) {
+            result->Success(flutter::EncodableValue(false));
+            return;
+          }
+          result->Success(
+              flutter::EncodableValue(CopyPngToClipboard(GetHandle(), *args)));
           return;
         }
         result->NotImplemented();

@@ -208,3 +208,29 @@ Future<bool> _revealOnLinux(
     return false;
   }
 }
+
+/// Copies PNG bytes produced by [encodePng] to the system clipboard via the
+/// native `fterm/window` channel (`copyPngToClipboard`).
+Future<bool> copyPlatformFeedbackScreenshotToClipboard(
+  Future<Uint8List?> Function() encodePng, {
+  @visibleForTesting
+  Future<bool?> Function(String method, Map<String, Object?> arguments)?
+  channelInvoker,
+}) async {
+  final Uint8List? pngBytes;
+  try {
+    pngBytes = await encodePng();
+  } on Exception {
+    return false;
+  }
+  if (pngBytes == null || pngBytes.isEmpty) return false;
+  try {
+    final invoker =
+        channelInvoker ??
+        (method, payload) => MethodChannelWindowBridge.defaultChannel
+            .invokeMethod<bool>(method, payload);
+    return await invoker('copyPngToClipboard', {'png': pngBytes}) == true;
+  } on Exception {
+    return false;
+  }
+}
