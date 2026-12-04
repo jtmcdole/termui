@@ -15,6 +15,30 @@ Packages with breaking changes:
 
 Packages with other changes:
 
+ - [`fterm` - `v0.10.4`](#fterm---v0104)
+
+---
+
+#### `fterm` - `v0.10.4`
+
+ - **FIX**(fterm): support drag-to-reorder tabs without dragging macOS window (#601).
+ - **FEAT**(fterm): add copy screenshot image to clipboard (#605).
+ - **FEAT**(fterm): make saved feedback screenshot path clickable to reveal in file manager (#604).
+ - **FEAT**(fterm): allow screenshot editor drags outside image bounds.
+
+
+## 2026-12-04
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
  - [`termui_flutter` - `v0.19.2`](#termui_flutter---v0192)
 
 ---
