@@ -16,3 +16,13 @@ Future<String?> saveFeedbackScreenshot(String basename, Uint8List bytes) =>
 /// `false` on Web or when the file cannot be opened.
 Future<bool> revealFeedbackScreenshot(String filePath) =>
     platform.revealPlatformFeedbackScreenshot(filePath);
+
+/// Copies a PNG screenshot produced by [encodePng] to the system or browser
+/// clipboard.
+///
+/// Accepts a lazy [encodePng] callback so Web browsers (including Safari) can
+/// invoke `navigator.clipboard.write` synchronously with a `Promise<Blob>`
+/// before losing transient user activation.
+Future<bool> copyFeedbackScreenshotToClipboard(
+  Future<Uint8List?> Function() encodePng,
+) => platform.copyPlatformFeedbackScreenshotToClipboard(encodePng);

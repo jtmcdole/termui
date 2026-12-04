@@ -130,6 +130,29 @@ class MainFlutterWindow: NSWindow {
         return
       }
       result(applyWindowBounds(args))
+    case "copyPngToClipboard":
+      guard
+        let args = call.arguments as? [String: Any],
+        let typedData = args["png"] as? FlutterStandardTypedData,
+        !typedData.data.isEmpty
+      else {
+        result(false)
+        return
+      }
+      let pngData = typedData.data
+      let item = NSPasteboardItem()
+      let wrotePng = item.setData(pngData, forType: .png)
+      var wroteTiff = false
+      if let tiffData = NSImage(data: pngData)?.tiffRepresentation {
+        wroteTiff = item.setData(tiffData, forType: .tiff)
+      }
+      guard wrotePng || wroteTiff else {
+        result(false)
+        return
+      }
+      let pasteboard = NSPasteboard.general
+      pasteboard.clearContents()
+      result(pasteboard.writeObjects([item]))
     default:
       result(FlutterMethodNotImplemented)
     }
