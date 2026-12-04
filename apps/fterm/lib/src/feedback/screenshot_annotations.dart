@@ -1,8 +1,9 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart'
-    show Canvas, Color, Offset, Paint, PaintingStyle, Rect, Size;
+    show Canvas, Color, Offset, Paint, Rect, Size;
 
 /// Drawing mode available in the feedback screenshot editor.
 enum ScreenshotAnnotationTool {
@@ -73,16 +74,31 @@ final class ScreenshotAnnotation {
 }
 
 /// Computes the centered `BoxFit.contain` destination rect for [imageSize]
-/// inside [viewportSize].
-Rect computeFittedImageRect(Size viewportSize, Size imageSize) {
+/// inside [viewportSize], optionally inset by [padding] on all four sides so
+/// callers can reserve a draggable gutter around the image.
+Rect computeFittedImageRect(
+  Size viewportSize,
+  Size imageSize, {
+  double padding = 0.0,
+}) {
   if (viewportSize.width <= 0 ||
       viewportSize.height <= 0 ||
       imageSize.width <= 0 ||
       imageSize.height <= 0) {
-    return Rect.zero;
+    return .zero;
   }
-  final scaleX = viewportSize.width / imageSize.width;
-  final scaleY = viewportSize.height / imageSize.height;
+  final safePad = padding > 0
+      ? math.min(
+          padding,
+          math.min(viewportSize.width, viewportSize.height) / 4.0,
+        )
+      : 0.0;
+  final availWidth = viewportSize.width - safePad * 2.0;
+  final availHeight = viewportSize.height - safePad * 2.0;
+  if (availWidth <= 0 || availHeight <= 0) return .zero;
+
+  final scaleX = availWidth / imageSize.width;
+  final scaleY = availHeight / imageSize.height;
   final scale = scaleX < scaleY ? scaleX : scaleY;
   final width = imageSize.width * scale;
   final height = imageSize.height * scale;
@@ -91,38 +107,37 @@ Rect computeFittedImageRect(Size viewportSize, Size imageSize) {
   return Rect.fromLTWH(left, top, width, height);
 }
 
-/// Converts a drag-start [localPosition] into normalized `[0.0, 1.0]` image
-/// coordinates, or `null` if outside [imageBounds] beyond [hitSlop].
-Offset? pointerToNormalizedImagePoint(
-  Offset localPosition,
-  Rect imageBounds, {
-  double hitSlop = 8.0,
-}) {
+/// Converts [localPosition] into unclamped normalized coordinates relative to
+/// [imageBounds] (`[0.0, 1.0]` inside the image, `< 0.0` or `> 1.0` outside),
+/// returning `null` only when [imageBounds] is empty.
+Offset? pointerToNormalizedImagePoint(Offset localPosition, Rect imageBounds) {
   if (imageBounds.width <= 0 || imageBounds.height <= 0) return null;
-  if (!imageBounds.inflate(hitSlop).contains(localPosition)) return null;
-  return clampPointerToNormalizedImagePoint(localPosition, imageBounds);
+  return Offset(
+    (localPosition.dx - imageBounds.left) / imageBounds.width,
+    (localPosition.dy - imageBounds.top) / imageBounds.height,
+  );
 }
 
-/// Clamps any [localPosition] into normalized `[0.0, 1.0]` coordinates relative
-/// to [imageBounds].
-Offset clampPointerToNormalizedImagePoint(
-  Offset localPosition,
-  Rect imageBounds,
-) {
-  if (imageBounds.width <= 0 || imageBounds.height <= 0) return Offset.zero;
-  final nx = ((localPosition.dx - imageBounds.left) / imageBounds.width).clamp(
-    0.0,
-    1.0,
-  );
-  final ny = ((localPosition.dy - imageBounds.top) / imageBounds.height).clamp(
-    0.0,
-    1.0,
-  );
-  return Offset(nx, ny);
-}
+Paint _makeRedactFillPaint() => Paint()
+  ..color = const Color(0xFF000000)
+  ..style = .fill
+  ..isAntiAlias = false;
 
-/// Paints [annotations] (plus optional in-progress [activeDraft]) onto [canvas]
-/// within [imageBounds].
+Paint _makeRedactOutlinePaint() => Paint()
+  ..color = const Color(0xAAFF5252)
+  ..style = .stroke
+  ..strokeWidth = 1.25;
+
+Paint _makeHighlightFillPaint() => Paint()
+  ..color = const Color(0x4DFFE600)
+  ..style = .fill;
+
+Paint _makeHighlightStrokePaint(Rect imageBounds) => Paint()
+  ..color = const Color(0xFFFFC400)
+  ..style = .stroke
+  ..strokeWidth = (imageBounds.shortestSide * 0.004).clamp(2.0, 5.0);
+
+/// Paints committed [annotations] onto [canvas] within [imageBounds].
 ///
 /// When [showRedactOutline] is true (live editor preview), blackout boxes draw
 /// a subtle border so redactions remain visible against dark terminal themes.
@@ -131,33 +146,20 @@ void paintScreenshotAnnotations(
   Canvas canvas,
   Rect imageBounds,
   List<ScreenshotAnnotation> annotations, {
-  ScreenshotAnnotation? activeDraft,
   bool showRedactOutline = false,
 }) {
-  final items = [...annotations, ?activeDraft];
-  if (items.isEmpty || imageBounds.isEmpty) return;
+  if (annotations.isEmpty || imageBounds.isEmpty) return;
 
-  final redactFill = Paint()
-    ..color = const Color(0xFF000000)
-    ..style = PaintingStyle.fill
-    ..isAntiAlias = false;
-  final redactOutline = Paint()
-    ..color = const Color(0xAAFF5252)
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = 1.25;
-  final highlightFill = Paint()
-    ..color = const Color(0x4DFFE600)
-    ..style = PaintingStyle.fill;
-  final highlightStroke = Paint()
-    ..color = const Color(0xFFFFC400)
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = (imageBounds.shortestSide * 0.004).clamp(2.0, 5.0);
+  final redactFill = _makeRedactFillPaint();
+  final redactOutline = _makeRedactOutlinePaint();
+  final highlightFill = _makeHighlightFillPaint();
+  final highlightStroke = _makeHighlightStrokePaint(imageBounds);
 
-  for (final annotation in items) {
+  for (final annotation in annotations) {
     if (annotation.isEmpty) continue;
     final rect = annotation.toCanvasRect(imageBounds);
     switch (annotation.tool) {
-      case ScreenshotAnnotationTool.redact:
+      case .redact:
         // Snap outward to whole pixels without anti-aliasing so zero text bleeds
         // at redaction boundaries.
         final snapped = Rect.fromLTRB(
@@ -170,10 +172,45 @@ void paintScreenshotAnnotations(
         if (showRedactOutline) {
           canvas.drawRect(snapped, redactOutline);
         }
-      case ScreenshotAnnotationTool.highlight:
-        canvas.drawRect(rect, highlightFill);
-        canvas.drawRect(rect, highlightStroke);
+      case .highlight:
+        canvas
+          ..drawRect(rect, highlightFill)
+          ..drawRect(rect, highlightStroke);
     }
+  }
+}
+
+/// Paints an in-progress drag box defined by unclamped normalized endpoints
+/// [startNormalized] and [endNormalized], allowing users to start or finish
+/// drags in the gutter outside [imageBounds] before cropping on release.
+void paintScreenshotDraftBox(
+  Canvas canvas,
+  Rect imageBounds, {
+  required ScreenshotAnnotationTool tool,
+  required Offset startNormalized,
+  required Offset endNormalized,
+}) {
+  if (imageBounds.isEmpty) return;
+  final start = Offset(
+    imageBounds.left + startNormalized.dx * imageBounds.width,
+    imageBounds.top + startNormalized.dy * imageBounds.height,
+  );
+  final end = Offset(
+    imageBounds.left + endNormalized.dx * imageBounds.width,
+    imageBounds.top + endNormalized.dy * imageBounds.height,
+  );
+  final rect = Rect.fromPoints(start, end);
+  if (rect.width <= 0 || rect.height <= 0) return;
+
+  switch (tool) {
+    case .redact:
+      canvas
+        ..drawRect(rect, _makeRedactFillPaint())
+        ..drawRect(rect, _makeRedactOutlinePaint());
+    case .highlight:
+      canvas
+        ..drawRect(rect, _makeHighlightFillPaint())
+        ..drawRect(rect, _makeHighlightStrokePaint(imageBounds));
   }
 }
 
@@ -186,15 +223,18 @@ Future<Uint8List?> renderAnnotatedScreenshotPng(
   List<ScreenshotAnnotation> annotations,
 ) async {
   if (annotations.isEmpty) {
-    final byteData = await source.toByteData(format: ui.ImageByteFormat.png);
-    return byteData?.buffer.asUint8List();
+    final byteData = await source.toByteData(format: .png);
+    return byteData?.buffer.asUint8List(
+      byteData.offsetInBytes,
+      byteData.lengthInBytes,
+    );
   }
 
   final size = Size(source.width.toDouble(), source.height.toDouble());
   final bounds = Offset.zero & size;
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder, bounds);
-  canvas.drawImage(source, Offset.zero, Paint());
+  canvas.drawImage(source, .zero, Paint());
   paintScreenshotAnnotations(
     canvas,
     bounds,
@@ -205,10 +245,11 @@ Future<Uint8List?> renderAnnotatedScreenshotPng(
   ui.Image? composited;
   try {
     composited = await picture.toImage(source.width, source.height);
-    final byteData = await composited.toByteData(
-      format: ui.ImageByteFormat.png,
+    final byteData = await composited.toByteData(format: .png);
+    return byteData?.buffer.asUint8List(
+      byteData.offsetInBytes,
+      byteData.lengthInBytes,
     );
-    return byteData?.buffer.asUint8List();
   } finally {
     composited?.dispose();
     picture.dispose();
@@ -221,9 +262,9 @@ String formatAnnotationSummary(List<ScreenshotAnnotation> annotations) {
   var highlights = 0;
   for (final item in annotations) {
     switch (item.tool) {
-      case ScreenshotAnnotationTool.redact:
+      case .redact:
         blackouts++;
-      case ScreenshotAnnotationTool.highlight:
+      case .highlight:
         highlights++;
     }
   }
