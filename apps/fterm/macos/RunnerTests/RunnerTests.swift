@@ -173,4 +173,112 @@ class RunnerTests: XCTestCase {
     XCTAssertFalse(window.isMovable)
   }
 
+  func testCtrlCmdLeftMouseDownTriggersPerformDragWhenGestureEnabled() throws {
+    final class MouseDownSpyView: NSView {
+      var mouseDownCount = 0
+
+      override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+      }
+
+      override func mouseDown(with event: NSEvent) {
+        mouseDownCount += 1
+      }
+    }
+
+    final class DragSpyWindow: MainFlutterWindow {
+      var dragEvents: [NSEvent] = []
+
+      override func performDrag(with event: NSEvent) {
+        dragEvents.append(event)
+      }
+    }
+
+    let defaults = UserDefaults.standard
+    let previousValue = defaults.object(forKey: "NSWindowShouldDragOnGesture")
+    defer {
+      if let previousValue {
+        defaults.set(previousValue, forKey: "NSWindowShouldDragOnGesture")
+      } else {
+        defaults.removeObject(forKey: "NSWindowShouldDragOnGesture")
+      }
+    }
+
+    let window = DragSpyWindow(
+      contentRect: NSRect(x: 120, y: 120, width: 480, height: 320),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+      backing: .buffered,
+      defer: false
+    )
+    let spyView = MouseDownSpyView(frame: NSRect(x: 0, y: 0, width: 480, height: 320))
+    window.contentView = spyView
+    window.isReleasedWhenClosed = false
+    window.isMovable = false
+    window.isMovableByWindowBackground = false
+    window.makeKeyAndOrderFront(nil)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+    defer { window.close() }
+
+    func makeMouseDown(
+      at point: NSPoint,
+      modifiers: NSEvent.ModifierFlags
+    ) throws -> NSEvent {
+      try XCTUnwrap(
+        NSEvent.mouseEvent(
+          with: .leftMouseDown,
+          location: point,
+          modifierFlags: modifiers,
+          timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.windowNumber,
+          context: nil,
+          eventNumber: 42,
+          clickCount: 1,
+          pressure: 1.0
+        )
+      )
+    }
+
+    let contentPoint = NSPoint(x: 240, y: 160)
+
+    // With NSWindowShouldDragOnGesture enabled, Ctrl+Cmd+LeftMouseDown invokes
+    // performDrag(with:) and does not forward the click to content views.
+    defaults.set(true, forKey: "NSWindowShouldDragOnGesture")
+    window.sendEvent(try makeMouseDown(at: contentPoint, modifiers: [.control, .command]))
+    XCTAssertEqual(window.dragEvents.count, 1)
+    XCTAssertEqual(spyView.mouseDownCount, 0)
+    XCTAssertFalse(window.isMovable)
+
+    // Caps Lock must not break Ctrl+Cmd gesture dragging.
+    window.sendEvent(
+      try makeMouseDown(at: contentPoint, modifiers: [.control, .command, .capsLock])
+    )
+    XCTAssertEqual(window.dragEvents.count, 2)
+    XCTAssertEqual(spyView.mouseDownCount, 0)
+
+    // Extra modifiers or plain clicks must pass through normally without dragging.
+    window.sendEvent(
+      try makeMouseDown(at: contentPoint, modifiers: [.control, .command, .shift])
+    )
+    window.sendEvent(try makeMouseDown(at: contentPoint, modifiers: []))
+    XCTAssertEqual(window.dragEvents.count, 2)
+    XCTAssertEqual(spyView.mouseDownCount, 2)
+
+    // With NSWindowShouldDragOnGesture disabled, Ctrl+Cmd+LeftMouseDown passes through.
+    defaults.set(false, forKey: "NSWindowShouldDragOnGesture")
+    window.sendEvent(try makeMouseDown(at: contentPoint, modifiers: [.control, .command]))
+    XCTAssertEqual(window.dragEvents.count, 2)
+    XCTAssertEqual(spyView.mouseDownCount, 3)
+
+    // Traffic-light clicks must not be intercepted by gesture drag.
+    defaults.set(true, forKey: "NSWindowShouldDragOnGesture")
+    if let closeButton = window.standardWindowButton(.closeButton), !closeButton.isHidden {
+      let buttonCenter = closeButton.convert(
+        NSPoint(x: closeButton.bounds.midX, y: closeButton.bounds.midY),
+        to: nil
+      )
+      window.sendEvent(try makeMouseDown(at: buttonCenter, modifiers: [.control, .command]))
+      XCTAssertEqual(window.dragEvents.count, 2)
+    }
+  }
+
 }

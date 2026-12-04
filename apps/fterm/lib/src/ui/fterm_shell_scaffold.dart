@@ -1427,7 +1427,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   List<Widget> _buildTabStatusBadges(
     tui.TerminalColorTheme theme, {
     required String tabId,
-    required bool shared,
+    required LocalShareState? shareState,
+    required bool remote,
     required bool exited,
     required bool dirtyEditor,
   }) => [
@@ -1444,13 +1445,24 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
           ),
         ),
       ),
-    if (shared)
+    if (shareState != null)
       Padding(
         padding: const EdgeInsets.only(right: 4),
         child: Icon(
-          Icons.wifi_tethering,
-          size: 11,
-          color: Color(theme.resolveAnsi256(2).argb),
+          Icons.cast_connected,
+          key: ValueKey('fterm-tab-cast-$tabId'),
+          size: 12,
+          color: _shareBadgeColor(theme, shareState),
+        ),
+      ),
+    if (remote)
+      Padding(
+        padding: const EdgeInsets.only(right: 4),
+        child: Icon(
+          Icons.cloud_outlined,
+          key: ValueKey('fterm-tab-remote-$tabId'),
+          size: 12,
+          color: Color(theme.resolveAnsi256(6).argb),
         ),
       ),
     if (exited)
@@ -1459,6 +1471,14 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         child: Text('💀', style: TextStyle(fontSize: 10)),
       ),
   ];
+
+  Color _shareBadgeColor(tui.TerminalColorTheme theme, LocalShareState state) =>
+      Color(switch (state) {
+        .live => theme.resolveAnsi256(2).argb,
+        .connecting => theme.resolveAnsi256(3).argb,
+        .error => theme.resolveAnsi256(1).argb,
+        .unshared => theme.foreground.argb,
+      });
 
   Color _resolveTabBackground(
     tui.TerminalColorTheme theme, {
@@ -1491,7 +1511,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final accent = Color(theme.cursorColor.argb);
     final title = tab.resolveTitle(panes, editorPanes: editorPanes);
     final exited = tab.isExited(panes, editorPanes: editorPanes);
-    final shared = tab.isShared(panes);
+    final shareState = tab.shareState(panes);
+    final remote = tab.isRemote(panes);
     final dirtyEditor = widget.workspace.tabHasDirtyShaderEditor(tab);
     final chipBg = _resolveTabBackground(
       theme,
@@ -1524,7 +1545,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
             ..._buildTabStatusBadges(
               theme,
               tabId: tab.tabId,
-              shared: shared,
+              shareState: shareState,
+              remote: remote,
               exited: exited,
               dirtyEditor: dirtyEditor,
             ),
@@ -1611,7 +1633,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final accent = Color(theme.cursorColor.argb);
     final title = tab.resolveTitle(panes, editorPanes: editorPanes);
     final exited = tab.isExited(panes, editorPanes: editorPanes);
-    final shared = tab.isShared(panes);
+    final shareState = tab.shareState(panes);
+    final remote = tab.isRemote(panes);
     final dirtyEditor = widget.workspace.tabHasDirtyShaderEditor(tab);
     final tileBg = _resolveTabBackground(
       theme,
@@ -1639,7 +1662,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               ..._buildTabStatusBadges(
                 theme,
                 tabId: tab.tabId,
-                shared: shared,
+                shareState: shareState,
+                remote: remote,
                 exited: exited,
                 dirtyEditor: dirtyEditor,
               ),

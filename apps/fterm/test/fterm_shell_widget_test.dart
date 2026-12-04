@@ -2005,15 +2005,19 @@ void main() {
         expect(identical(surfaceBefore, surfaceAfter), isTrue);
         expect(find.text('vim-notes'), findsOneWidget);
 
-        // Sharing shows wifi_tethering icon badge inside left rail; exiting shows skull badge.
+        // Sharing shows cast_connected icon badge inside left rail; exiting shows skull badge.
         await tester.runAsync(() => workspace!.togglePaneShare());
         await settleCastApp(tester, cycles: 2);
-        expect(
-          find.descendant(
-            of: find.byKey(const ValueKey('fterm-tab-bar-left')),
-            matching: find.byIcon(Icons.wifi_tethering),
+        final leftRailCastFinder = find.descendant(
+          of: find.byKey(const ValueKey('fterm-tab-bar-left')),
+          matching: find.byKey(
+            ValueKey('fterm-tab-cast-${workspace!.tabs.single.tabId}'),
           ),
-          findsOneWidget,
+        );
+        expect(leftRailCastFinder, findsOneWidget);
+        expect(
+          tester.widget<Icon>(leftRailCastFinder).icon,
+          equals(Icons.cast_connected),
         );
 
         localDriver.hosts.single.port.completeExit(0);
@@ -2835,6 +2839,154 @@ void main() {
         await tester.runAsync(harness.dispose);
       },
     );
+
+    testWidgets(
+      'tabs show cast_connected (state-colored) for casted tabs and cloud_outlined (cyan) for remote tabs across top bar and left rail',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final harness = AppThreeWayWsHarness();
+        await tester.runAsync(() async {
+          await harness.startCaster(id: 'remote-box', title: 'dev-server');
+        });
+
+        final localDriver = _WidgetFakeLocalHostDriver(harness: harness);
+        FtermWorkspaceController? workspace;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(token: harness.token),
+            channelFactory: harness.openClientChannel,
+            localHostDriver: localDriver,
+            settingsStorage: _MemSettings(),
+            resizeDebounce: Duration.zero,
+            onWorkspaceCreated: (ws) => workspace = ws,
+          ),
+        );
+        await settleCastApp(tester);
+
+        final theme = workspace!.activeTerminalTheme;
+        final liveGreen = Color(theme.resolveAnsi256(2).argb);
+        final connectingAmber = Color(theme.resolveAnsi256(3).argb);
+        final errorRed = Color(theme.resolveAnsi256(1).argb);
+        final remoteCyan = Color(theme.resolveAnsi256(6).argb);
+
+        // Tab 0: local unshared tab shows neither cast nor remote icon.
+        final localTab = workspace!.tabs.single;
+        final localTabId = localTab.tabId;
+        expect(localTab.isShared(workspace!.panes), isFalse);
+        expect(localTab.isRemote(workspace!.panes), isFalse);
+        expect(
+          find.byKey(ValueKey('fterm-tab-cast-$localTabId')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(ValueKey('fterm-tab-remote-$localTabId')),
+          findsNothing,
+        );
+
+        // Start casting Tab 0 -> green cast_connected icon on Tab 0.
+        await tester.runAsync(() => workspace!.togglePaneShare());
+        await settleCastApp(tester, cycles: 2);
+        expect(localTab.isShared(workspace!.panes), isTrue);
+        final castIconLive = tester.widget<Icon>(
+          find.byKey(ValueKey('fterm-tab-cast-$localTabId')),
+        );
+        expect(castIconLive.icon, equals(Icons.cast_connected));
+        expect(castIconLive.color, equals(liveGreen));
+
+        // Open remote tab (Tab 1) -> active tab switches to Tab 1, yet Tab 0
+        // keeps its casted badge and Tab 1 displays cyan cloud_outlined.
+        workspace!.openRemoteSessionTab(const SessionId('remote-box'));
+        await settleCastApp(tester, cycles: 2);
+        final remoteTabId = workspace!.tabs[1].tabId;
+
+        expect(
+          find.byKey(ValueKey('fterm-tab-cast-$localTabId')),
+          findsOneWidget,
+        );
+        final remoteIcon = tester.widget<Icon>(
+          find.byKey(ValueKey('fterm-tab-remote-$remoteTabId')),
+        );
+        expect(remoteIcon.icon, equals(Icons.cloud_outlined));
+        expect(remoteIcon.color, equals(remoteCyan));
+        expect(
+          find.byKey(ValueKey('fterm-tab-cast-$remoteTabId')),
+          findsNothing,
+        );
+
+        // Open a plain local tab (Tab 2) -> while viewing Tab 2, both Tab 0
+        // (casted) and Tab 1 (remote) remain distinguishable at a glance.
+        await tester.runAsync(() => workspace!.openLocalShellTab());
+        await settleCastApp(tester);
+        final plainLocalTabId = workspace!.tabs[2].tabId;
+        expect(
+          find.byKey(ValueKey('fterm-tab-cast-$plainLocalTabId')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(ValueKey('fterm-tab-remote-$plainLocalTabId')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(ValueKey('fterm-tab-cast-$localTabId')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(ValueKey('fterm-tab-remote-$remoteTabId')),
+          findsOneWidget,
+        );
+
+        // Verify connecting (amber) and error (red) cast badge colors on Tab 0.
+        final sharedHost = localDriver.hosts.first;
+        sharedHost.emitShareSnapshot(
+          const LocalShareSnapshot(state: LocalShareState.connecting),
+        );
+        await settleCastApp(tester, cycles: 2);
+        expect(
+          tester
+              .widget<Icon>(find.byKey(ValueKey('fterm-tab-cast-$localTabId')))
+              .color,
+          equals(connectingAmber),
+        );
+
+        sharedHost.emitShareSnapshot(
+          const LocalShareSnapshot(
+            state: LocalShareState.error,
+            errorMessage: 'relay offline',
+          ),
+        );
+        await settleCastApp(tester, cycles: 2);
+        expect(
+          tester
+              .widget<Icon>(find.byKey(ValueKey('fterm-tab-cast-$localTabId')))
+              .color,
+          equals(errorRed),
+        );
+
+        // Switch to left rail and verify both badges render there too.
+        workspace!.setDockPosition(.left);
+        await tester.pump();
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('fterm-tab-bar-left')),
+            matching: find.byKey(ValueKey('fterm-tab-cast-$localTabId')),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('fterm-tab-bar-left')),
+            matching: find.byKey(ValueKey('fterm-tab-remote-$remoteTabId')),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.runAsync(() => workspace!.dispose());
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(harness.dispose);
+      },
+    );
   });
 }
 
@@ -3005,7 +3157,11 @@ final class _WidgetFakeLocalPaneHost implements LocalPaneHost {
 
   @override
   Future<void> stopShare() async {
-    _snapshot = LocalShareSnapshot.unshared;
+    emitShareSnapshot(LocalShareSnapshot.unshared);
+  }
+
+  void emitShareSnapshot(LocalShareSnapshot snapshot) {
+    _snapshot = snapshot;
     if (!_shareUpdates.isClosed) _shareUpdates.add(_snapshot);
   }
 
