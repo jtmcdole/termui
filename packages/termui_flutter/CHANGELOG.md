@@ -1,3 +1,7 @@
+## 0.19.2
+
+ - **FIX**(termui_flutter): fill full terminal viewport with shaders and background (#602).
+
 ## 0.19.1
 
  - **FIX**(termui_flutter): default FlutterGpuShaderBackend to texture ring on all desktop platforms (#587).
