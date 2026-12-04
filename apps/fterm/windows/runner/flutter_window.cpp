@@ -4,6 +4,7 @@
 #include <dxgi.h>
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <cmath>
@@ -502,6 +503,43 @@ flutter::EncodableMap QueryGraphicsAdapterInfo(
   return info;
 }
 
+std::wstring Utf16FromUtf8Path(const std::string& utf8_path) {
+  if (utf8_path.empty()) {
+    return {};
+  }
+  const int length = MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path.data(),
+      static_cast<int>(utf8_path.size()), nullptr, 0);
+  if (length <= 0) {
+    return {};
+  }
+  std::wstring wide(static_cast<size_t>(length), L'\0');
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path.data(),
+                          static_cast<int>(utf8_path.size()), wide.data(),
+                          length) <= 0) {
+    return {};
+  }
+  return wide;
+}
+
+bool RevealFileInExplorer(const flutter::EncodableMap& args) {
+  const auto path = TryGetString(args, "path");
+  if (!path.has_value() || path->empty()) {
+    return false;
+  }
+  const std::wstring wide_path = Utf16FromUtf8Path(*path);
+  if (wide_path.empty()) {
+    return false;
+  }
+  PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(wide_path.c_str());
+  if (pidl == nullptr) {
+    return false;
+  }
+  const HRESULT hr = SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0);
+  ILFree(pidl);
+  return SUCCEEDED(hr);
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -557,6 +595,18 @@ bool FlutterWindow::OnCreate() {
           }
           result->Success(
               flutter::EncodableValue(ApplyWindowBounds(GetHandle(), *args)));
+          return;
+        }
+        if (call.method_name() == "revealFile") {
+          const auto* args = call.arguments() != nullptr
+                                 ? std::get_if<flutter::EncodableMap>(
+                                       call.arguments())
+                                 : nullptr;
+          if (args == nullptr) {
+            result->Success(flutter::EncodableValue(false));
+            return;
+          }
+          result->Success(flutter::EncodableValue(RevealFileInExplorer(*args)));
           return;
         }
         result->NotImplemented();
