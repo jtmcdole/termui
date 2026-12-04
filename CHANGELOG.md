@@ -15,6 +15,27 @@ Packages with breaking changes:
 
 Packages with other changes:
 
+ - [`fterm` - `v0.10.5`](#fterm---v0105)
+
+---
+
+#### `fterm` - `v0.10.5`
+
+ - **FIX**(fterm): keep macOS window non-movable at idle so tab drags do not move the window (#609).
+
+
+## 2026-12-04
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
  - [`fterm` - `v0.10.4`](#fterm---v0104)
 
 ---

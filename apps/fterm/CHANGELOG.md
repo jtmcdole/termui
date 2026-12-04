@@ -1,3 +1,7 @@
+## 0.10.5
+
+ - **FIX**(fterm): keep macOS window non-movable at idle so tab drags do not move the window (#609).
+
 ## 0.10.4
 
  - **FIX**(fterm): support drag-to-reorder tabs without dragging macOS window (#601).
