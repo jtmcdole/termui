@@ -547,6 +547,7 @@ final class TuiAtlasPainter extends CustomPainter {
     this.composingText = '',
     this.cursorCol = 0,
     this.cursorRow = 0,
+    this.gridOffset = Offset.zero,
   }) : ligaturePainters =
            ligaturePainters ?? <(String, bool, bool, Color), TextPainter>{},
        super(repaint: repaint);
@@ -589,6 +590,9 @@ final class TuiAtlasPainter extends CustomPainter {
 
   /// Zero-based cursor row where [composingText] is painted.
   final int cursorRow;
+
+  /// Logical top-left offset of the cell grid inside the painted viewport.
+  final Offset gridOffset;
 
   void _drawRawAtlasInChunks(
     Canvas canvas,
@@ -678,6 +682,7 @@ final class TuiAtlasPainter extends CustomPainter {
         activePtyRows: activePtyRows,
         outOfBoundsDimArgb: outOfBoundsDimColor?.toARGB32(),
         composingText: composingText,
+        gridOffset: gridOffset,
       );
     } finally {
       _hoveredLinkStyles.clear();
@@ -722,7 +727,57 @@ final class TuiAtlasPainter extends CustomPainter {
       devicePixelRatio: atlas.devicePixelRatio,
     );
 
-    _paintDefaultBackgroundRect(canvas, geo, count);
+    _paintDefaultBackgroundRect(canvas, size, geo, count);
+    if (gridOffset != Offset.zero) {
+      canvas.save();
+      canvas.translate(gridOffset.dx, gridOffset.dy);
+      try {
+        _paintGridContentPasses(canvas, size, geo, staged, layered);
+      } finally {
+        canvas.restore();
+      }
+    } else {
+      _paintGridContentPasses(canvas, size, geo, staged, layered);
+    }
+
+    if (activePtyCols != null || activePtyRows != null) {
+      _paintOutOfBoundsDimming(canvas, size, geo);
+    }
+
+    if (composingText.isNotEmpty) {
+      _paintTranslatedComposingOverlay(canvas, size, geo);
+    }
+  }
+
+  void _paintTranslatedComposingOverlay(
+    Canvas canvas,
+    Size size,
+    _AtlasGeometry geo,
+  ) {
+    final composingSize = Size(
+      math.max(0.0, size.width - gridOffset.dx),
+      math.max(0.0, size.height - gridOffset.dy),
+    );
+    if (gridOffset != Offset.zero) {
+      canvas.save();
+      canvas.translate(gridOffset.dx, gridOffset.dy);
+      try {
+        _paintComposingOverlay(canvas, composingSize, geo);
+      } finally {
+        canvas.restore();
+      }
+    } else {
+      _paintComposingOverlay(canvas, composingSize, geo);
+    }
+  }
+
+  void _paintGridContentPasses(
+    Canvas canvas,
+    Size size,
+    _AtlasGeometry geo,
+    StagingBufferSet staged,
+    LayeredDirectKittyPlacements layered,
+  ) {
     _paintLayeredDirectKittyPlacements(canvas, layered.underBgPlacements);
 
     if (staged.bgCount > 0) {
@@ -794,6 +849,12 @@ final class TuiAtlasPainter extends CustomPainter {
       (cellTransformPainter ?? CellTransformPainter()).paintCanvas(
         canvas: canvas,
         viewportSize: size,
+        clipRect: Rect.fromLTWH(
+          -gridOffset.dx,
+          -gridOffset.dy,
+          size.width,
+          size.height,
+        ),
         buffer: buffer,
         atlas: atlas,
         entries: transformed,
@@ -805,14 +866,6 @@ final class TuiAtlasPainter extends CustomPainter {
         fontFamilyFallback: fontFamilyFallback,
         fallbackPainters: fallbackPainters,
       );
-    }
-
-    if (activePtyCols != null || activePtyRows != null) {
-      _paintOutOfBoundsDimming(canvas, size, geo);
-    }
-
-    if (composingText.isNotEmpty) {
-      _paintComposingOverlay(canvas, size, geo);
     }
   }
 
@@ -2865,20 +2918,21 @@ final class TuiAtlasPainter extends CustomPainter {
 
   void _paintDefaultBackgroundRect(
     Canvas canvas,
+    Size size,
     _AtlasGeometry geo,
     int count,
   ) {
     if (count <= 0 || (defaultBackgroundArgb >>> 24) == 0) return;
     _defaultBgPaint.color = Color(defaultBackgroundArgb);
-    canvas.drawRect(
-      Rect.fromLTWH(
-        0.0,
-        0.0,
-        buffer.width * geo.cellWidth,
-        buffer.height * geo.cellHeight,
-      ),
-      _defaultBgPaint,
+    final bgSize = resolveDefaultBackgroundLogicalSize(
+      viewportSize: size,
+      gridOffset: gridOffset,
+      gridCols: buffer.width,
+      gridRows: buffer.height,
+      cellWidth: geo.cellWidth,
+      cellHeight: geo.cellHeight,
     );
+    canvas.drawRect(Offset.zero & bgSize, _defaultBgPaint);
   }
 
   void _paintLayeredDirectKittyPlacements(
@@ -3213,13 +3267,18 @@ final class TuiAtlasPainter extends CustomPainter {
   }
 
   void _paintOutOfBoundsDimming(Canvas canvas, Size size, _AtlasGeometry geo) {
-    final activeX = activePtyCols != null
-        ? (math.max(0, activePtyCols!) * geo.cellWidth).clamp(0.0, size.width)
-        : size.width;
-    final activeY = activePtyRows != null
-        ? (math.max(0, activePtyRows!) * geo.cellHeight).clamp(0.0, size.height)
-        : size.height;
-    if (activeX >= size.width && activeY >= size.height) return;
+    final bounds = resolveOutOfBoundsDimBounds(
+      viewportSize: size,
+      gridOffset: gridOffset,
+      gridCols: buffer.width,
+      gridRows: buffer.height,
+      cellWidth: geo.cellWidth,
+      cellHeight: geo.cellHeight,
+      activePtyCols: activePtyCols,
+      activePtyRows: activePtyRows,
+    );
+    if (bounds == null) return;
+    final (:activeX, :activeY) = bounds;
 
     _dimPaint.color = outOfBoundsDimColor ?? const Color(0x80000000);
     if (activeX < size.width && activeY > 0) {
@@ -3471,6 +3530,7 @@ final class TuiAtlasPainter extends CustomPainter {
       oldDelegate.composingText != composingText ||
       oldDelegate.cursorCol != cursorCol ||
       oldDelegate.cursorRow != cursorRow ||
+      oldDelegate.gridOffset != gridOffset ||
       (oldDelegate.onMissingGlyphs == null) != (onMissingGlyphs == null) ||
       (oldDelegate.onMissingStyledGlyphs == null) !=
           (onMissingStyledGlyphs == null) ||

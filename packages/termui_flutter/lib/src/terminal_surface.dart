@@ -457,6 +457,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   Buffer? _cachedDirectBuf;
   GlyphAtlas? _cachedDirectAtlas;
   Size _cachedDirectSize = Size.zero;
+  Offset _cachedDirectGridOffset = Offset.zero;
   double _cachedDirectDpr = 0.0;
   int _cachedDirectPaintVersion = -1;
   int _cachedDirectNotifyVersion = -1;
@@ -538,6 +539,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
 
   bool _hasReportedLayout = false;
   Size? _lastLayoutSize;
+  Offset _lastGridOffset = Offset.zero;
+  Offset? _lastReportedGridOffset;
   int _lastReportedCols = 0;
   int _lastReportedRows = 0;
   double _lastReportedCellW = 0.0;
@@ -604,8 +607,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   /// Per-pane [GpuFrameWatchdog] monitoring custom CLI shaders.
   GpuFrameWatchdog get gpuFrameWatchdog => _gpuWatchdog;
 
-  /// Most recent logical layout size computed for the terminal grid, or `null`
-  /// before the first layout pass.
+  /// Most recent logical viewport size computed for the terminal surface, or
+  /// `null` before the first layout pass.
   Size? get lastLogicalLayoutSize => _lastLayoutSize;
 
   /// Injects a normalized `[0.0, 1.0]` pointer position into shader `iMouse`
@@ -1191,6 +1194,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       oldWidget.palette != widget.palette ||
       oldWidget.outOfBoundsDimColor != widget.outOfBoundsDimColor ||
       oldWidget.shaderConfig != widget.shaderConfig ||
+      oldWidget.alignment != widget.alignment ||
       oldWidget.hoveredLinkStyler != widget.hoveredLinkStyler;
 
   void _syncCliShaderAndWatchdogBindings(TerminalSurface oldWidget) {
@@ -1726,8 +1730,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       return null;
     }
     return Rect.fromLTWH(
-      cursor.col * atlas.cellWidth,
-      cursor.row * atlas.cellHeight,
+      _lastGridOffset.dx + cursor.col * atlas.cellWidth,
+      _lastGridOffset.dy + cursor.row * atlas.cellHeight,
       atlas.cellWidth,
       atlas.cellHeight,
     );
@@ -1925,10 +1929,17 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     final composingCells = countGraphemeDisplayCells(_imeClient.composingText);
     final cellW = atlas.cellWidth;
     final cellH = atlas.cellHeight;
-    final caretRect = Rect.fromLTWH(col * cellW, row * cellH, cellW, cellH);
+    final originX = _lastGridOffset.dx;
+    final originY = _lastGridOffset.dy;
+    final caretRect = Rect.fromLTWH(
+      originX + col * cellW,
+      originY + row * cellH,
+      cellW,
+      cellH,
+    );
     final composingRect = Rect.fromLTWH(
-      col * cellW,
-      row * cellH,
+      originX + col * cellW,
+      originY + row * cellH,
       math.max(1, composingCells) * cellW,
       cellH,
     );
@@ -2152,7 +2163,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _scrollRemainderDy += dy;
   }
 
-  void _handleScrollDelta(PointerEvent event, double dy, Size layoutSize) {
+  void _handleScrollDelta(PointerEvent event, double dy, Size gridSize) {
     if (dy == 0.0 || !dy.isFinite) return;
     final atlas = _atlasController.atlas;
     if (atlas == null) return;
@@ -2160,8 +2171,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     final cellH = atlas.cellHeight;
     if (cellW <= 0 || cellH <= 0) return;
 
-    final maxCol = (layoutSize.width / cellW).floor();
-    final maxRow = (layoutSize.height / cellH).floor();
+    final maxCol = (gridSize.width / cellW).floor();
+    final maxRow = (gridSize.height / cellH).floor();
     if (maxCol <= 0 || maxRow <= 0) return;
 
     _accumulateScrollDy(dy);
@@ -2170,25 +2181,17 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _scrollRemainderDy -= rawSteps * cellH;
     _hoverLinkResolved = false;
 
+    final localX = event.localPosition.dx - _lastGridOffset.dx;
+    final localY = event.localPosition.dy - _lastGridOffset.dy;
     final (:col, :row, :effCols, :effRows) = _clampCellToActiveGrid(
-      (event.localPosition.dx / cellW).floor(),
-      (event.localPosition.dy / cellH).floor(),
+      (localX / cellW).floor(),
+      (localY / cellH).floor(),
       maxCol,
       maxRow,
     );
     final dpr = _effectiveDpr(atlas);
-    final pixelX = _clampPhysicalPixel(
-      event.localPosition.dx,
-      dpr,
-      effCols,
-      cellW,
-    );
-    final pixelY = _clampPhysicalPixel(
-      event.localPosition.dy,
-      dpr,
-      effRows,
-      cellH,
-    );
+    final pixelX = _clampPhysicalPixel(localX, dpr, effCols, cellW);
+    final pixelY = _clampPhysicalPixel(localY, dpr, effRows, cellH);
     final steps = rawSteps.abs().clamp(1, _maxWheelStepsPerEvent);
     final button = rawSteps < 0
         ? term.MouseButton.wheelUp
@@ -2255,15 +2258,17 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   };
 
   ({int col, int row, int rawRow, int effRows, int pixelX, int pixelY})?
-  _resolvePointerCoords(PointerEvent event, Size layoutSize) {
+  _resolvePointerCoords(PointerEvent event, Size gridSize) {
     final atlas = _atlasController.atlas;
     if (atlas == null) return null;
-    final maxCol = (layoutSize.width / atlas.cellWidth).floor();
-    final maxRow = (layoutSize.height / atlas.cellHeight).floor();
+    final maxCol = (gridSize.width / atlas.cellWidth).floor();
+    final maxRow = (gridSize.height / atlas.cellHeight).floor();
     if (maxCol <= 0 || maxRow <= 0) return null;
 
-    final rawCol = (event.localPosition.dx / atlas.cellWidth).floor();
-    final rawRow = (event.localPosition.dy / atlas.cellHeight).floor();
+    final localX = event.localPosition.dx - _lastGridOffset.dx;
+    final localY = event.localPosition.dy - _lastGridOffset.dy;
+    final rawCol = (localX / atlas.cellWidth).floor();
+    final rawRow = (localY / atlas.cellHeight).floor();
     final (col: clampedCol, row: clampedRow, :effCols, :effRows) =
         _clampCellToActiveGrid(rawCol, rawRow, maxCol, maxRow);
     final dpr = _effectiveDpr(atlas);
@@ -2272,18 +2277,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       row: clampedRow,
       rawRow: rawRow,
       effRows: effRows,
-      pixelX: _clampPhysicalPixel(
-        event.localPosition.dx,
-        dpr,
-        effCols,
-        atlas.cellWidth,
-      ),
-      pixelY: _clampPhysicalPixel(
-        event.localPosition.dy,
-        dpr,
-        effRows,
-        atlas.cellHeight,
-      ),
+      pixelX: _clampPhysicalPixel(localX, dpr, effCols, atlas.cellWidth),
+      pixelY: _clampPhysicalPixel(localY, dpr, effRows, atlas.cellHeight),
     );
   }
 
@@ -2962,32 +2957,62 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       atlas.cellHeight,
     );
     final dpr = _effectiveDpr(atlas);
+    final gridSize = Size(cols * atlas.cellWidth, rows * atlas.cellHeight);
+    final viewportSize = _resolveViewportSize(constraints, gridSize);
+    final gridOffset = _resolveGridOffset(context, viewportSize, gridSize);
+    _lastLayoutSize = viewportSize;
+    _lastGridOffset = gridOffset;
     _syncTerminalSizeAndIme(
       cols,
       rows,
       atlas.cellWidth * dpr,
       atlas.cellHeight * dpr,
+      gridOffset,
     );
-
-    final layoutSize = Size(cols * atlas.cellWidth, rows * atlas.cellHeight);
-    _lastLayoutSize = layoutSize;
     return Focus(
       focusNode: _focusNode,
       autofocus: widget.autofocus,
       onKeyEvent: (_, event) => _imeClient.handleKeyEvent(event),
-      child: ColoredBox(
-        color: _effectiveBackgroundColor,
-        child: Align(
-          alignment: widget.alignment,
-          child: RepaintBoundary(
-            key: _boundaryKey,
-            child: MouseRegion(
-              cursor: _effectiveCursor,
-              onExit: _handlePointerExit,
-              child: _buildPointerListener(layoutSize),
+      child: SizedBox.fromSize(
+        size: viewportSize,
+        child: RepaintBoundary(
+          key: _boundaryKey,
+          child: MouseRegion(
+            cursor: _effectiveCursor,
+            onExit: _handlePointerExit,
+            child: _buildPointerListener(
+              viewportSize: viewportSize,
+              gridSize: gridSize,
+              gridOffset: gridOffset,
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  static Size _resolveViewportSize(BoxConstraints constraints, Size gridSize) =>
+      Size(
+        constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : constraints.constrainWidth(gridSize.width),
+        constraints.hasBoundedHeight
+            ? constraints.maxHeight
+            : constraints.constrainHeight(gridSize.height),
+      );
+
+  Offset _resolveGridOffset(
+    BuildContext context,
+    Size viewportSize,
+    Size gridSize,
+  ) {
+    final resolved = widget.alignment.resolve(
+      Directionality.maybeOf(context) ?? TextDirection.ltr,
+    );
+    return resolved.alongOffset(
+      Offset(
+        math.max(0.0, viewportSize.width - gridSize.width),
+        math.max(0.0, viewportSize.height - gridSize.height),
       ),
     );
   }
@@ -3014,15 +3039,23 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     int rows,
     double cellWidth,
     double cellHeight,
+    Offset gridOffset,
   ) {
     if (cols <= 0 || rows <= 0) return;
-    final changed =
+    final gridChanged =
         !_hasReportedLayout ||
         _lastReportedCols != cols ||
         _lastReportedRows != rows ||
         _lastReportedCellW != cellWidth ||
         _lastReportedCellH != cellHeight;
-    if (!changed) return;
+    final offsetChanged = _lastReportedGridOffset != gridOffset;
+    if (!gridChanged && !offsetChanged) return;
+
+    _lastReportedGridOffset = gridOffset;
+    if (!gridChanged) {
+      _scheduleGeometrySync();
+      return;
+    }
 
     _hasReportedLayout = true;
     _lastReportedCols = cols;
@@ -3038,22 +3071,30 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     });
   }
 
-  Widget _buildPointerListener(Size layoutSize) => Listener(
-    onPointerDown: (e) => _handlePointerEvent(e, layoutSize),
-    onPointerMove: (e) => _handlePointerEvent(e, layoutSize),
-    onPointerHover: (e) => _handlePointerEvent(e, layoutSize),
-    onPointerUp: (e) => _handlePointerEvent(e, layoutSize),
-    onPointerCancel: (e) => _handlePointerCancel(e, layoutSize),
+  Widget _buildPointerListener({
+    required Size viewportSize,
+    required Size gridSize,
+    required Offset gridOffset,
+  }) => Listener(
+    onPointerDown: (e) => _handlePointerEvent(e, gridSize),
+    onPointerMove: (e) => _handlePointerEvent(e, gridSize),
+    onPointerHover: (e) => _handlePointerEvent(e, gridSize),
+    onPointerUp: (e) => _handlePointerEvent(e, gridSize),
+    onPointerCancel: (e) => _handlePointerCancel(e, gridSize),
     onPointerSignal: (signal) {
       if (signal case PointerScrollEvent(:final scrollDelta)) {
-        _handleScrollDelta(signal, scrollDelta.dy, layoutSize);
+        _handleScrollDelta(signal, scrollDelta.dy, gridSize);
       }
     },
     onPointerPanZoomStart: (_) => _resetScrollAccumulator(),
     onPointerPanZoomUpdate: (event) =>
-        _handleScrollDelta(event, -event.panDelta.dy, layoutSize),
+        _handleScrollDelta(event, -event.panDelta.dy, gridSize),
     onPointerPanZoomEnd: (_) => _resetScrollAccumulator(),
-    child: _buildCanvasContainer(layoutSize),
+    child: _buildCanvasContainer(
+      viewportSize: viewportSize,
+      gridSize: gridSize,
+      gridOffset: gridOffset,
+    ),
   );
 
   TuiAtlasPainter _createAtlasPainter(
@@ -3062,6 +3103,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     required ({int col, int row})? cursor,
     required (int, int)? activePty,
     required Color effectiveBgColor,
+    required Offset gridOffset,
   }) => TuiAtlasPainter(
     repaint: _paintNotifier,
     buffer: buf,
@@ -3100,12 +3142,14 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     composingText: composingText,
     cursorCol: cursor?.col ?? 0,
     cursorRow: cursor?.row ?? 0,
+    gridOffset: gridOffset,
   );
 
   bool _canReuseStaticBatchCache({
     required Buffer buf,
     required GlyphAtlas atlas,
     required Size logicalSize,
+    required Offset gridOffset,
     required double devicePixelRatio,
     required ({int col, int row})? cursor,
     required (int, int)? activePty,
@@ -3115,6 +3159,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       identical(buf, _cachedDirectBuf) &&
       identical(atlas, _cachedDirectAtlas) &&
       logicalSize == _cachedDirectSize &&
+      gridOffset == _cachedDirectGridOffset &&
       devicePixelRatio == _cachedDirectDpr &&
       _directPaintVersion == _cachedDirectPaintVersion &&
       _paintNotifier.version == _cachedDirectNotifyVersion &&
@@ -3130,6 +3175,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     required Buffer buf,
     required GlyphAtlas atlas,
     required Size logicalSize,
+    required Offset gridOffset,
     required double devicePixelRatio,
     required ({int col, int row})? cursor,
     required (int, int)? activePty,
@@ -3143,6 +3189,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         buf: buf,
         atlas: atlas,
         logicalSize: logicalSize,
+        gridOffset: gridOffset,
         devicePixelRatio: devicePixelRatio,
         cursor: cursor,
         activePty: activePty,
@@ -3177,6 +3224,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     required Buffer buf,
     required GlyphAtlas atlas,
     required Size logicalSize,
+    required Offset gridOffset,
     required double devicePixelRatio,
     required ({int col, int row})? cursor,
     required (int, int)? activePty,
@@ -3188,6 +3236,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _cachedDirectBuf = buf;
     _cachedDirectAtlas = atlas;
     _cachedDirectSize = logicalSize;
+    _cachedDirectGridOffset = gridOffset;
     _cachedDirectDpr = devicePixelRatio;
     _cachedDirectPaintVersion = _directPaintVersion;
     _cachedDirectNotifyVersion = _paintNotifier.version;
@@ -3230,10 +3279,12 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         widget.activePtySizeProvider?.call() ?? widget.activePtySize;
     final cursor =
         widget.cursorPositionProvider?.call() ?? widget.cursorPosition;
+    final gridOffset = _lastGridOffset;
     if (_canReuseDirectBatchCache(
       buf: buf,
       atlas: atlas,
       logicalSize: logicalSize,
+      gridOffset: gridOffset,
       devicePixelRatio: devicePixelRatio,
       cursor: cursor,
       activePty: activePty,
@@ -3250,6 +3301,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       buf: buf,
       atlas: atlas,
       logicalSize: logicalSize,
+      gridOffset: gridOffset,
       devicePixelRatio: devicePixelRatio,
       cursor: cursor,
       activePty: activePty,
@@ -3273,6 +3325,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         cursor: cursor,
         activePty: activePty,
         effectiveBgColor: effectiveBgColor,
+        gridOffset: gridOffset,
       );
       staticBatch = painter.stageForGpu(
         logicalSize,
@@ -3290,6 +3343,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         buf: buf,
         atlas: atlas,
         logicalSize: logicalSize,
+        gridOffset: gridOffset,
         devicePixelRatio: devicePixelRatio,
         cursor: cursor,
         activePty: activePty,
@@ -3304,6 +3358,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       buf: buf,
       atlas: atlas,
       logicalSize: logicalSize,
+      gridOffset: gridOffset,
       devicePixelRatio: devicePixelRatio,
       cursor: cursor,
       activePty: activePty,
@@ -3317,6 +3372,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     required Buffer buf,
     required GlyphAtlas atlas,
     required Size logicalSize,
+    required Offset gridOffset,
     required double devicePixelRatio,
     required ({int col, int row})? cursor,
     required (int, int)? activePty,
@@ -3332,6 +3388,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       defaultBackgroundArgb: defaultBg,
       faintOpacity: widget.faintOpacity,
       palette: widget.palette,
+      gridOffset: gridOffset,
     );
     final canReuseMasks =
         canReuseStatic &&
@@ -3349,6 +3406,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
             defaultBackgroundArgb: defaultBg,
             faintOpacity: widget.faintOpacity,
             palette: widget.palette,
+            gridOffset: gridOffset,
             activeTransforms: _cellTransformAnimator.activePoses,
             isShaderQuarantined: _cliShaderRegistry.isQuarantined,
           );
@@ -3374,6 +3432,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       buf: buf,
       atlas: atlas,
       logicalSize: logicalSize,
+      gridOffset: gridOffset,
       devicePixelRatio: devicePixelRatio,
       cursor: cursor,
       activePty: activePty,
@@ -3394,12 +3453,14 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         widget.activePtySizeProvider?.call() ?? widget.activePtySize;
     final cursor =
         widget.cursorPositionProvider?.call() ?? widget.cursorPosition;
+    final gridOffset = _lastGridOffset;
     final cachedLayouts = _cachedRegionLayouts;
     if (cachedLayouts != null &&
         _canReuseStaticBatchCache(
           buf: buf,
           atlas: atlas,
           logicalSize: logicalSize,
+          gridOffset: gridOffset,
           devicePixelRatio: devicePixelRatio,
           cursor: cursor,
           activePty: activePty,
@@ -3422,6 +3483,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         cellHeight: atlas.cellHeight,
         paneLogicalSize: logicalSize,
         devicePixelRatio: devicePixelRatio,
+        gridOffset: gridOffset,
         activeTransforms: _cellTransformAnimator.activePoses,
       );
       for (final layout in regionLayouts) {
@@ -3460,13 +3522,18 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       fontFamily: _atlasController.fontFamily,
       fontFamilyFallback: _atlasController.fontFamilyFallback,
       fallbackPainters: _atlasController.fallbackPainters,
+      gridOffset: _lastGridOffset,
       activeTransforms: _cellTransformAnimator.activePoses,
       wallpaperImage: wallpaperImage,
       watchdog: _gpuWatchdog,
     );
   }
 
-  Widget _buildCanvasContainer(Size layoutSize) {
+  Widget _buildCanvasContainer({
+    required Size viewportSize,
+    required Size gridSize,
+    required Offset gridOffset,
+  }) {
     final buf = _activeBuffer;
     final activePty =
         widget.activePtySizeProvider?.call() ?? widget.activePtySize;
@@ -3483,28 +3550,34 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         : '';
     final inlineComposingText = _hasShaderBinding ? '' : activeComposingText;
     final canvasBox = Container(
-      width: layoutSize.width,
-      height: layoutSize.height,
-      color: buf == null || effectiveOpacity >= 1.0
+      width: viewportSize.width,
+      height: viewportSize.height,
+      color:
+          buf == null ||
+              buf.width <= 0 ||
+              buf.height <= 0 ||
+              effectiveOpacity >= 1.0
           ? effectiveBgColor
           : const ui.Color(0x00000000),
       child: buf == null
           ? const SizedBox()
           : CustomPaint(
-              size: layoutSize,
+              size: viewportSize,
               painter: _createAtlasPainter(
                 buf,
                 composingText: inlineComposingText,
                 cursor: cursor,
                 activePty: activePty,
                 effectiveBgColor: effectiveBgColor,
+                gridOffset: gridOffset,
               ),
             ),
     );
     final atlas = _atlasController.atlas;
     final Widget baseSurface = _hasShaderBinding
         ? _buildShaderHost(
-            layoutSize: layoutSize,
+            viewportSize: viewportSize,
+            gridOffset: gridOffset,
             atlas: atlas!,
             buf: buf,
             canvasBox: canvasBox,
@@ -3523,13 +3596,15 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         baseSurface,
         if (showSearchOverlay)
           _buildSearchHighlightOverlay(
-            layoutSize: layoutSize,
+            gridSize: gridSize,
+            gridOffset: gridOffset,
             atlas: atlas,
             buf: buf,
           ),
         if (showComposingOverlay)
           _buildComposingOverlay(
-            layoutSize: layoutSize,
+            gridSize: gridSize,
+            gridOffset: gridOffset,
             atlas: atlas,
             cursor: cursor,
             activeComposingText: activeComposingText,
@@ -3540,7 +3615,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   }
 
   Widget _buildShaderHost({
-    required Size layoutSize,
+    required Size viewportSize,
+    required Offset gridOffset,
     required GlyphAtlas atlas,
     required Buffer? buf,
     required Widget canvasBox,
@@ -3563,7 +3639,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     directTerminalBatchProvider: buf == null ? null : _stageDirectTerminalBatch,
     atlasImage: atlas.image,
     atlasDevicePixelRatio: atlas.devicePixelRatio,
-    directLogicalSize: layoutSize,
+    directLogicalSize: viewportSize,
+    gridOffset: gridOffset,
     cliShaderRegistry: _cliShaderRegistry,
     watchdog: _gpuWatchdog,
     regionLayoutsProvider: buf == null ? null : _provideRegionLayouts,
@@ -3574,13 +3651,18 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   );
 
   Widget _buildSearchHighlightOverlay({
-    required Size layoutSize,
+    required Size gridSize,
+    required Offset gridOffset,
     required GlyphAtlas atlas,
     required Buffer buf,
-  }) => Positioned.fill(
+  }) => Positioned(
+    left: gridOffset.dx,
+    top: gridOffset.dy,
+    width: gridSize.width,
+    height: gridSize.height,
     child: IgnorePointer(
       child: CustomPaint(
-        size: layoutSize,
+        size: gridSize,
         painter: TerminalSearchHighlightPainter(
           repaint: _searchOverlayRepaint,
           highlightsProvider: widget.searchHighlightsProvider!,
@@ -3601,15 +3683,20 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   );
 
   Widget _buildComposingOverlay({
-    required Size layoutSize,
+    required Size gridSize,
+    required Offset gridOffset,
     required GlyphAtlas atlas,
     required ({int col, int row})? cursor,
     required String activeComposingText,
     required Color effectiveBgColor,
-  }) => Positioned.fill(
+  }) => Positioned(
+    left: gridOffset.dx,
+    top: gridOffset.dy,
+    width: gridSize.width,
+    height: gridSize.height,
     child: IgnorePointer(
       child: CustomPaint(
-        size: layoutSize,
+        size: gridSize,
         painter: _TerminalComposingOverlayPainter(
           cellWidth: atlas.cellWidth,
           cellHeight: atlas.cellHeight,

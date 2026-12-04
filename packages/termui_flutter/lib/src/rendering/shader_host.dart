@@ -123,6 +123,11 @@ final class TerminalShaderHost extends StatefulWidget {
   /// pointer hit-testing and `F12` screenshots preserve exact cell geometry.
   final Size? directLogicalSize;
 
+  /// Logical top-left offset of the cell grid inside this host's viewport,
+  /// used to invalidate cached direct/shader frames when alignment or
+  /// sub-cell centering shifts without changing [directLogicalSize].
+  final Offset gridOffset;
+
   /// Optional registry holding compiled built-in region presets and CLI custom
   /// GLSL shaders for scoped [ShaderRegion] passes.
   final CliShaderRegistry? cliShaderRegistry;
@@ -192,6 +197,7 @@ final class TerminalShaderHost extends StatefulWidget {
     this.atlasImage,
     this.atlasDevicePixelRatio,
     this.directLogicalSize,
+    this.gridOffset = Offset.zero,
     this.cliShaderRegistry,
     this.watchdog,
     this.regionLayoutsProvider,
@@ -693,7 +699,8 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
         oldWidget.cellSizeLogical != widget.cellSizeLogical ||
         !identical(oldWidget.atlasImage, widget.atlasImage) ||
         oldWidget.atlasDevicePixelRatio != widget.atlasDevicePixelRatio ||
-        oldWidget.directLogicalSize != widget.directLogicalSize;
+        oldWidget.directLogicalSize != widget.directLogicalSize ||
+        oldWidget.gridOffset != widget.gridOffset;
 
     if (activityChanged || cursorChanged) {
       _recordActivityBurst();
@@ -701,6 +708,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     if (activityChanged || cursorChanged || configChanged) {
       _childCaptureDirty = true;
       _backgroundDirty = true;
+      _regionFallbackDirty = true;
       // Only update _cursorVisible here for ticker gating; defer cursor
       // position transitions to actual frame render so multiple updates before
       // VSync never shift an unrendered intermediate position into

@@ -296,6 +296,72 @@ final class GpuAtlasQuadBatch {
   );
 }
 
+/// Computes the full logical size covered by the default terminal background
+/// fill, expanding to [viewportSize] when non-empty while guaranteeing coverage
+/// of the cell grid at [gridOffset].
+ui.Size resolveDefaultBackgroundLogicalSize({
+  required ui.Size viewportSize,
+  required ui.Offset gridOffset,
+  required int gridCols,
+  required int gridRows,
+  required double cellWidth,
+  required double cellHeight,
+}) => ui.Size(
+  viewportSize.width > 0.0
+      ? math.max(viewportSize.width, gridOffset.dx + gridCols * cellWidth)
+      : gridCols * cellWidth,
+  viewportSize.height > 0.0
+      ? math.max(viewportSize.height, gridOffset.dy + gridRows * cellHeight)
+      : gridRows * cellHeight,
+);
+
+/// Resolves the logical `(activeX, activeY)` boundary where out-of-bounds PTY
+/// dimming begins, or `null` when the active PTY is not clamped relative to
+/// both the buffer grid and the whole-cell viewport capacity.
+///
+/// Comparing against `max(gridCols, viewportCols)` keeps sub-cell remainder
+/// margins undimmed on unclamped local panes while preserving dimming on
+/// clamped remote relay panes whose buffer matches `activePtyCols x activePtyRows`.
+({double activeX, double activeY})? resolveOutOfBoundsDimBounds({
+  required ui.Size viewportSize,
+  required ui.Offset gridOffset,
+  required int gridCols,
+  required int gridRows,
+  required double cellWidth,
+  required double cellHeight,
+  required int? activePtyCols,
+  required int? activePtyRows,
+}) {
+  final viewportCols = cellWidth > 0.0 && viewportSize.width.isFinite
+      ? ((viewportSize.width - gridOffset.dx) / cellWidth).floor()
+      : gridCols;
+  final viewportRows = cellHeight > 0.0 && viewportSize.height.isFinite
+      ? ((viewportSize.height - gridOffset.dy) / cellHeight).floor()
+      : gridRows;
+  final hasHorizontalClamp =
+      activePtyCols != null && activePtyCols < math.max(gridCols, viewportCols);
+  final hasVerticalClamp =
+      activePtyRows != null && activePtyRows < math.max(gridRows, viewportRows);
+  if (!hasHorizontalClamp && !hasVerticalClamp) return null;
+
+  final activeX = hasHorizontalClamp
+      ? (gridOffset.dx + math.max(0, activePtyCols) * cellWidth).clamp(
+          0.0,
+          viewportSize.width,
+        )
+      : viewportSize.width;
+  final activeY = hasVerticalClamp
+      ? (gridOffset.dy + math.max(0, activePtyRows) * cellHeight).clamp(
+          0.0,
+          viewportSize.height,
+        )
+      : viewportSize.height;
+  if (activeX >= viewportSize.width && activeY >= viewportSize.height) {
+    return null;
+  }
+  return (activeX: activeX, activeY: activeY);
+}
+
 /// Reusable builder that packs a [StagingBufferSet] into a [GpuAtlasQuadBatch]
 /// without per-frame `Float32List` allocations in steady state.
 final class GpuAtlasBatchBuilder {
@@ -341,6 +407,7 @@ final class GpuAtlasBatchBuilder {
     int? activePtyRows,
     int? outOfBoundsDimArgb,
     String composingText = '',
+    ui.Offset gridOffset = ui.Offset.zero,
   }) {
     final kittyRevisionHash = computeScopedKittyRevisionHash(buffer);
     final configSignature = Object.hash(
@@ -362,6 +429,7 @@ final class GpuAtlasBatchBuilder {
       kittyDecodingImages.length,
       kittyRevisionHash,
       buffer.hasTextSizing,
+      gridOffset,
     );
 
     final cached = _lastBatch;
@@ -381,6 +449,8 @@ final class GpuAtlasBatchBuilder {
     final invAtlasH = atlasPhysHeight > 0.0 ? 1.0 / atlasPhysHeight : 0.0;
     final gridCols = buffer.width;
     final gridRows = buffer.height;
+    final offsetPhysX = gridOffset.dx * devicePixelRatio;
+    final offsetPhysY = gridOffset.dy * devicePixelRatio;
 
     final estimatedInstances =
         1 +
@@ -393,15 +463,24 @@ final class GpuAtlasBatchBuilder {
     _ensureCapacity(estimatedInstances);
 
     if (gridCols > 0 && gridRows > 0 && (defaultBackgroundArgb >>> 24) != 0) {
+      final bgSize = resolveDefaultBackgroundLogicalSize(
+        viewportSize: logicalSize,
+        gridOffset: gridOffset,
+        gridCols: gridCols,
+        gridRows: gridRows,
+        cellWidth: cellWidth,
+        cellHeight: cellHeight,
+      );
       _appendSolidQuad(
         x: 0.0,
         y: 0.0,
-        w: gridCols * cellWidth * devicePixelRatio,
-        h: gridRows * cellHeight * devicePixelRatio,
+        w: bgSize.width * devicePixelRatio,
+        h: bgSize.height * devicePixelRatio,
         argb: defaultBackgroundArgb,
       );
     }
 
+    final contentStart = _instanceCount;
     _appendSpriteList(
       transforms: staged.bgTransforms,
       rects: staged.bgRects,
@@ -450,6 +529,8 @@ final class GpuAtlasBatchBuilder {
       staged: staged,
       buffer: buffer,
       dpr: devicePixelRatio,
+      offsetPhysX: offsetPhysX,
+      offsetPhysY: offsetPhysY,
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
       kittyDecodedRgba: kittyDecodedRgba,
@@ -460,6 +541,8 @@ final class GpuAtlasBatchBuilder {
       cellWidth: cellWidth,
       cellHeight: cellHeight,
       dpr: devicePixelRatio,
+      offsetPhysX: offsetPhysX,
+      offsetPhysY: offsetPhysY,
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
       kittyDecodedRgba: kittyDecodedRgba,
@@ -478,10 +561,21 @@ final class GpuAtlasBatchBuilder {
       invAtlasW: invAtlasW,
       invAtlasH: invAtlasH,
     );
+    _shiftPackedInstances(
+      startInstance: contentStart,
+      endInstance: _instanceCount,
+      italicStart: italicStart,
+      italicEnd: kittyInsert,
+      offsetPhysX: offsetPhysX,
+      offsetPhysY: offsetPhysY,
+    );
 
     if (activePtyCols != null || activePtyRows != null) {
       _appendOutOfBoundsDimming(
         logicalSize: logicalSize,
+        gridCols: gridCols,
+        gridRows: gridRows,
+        gridOffset: gridOffset,
         dpr: devicePixelRatio,
         cellWidth: cellWidth,
         cellHeight: cellHeight,
@@ -558,6 +652,29 @@ final class GpuAtlasBatchBuilder {
     }
     _buffer = next;
     _capacityInstances = nextCap;
+  }
+
+  void _shiftPackedInstances({
+    required int startInstance,
+    required int endInstance,
+    required int italicStart,
+    required int italicEnd,
+    required double offsetPhysX,
+    required double offsetPhysY,
+  }) {
+    if ((offsetPhysX == 0.0 && offsetPhysY == 0.0) ||
+        startInstance >= endInstance) {
+      return;
+    }
+    final out = _buffer;
+    for (var i = startInstance; i < endInstance; i++) {
+      final base = i * GpuAtlasQuadBatch.floatsPerInstance;
+      out[base] += offsetPhysX;
+      out[base + 1] += offsetPhysY;
+      if (i >= italicStart && i < italicEnd) {
+        out[base + 13] += offsetPhysY;
+      }
+    }
   }
 
   void _appendSpriteList({
@@ -748,6 +865,8 @@ final class GpuAtlasBatchBuilder {
     required StagingBufferSet staged,
     required Buffer buffer,
     required double dpr,
+    required double offsetPhysX,
+    required double offsetPhysY,
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
     required Map<KittyImageData, Uint8List> kittyDecodedRgba,
@@ -790,6 +909,8 @@ final class GpuAtlasBatchBuilder {
         buffer: buffer,
         index: index,
         dpr: dpr,
+        offsetPhysX: offsetPhysX,
+        offsetPhysY: offsetPhysY,
         kittyImages: kittyImages,
         kittyImagesById: kittyImagesById,
         kittyDecodedRgba: kittyDecodedRgba,
@@ -822,6 +943,8 @@ final class GpuAtlasBatchBuilder {
     required double cellWidth,
     required double cellHeight,
     required double dpr,
+    required double offsetPhysX,
+    required double offsetPhysY,
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
     required Map<KittyImageData, Uint8List> kittyDecodedRgba,
@@ -846,6 +969,8 @@ final class GpuAtlasBatchBuilder {
     final underBg = _buildDirectLayerQuads(
       layered.underBgPlacements,
       dpr: dpr,
+      offsetPhysX: offsetPhysX,
+      offsetPhysY: offsetPhysY,
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
       kittyDecodedRgba: kittyDecodedRgba,
@@ -854,6 +979,8 @@ final class GpuAtlasBatchBuilder {
     final bg = _buildDirectLayerQuads(
       layered.bgPlacements,
       dpr: dpr,
+      offsetPhysX: offsetPhysX,
+      offsetPhysY: offsetPhysY,
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
       kittyDecodedRgba: kittyDecodedRgba,
@@ -862,6 +989,8 @@ final class GpuAtlasBatchBuilder {
     final fg = _buildDirectLayerQuads(
       layered.fgPlacements,
       dpr: dpr,
+      offsetPhysX: offsetPhysX,
+      offsetPhysY: offsetPhysY,
       kittyImages: kittyImages,
       kittyImagesById: kittyImagesById,
       kittyDecodedRgba: kittyDecodedRgba,
@@ -882,6 +1011,8 @@ final class GpuAtlasBatchBuilder {
   _buildDirectLayerQuads(
     List<ResolvedKittyDirectPlacement> placements, {
     required double dpr,
+    required double offsetPhysX,
+    required double offsetPhysY,
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
     required Map<KittyImageData, Uint8List> kittyDecodedRgba,
@@ -921,8 +1052,8 @@ final class GpuAtlasBatchBuilder {
             item.registry,
             item.placement.imageId,
           ),
-          dstX: item.dstX * dpr,
-          dstY: item.dstY * dpr,
+          dstX: item.dstX * dpr + offsetPhysX,
+          dstY: item.dstY * dpr + offsetPhysY,
           dstWidth: item.dstWidth * dpr,
           dstHeight: item.dstHeight * dpr,
           u0: item.u0,
@@ -974,6 +1105,8 @@ final class GpuAtlasBatchBuilder {
     required Buffer buffer,
     required int index,
     required double dpr,
+    required double offsetPhysX,
+    required double offsetPhysY,
     required Map<KittyImageData, ui.Image> kittyImages,
     required Map<(KittyImageRegistry, int), ui.Image> kittyImagesById,
     required Map<KittyImageData, Uint8List> kittyDecodedRgba,
@@ -1065,8 +1198,8 @@ final class GpuAtlasBatchBuilder {
           kittyDecodedRgba,
         ),
         cacheSlot: _resolveKittyCacheSlot(exactImage, registry, imageId),
-        dstX: (x + offset.dx) * dpr,
-        dstY: (y + offset.dy) * dpr,
+        dstX: (x + offset.dx) * dpr + offsetPhysX,
+        dstY: (y + offset.dy) * dpr + offsetPhysY,
         dstWidth: (runCols * w + kittyTileOverlapLogical) * dpr,
         dstHeight: (h + kittyTileOverlapLogical) * dpr,
         u0: uv.u0,
@@ -1116,6 +1249,9 @@ final class GpuAtlasBatchBuilder {
 
   void _appendOutOfBoundsDimming({
     required ui.Size logicalSize,
+    required int gridCols,
+    required int gridRows,
+    required ui.Offset gridOffset,
     required double dpr,
     required double cellWidth,
     required double cellHeight,
@@ -1124,16 +1260,18 @@ final class GpuAtlasBatchBuilder {
     required int? outOfBoundsDimArgb,
     required int defaultBackgroundArgb,
   }) {
-    final activeX = activePtyCols != null
-        ? (math.max(0, activePtyCols) * cellWidth).clamp(0.0, logicalSize.width)
-        : logicalSize.width;
-    final activeY = activePtyRows != null
-        ? (math.max(0, activePtyRows) * cellHeight).clamp(
-            0.0,
-            logicalSize.height,
-          )
-        : logicalSize.height;
-    if (activeX >= logicalSize.width && activeY >= logicalSize.height) return;
+    final bounds = resolveOutOfBoundsDimBounds(
+      viewportSize: logicalSize,
+      gridOffset: gridOffset,
+      gridCols: gridCols,
+      gridRows: gridRows,
+      cellWidth: cellWidth,
+      cellHeight: cellHeight,
+      activePtyCols: activePtyCols,
+      activePtyRows: activePtyRows,
+    );
+    if (bounds == null) return;
+    final (:activeX, :activeY) = bounds;
 
     final dimArgb = outOfBoundsDimArgb ?? _defaultOutOfBoundsDimArgb;
     if (activeX < logicalSize.width && activeY > 0.0) {
