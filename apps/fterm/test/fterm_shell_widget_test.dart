@@ -694,6 +694,26 @@ void main() {
         expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t2, t0]));
         expect(invokedMethods, isNot(contains('startDrag')));
 
+        // Top bar: while last tab (t0) is active, dragging inactive non-last
+        // tabs (first and middle) reorders without invoking startDrag.
+        await dragFromTo(
+          find.byKey(ValueKey('fterm-tab-$t1')),
+          find.byKey(ValueKey('fterm-tab-$t2')),
+        );
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t2, t1, t0]));
+        expect(ws.activeTab?.tabId, equals(t0));
+        expect(ws.activeTabIndex, equals(2));
+        expect(invokedMethods, isNot(contains('startDrag')));
+
+        await dragFromTo(
+          find.byKey(ValueKey('fterm-tab-$t1')),
+          find.byKey(ValueKey('fterm-tab-$t2')),
+        );
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t2, t0]));
+        expect(ws.activeTab?.tabId, equals(t0));
+        expect(ws.activeTabIndex, equals(2));
+        expect(invokedMethods, isNot(contains('startDrag')));
+
         // Dragging the empty drag strip directly still invokes macOS startDrag.
         await tester.drag(dragStripFinder, const Offset(40, 0));
         await tester.pump(kDoubleTapTimeout);
