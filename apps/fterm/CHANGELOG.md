@@ -1,3 +1,8 @@
+## 0.10.6
+
+ - **FEAT**(fterm): support macOS Ctrl+Cmd window drag and add casted/remote tab icons (#612).
+ - **FEAT**(fterm): add New Remote Shell to Command Palette and + context menu (#611).
+
 ## 0.10.5
 
  - **FIX**(fterm): keep macOS window non-movable at idle so tab drags do not move the window (#609).

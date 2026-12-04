@@ -15,6 +15,28 @@ Packages with breaking changes:
 
 Packages with other changes:
 
+ - [`fterm` - `v0.10.6`](#fterm---v0106)
+
+---
+
+#### `fterm` - `v0.10.6`
+
+ - **FEAT**(fterm): support macOS Ctrl+Cmd window drag and add casted/remote tab icons (#612).
+ - **FEAT**(fterm): add New Remote Shell to Command Palette and + context menu (#611).
+
+
+## 2026-12-04
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
  - [`fterm` - `v0.10.5`](#fterm---v0105)
 
 ---
