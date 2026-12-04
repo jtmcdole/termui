@@ -142,13 +142,16 @@ class RunnerTests: XCTestCase {
       window.setFrame(originalFrame, display: false)
     }
 
-    let visible = try XCTUnwrap(
-      (window.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame,
-      "Expected at least one active screen visibleFrame"
+    let rightmost = try XCTUnwrap(
+      NSScreen.screens.max(by: { $0.frame.maxX < $1.frame.maxX })
+        ?? window.screen
+        ?? NSScreen.main,
+      "Expected at least one active screen"
     )
+    let visible = rightmost.visibleFrame
     let offscreenFrame = NSRect(
       x: visible.maxX - 40.0,
-      y: originalFrame.origin.y,
+      y: visible.minY,
       width: originalFrame.size.width,
       height: originalFrame.size.height
     )
