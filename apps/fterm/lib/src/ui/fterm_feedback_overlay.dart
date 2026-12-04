@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -45,6 +46,10 @@ final class FtermFeedbackOverlay extends StatefulWidget {
   /// [revealFeedbackScreenshot]).
   final Future<bool> Function(String filePath)? onRevealScreenshot;
 
+  /// Optional image clipboard writer override (defaults to
+  /// [copyFeedbackScreenshotToClipboard]).
+  final Future<bool> Function(Uint8List pngBytes)? onCopyScreenshotImage;
+
   /// Optional clipboard writer override (defaults to `Clipboard.setData`).
   final Future<void> Function(String text)? onCopyToClipboard;
 
@@ -61,6 +66,7 @@ final class FtermFeedbackOverlay extends StatefulWidget {
     this.onCaptureScreenshot,
     this.onSaveScreenshot,
     this.onRevealScreenshot,
+    this.onCopyScreenshotImage,
     this.onCopyToClipboard,
     this.platformLabelResolver,
   });
@@ -80,8 +86,10 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
   bool _includeDiagnosticLogs = false;
   bool _showPreview = false;
   bool _screenshotBusy = false;
+  bool _hasCommittedScreenshot = false;
   ui.Image? _capturedImage;
   List<ScreenshotAnnotation> _screenshotAnnotations = const [];
+  List<ScreenshotAnnotation>? _savedScreenshotAnnotations;
   String? _savedScreenshotPath;
   String? _feedbackNotice;
   bool _noticeIsError = false;
@@ -195,13 +203,80 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
     }
     final trimmedPath = saved.trim();
     setState(() {
+      _hasCommittedScreenshot = true;
       _screenshotAnnotations = annotations;
+      _savedScreenshotAnnotations = annotations;
       _savedScreenshotPath = trimmedPath;
       _feedbackNotice = widget.isWeb
           ? 'Downloaded $trimmedPath — review before attaching to the GitHub issue.'
-          : 'Saved screenshot — click the path above to open in your file manager.';
+          : 'Saved screenshot — click the path above to open in your file manager, or copy to clipboard.';
       _noticeIsError = false;
     });
+  }
+
+  Future<bool> _dispatchCopyScreenshotImage(
+    ui.Image image,
+    List<ScreenshotAnnotation> annotations,
+  ) {
+    final override = widget.onCopyScreenshotImage;
+    if (override != null) {
+      return renderAnnotatedScreenshotPng(image, annotations).then((png) {
+        if (png == null) return false;
+        return override(png);
+      });
+    }
+    return copyFeedbackScreenshotToClipboard(
+      () => renderAnnotatedScreenshotPng(image, annotations),
+    );
+  }
+
+  Future<void> _copyAnnotatedScreenshot(
+    ui.Image image,
+    List<ScreenshotAnnotation> annotations,
+  ) async {
+    try {
+      final copied = await _dispatchCopyScreenshotImage(image, annotations);
+      if (!mounted) return;
+      if (!copied) {
+        _setNotice(
+          'Unable to copy screenshot image to clipboard.',
+          isError: true,
+        );
+        return;
+      }
+      final savedStale =
+          _savedScreenshotPath != null &&
+          !listEquals(_savedScreenshotAnnotations, annotations);
+      setState(() {
+        _hasCommittedScreenshot = true;
+        _screenshotAnnotations = annotations;
+        if (savedStale) {
+          _savedScreenshotPath = null;
+          _savedScreenshotAnnotations = null;
+        }
+        _feedbackNotice = 'Copied screenshot image to clipboard — paste directly into the GitHub issue.';
+        _noticeIsError = false;
+      });
+    } on Object {
+      if (!mounted) return;
+      _setNotice(
+        'Unable to copy screenshot image to clipboard.',
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _handleCopyCurrentScreenshot() async {
+    final image = _capturedImage;
+    if (image == null || _screenshotBusy) return;
+    setState(() => _screenshotBusy = true);
+    try {
+      await _copyAnnotatedScreenshot(image, _screenshotAnnotations);
+    } finally {
+      if (mounted) {
+        setState(() => _screenshotBusy = false);
+      }
+    }
   }
 
   Future<void> _handleRevealScreenshot() async {
@@ -239,7 +314,7 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
   }
 
   void _discardUncommittedCapture() {
-    if (_savedScreenshotPath != null) return;
+    if (_hasCommittedScreenshot) return;
     _capturedImage?.dispose();
     _capturedImage = null;
     _screenshotAnnotations = const [];
@@ -263,15 +338,20 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
         );
         return;
       }
-      final edited = await showFtermScreenshotEditorDialog(
+      final result = await showFtermScreenshotEditorDialog(
         context: context,
         image: image,
         palette: widget.palette,
         initialAnnotations: _screenshotAnnotations,
       );
       if (!mounted) return;
-      if (edited == null) return;
-      await _saveAnnotatedScreenshot(image, edited);
+      if (result == null) return;
+      switch (result.action) {
+        case .savePng:
+          await _saveAnnotatedScreenshot(image, result.annotations);
+        case .copyToClipboard:
+          await _copyAnnotatedScreenshot(image, result.annotations);
+      }
     } on Object {
       if (!mounted) return;
       _setNotice(
@@ -432,14 +512,19 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
                     ),
                   ),
                 ),
-                if (_savedScreenshotPath case final savedPath?) ...[
+                if (_hasCommittedScreenshot && _capturedImage != null) ...[
                   const SizedBox(height: 8),
                   _ScreenshotAttachmentBar(
                     palette: p,
                     isWeb: widget.isWeb,
-                    savedPath: savedPath,
+                    savedPath: _savedScreenshotPath,
+                    annotationSummary: formatAnnotationSummary(
+                      _screenshotAnnotations,
+                    ),
                     busy: _screenshotBusy,
                     onRevealPath: () => unawaited(_handleRevealScreenshot()),
+                    onCopyImage: () =>
+                        unawaited(_handleCopyCurrentScreenshot()),
                   ),
                 ],
                 if (_feedbackNotice case final notice?) ...[
@@ -454,7 +539,7 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
                 _FeedbackActionBar(
                   canScreenshot: canScreenshot,
                   capturingScreenshot: _screenshotBusy,
-                  hasCapturedScreenshot: _savedScreenshotPath != null,
+                  hasCapturedScreenshot: _hasCommittedScreenshot,
                   onCaptureScreenshot: () =>
                       unawaited(_handleCaptureScreenshot()),
                   onCopyReport: () => unawaited(_handleCopyReport()),
@@ -491,20 +576,26 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
 final class _ScreenshotAttachmentBar extends StatelessWidget {
   final FtermOverlayPalette palette;
   final bool isWeb;
-  final String savedPath;
+  final String? savedPath;
+  final String annotationSummary;
   final bool busy;
   final VoidCallback onRevealPath;
+  final VoidCallback onCopyImage;
 
   const _ScreenshotAttachmentBar({
     required this.palette,
     required this.isWeb,
     required this.savedPath,
+    required this.annotationSummary,
     required this.busy,
     required this.onRevealPath,
+    required this.onCopyImage,
   });
 
   @override
   Widget build(BuildContext context) {
+    final path = savedPath;
+    final canReveal = path != null && !isWeb;
     return Material(
       key: const ValueKey('feedback-screenshot-bar'),
       color: palette.surfaceAlt,
@@ -515,53 +606,78 @@ final class _ScreenshotAttachmentBar extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        child: isWeb
-            ? Row(
-                children: [
-                  Icon(Icons.image_outlined, size: 14, color: palette.muted),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      savedPath,
-                      overflow: .ellipsis,
-                      style: TextStyle(color: palette.foreground, fontSize: 11),
-                    ),
-                  ),
-                ],
-              )
-            : Tooltip(
-                message: 'Open in file manager',
-                child: InkWell(
-                  key: const ValueKey('feedback-reveal-screenshot'),
-                  onTap: busy ? null : onRevealPath,
-                  borderRadius: BorderRadius.circular(4),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Row(
+        child: Row(
+          children: [
+            Expanded(
+              child: canReveal
+                  ? Tooltip(
+                      message: 'Open in file manager',
+                      child: InkWell(
+                        key: const ValueKey('feedback-reveal-screenshot'),
+                        onTap: busy ? null : onRevealPath,
+                        borderRadius: BorderRadius.circular(4),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.folder_open_outlined,
+                                size: 14,
+                                color: palette.accent,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  path,
+                                  overflow: .ellipsis,
+                                  style: TextStyle(
+                                    color: palette.accent,
+                                    fontSize: 11,
+                                    decoration: .underline,
+                                    decorationColor: palette.accent,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  : Row(
                       children: [
                         Icon(
-                          Icons.folder_open_outlined,
+                          Icons.image_outlined,
                           size: 14,
-                          color: palette.accent,
+                          color: path != null ? palette.muted : palette.accent,
                         ),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            savedPath,
+                            path ?? 'Screenshot ready · $annotationSummary',
                             overflow: .ellipsis,
                             style: TextStyle(
-                              color: palette.accent,
+                              color: palette.foreground,
                               fontSize: 11,
-                              decoration: .underline,
-                              decorationColor: palette.accent,
                             ),
                           ),
                         ),
                       ],
                     ),
-                  ),
-                ),
+            ),
+            const SizedBox(width: 8),
+            TextButton.icon(
+              key: const ValueKey('feedback-copy-screenshot'),
+              onPressed: busy ? null : onCopyImage,
+              icon: const Icon(Icons.copy_outlined, size: 13),
+              label: const Text('Copy Image', style: TextStyle(fontSize: 11)),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                minimumSize: .zero,
+                tapTargetSize: .shrinkWrap,
               ),
+            ),
+          ],
+        ),
       ),
     );
   }

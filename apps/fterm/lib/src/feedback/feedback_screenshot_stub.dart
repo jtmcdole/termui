@@ -10,3 +10,8 @@ Future<String?> savePlatformFeedbackScreenshot(
 
 /// Fallback file-manager reveal for unsupported platforms.
 Future<bool> revealPlatformFeedbackScreenshot(String filePath) async => false;
+
+/// Fallback image clipboard writer for unsupported platforms.
+Future<bool> copyPlatformFeedbackScreenshotToClipboard(
+  Future<Uint8List?> Function() encodePng,
+) async => false;

@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/about/about_models.dart';
 import 'package:fterm/src/about/about_service_stub.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
+import 'package:fterm/src/automation/window_channel_bridge.dart';
 import 'package:fterm/src/feedback/diagnostic_log.dart';
 import 'package:fterm/src/feedback/feedback_models.dart';
 import 'package:fterm/src/feedback/feedback_platform_io.dart';
@@ -118,6 +119,7 @@ Future<void> _mountFeedbackOverlay(
   Future<ui.Image?> Function()? onCaptureScreenshot,
   Future<String?> Function(String, Uint8List)? onSaveScreenshot,
   Future<bool> Function(String)? onRevealScreenshot,
+  Future<bool> Function(Uint8List)? onCopyScreenshotImage,
   Future<void> Function(String)? onCopyToClipboard,
   String Function()? platformLabelResolver,
 }) async {
@@ -143,6 +145,7 @@ Future<void> _mountFeedbackOverlay(
               onCaptureScreenshot: onCaptureScreenshot,
               onSaveScreenshot: onSaveScreenshot,
               onRevealScreenshot: onRevealScreenshot,
+              onCopyScreenshotImage: onCopyScreenshotImage,
               onCopyToClipboard: onCopyToClipboard,
               platformLabelResolver: platformLabelResolver,
             ),
@@ -175,9 +178,115 @@ void main() {
   });
 
   _registerPlatformAndRevealTests();
+  _registerClipboardUnitTests();
   _registerPayloadTests();
   _registerWorkspaceDiagnosticTests();
   _registerFeedbackOverlayWidgetTests();
+  _registerScreenshotClipboardWidgetTests();
+}
+
+void _registerClipboardUnitTests() {
+  test('copyPlatformFeedbackScreenshotToClipboard sends PNG over fterm/window channel and handles errors', () async {
+    final calls = <({String method, Map<String, Object?> args})>[];
+    final png = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]);
+
+    expect(
+      await copyPlatformFeedbackScreenshotToClipboard(
+        () async => png,
+        channelInvoker: (method, args) async {
+          calls.add((method: method, args: args));
+          return true;
+        },
+      ),
+      isTrue,
+    );
+    expect(calls.single.method, equals('copyPngToClipboard'));
+    expect(calls.single.args, equals({'png': png}));
+
+    // Channel returning false or null returns false cleanly.
+    expect(
+      await copyPlatformFeedbackScreenshotToClipboard(
+        () async => png,
+        channelInvoker: (_, _) async => false,
+      ),
+      isFalse,
+    );
+    expect(
+      await copyPlatformFeedbackScreenshotToClipboard(
+        () async => png,
+        channelInvoker: (_, _) async => null,
+      ),
+      isFalse,
+    );
+
+    // Channel exceptions return false cleanly.
+    expect(
+      await copyPlatformFeedbackScreenshotToClipboard(
+        () async => png,
+        channelInvoker: (_, _) async =>
+            throw const ProcessException('clip', []),
+      ),
+      isFalse,
+    );
+
+    // Null, empty, or throwing encoder short-circuits without calling channel.
+    calls.clear();
+    expect(
+      await copyPlatformFeedbackScreenshotToClipboard(
+        () async => null,
+        channelInvoker: (method, args) async {
+          calls.add((method: method, args: args));
+          return true;
+        },
+      ),
+      isFalse,
+    );
+    expect(
+      await copyPlatformFeedbackScreenshotToClipboard(
+        () async => Uint8List(0),
+        channelInvoker: (method, args) async {
+          calls.add((method: method, args: args));
+          return true;
+        },
+      ),
+      isFalse,
+    );
+    expect(
+      await copyPlatformFeedbackScreenshotToClipboard(
+        () async => throw const FormatException('encode failed'),
+        channelInvoker: (method, args) async {
+          calls.add((method: method, args: args));
+          return true;
+        },
+      ),
+      isFalse,
+    );
+    expect(calls, isEmpty);
+
+    // Top-level dispatcher short-circuits safely on empty bytes and invokes
+    // MethodChannelWindowBridge.defaultChannel for non-empty PNG payloads.
+    expect(
+      await copyFeedbackScreenshotToClipboard(() async => Uint8List(0)),
+      isFalse,
+    );
+    final channelCalls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(MethodChannelWindowBridge.defaultChannel, (
+          call,
+        ) async {
+          channelCalls.add(call.method);
+          return call.method == 'copyPngToClipboard';
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            MethodChannelWindowBridge.defaultChannel,
+            null,
+          ),
+    );
+    expect(await copyFeedbackScreenshotToClipboard(() async => png), isTrue);
+    expect(channelCalls, equals(['copyPngToClipboard']));
+  });
 }
 
 void _registerPlatformAndRevealTests() {
@@ -1109,6 +1218,168 @@ void _registerFeedbackOverlayWidgetTests() {
       },
     );
   });
+}
+
+void _registerScreenshotClipboardWidgetTests() {
+  testWidgets(
+    'Copy Image works from editor and overlay, clears stale saved path after re-edit, and surfaces failures',
+    (tester) async {
+      final ws = await _startFocusedWorkspace(
+        tester,
+        casterTitle: 'clip-shell',
+      );
+      final launchedUris = <Uri>[];
+      final copiedPngLengths = <int>[];
+      var copyOutcome = 'ok';
+
+      await _mountFeedbackOverlay(
+        tester,
+        workspace: ws,
+        onOpenUrl: launchedUris.add,
+        onCaptureScreenshot: () =>
+            _createSyntheticPaneImage(width: 120, height: 80),
+        onSaveScreenshot: (_, _) async =>
+            r'C:\Users\alice\Downloads\unredacted.png',
+        onCopyScreenshotImage: (pngBytes) async {
+          copiedPngLengths.add(pngBytes.length);
+          return switch (copyOutcome) {
+            'throw' => throw StateError('clipboard denied'),
+            'false' => false,
+            _ => true,
+          };
+        },
+      );
+
+      // 1. Copy Image directly from editor (without saving to disk).
+      await _openScreenshotEditor(tester);
+      await tester.tap(find.byKey(const ValueKey('screenshot-editor-copy')));
+      await _pumpUntil(
+        tester,
+        () => copiedPngLengths.length == 1,
+        description: 'initial image copy',
+      );
+      await tester.pumpAndSettle();
+      expect(copiedPngLengths.single, greaterThan(0));
+      expect(find.text('Edit Screenshot'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('feedback-copy-screenshot')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('feedback-reveal-screenshot')),
+        findsNothing,
+      );
+
+      // 2. Save PNG -> clickable path link appears and Markdown references it.
+      await _openScreenshotEditor(tester);
+      await tester.tap(find.byKey(const ValueKey('screenshot-editor-save')));
+      await _pumpUntil(
+        tester,
+        () => find
+            .byKey(const ValueKey('feedback-reveal-screenshot'))
+            .evaluate()
+            .isNotEmpty,
+        description: 'saved unredacted path link',
+      );
+      await tester.pumpAndSettle();
+
+      // 3. Clicking Copy Image on overlay copies same image and keeps saved path valid.
+      await tester.tap(find.byKey(const ValueKey('feedback-copy-screenshot')));
+      await _pumpUntil(
+        tester,
+        () => copiedPngLengths.length == 2,
+        description: 'overlay image copy',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('feedback-reveal-screenshot')),
+        findsOneWidget,
+      );
+
+      // 4. Re-edit to add a blackout and click Copy Image -> stale unredacted
+      // path link AND Markdown reference must be cleared.
+      await _openScreenshotEditor(tester);
+      final canvasRect = tester.getRect(
+        find.byKey(const ValueKey('screenshot-editor-canvas')),
+      );
+      await tester.dragFrom(
+        canvasRect.center - const Offset(40, 20),
+        const Offset(80, 40),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('screenshot-editor-copy')));
+      await _pumpUntil(
+        tester,
+        () => copiedPngLengths.length == 3,
+        description: 'redacted image copy',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('feedback-reveal-screenshot')),
+        findsNothing,
+      );
+      expect(find.textContaining('1 blackout'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('feedback-open-github')));
+      await tester.pumpAndSettle();
+      expect(
+        launchedUris.single.queryParameters['body'],
+        isNot(contains('unredacted.png')),
+      );
+
+      // 5. Copy Image failure (false and exception) surfaces error notice cleanly.
+      copyOutcome = 'false';
+      await tester.tap(find.byKey(const ValueKey('feedback-copy-screenshot')));
+      await _pumpUntil(
+        tester,
+        () => copiedPngLengths.length == 4,
+        description: 'false copy outcome',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Unable to copy screenshot image'),
+        findsOneWidget,
+      );
+
+      copyOutcome = 'throw';
+      await tester.tap(find.byKey(const ValueKey('feedback-copy-screenshot')));
+      await _pumpUntil(
+        tester,
+        () => copiedPngLengths.length == 5,
+        description: 'throwing copy outcome',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Unable to copy screenshot image'),
+        findsOneWidget,
+      );
+
+      // 6. Web mode keeps Copy Image button without file-manager reveal.
+      await _mountFeedbackOverlay(
+        tester,
+        overlayKey: const ValueKey('web-copy-overlay'),
+        workspace: ws,
+        isWeb: true,
+        onCaptureScreenshot: () =>
+            _createSyntheticPaneImage(width: 120, height: 80),
+        onSaveScreenshot: (_, _) async => 'fterm_web_shot.png',
+        onCopyScreenshotImage: (_) async => true,
+      );
+      await _openScreenshotEditor(tester);
+      await tester.tap(find.byKey(const ValueKey('screenshot-editor-save')));
+      await _pumpUntil(
+        tester,
+        () => find
+            .byKey(const ValueKey('feedback-copy-screenshot'))
+            .evaluate()
+            .isNotEmpty,
+        description: 'web copy image button',
+      );
+      expect(
+        find.byKey(const ValueKey('feedback-reveal-screenshot')),
+        findsNothing,
+      );
+    },
+  );
 }
 
 FtermWorkspaceController _createWorkspace({
