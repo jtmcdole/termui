@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import ObjectiveC
 import XCTest
 @testable import fterm
 
@@ -16,6 +17,14 @@ class RunnerTests: XCTestCase {
 
   func testMainWindowDisablesServerSideTitlebarDraggingAtIdleAndAfterClicks() throws {
     let window = try liveMainWindow()
+    let wasKey = window.isKeyWindow
+    let originalFrame = window.frame
+    defer {
+      window.setFrame(originalFrame, display: false)
+      if wasKey {
+        window.makeKeyAndOrderFront(nil)
+      }
+    }
 
     // WindowServer caches the titlebar drag region asynchronously from
     // `isMovable`, so `isMovable` must remain false at idle (not toggled
@@ -30,10 +39,12 @@ class RunnerTests: XCTestCase {
     // Verify AppKit does not treat top-bar tab positions as native window-drag
     // hits prior to any mouse-down event.
     let shouldDragSelector = NSSelectorFromString("_shouldStartWindowDragForEvent:")
-    if window.responds(to: shouldDragSelector) {
-      typealias ShouldDragIMP = @convention(c) (AnyObject, Selector, NSEvent) -> Bool
+    if let method = class_getInstanceMethod(type(of: window), shouldDragSelector),
+       let rawEncoding = method_getTypeEncoding(method),
+       ["B24@0:8@16", "c24@0:8@16"].contains(String(cString: rawEncoding)) {
+      typealias ShouldDragIMP = @convention(c) (AnyObject, Selector, NSEvent) -> ObjCBool
       let shouldDrag = unsafeBitCast(
-        window.method(for: shouldDragSelector),
+        method_getImplementation(method),
         to: ShouldDragIMP.self
       )
       let tabBarY = window.frame.height - 14.0
@@ -52,7 +63,7 @@ class RunnerTests: XCTestCase {
           )
         )
         XCTAssertFalse(
-          shouldDrag(window, shouldDragSelector, downEvent),
+          shouldDrag(window, shouldDragSelector, downEvent).boolValue,
           "AppKit must not arm native titlebar dragging at top-bar point (\(x), \(tabBarY))"
         )
       }
@@ -96,16 +107,24 @@ class RunnerTests: XCTestCase {
       "leftMouseUp must not restore isMovable = true and re-arm WindowServer titlebar dragging"
     )
 
-    // Losing key status must also keep server-side titlebar dragging disabled.
-    window.resignKey()
+    // Losing key status via normal AppKit focus transfer must also keep
+    // server-side titlebar dragging disabled.
+    let tempWindow = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: false
+    )
+    tempWindow.isReleasedWhenClosed = false
+    tempWindow.makeKey()
+    tempWindow.close()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     XCTAssertFalse(
       window.isMovable,
-      "resignKey() must not restore isMovable = true"
+      "Losing key status must not restore isMovable = true"
     )
 
     // Programmatic frame updates must continue to work with isMovable == false.
-    let originalFrame = window.frame
     let nudgedFrame = NSRect(
       x: originalFrame.origin.x + 12.0,
       y: originalFrame.origin.y,
@@ -114,7 +133,41 @@ class RunnerTests: XCTestCase {
     )
     window.setFrame(nudgedFrame, display: false)
     XCTAssertEqual(window.frame.origin.x, nudgedFrame.origin.x, accuracy: 1.0)
-    window.setFrame(originalFrame, display: false)
+  }
+
+  func testScreenParametersChangeClampsOffscreenWindowIntoVisibleFrame() throws {
+    let window = try liveMainWindow()
+    let originalFrame = window.frame
+    defer {
+      window.setFrame(originalFrame, display: false)
+    }
+
+    let visible = try XCTUnwrap(
+      (window.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame,
+      "Expected at least one active screen visibleFrame"
+    )
+    let offscreenFrame = NSRect(
+      x: visible.maxX - 40.0,
+      y: originalFrame.origin.y,
+      width: originalFrame.size.width,
+      height: originalFrame.size.height
+    )
+    window.setFrame(offscreenFrame, display: false)
+    XCTAssertGreaterThan(window.frame.maxX, visible.maxX)
+
+    NotificationCenter.default.post(
+      name: NSApplication.didChangeScreenParametersNotification,
+      object: NSApp
+    )
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+    XCTAssertLessThanOrEqual(
+      window.frame.maxX,
+      visible.maxX + 1.0,
+      "Display reconfiguration must clamp a non-movable window back into the visible work area"
+    )
+    XCTAssertGreaterThanOrEqual(window.frame.minX, visible.minX - 1.0)
+    XCTAssertFalse(window.isMovable)
   }
 
 }

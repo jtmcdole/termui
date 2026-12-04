@@ -183,6 +183,26 @@ class MainFlutterWindow: NSWindow {
         self.scheduleMoveSettledNotification()
       }
     )
+    windowObservers.append(
+      center.addObserver(
+        forName: NSApplication.didChangeScreenParametersNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        guard
+          let self = self,
+          !self.isApplyingProgrammaticBounds,
+          !self.isMiniaturized,
+          !self.styleMask.contains(.fullScreen)
+        else { return }
+        let clamped = self.clampToVisibleFrame(self.frame)
+        if clamped != self.frame {
+          self.isApplyingProgrammaticBounds = true
+          defer { self.isApplyingProgrammaticBounds = false }
+          self.setFrame(clamped, display: true)
+        }
+      }
+    )
   }
 
   private func scheduleMoveSettledNotification() {
