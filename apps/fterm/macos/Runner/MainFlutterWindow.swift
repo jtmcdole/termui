@@ -22,27 +22,20 @@ class MainFlutterWindow: NSWindow {
   override func sendEvent(_ event: NSEvent) {
     switch event.type {
     case .leftMouseDown:
-      if !isPointInStandardWindowButton(event.locationInWindow) {
-        self.isMovable = false
-        lastLeftMouseDownEvent = event
-      } else {
-        self.isMovable = true
-        lastLeftMouseDownEvent = nil
-      }
-      super.sendEvent(event)
+      lastLeftMouseDownEvent = isPointInStandardWindowButton(event.locationInWindow)
+        ? nil
+        : event
     case .leftMouseUp:
       lastLeftMouseDownEvent = nil
-      super.sendEvent(event)
-      self.isMovable = true
     default:
-      super.sendEvent(event)
+      break
     }
+    super.sendEvent(event)
   }
 
   override func resignKey() {
     super.resignKey()
     lastLeftMouseDownEvent = nil
-    self.isMovable = true
   }
 
   private func isPointInStandardWindowButton(_ pointInWindow: NSPoint) -> Bool {
@@ -68,6 +61,7 @@ class MainFlutterWindow: NSWindow {
     self.styleMask.insert(.fullSizeContentView)
     self.titlebarAppearsTransparent = true
     self.titleVisibility = .hidden
+    self.isMovable = false
     self.isMovableByWindowBackground = false
 
     let channel = FlutterMethodChannel(
@@ -98,16 +92,10 @@ class MainFlutterWindow: NSWindow {
       let current = NSApp.currentEvent
       let primaryDown = (NSEvent.pressedMouseButtons & 1) != 0
       if primaryDown, current?.type != .leftMouseUp {
-        let dragEvent: NSEvent? = switch current?.type {
-        case .leftMouseDown:
-          current
-        case .leftMouseDragged:
-          self.lastLeftMouseDownEvent
-        default:
-          self.lastLeftMouseDownEvent
-        }
+        let dragEvent: NSEvent? = current?.type == .leftMouseDown
+          ? current
+          : self.lastLeftMouseDownEvent
         if let dragEvent {
-          self.isMovable = true
           self.lastLeftMouseDownEvent = nil
           self.performDrag(with: dragEvent)
         }
@@ -179,7 +167,6 @@ class MainFlutterWindow: NSWindow {
       ) { [weak self] _ in
         guard let self = self, !self.isApplyingProgrammaticBounds else { return }
         self.lastLeftMouseDownEvent = nil
-        self.isMovable = true
         self.moveDebounceWorkItem?.cancel()
         self.windowChannel?.invokeMethod("windowSizeMoveChanged", arguments: false)
       }
@@ -202,9 +189,6 @@ class MainFlutterWindow: NSWindow {
     moveDebounceWorkItem?.cancel()
     let work = DispatchWorkItem { [weak self] in
       guard let self = self, !self.isApplyingProgrammaticBounds else { return }
-      if (NSEvent.pressedMouseButtons & 1) == 0 {
-        self.isMovable = true
-      }
       self.windowChannel?.invokeMethod("windowSizeMoveChanged", arguments: false)
     }
     moveDebounceWorkItem = work
