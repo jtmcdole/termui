@@ -747,7 +747,8 @@ void main() {
 
         final harness = AppThreeWayWsHarness();
         await tester.runAsync(
-          () => harness.startCaster(id: 'win-tab-1', title: 'one'),
+          () =>
+              harness.startCaster(id: 'win-tab-1', title: 'primary-shell-tab'),
         );
         await tester.runAsync(
           () => harness.startCaster(id: 'win-tab-2', title: 'two'),
@@ -795,7 +796,11 @@ void main() {
         await tester.tapAt(const Offset(500, 300));
         await tester.pumpAndSettle();
 
-        // Mid-drag over target keeps ValueKey('fterm-tab-$t0') unique and commits on drop.
+        // Mid-drag over target keeps ValueKey('fterm-tab-$t0') unique, matches the
+        // grabbed tab's exact rendered size, and commits on drop.
+        final topTabSize = tester.getSize(
+          find.byKey(ValueKey('fterm-tab-$t0')),
+        );
         final drag = await tester.startGesture(
           t0Center,
           kind: PointerDeviceKind.mouse,
@@ -805,6 +810,10 @@ void main() {
         await drag.moveTo(t1Center);
         await tester.pump();
         expect(find.byKey(ValueKey('fterm-tab-$t0')), findsOneWidget);
+        expect(
+          tester.getSize(find.byKey(const ValueKey('fterm-tab-drag-feedback'))),
+          equals(topTabSize),
+        );
         await drag.up();
         await tester.pump();
         expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t0]));
@@ -828,9 +837,12 @@ void main() {
         await tester.pump();
         expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t0]));
 
-        // Left rail: vertical drag reorders tabs on Windows as well.
+        // Left rail: vertical drag matches grabbed tile size and reorders tabs on Windows.
         ws.setDockPosition(DockPosition.left);
         await tester.pump();
+        final leftTabSize = tester.getSize(
+          find.byKey(ValueKey('fterm-tab-$t1')),
+        );
         final leftDrag = await tester.startGesture(
           tester.getCenter(find.byKey(ValueKey('fterm-tab-$t1'))),
           kind: PointerDeviceKind.mouse,
@@ -841,6 +853,10 @@ void main() {
           tester.getCenter(find.byKey(ValueKey('fterm-tab-$t0'))),
         );
         await tester.pump();
+        expect(
+          tester.getSize(find.byKey(const ValueKey('fterm-tab-drag-feedback'))),
+          equals(leftTabSize),
+        );
         await leftDrag.up();
         await tester.pump();
         expect([for (final tab in ws.tabs) tab.tabId], equals([t0, t1]));

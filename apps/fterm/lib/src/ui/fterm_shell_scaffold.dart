@@ -2299,6 +2299,12 @@ final class _DraggableTabSlot extends StatelessWidget {
     required this.child,
   });
 
+  static Size? _readSlotSize(BuildContext context) {
+    if (!context.mounted) return null;
+    final renderObj = context.findRenderObject();
+    return renderObj is RenderBox && renderObj.hasSize ? renderObj.size : null;
+  }
+
   Border? _buildDropIndicatorBorder(int draggedIndex) {
     if (draggedIndex < 0 || draggedIndex == index) return null;
     final side = BorderSide(color: indicatorColor, width: _indicatorWidth);
@@ -2331,7 +2337,20 @@ final class _DraggableTabSlot extends StatelessWidget {
           axis: axis,
           affinity: axis,
           maxSimultaneousDrags: canDrag ? 1 : 0,
-          feedback: Material(color: Colors.transparent, child: feedback),
+          feedback: Builder(
+            builder: (_) {
+              final size = _readSlotSize(context);
+              return Material(
+                color: Colors.transparent,
+                child: SizedBox(
+                  key: const ValueKey('fterm-tab-drag-feedback'),
+                  width: size?.width,
+                  height: size?.height,
+                  child: feedback,
+                ),
+              );
+            },
+          ),
           childWhenDragging: Opacity(opacity: 0.35, child: child),
           child: child,
         ),
