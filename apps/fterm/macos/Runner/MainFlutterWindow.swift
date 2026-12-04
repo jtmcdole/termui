@@ -102,7 +102,7 @@ class MainFlutterWindow: NSWindow {
         case .leftMouseDown:
           current
         case .leftMouseDragged:
-          self.lastLeftMouseDownEvent ?? current
+          self.lastLeftMouseDownEvent
         default:
           self.lastLeftMouseDownEvent
         }
@@ -155,6 +155,8 @@ class MainFlutterWindow: NSWindow {
         queue: .main
       ) { [weak self] _ in
         guard let self = self, !self.isApplyingProgrammaticBounds else { return }
+        self.lastLeftMouseDownEvent = nil
+        self.isMovable = true
         self.moveDebounceWorkItem?.cancel()
         self.windowChannel?.invokeMethod("windowSizeMoveChanged", arguments: false)
       }

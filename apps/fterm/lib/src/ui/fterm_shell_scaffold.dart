@@ -1559,6 +1559,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     );
 
     return _DraggableTabSlot(
+      key: ValueKey('fterm-tab-slot-${tab.tabId}'),
       tabId: tab.tabId,
       index: index,
       axis: .horizontal,
@@ -1676,6 +1677,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     );
 
     return _DraggableTabSlot(
+      key: ValueKey('fterm-tab-slot-${tab.tabId}'),
       tabId: tab.tabId,
       index: index,
       axis: .vertical,
@@ -2285,6 +2287,7 @@ final class _DraggableTabSlot extends StatelessWidget {
   final Widget child;
 
   const _DraggableTabSlot({
+    super.key,
     required this.tabId,
     required this.index,
     required this.axis,
@@ -2326,6 +2329,7 @@ final class _DraggableTabSlot extends StatelessWidget {
         child: Draggable<String>(
           data: tabId,
           axis: axis,
+          affinity: axis,
           maxSimultaneousDrags: canDrag ? 1 : 0,
           feedback: Material(color: Colors.transparent, child: feedback),
           childWhenDragging: Opacity(opacity: 0.35, child: child),
@@ -2412,17 +2416,23 @@ final class _TabDragFeedback extends StatelessWidget {
         ),
       ],
     ),
-    alignment: Alignment.centerLeft,
-    child: Text(
-      title,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        color: foregroundColor,
-        fontSize: 11,
-        fontWeight: FontWeight.w600,
-        fontFamily: castPrimaryFontFamily,
-      ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: foregroundColor,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              fontFamily: castPrimaryFontFamily,
+            ),
+          ),
+        ),
+      ],
     ),
   );
 }

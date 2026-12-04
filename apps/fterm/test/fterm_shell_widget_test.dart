@@ -828,6 +828,23 @@ void main() {
         await tester.pump();
         expect([for (final tab in ws.tabs) tab.tabId], equals([t1, t0]));
 
+        // Left rail: vertical drag reorders tabs on Windows as well.
+        ws.setDockPosition(DockPosition.left);
+        await tester.pump();
+        final leftDrag = await tester.startGesture(
+          tester.getCenter(find.byKey(ValueKey('fterm-tab-$t1'))),
+          kind: PointerDeviceKind.mouse,
+          buttons: kPrimaryMouseButton,
+        );
+        await tester.pump();
+        await leftDrag.moveTo(
+          tester.getCenter(find.byKey(ValueKey('fterm-tab-$t0'))),
+        );
+        await tester.pump();
+        await leftDrag.up();
+        await tester.pump();
+        expect([for (final tab in ws.tabs) tab.tabId], equals([t0, t1]));
+
         // Closing down to a single tab disables dragging cleanly.
         await tester.runAsync(() => ws.closeTab(1));
         await tester.pump();

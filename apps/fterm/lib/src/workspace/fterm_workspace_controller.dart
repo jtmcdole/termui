@@ -2528,9 +2528,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     selectTab((activeTabIndex + step + _tabs.length) % _tabs.length);
   }
 
-  /// Reorders tabs from [oldIndex] to [newIndex].
+  /// Reorders the tab at [oldIndex] to the pre-removal insertion slot [newIndex]
+  /// (`0..tabs.length`, matching Flutter's `ReorderCallback` convention).
+  ///
+  /// When [newIndex] is greater than [oldIndex], it is decremented by 1 after
+  /// removal, so `newIndex == oldIndex + 1` is a no-op.
   void reorderTabs(int oldIndex, int newIndex) {
-    if (oldIndex < 0 ||
+    if (_disposed ||
+        oldIndex < 0 ||
         oldIndex >= _tabs.length ||
         newIndex < 0 ||
         newIndex > _tabs.length) {

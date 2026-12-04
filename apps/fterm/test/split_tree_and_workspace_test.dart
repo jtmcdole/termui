@@ -1528,6 +1528,12 @@ void _defineWorkspaceControllerTests() {
       ], equals([t2, t0, t1]));
       expect(workspace.activeTab?.tabId, equals(t0));
       expect(workspace.activeTabIndex, equals(1));
+
+      // Disposing the workspace makes subsequent reorderTabs calls a no-op.
+      await workspace.dispose();
+      final countBeforeDisposedReorder = chromeNotifications;
+      workspace.reorderTabs(0, 2);
+      expect(chromeNotifications, equals(countBeforeDisposedReorder));
     });
   });
 }
