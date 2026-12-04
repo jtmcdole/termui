@@ -3,6 +3,27 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-04
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`termui_flutter` - `v0.19.2`](#termui_flutter---v0192)
+
+---
+
+#### `termui_flutter` - `v0.19.2`
+
+ - **FIX**(termui_flutter): fill full terminal viewport with shaders and background (#602).
+
+
 ## 2026-12-03
 
 ### Changes
