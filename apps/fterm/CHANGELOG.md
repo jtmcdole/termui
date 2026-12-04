@@ -1,3 +1,10 @@
+## 0.10.4
+
+ - **FIX**(fterm): support drag-to-reorder tabs without dragging macOS window (#601).
+ - **FEAT**(fterm): add copy screenshot image to clipboard (#605).
+ - **FEAT**(fterm): make saved feedback screenshot path clickable to reveal in file manager (#604).
+ - **FEAT**(fterm): allow screenshot editor drags outside image bounds.
+
 ## 0.10.3
 
  - **PERF**(fterm,termui_audio): cut desktop release size via arm64-only macOS, link-hook SoLoud pruning, stripped impellerc, and split symbols (#596).
