@@ -184,15 +184,36 @@ final class FtermTabState {
     return count;
   }
 
-  /// Whether any local pane in this tab is currently sharing to a relay.
-  bool isShared(Map<String, FtermPaneController> panes) {
+  /// Highest-priority active relay share state across local panes in this tab
+  /// (`live` > `connecting` > `error`), or `null` when no local pane is shared.
+  LocalShareState? shareState(Map<String, FtermPaneController> panes) {
+    LocalShareState? best;
     for (final id in splitTree.paneIds) {
       final pane = panes[id];
-      if (pane != null &&
-          pane.isLocal &&
-          pane.shareSnapshot.state != LocalShareState.unshared) {
-        return true;
+      if (pane == null || !pane.isLocal) continue;
+      switch (pane.shareSnapshot.state) {
+        case .live:
+          return .live;
+        case .connecting:
+          best = .connecting;
+        case .error:
+          best ??= .error;
+        case .unshared:
+          break;
       }
+    }
+    return best;
+  }
+
+  /// Whether any local pane in this tab is currently sharing to a relay.
+  bool isShared(Map<String, FtermPaneController> panes) =>
+      shareState(panes) != null;
+
+  /// Whether any pane in this tab is connected to a remote relay session.
+  bool isRemote(Map<String, FtermPaneController> panes) {
+    for (final id in splitTree.paneIds) {
+      final pane = panes[id];
+      if (pane != null && !pane.isLocal) return true;
     }
     return false;
   }

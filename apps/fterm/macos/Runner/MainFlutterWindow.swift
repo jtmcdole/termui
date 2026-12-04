@@ -22,6 +22,11 @@ class MainFlutterWindow: NSWindow {
   override func sendEvent(_ event: NSEvent) {
     switch event.type {
     case .leftMouseDown:
+      if shouldStartGestureWindowDrag(for: event) {
+        lastLeftMouseDownEvent = nil
+        self.performDrag(with: event)
+        return
+      }
       lastLeftMouseDownEvent = isPointInStandardWindowButton(event.locationInWindow)
         ? nil
         : event
@@ -31,6 +36,17 @@ class MainFlutterWindow: NSWindow {
       break
     }
     super.sendEvent(event)
+  }
+
+  private func shouldStartGestureWindowDrag(for event: NSEvent) -> Bool {
+    guard UserDefaults.standard.bool(forKey: "NSWindowShouldDragOnGesture") else {
+      return false
+    }
+    let modifiers = event.modifierFlags.intersection([.control, .option, .shift, .command])
+    guard modifiers == [.control, .command] else {
+      return false
+    }
+    return !isPointInStandardWindowButton(event.locationInWindow)
   }
 
   override func resignKey() {
