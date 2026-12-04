@@ -2611,6 +2611,230 @@ void main() {
         await tester.runAsync(harness.dispose);
       },
     );
+
+    testWidgets(
+      'macOS desktop + button right-click menu and Command Palette spawn remote shells on active tab host or list all hosts from local tab',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final harness = AppThreeWayWsHarness();
+        var spawnCountA = 0;
+        var spawnCountB = 0;
+        Future<void> spawnOnHostB() async {
+          spawnCountB += 1;
+          await harness.startCaster(
+            id: 'spawned-b-$spawnCountB',
+            title: 'linux-gpu #${spawnCountB + 1}',
+            allowSpawn: true,
+            onSpawnRequested: spawnOnHostB,
+          );
+        }
+
+        await tester.runAsync(() async {
+          await harness.startCaster(
+            id: 'host-a',
+            title: 'mac-build',
+            allowSpawn: true,
+            onSpawnRequested: () async {
+              spawnCountA += 1;
+              await harness.startCaster(
+                id: 'spawned-a-$spawnCountA',
+                title: 'mac-build #${spawnCountA + 1}',
+                allowSpawn: true,
+              );
+            },
+          );
+          await harness.startCaster(
+            id: 'host-b',
+            title: 'linux-gpu',
+            allowSpawn: true,
+            onSpawnRequested: spawnOnHostB,
+          );
+          await harness.startCaster(
+            id: 'fixed-c',
+            title: 'htop',
+            allowSpawn: false,
+          );
+        });
+
+        final localDriver = _WidgetFakeLocalHostDriver(harness: harness);
+        FtermWorkspaceController? workspace;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(token: harness.token),
+            channelFactory: harness.openClientChannel,
+            localHostDriver: localDriver,
+            settingsStorage: _MemSettings(),
+            resizeDebounce: Duration.zero,
+            platformOverride: TargetPlatform.macOS,
+            isWebOverride: false,
+            onWorkspaceCreated: (ws) => workspace = ws,
+          ),
+        );
+        await settleCastApp(tester);
+
+        // Starts on a local desktop shell tab.
+        expect(workspace!.focusedPane!.isLocal, isTrue);
+
+        // Right-clicking '+' on a local tab lists New Local Shell, every
+        // spawnable remote session, and Sessions & Shells (excluding fixed-c).
+        await tester.tap(
+          find.byKey(const ValueKey('fterm-new-tab-button')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('new-tab-menu-local')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('new-tab-menu-remote-host-a')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('new-tab-menu-remote-host-b')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('new-tab-menu-remote-fixed-c')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('new-tab-menu-sessions')),
+          findsOneWidget,
+        );
+
+        // Choosing host-b spawns a remote shell on host-b and focuses it.
+        await tester.tap(
+          find.byKey(const ValueKey('new-tab-menu-remote-host-b')),
+        );
+        await settleCastApp(tester, cycles: 5);
+
+        expect(spawnCountA, equals(0));
+        expect(spawnCountB, equals(1));
+        expect(
+          workspace!.focusedPane!.remoteSessionId,
+          equals(const SessionId('spawned-b-1')),
+        );
+
+        // Now focused on a spawnable remote tab: right-clicking '+' targets
+        // the active tab's host directly instead of listing every host.
+        await tester.tap(
+          find.byKey(const ValueKey('fterm-new-tab-button')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('new-tab-menu-remote-spawned-b-1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('new-tab-menu-remote-host-a')),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('new-tab-menu-remote-spawned-b-1')),
+        );
+        await settleCastApp(tester, cycles: 5);
+
+        expect(spawnCountB, equals(2));
+        expect(
+          workspace!.focusedPane!.remoteSessionId,
+          equals(const SessionId('spawned-b-2')),
+        );
+
+        // Command Palette '>' mode executes New Remote Shell on active tab host
+        // as well as per-session spawn for another host.
+        workspace!.openCommandPalette(initialInput: '>new remote');
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('palette-item-workspace.new_remote_shell')),
+        );
+        await settleCastApp(tester, cycles: 5);
+
+        expect(spawnCountB, equals(3));
+        expect(
+          workspace!.focusedPane!.remoteSessionId,
+          equals(const SessionId('spawned-b-3')),
+        );
+
+        workspace!.openCommandPalette(initialInput: '>new remote mac-build');
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(
+            const ValueKey('palette-item-workspace.new_remote_shell.host-a'),
+          ),
+        );
+        await settleCastApp(tester, cycles: 5);
+
+        expect(spawnCountA, equals(1));
+        expect(
+          workspace!.focusedPane!.remoteSessionId,
+          equals(const SessionId('spawned-a-1')),
+        );
+
+        // Primary click on '+' still opens a local desktop shell tab.
+        final tabsBeforePrimary = workspace!.tabs.length;
+        await tester.tap(find.byKey(const ValueKey('fterm-new-tab-button')));
+        await settleCastApp(tester);
+        expect(workspace!.tabs, hasLength(tabsBeforePrimary + 1));
+        expect(workspace!.focusedPane!.isLocal, isTrue);
+
+        // Colliding default remote titles are disambiguated with session IDs
+        // when listed from a local tab.
+        await tester.runAsync(() async {
+          await harness.startCaster(
+            id: 'dup-1',
+            title: 'zsh',
+            allowSpawn: true,
+            onSpawnRequested: () async {},
+          );
+          await harness.startCaster(
+            id: 'dup-2',
+            title: 'zsh',
+            allowSpawn: true,
+            onSpawnRequested: () async {},
+          );
+        });
+        await settleCastApp(tester, cycles: 4);
+
+        await tester.tap(
+          find.byKey(const ValueKey('fterm-new-tab-button')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('New Remote Shell: zsh (dup-1)'), findsOneWidget);
+        expect(find.text('New Remote Shell: zsh (dup-2)'), findsOneWidget);
+        expect(find.text('New Remote Shell: mac-build'), findsOneWidget);
+
+        // Tap New Local Shell from the open '+' context menu.
+        final tabsBeforeMenuLocal = workspace!.tabs.length;
+        await tester.tap(find.byKey(const ValueKey('new-tab-menu-local')));
+        await settleCastApp(tester);
+        expect(workspace!.tabs, hasLength(tabsBeforeMenuLocal + 1));
+        expect(workspace!.focusedPane!.isLocal, isTrue);
+
+        await tester.tap(
+          find.byKey(const ValueKey('fterm-new-tab-button')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('new-tab-menu-sessions')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-sessionPicker')),
+          findsOneWidget,
+        );
+
+        await tester.runAsync(() => workspace!.dispose());
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(harness.dispose);
+      },
+    );
   });
 }
 

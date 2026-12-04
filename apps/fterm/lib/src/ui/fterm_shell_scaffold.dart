@@ -22,6 +22,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:termui/terminal/event.dart' as ev;
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
+import 'package:termui_cast_protocol/termui_cast_protocol.dart'
+    show SessionId, SessionSummary;
 import 'package:termui_flutter/termui_flutter.dart';
 
 import '../automation/automation_models.dart';
@@ -83,6 +85,24 @@ enum _TabContextAction {
   previewOff,
   renameTab,
   closeTab,
+}
+
+sealed class _NewTabMenuAction {
+  const _NewTabMenuAction();
+}
+
+final class _NewLocalShellMenuAction extends _NewTabMenuAction {
+  const _NewLocalShellMenuAction();
+}
+
+final class _SpawnRemoteShellMenuAction extends _NewTabMenuAction {
+  final SessionId sessionId;
+
+  const _SpawnRemoteShellMenuAction(this.sessionId);
+}
+
+final class _OpenSessionsPickerMenuAction extends _NewTabMenuAction {
+  const _OpenSessionsPickerMenuAction();
 }
 
 final class _FtermShellScaffoldState extends State<FtermShellScaffold>
@@ -1892,12 +1912,12 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         _buildShareActionButton(focused, theme),
       _chromeIconButton(
         key: const ValueKey('fterm-new-tab-button'),
-        tooltip: widget.workspace.isDesktopHost
-            ? 'New local shell'
-            : 'Sessions & relay',
+        tooltip: _newTabButtonTooltip(),
         icon: Icons.add,
         color: fg.withValues(alpha: 0.75),
         onTap: _onNewTabActionPressed,
+        onSecondaryTapDown: (details) =>
+            unawaited(_showNewTabContextMenu(details.globalPosition)),
       ),
       _chromeIconButton(
         key: const ValueKey('fterm-mute-toggle'),
@@ -2213,6 +2233,16 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     );
   }
 
+  String _newTabButtonTooltip() {
+    if (!widget.workspace.isDesktopHost) {
+      return 'Sessions & relay';
+    }
+    if (widget.workspace.spawnableRemoteSessions.isNotEmpty) {
+      return 'New local shell (right-click for remote)';
+    }
+    return 'New local shell';
+  }
+
   void _onNewTabActionPressed() {
     if (widget.workspace.isDesktopHost) {
       unawaited(widget.workspace.openLocalShellTab());
@@ -2221,15 +2251,109 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     widget.workspace.setOverlay(FtermOverlay.sessionPicker);
   }
 
+  Future<void> _showNewTabContextMenu(Offset globalPosition) async {
+    final overlayObj = Overlay.maybeOf(context)?.context.findRenderObject();
+    if (overlayObj is! RenderBox) return;
+    final action = await showMenu<_NewTabMenuAction>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
+        Offset.zero & overlayObj.size,
+      ),
+      items: _buildNewTabContextMenuItems(),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case _NewLocalShellMenuAction():
+        unawaited(widget.workspace.openLocalShellTab());
+      case _SpawnRemoteShellMenuAction(:final sessionId):
+        widget.workspace.requestRemoteShellSpawn(sessionId);
+      case _OpenSessionsPickerMenuAction():
+        widget.workspace.setOverlay(FtermOverlay.sessionPicker);
+    }
+  }
+
+  List<PopupMenuEntry<_NewTabMenuAction>> _buildNewTabContextMenuItems() {
+    final ws = widget.workspace;
+    final remoteItems = _buildNewTabRemoteMenuItems(
+      ws.activeTabSpawnableRemoteSession,
+      ws.spawnableRemoteSessions,
+    );
+    return <PopupMenuEntry<_NewTabMenuAction>>[
+      if (ws.isDesktopHost)
+        const PopupMenuItem<_NewTabMenuAction>(
+          key: ValueKey('new-tab-menu-local'),
+          value: _NewLocalShellMenuAction(),
+          child: Text('New Local Shell'),
+        ),
+      if (ws.isDesktopHost && remoteItems.isNotEmpty) const PopupMenuDivider(),
+      ...remoteItems,
+      if (ws.isDesktopHost || remoteItems.isNotEmpty) const PopupMenuDivider(),
+      const PopupMenuItem<_NewTabMenuAction>(
+        key: ValueKey('new-tab-menu-sessions'),
+        value: _OpenSessionsPickerMenuAction(),
+        child: Text('Sessions & Shells...'),
+      ),
+    ];
+  }
+
+  List<PopupMenuEntry<_NewTabMenuAction>> _buildNewTabRemoteMenuItems(
+    SessionSummary? activeRemote,
+    List<SessionSummary> spawnable,
+  ) {
+    if (activeRemote != null) {
+      final label = _remoteSessionLabel(activeRemote);
+      return <PopupMenuEntry<_NewTabMenuAction>>[
+        PopupMenuItem<_NewTabMenuAction>(
+          key: ValueKey('new-tab-menu-remote-${activeRemote.id.value}'),
+          value: _SpawnRemoteShellMenuAction(activeRemote.id),
+          child: Text('New Remote Shell ($label)'),
+        ),
+      ];
+    }
+    final labelCounts = <String, int>{};
+    for (final session in spawnable) {
+      final label = _remoteSessionLabel(session);
+      labelCounts[label] = (labelCounts[label] ?? 0) + 1;
+    }
+    return <PopupMenuEntry<_NewTabMenuAction>>[
+      for (final session in spawnable)
+        PopupMenuItem<_NewTabMenuAction>(
+          key: ValueKey('new-tab-menu-remote-${session.id.value}'),
+          value: _SpawnRemoteShellMenuAction(session.id),
+          child: Text(
+            'New Remote Shell: '
+            '${_disambiguatedRemoteLabel(session, labelCounts)}',
+          ),
+        ),
+    ];
+  }
+
+  String _disambiguatedRemoteLabel(
+    SessionSummary session,
+    Map<String, int> labelCounts,
+  ) {
+    final label = _remoteSessionLabel(session);
+    if ((labelCounts[label] ?? 0) > 1 && label != session.id.value) {
+      return '$label (${session.id.value})';
+    }
+    return label;
+  }
+
+  String _remoteSessionLabel(SessionSummary session) {
+    final trimmed = session.title.trim();
+    return trimmed.isNotEmpty ? trimmed : session.id.value;
+  }
+
   Widget _chromeIconButton({
     required Key key,
     required String tooltip,
     required IconData icon,
     required Color color,
     required VoidCallback onTap,
-  }) => Tooltip(
-    message: tooltip,
-    child: InkWell(
+    GestureTapDownCallback? onSecondaryTapDown,
+  }) {
+    final button = InkWell(
       key: key,
       onTap: onTap,
       child: SizedBox(
@@ -2237,8 +2361,18 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         height: tabBarHeight,
         child: Icon(icon, size: 14, color: color),
       ),
-    ),
-  );
+    );
+    return Tooltip(
+      message: tooltip,
+      child: onSecondaryTapDown == null
+          ? button
+          : GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onSecondaryTapDown: onSecondaryTapDown,
+              child: button,
+            ),
+    );
+  }
 
   Color _chromeBackground(tui.TerminalColorTheme theme) {
     final bg = Color(theme.background.argb);

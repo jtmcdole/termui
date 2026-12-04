@@ -118,6 +118,7 @@ List<PaletteItem> buildPaletteCommands(PaletteContext context) {
       ws,
       caps,
     ),
+    ..._buildRemoteSpawnCommands(context),
     ..._buildThemeCommands(context),
     ...projectDescriptorsToPaletteItems(appearanceSettingDescriptors, ws, caps),
     ...projectDescriptorsToPaletteItems(appearanceActionDescriptors, ws, caps),
@@ -665,6 +666,52 @@ String _resolvePaneLabel(
   return 'shell';
 }
 
+List<PaletteItem> _buildRemoteSpawnCommands(PaletteContext ctx) {
+  final ws = ctx.workspace;
+  final spawnable = ws.spawnableRemoteSessions;
+  if (spawnable.isEmpty) return const <PaletteItem>[];
+  final active = ws.activeTabSpawnableRemoteSession;
+  return <PaletteItem>[
+    if (active != null)
+      PaletteItem(
+        id: 'workspace.new_remote_shell',
+        category: 'Workspace',
+        title: 'New Remote Shell',
+        subtitle: 'Active tab: ${_remoteSessionDisplayLabel(active)}',
+        keywords:
+            'new tab remote shell pty spawn cast relay '
+            '${active.id.value} ${_remoteSessionDisplayLabel(active)}',
+        icon: Icons.add_box_outlined,
+        onExecute: () => ws.requestRemoteShellSpawn(active.id),
+      ),
+    for (final session in spawnable)
+      if (active == null || session.id != active.id)
+        _buildRemoteSpawnSessionCommand(ws, session),
+  ];
+}
+
+PaletteItem _buildRemoteSpawnSessionCommand(
+  FtermWorkspaceController ws,
+  SessionSummary session,
+) {
+  final label = _remoteSessionDisplayLabel(session);
+  return PaletteItem(
+    id: 'workspace.new_remote_shell.${session.id.value}',
+    category: 'Workspace',
+    title: 'New Remote Shell: $label',
+    subtitle: '${session.id.value} • ${session.cols}x${session.rows}',
+    keywords:
+        'new tab remote shell pty spawn cast relay ${session.id.value} $label',
+    icon: Icons.add_box_outlined,
+    onExecute: () => ws.requestRemoteShellSpawn(session.id),
+  );
+}
+
+String _remoteSessionDisplayLabel(SessionSummary session) {
+  final trimmed = session.title.trim();
+  return trimmed.isNotEmpty ? trimmed : session.id.value;
+}
+
 List<PaletteItem> _buildQuickSwitchRemoteSessions(PaletteContext ctx) {
   final ws = ctx.workspace;
   final openSessionIds = <SessionId>{
@@ -685,8 +732,7 @@ PaletteItem _buildQuickSwitchRemoteItem(
   SessionSummary session, {
   required bool isOpen,
 }) {
-  final trimmed = session.title.trim();
-  final displayTitle = trimmed.isNotEmpty ? trimmed : session.id.value;
+  final displayTitle = _remoteSessionDisplayLabel(session);
   return PaletteItem(
     id: 'switch.remote.${session.id.value}',
     category: 'Remote',
