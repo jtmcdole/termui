@@ -41,6 +41,10 @@ final class FtermFeedbackOverlay extends StatefulWidget {
   final Future<String?> Function(String basename, Uint8List bytes)?
   onSaveScreenshot;
 
+  /// Optional native file-manager reveal override (defaults to
+  /// [revealFeedbackScreenshot]).
+  final Future<bool> Function(String filePath)? onRevealScreenshot;
+
   /// Optional clipboard writer override (defaults to `Clipboard.setData`).
   final Future<void> Function(String text)? onCopyToClipboard;
 
@@ -56,6 +60,7 @@ final class FtermFeedbackOverlay extends StatefulWidget {
     required this.isWeb,
     this.onCaptureScreenshot,
     this.onSaveScreenshot,
+    this.onRevealScreenshot,
     this.onCopyToClipboard,
     this.platformLabelResolver,
   });
@@ -70,14 +75,14 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
   late final String _platformLabel;
   late Listenable _mergedListenable;
 
-  FeedbackCategory _category = FeedbackCategory.bug;
+  FeedbackCategory _category = .bug;
   bool _includeWorkspaceState = false;
   bool _includeDiagnosticLogs = false;
   bool _showPreview = false;
-  bool _capturingScreenshot = false;
+  bool _screenshotBusy = false;
   ui.Image? _capturedImage;
   List<ScreenshotAnnotation> _screenshotAnnotations = const [];
-  String? _savedScreenshotName;
+  String? _savedScreenshotPath;
   String? _feedbackNotice;
   bool _noticeIsError = false;
 
@@ -110,6 +115,10 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
     _detailsCtrl.dispose();
     super.dispose();
   }
+
+  String? get _savedScreenshotName => _savedScreenshotPath == null
+      ? null
+      : _extractScreenshotBasename(_savedScreenshotPath!);
 
   FtermEnvironmentInfo _buildEnvironment() => FtermEnvironmentInfo(
     metadata: widget.workspace.aboutViewModel.metadata,
@@ -168,10 +177,17 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
       _setNotice('Unable to encode annotated screenshot.', isError: true);
       return;
     }
-    final saver = widget.onSaveScreenshot ?? saveFeedbackScreenshot;
-    final filename =
-        'fterm_screenshot_${clock.now().millisecondsSinceEpoch}.png';
-    final saved = await saver(filename, pngBytes);
+    final String? saved;
+    try {
+      final saver = widget.onSaveScreenshot ?? saveFeedbackScreenshot;
+      final filename =
+          'fterm_screenshot_${clock.now().millisecondsSinceEpoch}.png';
+      saved = await saver(filename, pngBytes);
+    } on Object {
+      if (!mounted) return;
+      _setNotice('Unable to save screenshot file.', isError: true);
+      return;
+    }
     if (!mounted) return;
     if (saved == null || saved.trim().isEmpty) {
       _setNotice('Unable to save screenshot file.', isError: true);
@@ -179,11 +195,40 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
     }
     final trimmedPath = saved.trim();
     setState(() {
-      _savedScreenshotName = _extractScreenshotBasename(trimmedPath);
-      _feedbackNotice =
-          'Saved to $trimmedPath — review before dragging onto the GitHub issue.';
+      _screenshotAnnotations = annotations;
+      _savedScreenshotPath = trimmedPath;
+      _feedbackNotice = widget.isWeb
+          ? 'Downloaded $trimmedPath — review before attaching to the GitHub issue.'
+          : 'Saved screenshot — click the path above to open in your file manager.';
       _noticeIsError = false;
     });
+  }
+
+  Future<void> _handleRevealScreenshot() async {
+    final path = _savedScreenshotPath;
+    if (path == null || widget.isWeb || _screenshotBusy) return;
+    setState(() => _screenshotBusy = true);
+    try {
+      final revealer = widget.onRevealScreenshot ?? revealFeedbackScreenshot;
+      final opened = await revealer(path);
+      if (!mounted) return;
+      _setNotice(
+        opened
+            ? 'Opened screenshot location in file manager.'
+            : 'Unable to open file manager for this screenshot.',
+        isError: !opened,
+      );
+    } on Object {
+      if (!mounted) return;
+      _setNotice(
+        'Unable to open file manager for this screenshot.',
+        isError: true,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _screenshotBusy = false);
+      }
+    }
   }
 
   void _setNotice(String message, {required bool isError}) {
@@ -193,11 +238,18 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
     });
   }
 
+  void _discardUncommittedCapture() {
+    if (_savedScreenshotPath != null) return;
+    _capturedImage?.dispose();
+    _capturedImage = null;
+    _screenshotAnnotations = const [];
+  }
+
   Future<void> _handleCaptureScreenshot() async {
     final capture = widget.onCaptureScreenshot;
-    if (capture == null || _capturingScreenshot) return;
+    if (capture == null || _screenshotBusy) return;
     setState(() {
-      _capturingScreenshot = true;
+      _screenshotBusy = true;
       _feedbackNotice = null;
       _noticeIsError = false;
     });
@@ -218,14 +270,7 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
         initialAnnotations: _screenshotAnnotations,
       );
       if (!mounted) return;
-      if (edited == null) {
-        if (_savedScreenshotName == null) {
-          _capturedImage?.dispose();
-          _capturedImage = null;
-        }
-        return;
-      }
-      setState(() => _screenshotAnnotations = edited);
+      if (edited == null) return;
       await _saveAnnotatedScreenshot(image, edited);
     } on Object {
       if (!mounted) return;
@@ -234,8 +279,9 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
         isError: true,
       );
     } finally {
+      _discardUncommittedCapture();
       if (mounted) {
-        setState(() => _capturingScreenshot = false);
+        setState(() => _screenshotBusy = false);
       }
     }
   }
@@ -251,16 +297,10 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
     try {
       await _copyText(payload.fullMarkdown);
       if (!mounted) return;
-      setState(() {
-        _feedbackNotice = 'Copied issue report markdown to clipboard.';
-        _noticeIsError = false;
-      });
+      _setNotice('Copied issue report markdown to clipboard.', isError: false);
     } on Object {
       if (!mounted) return;
-      setState(() {
-        _feedbackNotice = 'Unable to copy report to clipboard.';
-        _noticeIsError = true;
-      });
+      _setNotice('Unable to copy report to clipboard.', isError: true);
     }
   }
 
@@ -277,17 +317,19 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
     }
     widget.onOpenUrl(payload.uri);
     if (!mounted) return;
-    setState(() {
-      if (payload.bodyTruncated && !copied) {
-        _feedbackNotice = 'Opened GitHub issue, but clipboard copy failed — click Copy Report.';
-        _noticeIsError = true;
-      } else {
-        _feedbackNotice = payload.bodyTruncated
+    if (payload.bodyTruncated && !copied) {
+      _setNotice(
+        'Opened GitHub issue, but clipboard copy failed — click Copy Report.',
+        isError: true,
+      );
+    } else {
+      _setNotice(
+        payload.bodyTruncated
             ? 'Opened GitHub issue — full diagnostics copied to clipboard.'
-            : 'Opened pre-filled GitHub issue in your browser.';
-        _noticeIsError = false;
-      }
-    });
+            : 'Opened pre-filled GitHub issue in your browser.',
+        isError: false,
+      );
+    }
   }
 
   void _onFieldChanged(String _) {
@@ -310,8 +352,8 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
           padding: const EdgeInsets.all(16),
           child: FocusTraversalGroup(
             child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: .min,
+              crossAxisAlignment: .stretch,
               children: [
                 buildFtermOverlayHeader(
                   title: 'Send Feedback & Report Issue',
@@ -322,8 +364,8 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
                 Flexible(
                   child: SingleChildScrollView(
                     child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: .min,
+                      crossAxisAlignment: .stretch,
                       children: [
                         Text(
                           'Opens a pre-filled GitHub issue in your browser. '
@@ -390,6 +432,16 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
                     ),
                   ),
                 ),
+                if (_savedScreenshotPath case final savedPath?) ...[
+                  const SizedBox(height: 8),
+                  _ScreenshotAttachmentBar(
+                    palette: p,
+                    isWeb: widget.isWeb,
+                    savedPath: savedPath,
+                    busy: _screenshotBusy,
+                    onRevealPath: () => unawaited(_handleRevealScreenshot()),
+                  ),
+                ],
                 if (_feedbackNotice case final notice?) ...[
                   const SizedBox(height: 8),
                   _FeedbackNoticeBanner(
@@ -401,8 +453,8 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
                 const SizedBox(height: 10),
                 _FeedbackActionBar(
                   canScreenshot: canScreenshot,
-                  capturingScreenshot: _capturingScreenshot,
-                  hasCapturedScreenshot: _capturedImage != null,
+                  capturingScreenshot: _screenshotBusy,
+                  hasCapturedScreenshot: _savedScreenshotPath != null,
                   onCaptureScreenshot: () =>
                       unawaited(_handleCaptureScreenshot()),
                   onCopyReport: () => unawaited(_handleCopyReport()),
@@ -434,6 +486,85 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
       borderSide: BorderSide(color: palette.border),
     ),
   );
+}
+
+final class _ScreenshotAttachmentBar extends StatelessWidget {
+  final FtermOverlayPalette palette;
+  final bool isWeb;
+  final String savedPath;
+  final bool busy;
+  final VoidCallback onRevealPath;
+
+  const _ScreenshotAttachmentBar({
+    required this.palette,
+    required this.isWeb,
+    required this.savedPath,
+    required this.busy,
+    required this.onRevealPath,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: const ValueKey('feedback-screenshot-bar'),
+      color: palette.surfaceAlt,
+      clipBehavior: .antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(6),
+        side: BorderSide(color: palette.border),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: isWeb
+            ? Row(
+                children: [
+                  Icon(Icons.image_outlined, size: 14, color: palette.muted),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      savedPath,
+                      overflow: .ellipsis,
+                      style: TextStyle(color: palette.foreground, fontSize: 11),
+                    ),
+                  ),
+                ],
+              )
+            : Tooltip(
+                message: 'Open in file manager',
+                child: InkWell(
+                  key: const ValueKey('feedback-reveal-screenshot'),
+                  onTap: busy ? null : onRevealPath,
+                  borderRadius: BorderRadius.circular(4),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.folder_open_outlined,
+                          size: 14,
+                          color: palette.accent,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            savedPath,
+                            overflow: .ellipsis,
+                            style: TextStyle(
+                              color: palette.accent,
+                              fontSize: 11,
+                              decoration: .underline,
+                              decorationColor: palette.accent,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
 }
 
 final class _FeedbackCategorySelector extends StatelessWidget {
@@ -484,13 +615,13 @@ final class _FeedbackDiagnosticToggles extends StatelessWidget {
   Widget build(BuildContext context) {
     final hasLogs = logCount > 0;
     return Column(
-      mainAxisSize: MainAxisSize.min,
+      mainAxisSize: .min,
       children: [
         CheckboxListTile(
           key: const ValueKey('feedback-include-state'),
           dense: true,
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
+          contentPadding: .zero,
+          controlAffinity: .leading,
           title: const Text(
             'Include workspace state (tabs, layout, theme, PTY size)',
             style: TextStyle(fontSize: 11.5),
@@ -501,8 +632,8 @@ final class _FeedbackDiagnosticToggles extends StatelessWidget {
         CheckboxListTile(
           key: const ValueKey('feedback-include-logs'),
           dense: true,
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
+          contentPadding: .zero,
+          controlAffinity: .leading,
           title: Text(
             hasLogs
                 ? 'Include recent event codes ($logCount, no text/URLs)'
@@ -538,11 +669,11 @@ final class _FeedbackPreviewSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: .min,
+      crossAxisAlignment: .stretch,
       children: [
         Align(
-          alignment: Alignment.centerLeft,
+          alignment: .centerLeft,
           child: TextButton.icon(
             key: const ValueKey('feedback-toggle-preview'),
             onPressed: onToggle,
@@ -643,7 +774,7 @@ final class _FeedbackActionBar extends StatelessWidget {
         ? 'Edit Screenshot'
         : 'Screenshot...';
     return Wrap(
-      alignment: WrapAlignment.end,
+      alignment: .end,
       spacing: 8,
       runSpacing: 8,
       children: [
@@ -699,7 +830,7 @@ final class _EnvironmentSummaryChip extends StatelessWidget {
           Expanded(
             child: Text(
               summary,
-              overflow: TextOverflow.ellipsis,
+              overflow: .ellipsis,
               style: TextStyle(color: palette.foreground, fontSize: 11),
             ),
           ),

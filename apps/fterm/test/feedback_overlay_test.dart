@@ -1,4 +1,5 @@
-import 'dart:io' show Directory, File;
+import 'dart:io'
+    show Directory, File, ProcessException, ProcessResult, ProcessStartMode;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -11,6 +12,7 @@ import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/feedback/diagnostic_log.dart';
 import 'package:fterm/src/feedback/feedback_models.dart';
 import 'package:fterm/src/feedback/feedback_platform_io.dart';
+import 'package:fterm/src/feedback/feedback_screenshot.dart';
 import 'package:fterm/src/feedback/feedback_screenshot_io.dart';
 import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/fterm_app.dart';
@@ -22,7 +24,6 @@ import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
-import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
     show
         CastClientRepository,
@@ -33,12 +34,153 @@ import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 
 import 'support/app_three_way_harness.dart';
 
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() condition, {
+  required String description,
+  Duration timeout = const Duration(seconds: 5),
+  Duration step = const Duration(milliseconds: 20),
+}) async {
+  final stopwatch = Stopwatch()..start();
+  while (!condition()) {
+    if (stopwatch.elapsed >= timeout) {
+      fail('Timed out after $timeout waiting for $description');
+    }
+    await tester.runAsync(() => Future<void>.delayed(step));
+    await tester.pump();
+  }
+}
+
+Future<ui.Image> _createSyntheticPaneImage({
+  int width = 200,
+  int height = 120,
+}) async {
+  final recorder = ui.PictureRecorder();
+  final rect = Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
+  Canvas(
+    recorder,
+    rect,
+  ).drawRect(rect, Paint()..color = const Color(0xFF102030));
+  final picture = recorder.endRecording();
+  try {
+    return await picture.toImage(width, height);
+  } finally {
+    picture.dispose();
+  }
+}
+
+Future<FtermWorkspaceController> _startFocusedWorkspace(
+  WidgetTester tester, {
+  required String casterTitle,
+}) async {
+  final harness = AppThreeWayWsHarness();
+  await tester.runAsync(
+    () => harness.startCaster(id: 's1', title: casterTitle),
+  );
+  addTearDown(() => tester.runAsync(harness.dispose));
+
+  final ws = FtermWorkspaceController(
+    launchConfig: CastLaunchConfig(token: harness.token),
+    repository: CastClientRepository(
+      transport: WsClientTransport(
+        serverUri: CastLaunchConfig.defaultServerUri,
+        token: harness.token,
+        channelFactory: harness.openClientChannel,
+      ),
+    ),
+    localHostDriver: createLocalHostDriver(),
+    audioController: FtermAudioController(),
+    storage: _MemorySettingsStorage(),
+    updateService: createPlatformUpdateService(),
+    aboutService: const WebAboutService(
+      compileTimeMetadataOverride: FtermBuildMetadata(version: '0.10.3'),
+    ),
+    resizeDebounce: .zero,
+  );
+  addTearDown(() => tester.runAsync(ws.dispose));
+  await tester.runAsync(() async {
+    await ws.start();
+    final sw = Stopwatch()..start();
+    while (ws.focusedPane == null && sw.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  });
+  expect(ws.focusedPane, isNotNull);
+  return ws;
+}
+
+Future<void> _mountFeedbackOverlay(
+  WidgetTester tester, {
+  required FtermWorkspaceController workspace,
+  Key? overlayKey,
+  bool isWeb = false,
+  void Function(Uri)? onOpenUrl,
+  Future<ui.Image?> Function()? onCaptureScreenshot,
+  Future<String?> Function(String, Uint8List)? onSaveScreenshot,
+  Future<bool> Function(String)? onRevealScreenshot,
+  Future<void> Function(String)? onCopyToClipboard,
+  String Function()? platformLabelResolver,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(1280, 820));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  final palette = FtermOverlayPalette.fromTerminalTheme(
+    workspace.activeTerminalTheme,
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 560,
+            height: 620,
+            child: FtermFeedbackOverlay(
+              key: overlayKey,
+              workspace: workspace,
+              palette: palette,
+              onOpenUrl: onOpenUrl ?? (_) {},
+              isWeb: isWeb,
+              onCaptureScreenshot: onCaptureScreenshot,
+              onSaveScreenshot: onSaveScreenshot,
+              onRevealScreenshot: onRevealScreenshot,
+              onCopyToClipboard: onCopyToClipboard,
+              platformLabelResolver: platformLabelResolver,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openScreenshotEditor(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('feedback-save-screenshot')));
+  await tester.pump();
+  await _pumpUntil(
+    tester,
+    () => find
+        .byKey(const ValueKey('fterm-screenshot-editor'))
+        .evaluate()
+        .isNotEmpty,
+    description: 'screenshot editor dialog',
+  );
+  await tester.pumpAndSettle();
+}
+
 void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     await loadCastFonts();
   });
 
+  _registerPlatformAndRevealTests();
+  _registerPayloadTests();
+  _registerWorkspaceDiagnosticTests();
+  _registerFeedbackOverlayWidgetTests();
+}
+
+void _registerPlatformAndRevealTests() {
   group('FtermDiagnosticLog, platform labels, and screenshot saver', () {
     test('FtermDiagnosticLog uses injected Clock, records allowlisted event codes, and enforces ring-buffer capacity', () {
       var tick = 0;
@@ -48,10 +190,10 @@ void main() {
       );
       addTearDown(log.dispose);
 
-      log.record(DiagnosticEventKind.relayConnectFailed);
-      log.record(DiagnosticEventKind.relayAuthFailed);
-      log.record(DiagnosticEventKind.localShareFailed);
-      log.record(DiagnosticEventKind.updateError);
+      log.record(.relayConnectFailed);
+      log.record(.relayAuthFailed);
+      log.record(.localShareFailed);
+      log.record(.updateError);
 
       expect(log.length, equals(3));
       expect(
@@ -116,7 +258,6 @@ void main() {
       final tempDir = Directory(p.join(sandbox.path, 'tmp'))..createSync();
       final pngBytes = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]);
 
-      // 1. Writes into ~/Downloads when present.
       final savedInDownloads = await savePlatformFeedbackScreenshot(
         'shot_1.png',
         pngBytes,
@@ -126,7 +267,6 @@ void main() {
       expect(savedInDownloads, equals(p.join(downloadsDir.path, 'shot_1.png')));
       expect(File(savedInDownloads!).readAsBytesSync(), equals(pngBytes));
 
-      // 2. Falls back to tempDirectory when Downloads does not exist.
       downloadsDir.deleteSync(recursive: true);
       final savedInTemp = await savePlatformFeedbackScreenshot(
         'nested/dir/shot_2.png',
@@ -137,7 +277,6 @@ void main() {
       expect(savedInTemp, equals(p.join(tempDir.path, 'shot_2.png')));
       expect(File(savedInTemp!).readAsBytesSync(), equals(pngBytes));
 
-      // 3. Rejects empty / dot filenames.
       expect(
         await savePlatformFeedbackScreenshot(
           '..',
@@ -148,8 +287,213 @@ void main() {
         isNull,
       );
     });
-  });
 
+    test('revealPlatformFeedbackScreenshot canonicalizes paths and dispatches native file managers across Windows, macOS, and Linux', () async {
+      final channelCalls = <({String method, Map<String, Object?> args})>[];
+      final startedCalls =
+          <({String exe, List<String> args, ProcessStartMode mode})>[];
+      final runCalls = <({String exe, List<String> args})>[];
+
+      // 1. Windows uses fterm/window revealFile (SHOpenFolderAndSelectItems) first.
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          r'C:\Users\alice/Downloads/a,b 1.png',
+          operatingSystem: 'windows',
+          fileExists: (_) async => true,
+          channelInvoker: (method, args) async {
+            channelCalls.add((method: method, args: args));
+            return true;
+          },
+          processStarter: (exe, args, {mode = .normal}) async {
+            startedCalls.add((exe: exe, args: args, mode: mode));
+            return Object();
+          },
+        ),
+        isTrue,
+      );
+      expect(channelCalls.single.method, equals('revealFile'));
+      expect(
+        channelCalls.single.args['path'],
+        equals(r'C:\Users\alice\Downloads\a,b 1.png'),
+      );
+      expect(startedCalls, isEmpty);
+
+      // 2. Windows falls back to detached explorer.exe /select, when channel returns false or throws.
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          'shot.png',
+          operatingSystem: 'windows',
+          workingDirectory: r'C:\Users\alice\Downloads',
+          fileExists: (_) async => true,
+          channelInvoker: (_, _) async =>
+              throw const ProcessException('win', []),
+          processStarter: (exe, args, {mode = .normal}) async {
+            startedCalls.add((exe: exe, args: args, mode: mode));
+            return Object();
+          },
+        ),
+        isTrue,
+      );
+      expect(startedCalls.single.exe, equals('explorer.exe'));
+      expect(
+        startedCalls.single.args,
+        equals(['/select,', r'C:\Users\alice\Downloads\shot.png']),
+      );
+      expect(startedCalls.single.mode, equals(ProcessStartMode.detached));
+
+      // Windows returns false if both channel and explorer.exe fail.
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          r'C:\Users\alice\shot.png',
+          operatingSystem: 'windows',
+          fileExists: (_) async => true,
+          channelInvoker: (_, _) async => false,
+          processStarter: (exe, args, {mode = .normal}) async =>
+              throw const ProcessException('explorer.exe', []),
+        ),
+        isFalse,
+      );
+
+      // 3. macOS runs `open -R` on canonicalized path (preventing `-` flag injection).
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          '-shot.png',
+          operatingSystem: 'macos',
+          workingDirectory: '/Users/alice/Downloads',
+          fileExists: (_) async => true,
+          processRunner: (exe, args) async {
+            runCalls.add((exe: exe, args: args));
+            return ProcessResult(1, 0, '', '');
+          },
+        ),
+        isTrue,
+      );
+      expect(runCalls.single.exe, equals('open'));
+      expect(
+        runCalls.single.args,
+        equals(['-R', '/Users/alice/Downloads/-shot.png']),
+      );
+
+      // macOS returns false on non-zero exit or ProcessException.
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          '/Users/alice/shot.png',
+          operatingSystem: 'macos',
+          fileExists: (_) async => true,
+          processRunner: (_, _) async => ProcessResult(1, 1, '', 'err'),
+        ),
+        isFalse,
+      );
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          '/Users/alice/shot.png',
+          operatingSystem: 'macos',
+          fileExists: (_) async => true,
+          processRunner: (_, _) async =>
+              throw const ProcessException('open', []),
+        ),
+        isFalse,
+      );
+
+      // 4. Linux runs dbus-send with 2s reply timeout and canonical comma-escaped file:// URI.
+      runCalls.clear();
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          'a,b.png',
+          operatingSystem: 'linux',
+          workingDirectory: '/home/alice/Downloads',
+          fileExists: (_) async => true,
+          processRunner: (exe, args) async {
+            runCalls.add((exe: exe, args: args));
+            return ProcessResult(1, 0, '', '');
+          },
+        ),
+        isTrue,
+      );
+      expect(runCalls.single.exe, equals('dbus-send'));
+      expect(runCalls.single.args, contains('--reply-timeout=2000'));
+      expect(
+        runCalls.single.args,
+        contains('array:string:file:///home/alice/Downloads/a%2Cb.png'),
+      );
+
+      // Linux falls back to xdg-open on parent directory if dbus-send throws.
+      runCalls.clear();
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          '/home/alice/Downloads/shot.png',
+          operatingSystem: 'linux',
+          fileExists: (_) async => true,
+          processRunner: (exe, args) async {
+            runCalls.add((exe: exe, args: args));
+            if (exe == 'dbus-send') {
+              throw const ProcessException('dbus-send', []);
+            }
+            return ProcessResult(1, 0, '', '');
+          },
+        ),
+        isTrue,
+      );
+      expect([
+        for (final call in runCalls) call.exe,
+      ], equals(['dbus-send', 'xdg-open']));
+      expect(runCalls.last.args, equals(['/home/alice/Downloads']));
+
+      // Linux returns false when both dbus-send and xdg-open fail.
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          '/home/alice/Downloads/shot.png',
+          operatingSystem: 'linux',
+          fileExists: (_) async => true,
+          processRunner: (exe, _) async => exe == 'dbus-send'
+              ? ProcessResult(1, 1, '', '')
+              : throw const ProcessException('xdg-open', []),
+        ),
+        isFalse,
+      );
+
+      // 5. Rejects empty path, missing file, unknown OS, and uninjected FLUTTER_TEST.
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          '   ',
+          operatingSystem: 'macos',
+          fileExists: (_) async => true,
+          processRunner: (_, _) async => ProcessResult(1, 0, '', ''),
+        ),
+        isFalse,
+      );
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          '/tmp/missing.png',
+          operatingSystem: 'macos',
+          fileExists: (_) async => false,
+          processRunner: (_, _) async => ProcessResult(1, 0, '', ''),
+        ),
+        isFalse,
+      );
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          '/tmp/shot.png',
+          operatingSystem: 'fuchsia',
+          fileExists: (_) async => true,
+          processRunner: (_, _) async => ProcessResult(1, 0, '', ''),
+        ),
+        isFalse,
+      );
+      expect(
+        await revealPlatformFeedbackScreenshot(
+          '/tmp/shot.png',
+          environment: {'FLUTTER_TEST': ''},
+          fileExists: (_) async => true,
+        ),
+        isFalse,
+      );
+      expect(await revealFeedbackScreenshot('/tmp/shot.png'), isFalse);
+    });
+  });
+}
+
+void _registerPayloadTests() {
   group('buildGitHubIssuePayload budget, grapheme safety, and diagnostics', () {
     final env = FtermEnvironmentInfo(
       metadata: FtermBuildMetadata(
@@ -180,7 +524,7 @@ void main() {
     test('keeps default payload minimal and wraps opt-in state and event codes in <details> with zero URLs', () {
       final minimal = buildGitHubIssuePayload(
         draft: const FeedbackDraft(
-          category: FeedbackCategory.bug,
+          category: .bug,
           title: 'Wrapped URL click',
           details: 'Only first row highlights.',
         ),
@@ -204,12 +548,12 @@ void main() {
       final logs = [
         DiagnosticLogEntry(
           timestampUtc: DateTime.utc(2026, 11, 19, 11, 0, 5),
-          kind: DiagnosticEventKind.localShareFailed,
+          kind: .localShareFailed,
         ),
       ];
       final rich = buildGitHubIssuePayload(
         draft: const FeedbackDraft(
-          category: FeedbackCategory.feature,
+          category: .feature,
           title: 'Add feedback button',
           details: 'Pre-fill version metadata.',
           includeWorkspaceState: true,
@@ -236,7 +580,7 @@ void main() {
       expect(rich.fullMarkdown, isNot(contains('https://')));
 
       final general = buildGitHubIssuePayload(
-        draft: const FeedbackDraft(category: FeedbackCategory.general),
+        draft: const FeedbackDraft(category: .general),
         environment: env,
       );
       expect(general.uri.queryParameters.containsKey('labels'), isFalse);
@@ -247,14 +591,13 @@ void main() {
         for (var i = 0; i < 35; i++)
           DiagnosticLogEntry(
             timestampUtc: DateTime.utc(2026, 11, 19, 11, 0, i),
-            kind: DiagnosticEventKind.relayProtocolError,
+            kind: .relayProtocolError,
           ),
       ];
 
-      // 1. Long logs drop <details> first so URL body never leaves unclosed fences.
       final truncated = buildGitHubIssuePayload(
         draft: const FeedbackDraft(
-          category: FeedbackCategory.bug,
+          category: .bug,
           title: 'Long log report',
           details: 'Some details here.',
           includeWorkspaceState: true,
@@ -276,9 +619,8 @@ void main() {
         contains('[11:00:34Z] relay_protocol_error'),
       );
 
-      // 2. Emoji-heavy details never emit U+FFFD replacement chars at any truncation boundary.
       final emojiDraft = FeedbackDraft(
-        category: FeedbackCategory.bug,
+        category: .bug,
         title: '🚀' * 2500,
         details: List<String>.filled(40, '🔥🚀👨‍👩‍👧‍👦').join(' '),
       );
@@ -299,7 +641,9 @@ void main() {
       }
     });
   });
+}
 
+void _registerWorkspaceDiagnosticTests() {
   group('Workspace diagnostic events', () {
     test('FtermWorkspaceController records relayProtocolError, relayDisconnected, and remote buildDiagnosticSummary', () async {
       final harness = AppThreeWayWsHarness();
@@ -319,13 +663,14 @@ void main() {
         audioController: FtermAudioController(),
         storage: _MemorySettingsStorage(),
         updateService: createPlatformUpdateService(),
-        resizeDebounce: Duration.zero,
+        resizeDebounce: .zero,
       );
       addTearDown(ws.dispose);
       await ws.start();
 
-      // Wait deterministically for remote session pane to mount.
-      for (var i = 0; i < 40 && ws.focusedPane == null; i++) {
+      final sw = Stopwatch()..start();
+      while (ws.focusedPane == null &&
+          sw.elapsed < const Duration(seconds: 5)) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
       expect(ws.focusedPane, isNotNull);
@@ -335,7 +680,6 @@ void main() {
       expect(summary.focusedPaneKind, equals('remote session (via relay)'));
       expect(summary.activePtySize, isNotNull);
 
-      // Emit non-fatal protocol error & disconnect events onto repository bus.
       clientMessageReceivedEvent.post(
         ws.repository.bus,
         const ErrorFrame(code: 'rate_limited', message: 'slow down'),
@@ -347,14 +691,13 @@ void main() {
       expect(kinds, contains(DiagnosticEventKind.relayDisconnected));
     });
   });
+}
 
+void _registerFeedbackOverlayWidgetTests() {
   group('FtermFeedbackOverlay widget & entry points', () {
     testWidgets(
       'FtermFeedbackOverlay previews <details>, copies report, opens GitHub, and warns if truncated clipboard copy fails',
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(1280, 820));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-
         final launchedUris = <Uri>[];
         final copiedTexts = <String>[];
         var failClipboard = false;
@@ -371,37 +714,18 @@ void main() {
           ),
         );
         addTearDown(() => tester.runAsync(ws.dispose));
+        ws.diagnosticLog.record(.relayConnectFailed);
 
-        ws.diagnosticLog.record(DiagnosticEventKind.relayConnectFailed);
-        final palette = FtermOverlayPalette.fromTerminalTheme(
-          ws.activeTerminalTheme,
+        await _mountFeedbackOverlay(
+          tester,
+          workspace: ws,
+          onOpenUrl: launchedUris.add,
+          onCopyToClipboard: (text) async {
+            if (failClipboard) throw StateError('clipboard denied');
+            copiedTexts.add(text);
+          },
+          platformLabelResolver: () => 'macOS 15.4',
         );
-
-        await tester.pumpWidget(
-          MaterialApp(
-            debugShowCheckedModeBanner: false,
-            home: Scaffold(
-              body: Center(
-                child: SizedBox(
-                  width: 560,
-                  height: 620,
-                  child: FtermFeedbackOverlay(
-                    workspace: ws,
-                    palette: palette,
-                    onOpenUrl: launchedUris.add,
-                    isWeb: false,
-                    onCopyToClipboard: (text) async {
-                      if (failClipboard) throw StateError('clipboard denied');
-                      copiedTexts.add(text);
-                    },
-                    platformLabelResolver: () => 'macOS 15.4',
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
 
         expect(find.textContaining('fterm v0.5.0'), findsOneWidget);
         expect(find.textContaining('macOS 15.4'), findsOneWidget);
@@ -457,7 +781,6 @@ void main() {
           contains('relay_connect_failed'),
         );
 
-        // When URL body truncates and clipboard fails, show an actionable warning (not a false success).
         failClipboard = true;
         await tester.enterText(
           find.byKey(const ValueKey('feedback-details-field')),
@@ -489,20 +812,18 @@ void main() {
             channelFactory: harness.openClientChannel,
             settingsStorage: _MemorySettingsStorage(),
             onOpenUrl: launchedUris.add,
-            resizeDebounce: Duration.zero,
+            resizeDebounce: .zero,
             onWorkspaceCreated: (ws) => workspace = ws,
           ),
         );
         await settleCastApp(tester);
 
-        // 1. Open About -> tap Send Feedback / Report Issue -> lands on Feedback overlay.
         await tester.tap(find.byKey(const ValueKey('fterm-about-button')));
         await settleCastApp(tester, cycles: 2);
         await tester.tap(find.byKey(const ValueKey('about-send-feedback')));
         await settleCastApp(tester, cycles: 2);
         expect(workspace!.activeOverlay, equals(FtermOverlay.feedback));
 
-        // 2. Dismiss with Escape, then re-open via top chrome feedback button.
         await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
         await settleCastApp(tester, cycles: 2);
@@ -511,33 +832,8 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('fterm-feedback-button')));
         await settleCastApp(tester, cycles: 2);
         expect(workspace!.activeOverlay, equals(FtermOverlay.feedback));
-        expect(
-          find.byKey(const ValueKey('feedback-save-screenshot')),
-          findsOneWidget,
-        );
 
-        // 3. Tap Screenshot... -> opens editor -> drag a blackout -> Save PNG.
-        await tester.tap(
-          find.byKey(const ValueKey('feedback-save-screenshot')),
-        );
-        await tester.pump();
-        for (var i = 0; i < 40; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 25)),
-          );
-          await tester.pump();
-          if (find
-              .byKey(const ValueKey('fterm-screenshot-editor'))
-              .evaluate()
-              .isNotEmpty) {
-            break;
-          }
-        }
-        expect(
-          find.byKey(const ValueKey('fterm-screenshot-editor')),
-          findsOneWidget,
-        );
-        await tester.pump(const Duration(milliseconds: 250));
+        await _openScreenshotEditor(tester);
         final canvasRect = tester.getRect(
           find.byKey(const ValueKey('screenshot-editor-canvas')),
         );
@@ -550,27 +846,21 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey('screenshot-editor-save')));
         await tester.pump();
-        for (var i = 0; i < 40; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 25)),
-          );
-          await tester.pump();
-          if (find
-              .byKey(const ValueKey('feedback-status-notice'))
+        await _pumpUntil(
+          tester,
+          () => find
+              .byKey(const ValueKey('feedback-reveal-screenshot'))
               .evaluate()
-              .isNotEmpty) {
-            break;
-          }
-        }
-        final notice = find.byKey(const ValueKey('feedback-status-notice'));
-        expect(notice, findsOneWidget);
-        final noticeText = tester.widget<Text>(
-          find.descendant(of: notice, matching: find.byType(Text)),
+              .isNotEmpty,
+          description: 'saved screenshot reveal link',
         );
-        final savedMatch = RegExp(r'Saved to (.+?) —')
-            .firstMatch(noticeText.data ?? '');
-        expect(savedMatch, isNotNull);
-        final savedFile = File(savedMatch!.group(1)!);
+        final revealLink = find.byKey(
+          const ValueKey('feedback-reveal-screenshot'),
+        );
+        final savedPathText = tester.widget<Text>(
+          find.descendant(of: revealLink, matching: find.byType(Text)),
+        );
+        final savedFile = File(savedPathText.data!);
         expect(savedFile.existsSync(), isTrue);
         addTearDown(() async {
           if (savedFile.existsSync()) await savedFile.delete();
@@ -580,115 +870,62 @@ void main() {
     );
 
     testWidgets(
-      'Screenshot editor attaches basename only to Markdown, preserves edits on reopen, and surfaces failures cleanly',
+      'Screenshot editor attaches basename only to Markdown, preserves edits on reopen, handles Cancel cleanly, and surfaces save/capture failures',
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(1280, 820));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-
-        final harness = AppThreeWayWsHarness();
-        await tester.runAsync(
-          () => harness.startCaster(id: 's1', title: 'shot-shell'),
+        final ws = await _startFocusedWorkspace(
+          tester,
+          casterTitle: 'shot-shell',
         );
-        addTearDown(() => tester.runAsync(harness.dispose));
-
         final launchedUris = <Uri>[];
         final savedPngSizes = <int>[];
+        var captureCalls = 0;
         var shouldThrowOnCapture = false;
+        var shouldThrowOnSave = false;
 
-        final ws = FtermWorkspaceController(
-          launchConfig: CastLaunchConfig(token: harness.token),
-          repository: CastClientRepository(
-            transport: WsClientTransport(
-              serverUri: CastLaunchConfig.defaultServerUri,
-              token: harness.token,
-              channelFactory: harness.openClientChannel,
-            ),
-          ),
-          localHostDriver: createLocalHostDriver(),
-          audioController: FtermAudioController(),
-          storage: _MemorySettingsStorage(),
-          updateService: createPlatformUpdateService(),
-          aboutService: const WebAboutService(
-            compileTimeMetadataOverride: FtermBuildMetadata(version: '0.5.0'),
-          ),
-          resizeDebounce: Duration.zero,
-        );
-        addTearDown(() => tester.runAsync(ws.dispose));
-        await tester.runAsync(() async {
-          await ws.start();
-          for (var i = 0; i < 40 && ws.focusedPane == null; i++) {
-            await Future<void>.delayed(const Duration(milliseconds: 10));
-          }
-        });
-
-        final palette = FtermOverlayPalette.fromTerminalTheme(
-          ws.activeTerminalTheme,
-        );
-
-        Future<ui.Image?> captureSyntheticImage() async {
+        Future<ui.Image?> captureImage() async {
+          captureCalls++;
           if (shouldThrowOnCapture) throw StateError('capture failed');
-          final recorder = ui.PictureRecorder();
-          final canvas = Canvas(recorder, const Rect.fromLTWH(0, 0, 200, 120));
-          canvas.drawRect(
-            const Rect.fromLTWH(0, 0, 200, 120),
-            Paint()..color = const Color(0xFF102030),
-          );
-          final picture = recorder.endRecording();
-          try {
-            return await picture.toImage(200, 120);
-          } finally {
-            picture.dispose();
-          }
+          return _createSyntheticPaneImage();
         }
 
-        await tester.pumpWidget(
-          MaterialApp(
-            debugShowCheckedModeBanner: false,
-            home: Scaffold(
-              body: Center(
-                child: SizedBox(
-                  width: 560,
-                  height: 620,
-                  child: FtermFeedbackOverlay(
-                    workspace: ws,
-                    palette: palette,
-                    onOpenUrl: launchedUris.add,
-                    isWeb: false,
-                    onCaptureScreenshot: captureSyntheticImage,
-                    onSaveScreenshot: (_, bytes) async {
-                      savedPngSizes.add(bytes.length);
-                      return r'C:\Users\alice/screenshot_99.png';
-                    },
-                  ),
-                ),
-              ),
-            ),
-          ),
+        await _mountFeedbackOverlay(
+          tester,
+          workspace: ws,
+          onOpenUrl: launchedUris.add,
+          onCaptureScreenshot: captureImage,
+          onSaveScreenshot: (_, bytes) async {
+            if (shouldThrowOnSave) throw StateError('disk full');
+            savedPngSizes.add(bytes.length);
+            return r'C:\Users\alice/screenshot_99.png';
+          },
+        );
+
+        // 1. First-capture Cancel disposes cleanly without FlutterError and
+        // resets uncommitted annotations so the next capture starts fresh.
+        await _openScreenshotEditor(tester);
+        final firstCanvas = tester.getRect(
+          find.byKey(const ValueKey('screenshot-editor-canvas')),
+        );
+        await tester.dragFrom(
+          firstCanvas.center - const Offset(50, 20),
+          const Offset(100, 40),
         );
         await tester.pumpAndSettle();
-
-        // 1. Capture -> drag blackout -> Save PNG.
+        expect(find.textContaining('1 blackout'), findsOneWidget);
         await tester.tap(
-          find.byKey(const ValueKey('feedback-save-screenshot')),
+          find.byKey(const ValueKey('screenshot-editor-cancel')),
         );
-        await tester.pump();
-        for (var i = 0; i < 40; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-          if (find
-              .byKey(const ValueKey('fterm-screenshot-editor'))
-              .evaluate()
-              .isNotEmpty) {
-            break;
-          }
-        }
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // 2. Fresh capture starts with zero stale annotations; failing save
+        // surfaces save error (not capture error) and does not commit edits.
+        shouldThrowOnSave = true;
+        await _openScreenshotEditor(tester);
         expect(
-          find.byKey(const ValueKey('fterm-screenshot-editor')),
+          find.textContaining('No edits — raw pane capture'),
           findsOneWidget,
         );
-        await tester.pumpAndSettle();
         final canvasRect = tester.getRect(
           find.byKey(const ValueKey('screenshot-editor-canvas')),
         );
@@ -698,25 +935,47 @@ void main() {
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('screenshot-editor-save')));
-        for (var i = 0; i < 40; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-          if (find
-              .byKey(const ValueKey('feedback-status-notice'))
+        await _pumpUntil(
+          tester,
+          () => find
+              .textContaining('Unable to save screenshot file')
               .evaluate()
-              .isNotEmpty) {
-            break;
-          }
-        }
+              .isNotEmpty,
+          description: 'save failure notice',
+        );
+        expect(
+          find.byKey(const ValueKey('feedback-reveal-screenshot')),
+          findsNothing,
+        );
+        expect(captureCalls, equals(2));
+
+        // 3. Reopening after failed save triggers a fresh pane capture and commits on success.
+        shouldThrowOnSave = false;
+        await _openScreenshotEditor(tester);
+        expect(captureCalls, equals(3));
+        expect(
+          find.textContaining('No edits — raw pane capture'),
+          findsOneWidget,
+        );
+        await tester.dragFrom(
+          canvasRect.center - const Offset(60, 30),
+          const Offset(120, 60),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('screenshot-editor-save')));
+        await _pumpUntil(
+          tester,
+          () => find
+              .byKey(const ValueKey('feedback-reveal-screenshot'))
+              .evaluate()
+              .isNotEmpty,
+          description: 'saved screenshot link',
+        );
         await tester.pumpAndSettle();
         expect(savedPngSizes, hasLength(1));
         expect(savedPngSizes.single, greaterThan(0));
-        expect(find.textContaining('screenshot_99.png'), findsOneWidget);
         expect(find.text('Edit Screenshot'), findsOneWidget);
 
-        // 2. Markdown uses basename only (no username path leak).
         await tester.tap(find.byKey(const ValueKey('feedback-open-github')));
         await tester.pumpAndSettle();
         expect(launchedUris, hasLength(1));
@@ -724,41 +983,23 @@ void main() {
         expect(body, contains('screenshot_99.png'));
         expect(body, isNot(contains('alice')));
 
-        // 3. Reopening Edit Screenshot preserves prior annotations.
-        await tester.tap(
-          find.byKey(const ValueKey('feedback-save-screenshot')),
-        );
-        await tester.pumpAndSettle();
+        // 4. Reopening Edit Screenshot preserves committed annotations.
+        await _openScreenshotEditor(tester);
         expect(find.textContaining('1 blackout'), findsOneWidget);
         await tester.tap(
           find.byKey(const ValueKey('screenshot-editor-cancel')),
         );
         await tester.pumpAndSettle();
 
-        // 4. Fresh overlay surfaces capture failure cleanly.
+        // 5. Fresh overlay surfaces capture failure cleanly.
         shouldThrowOnCapture = true;
-        await tester.pumpWidget(
-          MaterialApp(
-            debugShowCheckedModeBanner: false,
-            home: Scaffold(
-              body: Center(
-                child: SizedBox(
-                  width: 560,
-                  height: 620,
-                  child: FtermFeedbackOverlay(
-                    key: const ValueKey('failing-feedback-overlay'),
-                    workspace: ws,
-                    palette: palette,
-                    onOpenUrl: launchedUris.add,
-                    isWeb: false,
-                    onCaptureScreenshot: captureSyntheticImage,
-                  ),
-                ),
-              ),
-            ),
-          ),
+        await _mountFeedbackOverlay(
+          tester,
+          overlayKey: const ValueKey('failing-feedback-overlay'),
+          workspace: ws,
+          onOpenUrl: launchedUris.add,
+          onCaptureScreenshot: captureImage,
         );
-        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey('feedback-save-screenshot')),
         );
@@ -767,6 +1008,104 @@ void main() {
           find.textContaining('Unable to capture screenshot'),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'Saved screenshot exposes clickable file-manager reveal on desktop and static filename on Web',
+      (tester) async {
+        final ws = await _startFocusedWorkspace(
+          tester,
+          casterTitle: 'reveal-shell',
+        );
+        final revealedPaths = <String>[];
+        var revealOutcome = 'ok';
+
+        await _mountFeedbackOverlay(
+          tester,
+          workspace: ws,
+          onCaptureScreenshot: () =>
+              _createSyntheticPaneImage(width: 120, height: 80),
+          onSaveScreenshot: (_, _) async =>
+              r'C:\Users\alice\Downloads\fterm_shot.png',
+          onRevealScreenshot: (path) async {
+            revealedPaths.add(path);
+            return switch (revealOutcome) {
+              'throw' => throw StateError('explorer failed'),
+              'false' => false,
+              _ => true,
+            };
+          },
+        );
+
+        await _openScreenshotEditor(tester);
+        await tester.tap(find.byKey(const ValueKey('screenshot-editor-save')));
+        await _pumpUntil(
+          tester,
+          () => find
+              .byKey(const ValueKey('feedback-reveal-screenshot'))
+              .evaluate()
+              .isNotEmpty,
+          description: 'desktop reveal link',
+        );
+
+        final revealFinder = find.byKey(
+          const ValueKey('feedback-reveal-screenshot'),
+        );
+        await tester.tap(revealFinder);
+        await tester.pumpAndSettle();
+        expect(
+          revealedPaths,
+          equals([r'C:\Users\alice\Downloads\fterm_shot.png']),
+        );
+        expect(
+          find.textContaining('Opened screenshot location in file manager'),
+          findsOneWidget,
+        );
+
+        // Reveal returning false or throwing surfaces error notice while keeping path clickable.
+        revealOutcome = 'false';
+        await tester.tap(revealFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Unable to open file manager'),
+          findsOneWidget,
+        );
+
+        revealOutcome = 'throw';
+        await tester.tap(revealFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Unable to open file manager'),
+          findsOneWidget,
+        );
+        expect(revealFinder, findsOneWidget);
+
+        // Web mode shows downloaded filename without clickable file-manager reveal.
+        await _mountFeedbackOverlay(
+          tester,
+          overlayKey: const ValueKey('web-feedback-overlay'),
+          workspace: ws,
+          isWeb: true,
+          onCaptureScreenshot: () =>
+              _createSyntheticPaneImage(width: 120, height: 80),
+          onSaveScreenshot: (_, _) async => 'fterm_web_shot.png',
+        );
+        await _openScreenshotEditor(tester);
+        await tester.tap(find.byKey(const ValueKey('screenshot-editor-save')));
+        await _pumpUntil(
+          tester,
+          () => find
+              .byKey(const ValueKey('feedback-screenshot-bar'))
+              .evaluate()
+              .isNotEmpty,
+          description: 'web screenshot bar',
+        );
+        expect(
+          find.byKey(const ValueKey('feedback-reveal-screenshot')),
+          findsNothing,
+        );
+        expect(find.text('fterm_web_shot.png'), findsOneWidget);
       },
     );
   });
@@ -786,7 +1125,7 @@ FtermWorkspaceController _createWorkspace({
     storage: _MemorySettingsStorage(),
     updateService: createPlatformUpdateService(),
     aboutService: aboutService,
-    initialBrightness: tui.TerminalBrightness.dark,
+    initialBrightness: .dark,
   );
 }
 
