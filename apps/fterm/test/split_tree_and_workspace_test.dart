@@ -1450,6 +1450,91 @@ void _defineWorkspaceControllerTests() {
         equals('Line 10\nLine 11'),
       );
     });
+
+    test('reorderTabs moves tabs forward/backward, preserves active tab by id, and skips no-op notifications', () async {
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      await harness.startCaster(id: 'rt-1', title: 'alpha');
+      await harness.startCaster(id: 'rt-2', title: 'beta');
+      await harness.startCaster(id: 'rt-3', title: 'gamma');
+
+      final workspace = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(token: harness.token),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: CastLaunchConfig.defaultServerUri,
+            token: harness.token,
+            channelFactory: harness.openClientChannel,
+          ),
+          enableReconnect: false,
+        ),
+        localHostDriver: _StubOnlyLocalHostDriver(),
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(workspace.dispose);
+
+      await workspace.start();
+      await _pumpUntil(() => workspace.tabs.length == 3);
+      final [t0, t1, t2] = [for (final tab in workspace.tabs) tab.tabId];
+      workspace.selectTab(0);
+
+      var chromeNotifications = 0;
+      workspace.chromeNotifier.addListener(() => chromeNotifications += 1);
+
+      // No-op moves (including ReorderableListView newIndex == oldIndex + 1)
+      // must not mutate order or spuriously fire chromeNotifier.
+      workspace.reorderTabs(0, 0);
+      workspace.reorderTabs(0, 1);
+      workspace.reorderTabs(-1, 2);
+      workspace.reorderTabs(0, 4);
+      expect(chromeNotifications, equals(0));
+      expect([
+        for (final tab in workspace.tabs) tab.tabId,
+      ], equals([t0, t1, t2]));
+
+      // Forward move: index 0 -> slot 2 puts t0 after t1 ([t1, t0, t2]).
+      workspace.reorderTabs(0, 2);
+      expect([
+        for (final tab in workspace.tabs) tab.tabId,
+      ], equals([t1, t0, t2]));
+      expect(workspace.activeTab?.tabId, equals(t0));
+      expect(workspace.activeTabIndex, equals(1));
+      expect(chromeNotifications, equals(1));
+
+      // Forward move to end: index 1 (t0) -> slot 3 puts t0 at end ([t1, t2, t0]).
+      workspace.reorderTabs(1, 3);
+      expect([
+        for (final tab in workspace.tabs) tab.tabId,
+      ], equals([t1, t2, t0]));
+      expect(workspace.activeTab?.tabId, equals(t0));
+      expect(workspace.activeTabIndex, equals(2));
+
+      // Backward move of an inactive tab (t2 at index 1 -> slot 0) keeps active t0 at index 2.
+      workspace.reorderTabs(1, 0);
+      expect([
+        for (final tab in workspace.tabs) tab.tabId,
+      ], equals([t2, t1, t0]));
+      expect(workspace.activeTab?.tabId, equals(t0));
+      expect(workspace.activeTabIndex, equals(2));
+
+      // Backward move of active tab (t0 at index 2 -> slot 1) tracks activeTabIndex to 1.
+      workspace.reorderTabs(2, 1);
+      expect([
+        for (final tab in workspace.tabs) tab.tabId,
+      ], equals([t2, t0, t1]));
+      expect(workspace.activeTab?.tabId, equals(t0));
+      expect(workspace.activeTabIndex, equals(1));
+
+      // Disposing the workspace makes subsequent reorderTabs calls a no-op.
+      await workspace.dispose();
+      final countBeforeDisposedReorder = chromeNotifications;
+      workspace.reorderTabs(0, 2);
+      expect(chromeNotifications, equals(countBeforeDisposedReorder));
+    });
   });
 }
 
