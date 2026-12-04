@@ -1420,20 +1420,16 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return null;
   }
 
-  /// Best candidate remote session for a top-level "New Remote Shell" action
-  /// (active tab's spawnable remote session if present, else first spawnable
-  /// remote session).
-  SessionSummary? get primarySpawnableRemoteSession {
-    if (activeTabSpawnableRemoteSession case final active?) return active;
+  /// Best candidate remote session identifier for a top-level "New Remote
+  /// Shell" action (active tab's spawnable remote session if present, else
+  /// first spawnable remote session).
+  SessionId? get primarySpawnableRemoteSessionId {
+    if (activeTabSpawnableRemoteSession case final active?) return active.id;
     for (final session in availableRemoteSessions) {
-      if (session.allowSpawn) return session;
+      if (session.allowSpawn) return session.id;
     }
     return null;
   }
-
-  /// Identifier of [primarySpawnableRemoteSession], or `null` if none.
-  SessionId? get primarySpawnableRemoteSessionId =>
-      primarySpawnableRemoteSession?.id;
 
   SessionSummary? _findSpawnableRemoteSession(SessionId? sessionId) {
     if (sessionId == null) return null;

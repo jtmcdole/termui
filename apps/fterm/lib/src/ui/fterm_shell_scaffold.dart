@@ -2311,14 +2311,33 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         ),
       ];
     }
+    final labelCounts = <String, int>{};
+    for (final session in spawnable) {
+      final label = _remoteSessionLabel(session);
+      labelCounts[label] = (labelCounts[label] ?? 0) + 1;
+    }
     return <PopupMenuEntry<_NewTabMenuAction>>[
       for (final session in spawnable)
         PopupMenuItem<_NewTabMenuAction>(
           key: ValueKey('new-tab-menu-remote-${session.id.value}'),
           value: _SpawnRemoteShellMenuAction(session.id),
-          child: Text('New Remote Shell: ${_remoteSessionLabel(session)}'),
+          child: Text(
+            'New Remote Shell: '
+            '${_disambiguatedRemoteLabel(session, labelCounts)}',
+          ),
         ),
     ];
+  }
+
+  String _disambiguatedRemoteLabel(
+    SessionSummary session,
+    Map<String, int> labelCounts,
+  ) {
+    final label = _remoteSessionLabel(session);
+    if ((labelCounts[label] ?? 0) > 1 && label != session.id.value) {
+      return '$label (${session.id.value})';
+    }
+    return label;
   }
 
   String _remoteSessionLabel(SessionSummary session) {

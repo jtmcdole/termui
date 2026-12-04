@@ -2747,7 +2747,8 @@ void main() {
           equals(const SessionId('spawned-b-2')),
         );
 
-        // Command Palette '>' mode executes New Remote Shell on active tab host.
+        // Command Palette '>' mode executes New Remote Shell on active tab host
+        // as well as per-session spawn for another host.
         workspace!.openCommandPalette(initialInput: '>new remote');
         await tester.pumpAndSettle();
         await tester.tap(
@@ -2761,16 +2762,60 @@ void main() {
           equals(const SessionId('spawned-b-3')),
         );
 
-        // Right-click '+' -> New Local Shell and Sessions & Shells actions.
-        final tabsBeforeLocal = workspace!.tabs.length;
+        workspace!.openCommandPalette(initialInput: '>new remote mac-build');
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(
+            const ValueKey('palette-item-workspace.new_remote_shell.host-a'),
+          ),
+        );
+        await settleCastApp(tester, cycles: 5);
+
+        expect(spawnCountA, equals(1));
+        expect(
+          workspace!.focusedPane!.remoteSessionId,
+          equals(const SessionId('spawned-a-1')),
+        );
+
+        // Primary click on '+' still opens a local desktop shell tab.
+        final tabsBeforePrimary = workspace!.tabs.length;
+        await tester.tap(find.byKey(const ValueKey('fterm-new-tab-button')));
+        await settleCastApp(tester);
+        expect(workspace!.tabs, hasLength(tabsBeforePrimary + 1));
+        expect(workspace!.focusedPane!.isLocal, isTrue);
+
+        // Colliding default remote titles are disambiguated with session IDs
+        // when listed from a local tab.
+        await tester.runAsync(() async {
+          await harness.startCaster(
+            id: 'dup-1',
+            title: 'zsh',
+            allowSpawn: true,
+            onSpawnRequested: () async {},
+          );
+          await harness.startCaster(
+            id: 'dup-2',
+            title: 'zsh',
+            allowSpawn: true,
+            onSpawnRequested: () async {},
+          );
+        });
+        await settleCastApp(tester, cycles: 4);
+
         await tester.tap(
           find.byKey(const ValueKey('fterm-new-tab-button')),
           buttons: kSecondaryMouseButton,
         );
         await tester.pumpAndSettle();
+        expect(find.text('New Remote Shell: zsh (dup-1)'), findsOneWidget);
+        expect(find.text('New Remote Shell: zsh (dup-2)'), findsOneWidget);
+        expect(find.text('New Remote Shell: mac-build'), findsOneWidget);
+
+        // Tap New Local Shell from the open '+' context menu.
+        final tabsBeforeMenuLocal = workspace!.tabs.length;
         await tester.tap(find.byKey(const ValueKey('new-tab-menu-local')));
         await settleCastApp(tester);
-        expect(workspace!.tabs, hasLength(tabsBeforeLocal + 1));
+        expect(workspace!.tabs, hasLength(tabsBeforeMenuLocal + 1));
         expect(workspace!.focusedPane!.isLocal, isTrue);
 
         await tester.tap(
