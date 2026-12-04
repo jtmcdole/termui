@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'feedback_screenshot_stub.dart'
+    if (dart.library.js_interop) 'feedback_screenshot_web.dart'
     if (dart.library.io) 'feedback_screenshot_io.dart'
     as platform;
 
@@ -9,3 +10,9 @@ import 'feedback_screenshot_stub.dart'
 /// download on Web), returning the saved local path or filename.
 Future<String?> saveFeedbackScreenshot(String basename, Uint8List bytes) =>
     platform.savePlatformFeedbackScreenshot(basename, bytes);
+
+/// Reveals a saved screenshot [filePath] in the host operating system's native
+/// file manager (Windows Explorer, macOS Finder, Linux file manager), returning
+/// `false` on Web or when the file cannot be opened.
+Future<bool> revealFeedbackScreenshot(String filePath) =>
+    platform.revealPlatformFeedbackScreenshot(filePath);
