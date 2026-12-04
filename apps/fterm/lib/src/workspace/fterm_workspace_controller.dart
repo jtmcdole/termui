@@ -1387,6 +1387,13 @@ final class FtermWorkspaceController extends ChangeNotifier {
       if (!_ownedSharedSessionIds.contains(session.id)) session,
   ];
 
+  /// Remote sessions discovered on the relay (excluding locally shared panes)
+  /// that advertise [SessionSummary.allowSpawn].
+  List<SessionSummary> get spawnableRemoteSessions => [
+    for (final session in availableRemoteSessions)
+      if (session.allowSpawn) session,
+  ];
+
   /// Whether [sessionId] is currently advertised by the relay directory with
   /// [SessionSummary.allowSpawn] enabled.
   bool canSpawnRemoteSession(SessionId sessionId) {
@@ -1396,15 +1403,42 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return false;
   }
 
-  /// Best candidate remote session for a top-level "New Remote Shell" action
-  /// (focused remote pane if spawnable, else first spawnable remote session).
-  SessionId? get primarySpawnableRemoteSessionId {
-    final focusedRemote = focusedPane?.remoteSessionId;
-    if (focusedRemote != null && canSpawnRemoteSession(focusedRemote)) {
-      return focusedRemote;
+  /// Spawnable remote session belonging to the currently active tab (focused
+  /// pane first, then any other pane in the active tab), or `null` when the
+  /// active tab has no spawnable remote pane.
+  SessionSummary? get activeTabSpawnableRemoteSession {
+    final focused = _findSpawnableRemoteSession(focusedPane?.remoteSessionId);
+    if (focused != null) return focused;
+    final tab = activeTab;
+    if (tab == null) return null;
+    for (final paneId in tab.splitTree.paneIds) {
+      final match = _findSpawnableRemoteSession(
+        _panes[paneId]?.remoteSessionId,
+      );
+      if (match != null) return match;
     }
+    return null;
+  }
+
+  /// Best candidate remote session for a top-level "New Remote Shell" action
+  /// (active tab's spawnable remote session if present, else first spawnable
+  /// remote session).
+  SessionSummary? get primarySpawnableRemoteSession {
+    if (activeTabSpawnableRemoteSession case final active?) return active;
     for (final session in availableRemoteSessions) {
-      if (session.allowSpawn) return session.id;
+      if (session.allowSpawn) return session;
+    }
+    return null;
+  }
+
+  /// Identifier of [primarySpawnableRemoteSession], or `null` if none.
+  SessionId? get primarySpawnableRemoteSessionId =>
+      primarySpawnableRemoteSession?.id;
+
+  SessionSummary? _findSpawnableRemoteSession(SessionId? sessionId) {
+    if (sessionId == null) return null;
+    for (final session in availableRemoteSessions) {
+      if (session.id == sessionId && session.allowSpawn) return session;
     }
     return null;
   }

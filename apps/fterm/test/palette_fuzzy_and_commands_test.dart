@@ -1491,4 +1491,123 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(ws.preferences.includePrereleases, equals(!initialPre));
     });
   });
+
+  group('Remote shell spawn commands & active-tab resolution', () {
+    test('lists all spawnable remote sessions on a local tab and prioritizes active tab host on remote tabs', () async {
+      final ws = _createWorkspace();
+      addTearDown(ws.dispose);
+      final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .macOS);
+
+      await ws.openLocalShellTab();
+
+      // No remote sessions -> no remote spawn commands.
+      expect(
+        buildPaletteCommands(ctx)
+            .where((item) => item.id.startsWith('workspace.new_remote_shell')),
+        isEmpty,
+      );
+
+      // Inject 2 spawnable sessions (one blank title) and 1 non-spawnable.
+      clientMessageReceivedEvent.post(
+        ws.repository.bus,
+        SessionDirectoryFrame(
+          sessions: const <SessionSummary>[
+            SessionSummary(
+              id: SessionId('host-a'),
+              title: 'mac-build',
+              cols: 120,
+              rows: 40,
+              allowSpawn: true,
+            ),
+            SessionSummary(
+              id: SessionId('host-b'),
+              title: '   ',
+              cols: 100,
+              rows: 30,
+              allowSpawn: true,
+            ),
+            SessionSummary(
+              id: SessionId('fixed-c'),
+              title: 'htop',
+              cols: 80,
+              rows: 24,
+              allowSpawn: false,
+            ),
+          ],
+        ),
+      );
+
+      // On a local tab: activeTabSpawnableRemoteSession is null; palette
+      // lists every spawnable remote session explicitly and excludes fixed-c.
+      expect(ws.activeTabSpawnableRemoteSession, isNull);
+      expect(
+        ws.primarySpawnableRemoteSessionId,
+        equals(const SessionId('host-a')),
+      );
+      expect(
+        ws.spawnableRemoteSessions.map((s) => s.id),
+        equals(const <SessionId>[SessionId('host-a'), SessionId('host-b')]),
+      );
+
+      final localTabSpawnItems = buildPaletteCommands(ctx)
+          .where((item) => item.id.startsWith('workspace.new_remote_shell'))
+          .toList();
+      expect(
+        localTabSpawnItems.map((i) => i.id),
+        equals(const <String>[
+          'workspace.new_remote_shell.host-a',
+          'workspace.new_remote_shell.host-b',
+        ]),
+      );
+      expect(
+        localTabSpawnItems[0].title,
+        equals('New Remote Shell: mac-build'),
+      );
+      expect(localTabSpawnItems[1].title, equals('New Remote Shell: host-b'));
+
+      // Split the local tab with a remote pane (host-b) and focus back on
+      // the local pane: activeTabSpawnableRemoteSession still finds host-b
+      // via the active tab's sibling pane.
+      final localPaneId = ws.focusedPaneId!;
+      await ws.splitFocusedPane(
+        .horizontal,
+        remoteSessionId: const SessionId('host-b'),
+      );
+      ws.focusPane(localPaneId);
+      expect(
+        ws.activeTabSpawnableRemoteSession?.id,
+        equals(const SessionId('host-b')),
+      );
+      expect(
+        ws.primarySpawnableRemoteSessionId,
+        equals(const SessionId('host-b')),
+      );
+
+      // Open host-a in its own remote tab: primary command targets host-a
+      // and secondary per-session command remains available for host-b.
+      ws.openRemoteSessionTab(const SessionId('host-a'));
+      expect(
+        ws.activeTabSpawnableRemoteSession?.id,
+        equals(const SessionId('host-a')),
+      );
+
+      final remoteTabSpawnItems = buildPaletteCommands(ctx)
+          .where((item) => item.id.startsWith('workspace.new_remote_shell'))
+          .toList();
+      expect(
+        remoteTabSpawnItems.map((i) => i.id),
+        equals(const <String>[
+          'workspace.new_remote_shell',
+          'workspace.new_remote_shell.host-b',
+        ]),
+      );
+      expect(remoteTabSpawnItems[0].title, equals('New Remote Shell'));
+      expect(remoteTabSpawnItems[0].subtitle, equals('Active tab: mac-build'));
+      expect(remoteTabSpawnItems[1].title, equals('New Remote Shell: host-b'));
+
+      // Searching "new remote" surfaces the active tab command first.
+      final queryMatches = queryPaletteCommands(ctx, 'new remote');
+      expect(queryMatches.first.id, equals('workspace.new_remote_shell'));
+    });
+  });
 }
