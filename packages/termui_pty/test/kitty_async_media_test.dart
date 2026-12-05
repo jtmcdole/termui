@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:termui_pty/src/kitty_medium_io.dart'
     hide shutdownKittyMediaWorker;
 import 'package:termui_pty/src/kitty_medium_posix.dart';
+import 'package:termui_pty/src/kitty_shm_macos.dart';
 import 'package:termui_pty/termui_pty.dart';
 import 'package:test/test.dart';
 
@@ -67,6 +68,7 @@ void main() {
         await nextErrCompleter.future.timeout(const Duration(seconds: 5));
         expect(vt.imageRegistry.lookupPlacement(502, 1), isNotNull);
         expect(vt.buffer.getCharacter(0, 0), equals(row1Before));
+        expect(vt.buffer.getCharacter(0, 1), equals(' '));
       },
     );
 
@@ -320,6 +322,133 @@ void main() {
         expect(target.existsSync(), isFalse);
       },
       skip: Platform.isWindows ? 'POSIX-only unlinkPosixKittyFile' : null,
+    );
+
+    test(
+      'materialized t=t path recreated after ;OK is not deleted by delayed worker unlink',
+      () async {
+        final rootPixels = Uint8List.fromList(List<int>.filled(16, 0xAA));
+        final frame2Pixels = Uint8List.fromList(List<int>.filled(16, 0x80));
+        final reusedFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-h2-reuse-$pid.rgba',
+        )..writeAsBytesSync(rootPixels);
+        final triggerFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-h2-trig-$pid.rgba',
+        )..writeAsBytesSync(rootPixels);
+        addTearDown(() {
+          if (reusedFile.existsSync()) reusedFile.deleteSync();
+          if (triggerFile.existsSync()) triggerFile.deleteSync();
+        });
+
+        final replies = <String>[];
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: replies.add,
+        );
+
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=600,t=t;'
+          '${base64Encode(utf8.encode(reusedFile.path))}\x1b\\',
+        );
+        vt.writeString(
+          '\x1b_Ga=f,i=600,c=1,f=32,s=2,v=2;${base64Encode(frame2Pixels)}\x1b\\',
+        );
+
+        expect(replies.where((r) => r.contains(';OK')).length, equals(2));
+        expect(reusedFile.existsSync(), isFalse);
+
+        // Client immediately reuses the temp filename after receiving ;OK.
+        reusedFile.writeAsBytesSync(rootPixels);
+        expect(reusedFile.existsSync(), isTrue);
+
+        // Pump the worker to verify no delayed unlink deletes the reused path.
+        final triggerDone = Completer<void>();
+        final vt2 = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            if (reply.contains('i=601') && !triggerDone.isCompleted) {
+              triggerDone.complete();
+            }
+          },
+        );
+        vt2.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=601,t=t;'
+          '${base64Encode(utf8.encode(triggerFile.path))}\x1b\\',
+        );
+        await triggerDone.future.timeout(const Duration(seconds: 5));
+
+        expect(
+          reusedFile.existsSync(),
+          isTrue,
+          reason:
+              'Delayed worker unlink must not delete a path reused after ;OK',
+        );
+      },
+    );
+
+    test(
+      'failing second overlapping async a=T does not leak first uncommitted placement',
+      () async {
+        final errCompleter = Completer<String>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            if (reply.contains('ENOENT') && !errCompleter.isCompleted) {
+              errCompleter.complete(reply);
+            }
+          },
+        );
+        final goodFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-overlap-good-$pid.rgba',
+        )..writeAsBytesSync(const [1, 2, 3, 255]);
+        final missingPath =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-overlap-missing-$pid.rgba';
+        addTearDown(() {
+          if (goodFile.existsSync()) goodFile.deleteSync();
+        });
+
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=603;${base64Encode(const [9, 9, 9, 255])}\x1b\\',
+        );
+        expect(vt.imageRegistry.lookupPlacement(603, 1), isNull);
+
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,f=32,s=1,v=1,i=603,p=1,c=1,r=1,t=t;'
+          '${base64Encode(utf8.encode(goodFile.path))}\x1b\\',
+        );
+        vt.writeString(
+          '\x1b[2;1H\x1b_Ga=T,f=32,s=1,v=1,i=603,p=1,c=1,r=1,t=t;'
+          '${base64Encode(utf8.encode(missingPath))}\x1b\\',
+        );
+        await errCompleter.future.timeout(const Duration(seconds: 5));
+
+        expect(vt.imageRegistry.lookupPlacement(603, 1), isNull);
+      },
+    );
+
+    test(
+      'unlinkMacosPosixShm rejects negative bounds and invalid shm names',
+      () {
+        expect(
+          unlinkMacosPosixShm('/tty-graphics-protocol-test', offset: -1),
+          isFalse,
+        );
+        expect(
+          unlinkMacosPosixShm('/tty-graphics-protocol-test', size: -1),
+          isFalse,
+        );
+        expect(unlinkMacosPosixShm(''), isFalse);
+        expect(unlinkMacosPosixShm('/nested/path'), isFalse);
+      },
     );
   });
 }

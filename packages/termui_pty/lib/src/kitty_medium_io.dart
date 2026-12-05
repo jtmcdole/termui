@@ -586,12 +586,14 @@ final class _QueuedMediaJob {
   final _MediaWorkerRequest request;
   final bool Function()? isStillNeeded;
   final bool Function()? isAllowed;
+  final Object? claimKey;
   final Completer<KittyMediumReadResult> completer;
 
   _QueuedMediaJob(
     this.request,
     this.isStillNeeded,
     this.isAllowed,
+    this.claimKey,
     this.completer,
   );
 }
@@ -609,6 +611,7 @@ final class _KittyMediaWorkerClient {
   int _nextId = 1;
   bool _workerBusy = false;
   bool _pumpScheduled = false;
+  bool _shutdownPending = false;
   final List<_QueuedMediaJob> _queued = <_QueuedMediaJob>[];
   final List<_MediaWorkerUnlinkItem> _pendingUnlinks =
       <_MediaWorkerUnlinkItem>[];
@@ -671,6 +674,10 @@ final class _KittyMediaWorkerClient {
       _workerPort = message;
       _startingFuture = null;
       if (!handshake.isCompleted) handshake.complete(message);
+      if (_shutdownPending && _queued.isEmpty && _pendingUnlinks.isEmpty) {
+        _shutdownPending = false;
+        _shutdownIfIdle();
+      }
       return;
     }
     if (message is! _MediaWorkerResponse) return;
@@ -731,8 +738,10 @@ final class _KittyMediaWorkerClient {
     _MediaWorkerRequest req, {
     bool Function()? isStillNeeded,
     bool Function()? isAllowed,
+    Object? claimKey,
   }) {
     _idleTimer?.cancel();
+    _shutdownPending = false;
     if (req.encodedPathBytes.length > _maxEncodedPathBytes) {
       return Future<KittyMediumReadResult>.value(
         const KittyMediumReadInvalid(),
@@ -745,30 +754,51 @@ final class _KittyMediaWorkerClient {
       );
     }
     final completer = Completer<KittyMediumReadResult>();
-    _queued.add(_QueuedMediaJob(req, isStillNeeded, isAllowed, completer));
+    _queued.add(
+      _QueuedMediaJob(req, isStillNeeded, isAllowed, claimKey, completer),
+    );
     _schedulePump();
     return completer.future;
   }
 
+  bool claimQueued(Object claimKey) {
+    for (var i = 0; i < _queued.length; i++) {
+      final job = _queued[i];
+      if (!identical(job.claimKey, claimKey)) continue;
+      _queued.removeAt(i);
+      if (!job.completer.isCompleted) {
+        job.completer.complete(const KittyMediumReadCancelled());
+      }
+      return true;
+    }
+    return false;
+  }
+
   void _schedulePump() {
     if (_workerBusy || _pumpScheduled) return;
-    if (_workerPort != null) {
-      _pumpScheduled = true;
-      scheduleMicrotask(() {
-        _pumpScheduled = false;
+    _pumpScheduled = true;
+    scheduleMicrotask(() {
+      _pumpScheduled = false;
+      if (_workerBusy) return;
+      _pruneSupersededQueued();
+      if (_queued.isEmpty && _pendingUnlinks.isEmpty) {
+        if (_workerPort != null && _pending.isEmpty) _resetIdleTimer();
+        return;
+      }
+      if (_workerPort != null) {
         _pump();
-      });
-      return;
-    }
-    unawaited(
-      _ensureWorker().then((port) {
-        if (port == null) {
-          _failAllQueuedUnsupported();
-          return;
-        }
-        _pump();
-      }),
-    );
+        return;
+      }
+      unawaited(
+        _ensureWorker().then((port) {
+          if (port == null) {
+            _failAllQueuedUnsupported();
+            return;
+          }
+          _pump();
+        }),
+      );
+    });
   }
 
   void _failAllQueuedUnsupported() {
@@ -874,6 +904,11 @@ final class _KittyMediaWorkerClient {
         _pendingUnlinks.isNotEmpty) {
       return;
     }
+    if (_startingFuture != null) {
+      _shutdownPending = true;
+      return;
+    }
+    _shutdownPending = false;
     final port = _workerPort;
     _workerPort = null;
     _receivePort?.close();
@@ -889,6 +924,12 @@ final _KittyMediaWorkerClient _mediaWorkerClient = _KittyMediaWorkerClient();
 /// Shuts down the shared background Kitty media worker immediately if idle,
 /// canceling its idle timer and closing its receive ports.
 void shutdownKittyMediaWorker() => _mediaWorkerClient._shutdownIfIdle();
+
+/// Atomically claims and cancels a queued async read identified by [claimKey]
+/// without scheduling a deferred unlink, returning `true` when the job was
+/// still queued and `false` if it was already dispatched to the worker.
+bool claimQueuedPlatformKittyMediumRead(Object claimKey) =>
+    _mediaWorkerClient.claimQueued(claimKey);
 
 /// Asynchronously reads, validates, unlinks (when [unlink] is true), and
 /// optionally inflates/normalizes a local Kitty medium payload on a persistent
@@ -914,6 +955,7 @@ Future<KittyMediumReadResult> readPlatformKittyMediumAsync(
   int expectedHeight = 0,
   bool Function()? isStillNeeded,
   bool Function()? isAllowed,
+  Object? claimKey,
 }) => _mediaWorkerClient.read(
   (
     id: _mediaWorkerClient._nextId++,
@@ -930,4 +972,5 @@ Future<KittyMediumReadResult> readPlatformKittyMediumAsync(
   ),
   isStillNeeded: isStillNeeded,
   isAllowed: isAllowed,
+  claimKey: claimKey,
 );
