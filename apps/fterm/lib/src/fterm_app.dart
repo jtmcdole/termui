@@ -18,7 +18,6 @@ import 'font_loader.dart';
 import 'launch_config.dart';
 import 'settings_storage.dart';
 import 'ui/fterm_shell_scaffold.dart';
-import 'ui/fterm_splash_screen.dart';
 import 'update/update_service.dart';
 import 'update/update_view_model.dart';
 import 'workspace/fterm_workspace_controller.dart';
@@ -97,11 +96,10 @@ final class FtermApp extends StatefulWidget {
   /// Optional frame-settle hook for automation mutations in widget tests.
   final Future<void> Function()? automationFrameSettle;
 
-  /// Optional override controlling whether desktop startup displays
-  /// [FtermSplashScreen] while applying saved window bounds before starting
-  /// the terminal workspace (`null` shows the splash on real desktop runs and
-  /// skips blocking under `FLUTTER_TEST` and Web).
-  final bool? showStartupSplashOverride;
+  /// Optional override controlling whether desktop startup defers launching
+  /// the terminal workspace while applying saved window bounds (`null` defers
+  /// on real desktop runs and skips blocking under `FLUTTER_TEST` and Web).
+  final bool? deferStartupForWindowBoundsOverride;
 
   /// Creates the root `fterm` Flutter application.
   const FtermApp({
@@ -129,7 +127,7 @@ final class FtermApp extends StatefulWidget {
     this.automationWindowBridge,
     this.automationServerBackend,
     this.automationFrameSettle,
-    this.showStartupSplashOverride,
+    this.deferStartupForWindowBoundsOverride,
   });
 
   @override
@@ -149,9 +147,9 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
 
   bool get _isWeb => widget.isWebOverride ?? kIsWeb;
 
-  bool get _shouldGateWithStartupSplash =>
+  bool get _shouldDeferStartupForWindowBounds =>
       !_isWeb &&
-      (widget.showStartupSplashOverride ?? !isFlutterTestEnvironment);
+      (widget.deferStartupForWindowBoundsOverride ?? !isFlutterTestEnvironment);
 
   static tui.TerminalBrightness _resolvePlatformBrightness() =>
       WidgetsBinding.instance.platformDispatcher.platformBrightness == .dark
@@ -167,16 +165,26 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       onDragHoverChanged: _handleDragHoverChanged,
       onFilesDropped: _handleFilesDropped,
     );
-    _startupReady = !_shouldGateWithStartupSplash;
+    _startupReady = !_shouldDeferStartupForWindowBounds;
     _initWorkspace();
     if (_startupReady) {
       if (!_isWeb) {
         unawaited(_workspace.applyStartupWindowGeometry());
       }
       _startWorkspaceAndCleanup();
+      if (!_isWeb) {
+        _scheduleStartupReveal();
+      }
     } else {
       unawaited(_bootstrapDesktopStartup());
     }
+  }
+
+  void _scheduleStartupReveal() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_workspace.revealStartupWindow());
+    });
   }
 
   void _startWorkspaceAndCleanup() {
@@ -199,6 +207,7 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => _startupReady = true);
     _startWorkspaceAndCleanup();
+    _scheduleStartupReveal();
   }
 
   void _initWorkspace() {
@@ -392,9 +401,9 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
               isWebOverride: widget.isWebOverride,
               isDraggingOverFiles: _isDraggingOverFiles,
             )
-          : FtermSplashScreen(
-              scene: _workspace.aboutViewModel.logoScene,
-              version: _workspace.aboutViewModel.metadata.version,
+          : ColoredBox(
+              key: const ValueKey('fterm-startup-backdrop'),
+              color: Color(_workspace.activeTerminalTheme.background.argb),
             ),
     );
   }

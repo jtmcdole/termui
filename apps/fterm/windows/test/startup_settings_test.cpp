@@ -1,0 +1,177 @@
+#include <cmath>
+#include <iostream>
+#include <string>
+
+#include "../runner/startup_settings.h"
+
+namespace {
+
+int g_failures = 0;
+
+void Expect(bool condition, const char* message) {
+  if (!condition) {
+    std::cerr << "FAIL: " << message << "\n";
+    ++g_failures;
+  }
+}
+
+bool Near(double a, double b) { return std::fabs(a - b) < 1e-6; }
+
+void TestRememberLastFromEscapedPreferencesString() {
+  const std::string json =
+      "{\n"
+      "  \"fterm.preferences.v1\": "
+      "\"{\\\"gpuDriverPreference\\\":\\\"highPerformance\\\","
+      "\\\"lastWindowGeometry\\\":{\\\"x\\\":-1920.5,\\\"y\\\":42.0,"
+      "\\\"width\\\":1440.0,\\\"height\\\":900.0,\\\"maximized\\\":true,"
+      "\\\"dpr\\\":1.5}}\"\n"
+      "}\n";
+  const auto parsed = fterm::ParseStartupSettingsJson(json);
+  Expect(parsed.gpu_preference == fterm::StartupGpuPreference::kHighPerformance,
+         "gpuDriverPreference parsed from escaped preferences string");
+  Expect(parsed.window_geometry.has_value(),
+         "lastWindowGeometry parsed when windowStartupPolicy is omitted");
+  if (parsed.window_geometry.has_value()) {
+    const auto& g = *parsed.window_geometry;
+    Expect(g.x.has_value() && Near(*g.x, -1920.5), "negative multi-monitor x");
+    Expect(g.y.has_value() && Near(*g.y, 42.0), "positive y");
+    Expect(Near(g.width, 1440.0), "width 1440");
+    Expect(Near(g.height, 900.0), "height 900");
+    Expect(g.maximized, "maximized true");
+    Expect(g.dpr.has_value() && Near(*g.dpr, 1.5), "dpr 1.5 parsed");
+  }
+}
+
+void TestCustomDefaultPolicyAndMissingPosition() {
+  const std::string json =
+      "{\"fterm.preferences.v1\": "
+      "\"{\\\"windowStartupPolicy\\\":\\\"customDefault\\\","
+      "\\\"lastWindowGeometry\\\":{\\\"width\\\":800,\\\"height\\\":600},"
+      "\\\"customWindowGeometry\\\":{\\\"width\\\":1600,\\\"height\\\":1000,"
+      "\\\"maximized\\\":false}}\"}";
+  const auto parsed = fterm::ParseStartupSettingsJson(json);
+  Expect(parsed.window_geometry.has_value(),
+         "customWindowGeometry selected under customDefault");
+  if (parsed.window_geometry.has_value()) {
+    const auto& g = *parsed.window_geometry;
+    Expect(!g.x.has_value() && !g.y.has_value(), "optional x/y omitted");
+    Expect(Near(g.width, 1600.0), "custom width 1600");
+    Expect(Near(g.height, 1000.0), "custom height 1000");
+    Expect(!g.maximized, "maximized false");
+  }
+}
+
+void TestSystemDefaultPolicyIgnoresSavedGeometry() {
+  const std::string json =
+      "{\"fterm.preferences.v1\": "
+      "\"{\\\"windowStartupPolicy\\\":\\\"systemDefault\\\","
+      "\\\"lastWindowGeometry\\\":{\\\"width\\\":1600,\\\"height\\\":1000}}\"}";
+  const auto parsed = fterm::ParseStartupSettingsJson(json);
+  Expect(!parsed.window_geometry.has_value(),
+         "systemDefault returns no startup window geometry");
+}
+
+void TestRejectsBelowMinimumSizeAndMalformedJson() {
+  const std::string too_small =
+      "{\"fterm.preferences.v1\": "
+      "\"{\\\"lastWindowGeometry\\\":{\\\"width\\\":319,\\\"height\\\":500}}\"}";
+  Expect(!fterm::ParseStartupSettingsJson(too_small).window_geometry.has_value(),
+         "rejects width < 320");
+
+  const std::string short_height =
+      "{\"fterm.preferences.v1\": "
+      "\"{\\\"lastWindowGeometry\\\":{\\\"width\\\":800,\\\"height\\\":199}}\"}";
+  Expect(
+      !fterm::ParseStartupSettingsJson(short_height).window_geometry.has_value(),
+      "rejects height < 200");
+
+  const std::string malformed = "{not valid json";
+  const auto bad = fterm::ParseStartupSettingsJson(malformed);
+  Expect(bad.gpu_preference == fterm::StartupGpuPreference::kAuto,
+         "malformed json falls back to auto GPU");
+  Expect(!bad.window_geometry.has_value(),
+         "malformed json falls back to empty geometry");
+}
+
+void TestInlineObjectFormatAndNestedStringKeysDoNotCollide() {
+  const std::string json =
+      "{\n"
+      "  \"other\": \"{\\\"lastWindowGeometry\\\":{\\\"width\\\":9999}}\",\n"
+      "  \"fterm.preferences.v1\": {\n"
+      "    \"gpuDriverPreference\": \"power_saving\",\n"
+      "    \"lastWindowGeometry\": {\"x\": 10, \"y\": 20, \"width\": 1024, "
+      "\"height\": 768, \"maximized\": false}\n"
+      "  }\n"
+      "}\n";
+  const auto parsed = fterm::ParseStartupSettingsJson(json);
+  Expect(parsed.gpu_preference == fterm::StartupGpuPreference::kPowerSaving,
+         "inline object gpuDriverPreference parsed");
+  Expect(parsed.window_geometry.has_value() &&
+             Near(parsed.window_geometry->width, 1024.0),
+         "inline object geometry parsed without colliding with string values");
+}
+
+void TestStrictJsonTokenDelimitersNullAndInvalidFields() {
+  const std::string trailing_num =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"width\":800px,\"height\":600}}}";
+  Expect(!fterm::ParseStartupSettingsJson(trailing_num).window_geometry.has_value(),
+         "rejects trailing garbage on numeric width");
+
+  const std::string plus_prefix =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"width\":+800,\"height\":600}}}";
+  Expect(!fterm::ParseStartupSettingsJson(plus_prefix).window_geometry.has_value(),
+         "rejects non-JSON leading + on numeric width");
+
+  const std::string hex_float =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"width\":0x400,\"height\":600}}}";
+  Expect(!fterm::ParseStartupSettingsJson(hex_float).window_geometry.has_value(),
+         "rejects non-JSON 0x hex numeric literal");
+
+  const std::string negative_hex_x =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"x\":-0x400,\"y\":0,\"width\":800,\"height\":600}}}";
+  Expect(!fterm::ParseStartupSettingsJson(negative_hex_x)
+              .window_geometry.has_value(),
+         "rejects non-JSON negative -0x hex numeric literal");
+
+  const std::string bad_null_x =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"x\":nullish,\"width\":800,\"height\":600}}}";
+  Expect(!fterm::ParseStartupSettingsJson(bad_null_x).window_geometry.has_value(),
+         "rejects trailing characters after null");
+
+  const std::string valid_null_and_bad_bool =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"x\":null,\"y\":null,\"width\":800,\"height\":600,"
+      "\"maximized\":trueish,\"dpr\":-1.0}}}";
+  const auto parsed = fterm::ParseStartupSettingsJson(valid_null_and_bad_bool);
+  Expect(parsed.window_geometry.has_value(),
+         "accepts null x/y with valid dimensions");
+  if (parsed.window_geometry.has_value()) {
+    const auto& g = *parsed.window_geometry;
+    Expect(!g.x.has_value() && !g.y.has_value(), "null x/y become nullopt");
+    Expect(!g.maximized, "trueish is not accepted as true");
+    Expect(!g.dpr.has_value(), "non-positive dpr is ignored");
+  }
+}
+
+}  // namespace
+
+int main() {
+  TestRememberLastFromEscapedPreferencesString();
+  TestCustomDefaultPolicyAndMissingPosition();
+  TestSystemDefaultPolicyIgnoresSavedGeometry();
+  TestRejectsBelowMinimumSizeAndMalformedJson();
+  TestInlineObjectFormatAndNestedStringKeysDoNotCollide();
+  TestStrictJsonTokenDelimitersNullAndInvalidFields();
+
+  if (g_failures == 0) {
+    std::cout << "ALL startup_settings tests passed.\n";
+    return 0;
+  }
+  std::cerr << g_failures << " startup_settings test(s) failed.\n";
+  return 1;
+}

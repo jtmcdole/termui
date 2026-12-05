@@ -26,6 +26,18 @@ final class MethodChannelWindowBridge implements AutomationWindowBridge {
   Future<WindowBoundsSnapshot> setBounds(WindowBoundsRequest request) =>
       _invokeSnapshot('setBounds', request.toJson());
 
+  @override
+  Future<bool> revealWindow() async {
+    try {
+      final response = await channel.invokeMethod<Object?>('revealWindow');
+      return response == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   Future<WindowBoundsSnapshot> _invokeSnapshot(
     String method, [
     Map<String, Object?>? arguments,

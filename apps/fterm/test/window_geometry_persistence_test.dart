@@ -1,10 +1,10 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart' show MethodCall, StandardMethodCodec;
+import 'package:flutter/services.dart'
+    show MethodCall, PlatformException, StandardMethodCodec;
 import 'package:flutter/widgets.dart'
     show ListenableBuilder, SizedBox, ValueKey, WidgetsBinding;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fterm/src/about/fterm_svg_baker.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/automation/automation_models.dart';
 import 'package:fterm/src/automation/window_channel_bridge.dart';
@@ -14,7 +14,6 @@ import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
-import 'package:fterm/src/ui/fterm_splash_screen.dart';
 import 'package:fterm/src/ui/settings/settings_sections.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver_interface.dart';
@@ -384,7 +383,7 @@ void main() {
     );
 
     testWidgets(
-      'shows FtermSplashScreen while restoring bounds and defers shell start until setBounds completes',
+      'defers shell start behind theme backdrop until setBounds completes and then reveals window',
       (tester) async {
         final storage = _MemorySettingsStorage();
         saveStoredPreferences(
@@ -422,32 +421,34 @@ void main() {
             }) => const _NoopFileDropBridge(),
             isWebOverride: false,
             automationWindowBridge: bridge,
-            showStartupSplashOverride: true,
+            deferStartupForWindowBoundsOverride: true,
           ),
         );
         await tester.pump();
 
-        // Splash screen is visible; terminal workspace & shell spawn are gated.
+        // Plain theme backdrop is mounted; terminal workspace & shell spawn are gated.
         expect(
-          find.byKey(const ValueKey('fterm-startup-splash')),
+          find.byKey(const ValueKey('fterm-startup-backdrop')),
           findsOneWidget,
         );
         expect(find.byType(FtermShellScaffold), findsNothing);
         expect(driver.openShellCount, equals(0));
         expect(bridge.setBoundsCalls, hasLength(1));
         expect(bridge.setBoundsCalls.single.maximized, isTrue);
+        expect(bridge.revealWindowCallCount, equals(0));
 
-        // Complete setBounds -> splash transitions to workspace and spawns shell.
+        // Complete setBounds -> workspace mounts, spawns shell, and reveals post-frame.
         setBoundsCompleter.complete(bridge.currentSnapshot);
         await tester.pump();
         await tester.pump();
 
         expect(
-          find.byKey(const ValueKey('fterm-startup-splash')),
+          find.byKey(const ValueKey('fterm-startup-backdrop')),
           findsNothing,
         );
         expect(find.byType(FtermShellScaffold), findsOneWidget);
         expect(driver.openShellCount, equals(1));
+        expect(bridge.revealWindowCallCount, equals(1));
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
@@ -773,27 +774,188 @@ void main() {
       },
     );
 
-    testWidgets('FtermSplashScreen renders logo and status text cleanly', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: FtermSplashScreen(
-            scene: FtermLogoScene.fallback(),
-            version: '0.9.0',
+    testWidgets(
+      'MethodChannelWindowBridge.revealWindow handles MissingPluginException and PlatformException',
+      (tester) async {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMessageHandler(
+          MethodChannelWindowBridge.defaultChannel.name,
+          (_) async => null,
+        );
+        addTearDown(
+          () => messenger.setMockMessageHandler(
+            MethodChannelWindowBridge.defaultChannel.name,
+            null,
           ),
-        ),
-      );
-      expect(
-        find.byKey(const ValueKey('fterm-startup-splash')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('fterm-startup-splash-status')),
-        findsOneWidget,
-      );
-      expect(find.text('fterm'), findsOneWidget);
-    });
+        );
+        const bridge = MethodChannelWindowBridge();
+        expect(await bridge.revealWindow(), isFalse);
+
+        messenger.setMockMethodCallHandler(
+          MethodChannelWindowBridge.defaultChannel,
+          (MethodCall call) async {
+            throw PlatformException(code: 'ERR', message: 'boom');
+          },
+        );
+        expect(await bridge.revealWindow(), isFalse);
+      },
+    );
+
+    testWidgets(
+      'uses theme-colored startup backdrop (no splash) and invokes revealWindow after setBounds and first shell frame',
+      (tester) async {
+        final storage = _MemorySettingsStorage();
+        saveStoredPreferences(
+          storage,
+          FtermPreferences.defaults.copyWith(
+            windowStartupPolicy: .rememberLast,
+            lastWindowGeometry: const WindowGeometry(
+              x: 40,
+              y: 50,
+              width: 1100,
+              height: 700,
+              maximized: true,
+            ),
+          ),
+        );
+        final setBoundsCompleter = Completer<Map<String, Object?>>();
+        final channelCalls = <String>[];
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          MethodChannelWindowBridge.defaultChannel,
+          (MethodCall call) async {
+            if (call.method == 'setBounds') {
+              channelCalls.add(call.method);
+              return setBoundsCompleter.future;
+            }
+            if (call.method == 'revealWindow') {
+              channelCalls.add(call.method);
+              return true;
+            }
+            return <String, Object?>{'supported': false};
+          },
+        );
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(
+            MethodChannelWindowBridge.defaultChannel,
+            null,
+          ),
+        );
+
+        final driver = _RecordingLocalHostDriver();
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(promptForConnection: false),
+            settingsStorage: storage,
+            localHostDriver: driver,
+            fileDropBridgeFactory: ({
+              required onDragHoverChanged,
+              required onFilesDropped,
+            }) => const _NoopFileDropBridge(),
+            isWebOverride: false,
+            automationWindowBridge: const MethodChannelWindowBridge(),
+            deferStartupForWindowBoundsOverride: true,
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey('fterm-startup-splash')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('fterm-startup-backdrop')),
+          findsOneWidget,
+        );
+        expect(find.byType(FtermShellScaffold), findsNothing);
+        expect(driver.openShellCount, equals(0));
+        expect(channelCalls, equals(['setBounds']));
+
+        setBoundsCompleter.complete(<String, Object?>{
+          'supported': true,
+          'logical': <String, Object?>{
+            'x': 40.0,
+            'y': 50.0,
+            'width': 1100.0,
+            'height': 700.0,
+          },
+          'dpr': 1.0,
+          'maximized': true,
+          'minimized': false,
+        });
+        await tester.pump();
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey('fterm-startup-backdrop')),
+          findsNothing,
+        );
+        expect(find.byType(FtermShellScaffold), findsOneWidget);
+        expect(driver.openShellCount, equals(1));
+        expect(channelCalls, equals(['setBounds', 'revealWindow']));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'invokes revealWindow after first shell frame under systemDefault policy without setBounds',
+      (tester) async {
+        final storage = _MemorySettingsStorage();
+        saveStoredPreferences(
+          storage,
+          FtermPreferences.defaults.copyWith(
+            windowStartupPolicy: .systemDefault,
+          ),
+        );
+        final channelCalls = <String>[];
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(
+          MethodChannelWindowBridge.defaultChannel,
+          (MethodCall call) async {
+            if (call.method == 'setBounds' || call.method == 'revealWindow') {
+              channelCalls.add(call.method);
+            }
+            if (call.method == 'revealWindow') return true;
+            return <String, Object?>{'supported': false};
+          },
+        );
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(
+            MethodChannelWindowBridge.defaultChannel,
+            null,
+          ),
+        );
+
+        final driver = _RecordingLocalHostDriver();
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(promptForConnection: false),
+            settingsStorage: storage,
+            localHostDriver: driver,
+            fileDropBridgeFactory: ({
+              required onDragHoverChanged,
+              required onFilesDropped,
+            }) => const _NoopFileDropBridge(),
+            isWebOverride: false,
+            automationWindowBridge: const MethodChannelWindowBridge(),
+            deferStartupForWindowBoundsOverride: true,
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.byType(FtermShellScaffold), findsOneWidget);
+        expect(channelCalls, equals(['revealWindow']));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }
 
@@ -813,6 +975,7 @@ final class _FakeWindowBridge implements AutomationWindowBridge {
   WindowBoundsSnapshot currentSnapshot;
   final Completer<WindowBoundsSnapshot>? setBoundsCompleter;
   int getBoundsCallCount = 0;
+  int revealWindowCallCount = 0;
   final List<WindowBoundsRequest> setBoundsCalls = <WindowBoundsRequest>[];
 
   _FakeWindowBridge({required this.currentSnapshot, this.setBoundsCompleter});
@@ -829,6 +992,12 @@ final class _FakeWindowBridge implements AutomationWindowBridge {
     final completer = setBoundsCompleter;
     if (completer != null) return completer.future;
     return Future<WindowBoundsSnapshot>.value(currentSnapshot);
+  }
+
+  @override
+  Future<bool> revealWindow() async {
+    revealWindowCallCount++;
+    return true;
   }
 }
 

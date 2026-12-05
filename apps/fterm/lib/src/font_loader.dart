@@ -100,12 +100,28 @@ List<String> resolveCastFallbackFontFamilies({
 }
 
 /// Returns the bundled `(family, assetPath)` font assets to register via
-/// [FontLoader] for the given runtime platform.
+/// [FontLoader] for the given runtime platform (including manifest fonts,
+/// needed under headless `flutter_tester`).
 List<({String family, String assetPath})> resolveBundledFontsToLoad({
   TargetPlatform? platform,
   bool? isWeb,
 }) => [
   ..._alwaysLoadedBundledFonts,
+  ...resolveRuntimeOnlyBundledFontsToLoad(platform: platform, isWeb: isWeb),
+];
+
+/// Returns bundled `(family, assetPath)` font assets omitted from
+/// `FontManifest.json` that must be registered at runtime via [FontLoader].
+///
+/// The primary monospace and Nerd Font families (`Cascadia Mono`, `MesloLGS NF`,
+/// `Symbols Nerd Font Mono`) are declared in `pubspec.yaml` and loaded on
+/// demand by Flutter's engine from `FontManifest.json`, so production desktop
+/// and web launches only need to load `NotoColorEmoji-COLRv1.ttf` on platforms
+/// that lack native COLR/CBDT emoji fallback (Linux, Android, Fuchsia, Web).
+List<({String family, String assetPath})> resolveRuntimeOnlyBundledFontsToLoad({
+  TargetPlatform? platform,
+  bool? isWeb,
+}) => [
   if (shouldLoadBundledColorEmojiFont(platform: platform, isWeb: isWeb))
     _bundledColorEmojiFont,
 ];
@@ -115,6 +131,7 @@ List<({String family, String assetPath})> resolveBundledFontsToLoad({
 List<String> get castFallbackFontFamilies => resolveCastFallbackFontFamilies();
 
 Future<void>? _loadFontsFuture;
+Future<void>? _loadRuntimeFontsFuture;
 bool _bundledLicensesRegistered = false;
 
 Future<String?> _tryLoadAssetText(String assetPath) async {
@@ -145,16 +162,40 @@ Future<void> _loadSingleFont(String family, String assetPath) async {
   await loader.load();
 }
 
-Future<void> _registerBundledFonts() async {
+Future<void> _registerFonts(
+  List<({String family, String assetPath})> fonts,
+) async {
+  if (fonts.isEmpty) return;
   await [
-    for (final (:family, :assetPath) in resolveBundledFontsToLoad())
+    for (final (:family, :assetPath) in fonts)
       _loadSingleFont(family, assetPath),
   ].wait;
 }
 
-/// Registers bundled monospace `.ttf` assets once and awaits platform font readiness.
+/// Registers all bundled `.ttf` assets once (for `flutter_tester` runs that do
+/// not auto-load `FontManifest.json`) and awaits platform font readiness.
 Future<void> loadCastFonts() async {
   ensureFtermLicensesRegistered();
-  await (_loadFontsFuture ??= _registerBundledFonts());
+  await (_loadFontsFuture ??= _registerFonts(resolveBundledFontsToLoad()));
+  await waitForFontsToLoad();
+}
+
+/// Registers only runtime-only font assets omitted from `FontManifest.json`
+/// (`NotoColorEmoji-COLRv1.ttf` on Linux/Web/Android) without re-reading the
+/// 5.9 MB of manifest-declared monospace and Nerd Font `.ttf` files on startup.
+Future<void> loadRuntimeOnlyCastFonts({
+  TargetPlatform? platform,
+  bool? isWeb,
+}) async {
+  ensureFtermLicensesRegistered();
+  final fonts = resolveRuntimeOnlyBundledFontsToLoad(
+    platform: platform,
+    isWeb: isWeb,
+  );
+  if (platform != null || isWeb != null) {
+    await _registerFonts(fonts);
+  } else {
+    await (_loadRuntimeFontsFuture ??= _registerFonts(fonts));
+  }
   await waitForFontsToLoad();
 }

@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'src/desktop_launch_env.dart';
@@ -27,6 +29,7 @@ Future<void> main(List<String> args) async {
   }
   scrubUrlFragment();
   WidgetsFlutterBinding.ensureInitialized();
-  await loadCastFonts();
+  ensureFtermLicensesRegistered();
+  unawaited(loadRuntimeOnlyCastFonts());
   runApp(FtermApp(config: config));
 }

@@ -422,6 +422,9 @@ void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
       g_autoptr(FlValue) bounds = ApplyWindowBounds(self, args);
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(bounds));
     }
+  } else if (g_strcmp0(method, "revealWindow") == 0) {
+    g_autoptr(FlValue) result = fl_value_new_bool(TRUE);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else if (g_strcmp0(method, "copyPngToClipboard") == 0) {
     FlValue* args = fl_method_call_get_args(method_call);
     bool copied = false;

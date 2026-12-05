@@ -134,6 +134,8 @@ class MainFlutterWindow: NSWindow {
         return
       }
       result(applyWindowBounds(args))
+    case "revealWindow":
+      result(true)
     case "copyPngToClipboard":
       guard
         let args = call.arguments as? [String: Any],
