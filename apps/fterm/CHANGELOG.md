@@ -1,3 +1,12 @@
+## 0.11.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(fterm): preserve inverse cursor over single-cell SGR 7 highlights (#620).
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+ - **FEAT**(fterm): bundle Linux .desktop entry, icons, and install helper (#619).
+ - **BREAKING** **FIX**(fterm): pre-size and cloak Windows startup window and trim startup font loads (#618).
+
 ## 0.10.7
 
  - **PERF**(fterm): enable asyncLocalKittyMedia and handle pending async placeholders.
