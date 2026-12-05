@@ -339,6 +339,58 @@ void main() {
       expect(families, isNot(contains('Noto Color Emoji')));
     });
 
+    test('resolveRuntimeOnlyBundledFontsToLoad skips FontManifest fonts and loads Noto Color Emoji only where needed', () async {
+      for (final nativeEmojiPlatform in const <TargetPlatform>[
+        TargetPlatform.windows,
+        TargetPlatform.macOS,
+        TargetPlatform.iOS,
+      ]) {
+        expect(
+          resolveRuntimeOnlyBundledFontsToLoad(
+            platform: nativeEmojiPlatform,
+            isWeb: false,
+          ),
+          isEmpty,
+        );
+      }
+
+      for (final notoPlatform in const <TargetPlatform>[
+        TargetPlatform.linux,
+        TargetPlatform.android,
+        TargetPlatform.fuchsia,
+      ]) {
+        expect(
+          resolveRuntimeOnlyBundledFontsToLoad(
+            platform: notoPlatform,
+            isWeb: false,
+          ),
+          equals(const [
+            (
+              family: 'Noto Color Emoji',
+              assetPath: 'fonts/NotoColorEmoji-COLRv1.ttf',
+            ),
+          ]),
+        );
+      }
+      for (final platform in TargetPlatform.values) {
+        expect(
+          resolveRuntimeOnlyBundledFontsToLoad(platform: platform, isWeb: true),
+          equals(const [
+            (
+              family: 'Noto Color Emoji',
+              assetPath: 'fonts/NotoColorEmoji-COLRv1.ttf',
+            ),
+          ]),
+        );
+      }
+
+      await loadRuntimeOnlyCastFonts();
+      await loadRuntimeOnlyCastFonts(
+        platform: TargetPlatform.windows,
+        isWeb: false,
+      );
+    });
+
     testWidgets(
       'FtermApp wires platform-aware fontFamilyFallback into MaterialApp themes and TerminalSurface',
       (tester) async {
