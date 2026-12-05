@@ -1,3 +1,9 @@
+## 0.6.3
+
+ - **PERF**(fterm): enable asyncLocalKittyMedia and handle pending async placeholders.
+ - **FIX**(termui_flutter,termui_cast): share single-replacement Kitty helpers, prefer live fallback, and clear synced data on head chunk prune.
+ - **FEAT**(caster_cli): add --daemon flag and fix broken-stderr async crash (#614).
+
 ## 0.6.2
 
  - Update a dependency to the latest release.

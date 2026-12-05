@@ -15,6 +15,34 @@ Packages with breaking changes:
 
 Packages with other changes:
 
+ - [`fterm` - `v0.10.7`](#fterm---v0107)
+ - [`termui_caster_cli` - `v0.6.3`](#termui_caster_cli---v063)
+
+---
+
+#### `fterm` - `v0.10.7`
+
+ - **PERF**(fterm): enable asyncLocalKittyMedia and handle pending async placeholders.
+
+#### `termui_caster_cli` - `v0.6.3`
+
+ - **PERF**(fterm): enable asyncLocalKittyMedia and handle pending async placeholders.
+ - **FIX**(termui_flutter,termui_cast): share single-replacement Kitty helpers, prefer live fallback, and clear synced data on head chunk prune.
+ - **FEAT**(caster_cli): add --daemon flag and fix broken-stderr async crash (#614).
+
+
+## 2026-12-05
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
  - [`termui_flutter` - `v0.19.3`](#termui_flutter---v0193)
  - [`termui_pty` - `v0.17.2`](#termui_pty---v0172)
 
