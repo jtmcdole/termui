@@ -1,3 +1,7 @@
+## 0.10.7
+
+ - **PERF**(fterm): enable asyncLocalKittyMedia and handle pending async placeholders.
+
 ## 0.10.6
 
  - **FEAT**(fterm): support macOS Ctrl+Cmd window drag and add casted/remote tab icons (#612).
