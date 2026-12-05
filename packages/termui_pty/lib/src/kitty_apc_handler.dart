@@ -217,11 +217,11 @@ final class _PendingUpload {
 /// Handles Kitty Graphics `APC` commands (`ESC _ G ... ST`) for [VirtualTerminal].
 final class KittyApcHandler {
   static const int _maxConcurrentUploads = 16;
-  static const int _maxBase64PerUpload = 16 * 1024 * 1024;
-  static const int _maxTotalPendingBase64 = 32 * 1024 * 1024;
-  static const int _maxInflatedBytes = 16 * 1024 * 1024;
-  static const int _maxDimension = 8192;
-  static const int _maxTotalPixels = 16_777_216;
+  static const int _maxBase64PerUpload = KittyImageData.maxRgbaBytes;
+  static const int _maxTotalPendingBase64 = KittyImageData.maxRgbaBytes * 2;
+  static const int _maxInflatedBytes = KittyImageData.maxRgbaBytes;
+  static const int _maxDimension = KittyImageData.maxDimension;
+  static const int _maxTotalPixels = KittyImageData.maxTotalPixels;
   static const int _maxRelativeChainDepth = 64;
   static const int _minInt32 = -0x80000000;
   static const int _maxInt32 = 0x7FFFFFFF;

@@ -380,6 +380,21 @@ final class KittyImageData {
   /// Kitty Graphics `f=` transmission code for PNG-encoded image byte streams.
   static const int formatPng = 100;
 
+  /// Bytes per pixel in unpacked 32-bit RGBA (`f=32`) pixel buffers.
+  static const int rgbaBytesPerPixel = 4;
+
+  /// Maximum single-axis dimension (width or height in pixels) permitted for a
+  /// Kitty image.
+  static const int maxDimension = 8192;
+
+  /// Maximum total pixel count (`width * height`) permitted for a single Kitty
+  /// image (16 MP, e.g. `4096x4096`).
+  static const int maxTotalPixels = 16_777_216;
+
+  /// Maximum uncompressed RGBA32 byte size (`maxTotalPixels * rgbaBytesPerPixel`,
+  /// 64 MiB) for a single Kitty image.
+  static const int maxRgbaBytes = maxTotalPixels * rgbaBytesPerPixel;
+
   /// Unique 32-bit Kitty image ID (`1..0xFFFFFFFF`).
   final int imageId;
 

@@ -598,8 +598,8 @@ final class FlutterGpuShaderBackend
   static const int _maxUploadedAtlasTextures = 4;
   static const int _maxUploadedWallpaperTextures = 4;
   static const int _maxUploadedInputTextures = 8;
-  static const int _maxUploadedKittyTextures = 64;
-  static const int _maxUploadedKittyTextureBytes = 64 * 1024 * 1024;
+  static const int _maxUploadedKittyTextures = kittyGpuCacheMaxImages;
+  static const int _maxUploadedKittyTextureBytes = kittyGpuCacheMaxBytes;
   static const int _maxPrimedPanes = 64;
 
   static final Stopwatch _gpuTimerClock = Stopwatch()..start();

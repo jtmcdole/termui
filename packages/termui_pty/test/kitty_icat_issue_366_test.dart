@@ -462,7 +462,7 @@ void main() {
     );
 
     test(
-      'a=q query validates format, zlib o=z payload, invalid base64, and >16 MiB zlib bomb',
+      'a=q query validates format, zlib o=z payload, invalid base64, and >64 MiB zlib bomb',
       () {
         final replies = <String>[];
         final vt = VirtualTerminal(width: 8, height: 3, onReply: replies.add);
@@ -482,7 +482,7 @@ void main() {
         expect(replies, contains('\x1b_Gi=44;EINVAL:invalid payload\x1b\\'));
 
         final bombZlibB64 = base64Encode(
-          zlib.encode(Uint8List(17 * 1024 * 1024)),
+          zlib.encode(Uint8List(65 * 1024 * 1024)),
         );
         vt.writeString(
           '\x1b_Ga=q,t=d,f=32,o=z,s=1,v=1,i=45;$bombZlibB64\x1b\\',
@@ -581,11 +581,11 @@ void main() {
           equals(['\x1b_Gi=51;EINVAL:unsupported compression\x1b\\']),
         );
 
-        // Chunked a=q exceeding 16 MiB base64 replies EFBIG on m=0.
+        // Chunked a=q exceeding 64 MiB base64 replies EFBIG on m=0.
         replies.clear();
         final chunk1M = 'A' * (1024 * 1024);
         vt.writeString('\x1b_Ga=q,t=d,f=32,i=52,m=1;$chunk1M\x1b\\');
-        for (var i = 1; i < 16; i++) {
+        for (var i = 1; i < 64; i++) {
           vt.writeString('\x1b_Gm=1;$chunk1M\x1b\\');
         }
         vt.writeString('\x1b_Gm=0;$chunk1M\x1b\\');

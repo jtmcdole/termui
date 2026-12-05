@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:termui/termui.dart' show KittyImageData;
+
 import 'kitty_medium.dart';
 
 const int _oRdOnly = 0;
@@ -570,7 +572,7 @@ bool unlinkPosixKittyFile({
   int offset = 0,
   int? size,
   int minBytes = 0,
-  int maxBytes = 16 * 1024 * 1024,
+  int maxBytes = KittyImageData.maxRgbaBytes,
 }) {
   final lib = _loadPosixBindings();
   if (lib == null) return false;

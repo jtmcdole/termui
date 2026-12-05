@@ -9,6 +9,17 @@ import 'kitty_run_helper.dart';
 import 'shader_backend.dart';
 import 'staging_cache.dart';
 
+/// Maximum number of Kitty GPU textures retained in cache before LRU eviction.
+const int kittyGpuCacheMaxImages = 64;
+
+/// Number of max-size Kitty RGBA images worth of VRAM headroom retained across
+/// cached GPU textures (for split panes and double-buffered swaps).
+const int kittyGpuCacheMaxFullSizeImages = 4;
+
+/// Aggregate VRAM byte budget across cached Kitty GPU textures (256 MiB).
+const int kittyGpuCacheMaxBytes =
+    KittyImageData.maxRgbaBytes * kittyGpuCacheMaxFullSizeImages;
+
 /// Instance slice describing the packed glyph quads belonging to one scoped
 /// `ShaderRegion`'s `uGlyphMask` texture in [GpuAtlasQuadBatch.regionMaskInstanceData].
 final class GpuRegionMaskSlice {

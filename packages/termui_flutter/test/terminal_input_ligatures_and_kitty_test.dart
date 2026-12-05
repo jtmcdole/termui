@@ -1753,7 +1753,7 @@ void main() {
     );
 
     testWidgets(
-      'TerminalSurface evicts oldest Kitty GPU images when total cached pixel bytes exceed 64 MiB',
+      'TerminalSurface evicts oldest Kitty GPU images when total cached pixel bytes exceed 256 MiB',
       (tester) async {
         final registry = KittyImageRegistry();
         final terminal = FlutterTerminal();
@@ -1785,8 +1785,8 @@ void main() {
           return tester.widget<CustomPaint>(finder).painter! as TuiAtlasPainter;
         }
 
-        // 5 distinct 2048x2048 RGBA images = 5 * 16 MiB = 80 MiB (> 64 MiB cap).
-        const dim = 2048;
+        // 5 distinct 4096x4096 RGBA images = 5 * 64 MiB = 320 MiB (> 256 MiB cap).
+        const dim = 4096;
         final sharedPixels = Uint8List(dim * dim * 4);
         KittyImageData? firstData;
         for (var id = 1; id <= 5; id++) {
@@ -1827,8 +1827,8 @@ void main() {
           painter.kittyImages,
           hasLength(4),
           reason:
-              'Total cached Kitty GPU textures must stay within the 64 MiB '
-              'byte budget (at most 4 x 16 MiB images).',
+              'Total cached Kitty GPU textures must stay within the 256 MiB '
+              'byte budget (at most 4 x 64 MiB images).',
         );
         expect(
           painter.kittyImages,

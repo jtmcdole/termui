@@ -450,5 +450,122 @@ void main() {
         expect(unlinkMacosPosixShm('/nested/path'), isFalse);
       },
     );
+
+    test(
+      '4K RGBA32 (>16 MiB, <=64 MiB) local t=t uploads succeed in async and sync modes without rollback while >64 MiB still returns EFBIG',
+      () async {
+        const previewW = 1920;
+        const previewH = 1080;
+        const fullW = 3840;
+        const fullH = 2160;
+        const fullBytes = fullW * fullH * 4; // 33,177,600 bytes (~31.6 MiB)
+
+        File createSparseRgba(String name, int byteLength) {
+          final file = File(
+            '${Directory.systemTemp.path}/tty-graphics-protocol-$name-$pid.rgba',
+          );
+          final raf = file.openSync(mode: FileMode.write);
+          try {
+            raf.truncateSync(byteLength);
+          } finally {
+            raf.closeSync();
+          }
+          addTearDown(() {
+            if (file.existsSync()) file.deleteSync();
+          });
+          return file;
+        }
+
+        final previewFile = createSparseRgba(
+          '4k-preview',
+          previewW * previewH * 4,
+        );
+        final fullAsyncFile = createSparseRgba('4k-full-async', fullBytes);
+        final fullSyncFile = createSparseRgba('4k-full-sync', fullBytes);
+        final tooBigFile = createSparseRgba('over-64m', 64 * 1024 * 1024 + 64);
+
+        // 1. Async mode: mirrors peng-tui upgrading from a half-res 1080p frame
+        // (i=700) to a full-res 4K frame (i=701) and freeing i=700.
+        final replies = <String>[];
+        final previewReply = Completer<String>();
+        final fullReply = Completer<String>();
+        final tooBigReply = Completer<String>();
+        final vt = VirtualTerminal(
+          width: 40,
+          height: 20,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            replies.add(reply);
+            if (reply.contains('i=700,') && !previewReply.isCompleted) {
+              previewReply.complete(reply);
+            } else if (reply.contains('i=701,') && !fullReply.isCompleted) {
+              fullReply.complete(reply);
+            } else if (reply.contains('i=703;') && !tooBigReply.isCompleted) {
+              tooBigReply.complete(reply);
+            }
+          },
+        );
+
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,f=32,s=$previewW,v=$previewH,i=700,p=1,c=20,r=10,t=t;'
+          '${base64Encode(utf8.encode(previewFile.path))}\x1b\\',
+        );
+        expect(
+          await previewReply.future.timeout(const Duration(seconds: 5)),
+          equals('\x1b_Gi=700,p=1;OK\x1b\\'),
+        );
+
+        // Replace with full 4K frame and delete the old half-res image.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,f=32,s=$fullW,v=$fullH,i=701,p=1,c=20,r=10,t=t;'
+          '${base64Encode(utf8.encode(fullAsyncFile.path))}\x1b\\',
+        );
+        vt.writeString('\x1b_Ga=d,d=I,i=700;\x1b\\');
+
+        expect(
+          await fullReply.future.timeout(const Duration(seconds: 5)),
+          equals('\x1b_Gi=701,p=1;OK\x1b\\'),
+        );
+        final fullImg = vt.imageRegistry.lookupImage(701);
+        expect(fullImg, isNotNull);
+        expect(fullImg!.pixelWidth, equals(fullW));
+        expect(fullImg.pixelHeight, equals(fullH));
+        expect(fullImg.rgbaPixels.length, equals(fullBytes));
+        expect(vt.imageRegistry.lookupPlacement(701, 1), isNotNull);
+        expect(fullAsyncFile.existsSync(), isFalse);
+
+        // 2. Oversized (> 64 MiB) upload still fails with EFBIG and preserves file.
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=4096,v=4096,i=703,t=t;'
+          '${base64Encode(utf8.encode(tooBigFile.path))}\x1b\\',
+        );
+        expect(
+          await tooBigReply.future.timeout(const Duration(seconds: 5)),
+          equals('\x1b_Gi=703;EFBIG:payload too large\x1b\\'),
+        );
+        expect(vt.imageRegistry.lookupImage(703), isNull);
+        expect(tooBigFile.existsSync(), isTrue);
+
+        // 3. Synchronous mode: 4K RGBA32 t=t upload succeeds directly.
+        final syncReplies = <String>[];
+        final syncVt = VirtualTerminal(
+          width: 40,
+          height: 20,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: false,
+          onReply: syncReplies.add,
+        );
+        syncVt.writeString(
+          '\x1b_Ga=t,f=32,s=$fullW,v=$fullH,i=702,t=t;'
+          '${base64Encode(utf8.encode(fullSyncFile.path))}\x1b\\',
+        );
+        expect(syncReplies, equals(['\x1b_Gi=702;OK\x1b\\']));
+        final syncImg = syncVt.imageRegistry.lookupImage(702);
+        expect(syncImg, isNotNull);
+        expect(syncImg!.rgbaPixels.length, equals(fullBytes));
+        expect(fullSyncFile.existsSync(), isFalse);
+      },
+    );
   });
 }

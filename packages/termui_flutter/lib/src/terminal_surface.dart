@@ -3783,8 +3783,8 @@ final class _TerminalComposingOverlayPainter extends CustomPainter {
 }
 
 final class _KittyGpuImageCache {
-  static const int _maxKittyGpuImages = 64;
-  static const int _maxKittyGpuBytes = 64 * 1024 * 1024;
+  static const int _maxKittyGpuImages = kittyGpuCacheMaxImages;
+  static const int _maxKittyGpuBytes = kittyGpuCacheMaxBytes;
   static const List<int> _pngMagic = [
     0x89,
     0x50,
@@ -4086,7 +4086,11 @@ final class _KittyGpuImageCache {
   static bool _isValidPngPayload(KittyImageData data) {
     final w = data.pixelWidth;
     final h = data.pixelHeight;
-    if (w <= 0 || w > 8192 || h <= 0 || h > 8192 || w * h > 16777216) {
+    if (w <= 0 ||
+        w > KittyImageData.maxDimension ||
+        h <= 0 ||
+        h > KittyImageData.maxDimension ||
+        w * h > KittyImageData.maxTotalPixels) {
       return false;
     }
     final bytes = data.rgbaPixels;

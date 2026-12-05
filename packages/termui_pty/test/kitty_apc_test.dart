@@ -388,9 +388,9 @@ void main() {
         expect(terminal.imageRegistry.lookupImage(519), isNotNull);
         expect(terminal.imageRegistry.lookupImage(500), isNull);
 
-        // 4. Zlib bomb exceeding 16 MiB inflated output aborts immediately with EFBIG.
+        // 4. Zlib bomb exceeding 64 MiB inflated output aborts immediately with EFBIG.
         replies.clear();
-        final bombCompressed = zlib.encode(Uint8List(16 * 1024 * 1024 + 64));
+        final bombCompressed = zlib.encode(Uint8List(64 * 1024 * 1024 + 64));
         final bombB64 = base64Encode(bombCompressed);
         terminal.writeString(
           '\x1b_Gi=600,s=2048,v=2048,a=t,f=32,o=z;$bombB64\x1b\\',

@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:termui/termui.dart' show KittyImageData;
+
 import 'kitty_medium.dart';
 
 const int _oRdOnly = 0;
@@ -247,7 +249,7 @@ bool unlinkMacosPosixShm(
   int offset = 0,
   int? size,
   int minBytes = 0,
-  int maxBytes = 16 * 1024 * 1024,
+  int maxBytes = KittyImageData.maxRgbaBytes,
 }) {
   if (offset < 0 || (size != null && size < 0)) return false;
   final lib = _loadMacosBindings();
