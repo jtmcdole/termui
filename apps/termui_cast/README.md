@@ -268,7 +268,8 @@ All runtime environment variables use the `TERMUI_CAST_*` prefix.
 | `--token` / `--token-file` | `$TERMUI_CAST_CASTER_TOKEN` / `$TERMUI_CAST_CASTER_TOKEN_FILE` | Bearer token sent in the initial binary `AuthFrame` |
 | `--title` | Executable basename | Tab label displayed in viewer clients |
 | `--allow-spawn` / `--no-allow-spawn` | Auto (`true` for interactive shells, `false` otherwise; `$TERMUI_CAST_ALLOW_SPAWN`) | Allow viewers to remotely spawn additional shell PTYs in the same caster process |
-| `--keep-alive-on-hup` | `false` (`$TERMUI_CAST_KEEP_ALIVE_ON_HUP`) | Reconnect and re-register on `SIGHUP` instead of shutting down cleanly |
+| `--daemon` | `false` | Immediately detach into a disowned background process with no log output (implies `--keep-alive-on-hup` unless overridden) |
+| `--keep-alive-on-hup` | `false` (`true` with `--daemon`; `$TERMUI_CAST_KEEP_ALIVE_ON_HUP`) | Reconnect and re-register on `SIGHUP` instead of shutting down cleanly |
 | `--scrollback-lines` | `5000` (`$TERMUI_CAST_SCROLLBACK_LINES`) | Primary-screen scrollback lines retained in memory (`0..100000`) |
 | `--upload` / `--no-upload` | `true` (`$TERMUI_CAST_UPLOAD`) | Allow or block browser drag-and-drop file uploads |
 | `--upload-dir` | Host default (`$TERMUI_CAST_UPLOAD_DIR`) | Destination directory for uploaded files |

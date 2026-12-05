@@ -154,6 +154,9 @@ final class CasterConfig {
   /// Whether `SIGHUP` reconnects/re-registers instead of shutting down cleanly.
   final bool keepAliveOnHup;
 
+  /// Whether to detach into a disowned background daemon with no log output.
+  final bool daemon;
+
   /// Whether remote viewers may ask this caster to spawn additional shell PTYs.
   final bool allowSpawn;
 
@@ -189,7 +192,8 @@ final class CasterConfig {
     this.uploadEnabled = true,
     String? uploadDirPath,
     this.maxUploadBytes = FileUploadReceiver.defaultMaxUploadBytes,
-    this.keepAliveOnHup = false,
+    this.daemon = false,
+    bool? keepAliveOnHup,
     bool? allowSpawn,
     this.allowLocalKittyMedia = true,
     this.allowLocalKittyShm = true,
@@ -208,6 +212,7 @@ final class CasterConfig {
              _normalizeOptionalString(iapKeyFilePath),
            ),
        uploadDirPath = _normalizeOptionalString(uploadDirPath),
+       keepAliveOnHup = keepAliveOnHup ?? daemon,
        allowSpawn = allowSpawn ?? isInteractiveShellCommand(command),
        warnings = List<String>.unmodifiable(warnings),
        command = List<String>.unmodifiable(command) {
@@ -498,9 +503,16 @@ final class CasterConfig {
             'Download Microsoft ConPTY (conpty.dll + OpenConsole.exe) on Windows if not already cached locally (or \$TERMUI_CAST_DOWNLOAD_CONPTY).',
       )
       ..addFlag(
-        'keep-alive-on-hup',
+        'daemon',
+        negatable: false,
         help:
-            'Reconnect and re-register on SIGHUP instead of shutting down cleanly (or \$TERMUI_CAST_KEEP_ALIVE_ON_HUP).',
+            'Detach immediately into a disowned background process with no log output.',
+      )
+      ..addFlag(
+        'keep-alive-on-hup',
+        defaultsTo: null,
+        help:
+            'Reconnect and re-register on SIGHUP instead of shutting down cleanly (defaults on with --daemon; or \$TERMUI_CAST_KEEP_ALIVE_ON_HUP).',
       )
       ..addFlag(
         'allow-spawn',
@@ -630,11 +642,13 @@ final class CasterConfig {
       'TERMUI_CAST_DOWNLOAD_CONPTY',
       environment['TERMUI_CAST_DOWNLOAD_CONPTY'],
     );
+    final daemon = results['daemon'] as bool;
     final keepAliveOnHup = _resolveFlag(
       results,
       'keep-alive-on-hup',
       'TERMUI_CAST_KEEP_ALIVE_ON_HUP',
       environment['TERMUI_CAST_KEEP_ALIVE_ON_HUP'],
+      defaultValue: daemon,
     );
     final allowSpawn = _resolveFlag(
       results,
@@ -693,6 +707,7 @@ final class CasterConfig {
       iapServiceAccount: iapAccount,
       iapKeyFilePath: iapKeyFile,
       downloadConPty: downloadConPty,
+      daemon: daemon,
       keepAliveOnHup: keepAliveOnHup,
       allowSpawn: allowSpawn,
       allowLocalKittyMedia: allowLocalKittyMedia,
