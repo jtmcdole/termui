@@ -323,12 +323,13 @@ final class TerminalSurface extends StatefulWidget {
   final Color? activeSearchMatchColor;
 
   /// Maximum number of decoded Kitty GPU images retained in this surface's
-  /// cache before LRU eviction. Defaults to [kittyGpuCacheMaxImages] (`64`).
+  /// cache before LRU eviction. Must be strictly positive (`> 0`). Defaults to
+  /// [kittyGpuCacheMaxImages] (`64`).
   final int maxKittyGpuImages;
 
   /// Maximum per-cache VRAM bytes retained across decoded Kitty GPU images in
-  /// this surface before LRU eviction. Defaults to [kittyGpuCacheMaxBytes]
-  /// (`256 MiB`).
+  /// this surface before LRU eviction. Must be strictly positive (`> 0`).
+  /// Defaults to [kittyGpuCacheMaxBytes] (`256 MiB`).
   final int maxKittyGpuBytes;
 
   /// Creates a `Scaffold`-free [TerminalSurface].
@@ -411,7 +412,8 @@ final class TerminalSurface extends StatefulWidget {
     this.searchHighlightsListenable,
     this.searchMatchColor,
     this.activeSearchMatchColor,
-  });
+  }) : assert(maxKittyGpuImages > 0, 'maxKittyGpuImages must be positive.'),
+       assert(maxKittyGpuBytes > 0, 'maxKittyGpuBytes must be positive.');
 
   @override
   State<TerminalSurface> createState() => TerminalSurfaceState();
@@ -1173,11 +1175,18 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         oldWidget.maxKittyGpuBytes != widget.maxKittyGpuBytes) {
       // didUpdateWidget is immediately followed by build/paint; avoid firing
       // _paintNotifier synchronously during the build phase.
+      _invalidateDirectBatchCache();
+      _directPaintVersion++;
       _kittyCache.updateLimits(
         maxImages: widget.maxKittyGpuImages,
         maxBytes: widget.maxKittyGpuBytes,
         notify: false,
       );
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _paintNotifier.notify();
+        }
+      });
     }
   }
 

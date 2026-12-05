@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,7 +18,15 @@ import 'package:fterm/src/workspace/local_host_driver_io.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_flutter/termui_flutter.dart'
-    show DisabledShaderBackend, TerminalShaderController;
+    show
+        CompiledShaderHandle,
+        DisabledShaderBackend,
+        GpuFrameWatchdog,
+        KittyTextureCacheConfigurableBackend,
+        ShaderBackendKind,
+        ShaderPassInvocation,
+        TerminalShaderBackend,
+        TerminalShaderController;
 import 'package:termui_pty/termui_pty.dart';
 
 final class _MemStorage implements SettingsStorage {
@@ -70,6 +79,7 @@ FtermWorkspaceController _createWorkspace({
   required _MemStorage storage,
   required IoLocalHostDriver driver,
   Future<String?> Function()? clipboardReader,
+  TerminalShaderController? shaderController,
 }) {
   final transport = WsClientTransport(
     serverUri: CastLaunchConfig.defaultServerUri,
@@ -85,11 +95,66 @@ FtermWorkspaceController _createWorkspace({
     ),
     storage: storage,
     resizeDebounce: Duration.zero,
-    shaderController: TerminalShaderController(
-      backendFactory: (_) => const DisabledShaderBackend(),
-    ),
+    shaderController:
+        shaderController ??
+        TerminalShaderController(
+          backendFactory: (_) => const DisabledShaderBackend(),
+        ),
     clipboardReader: clipboardReader,
   );
+}
+
+final class _RecordingConfigurableShaderBackend
+    implements TerminalShaderBackend, KittyTextureCacheConfigurableBackend {
+  final List<(int, int)> recordedLimits = <(int, int)>[];
+
+  @override
+  ShaderBackendKind get kind => ShaderBackendKind.disabled;
+
+  @override
+  bool get supportsCustomGlsl => false;
+
+  @override
+  bool get supportsSyncBackground => false;
+
+  @override
+  void updateKittyTextureCacheLimits({
+    required int maxImages,
+    required int maxBytes,
+  }) {
+    recordedLimits.add((maxImages, maxBytes));
+  }
+
+  @override
+  Future<CompiledShaderHandle> compile(
+    String id,
+    String shadertoyGlsl, {
+    bool usesPrevFrame = false,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<void> reload(CompiledShaderHandle handle, String shadertoyGlsl) =>
+      throw UnimplementedError();
+
+  @override
+  ui.Image? renderBackgroundSync({
+    required List<ShaderPassInvocation> passes,
+    required ui.Size physicalSize,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) => null;
+
+  @override
+  Future<ui.Image?> renderPassesAsync({
+    required List<ShaderPassInvocation> passes,
+    required ui.Size physicalSize,
+    ui.Image? inputImage,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) => Future<ui.Image?>.value();
+
+  @override
+  void dispose() {}
 }
 
 void main() {
@@ -819,9 +884,115 @@ void main() {
         await tester.pump();
         expect(ws.preferences.kittyGpuCacheImages, equals(128));
         expect(ws.preferences.kittyGpuCacheMiB, equals(512));
+        expect(ws.shaderController.kittyGpuCacheImages, equals(128));
+        expect(
+          ws.shaderController.kittyGpuCacheBytes,
+          equals(512 * 1024 * 1024),
+        );
         expect(find.text('128 images'), findsOneWidget);
         expect(find.text('512 MiB'), findsOneWidget);
       },
     );
+
+    test('FtermWorkspaceController syncs Kitty GPU cache limits on startup, update, reset, and storage reload', () async {
+      final storage = _MemStorage()
+        ..setItem(
+          ftermPreferencesStorageKey,
+          jsonEncode(<String, Object?>{
+            'kittyGpuCacheImages': 48,
+            'kittyGpuCacheMiB': 192,
+          }),
+        );
+      final router = PtyRouter();
+      final driver = IoLocalHostDriver(
+        router: router,
+        backendFactory: ({
+          required executable,
+          required arguments,
+          required initialCols,
+          required initialRows,
+          required pixelWidth,
+          required pixelHeight,
+          workingDirectory,
+          environment,
+        }) => _FakeRoutedBackend(),
+        ensureConPtyReady: ({
+          bool download = false,
+          void Function(String)? onWarning,
+        }) async => null,
+      );
+      final backends = <_RecordingConfigurableShaderBackend>[];
+      final ws = _createWorkspace(
+        storage: storage,
+        driver: driver,
+        shaderController: TerminalShaderController(
+          backendFactory: (_) {
+            final backend = _RecordingConfigurableShaderBackend();
+            backends.add(backend);
+            return backend;
+          },
+        ),
+      );
+      addTearDown(() async {
+        await ws.dispose();
+        await driver.dispose();
+      });
+
+      // Startup hydration applies persisted limits to controller and backend.
+      expect(ws.shaderController.kittyGpuCacheImages, equals(48));
+      expect(ws.shaderController.kittyGpuCacheBytes, equals(192 * 1024 * 1024));
+      expect(
+        backends.last.recordedLimits.last,
+        equals((48, 192 * 1024 * 1024)),
+      );
+
+      // Preference updates propagate immediately.
+      ws.updatePreferences(
+        ws.preferences.copyWith(
+          kittyGpuCacheImages: 128,
+          kittyGpuCacheMiB: 512,
+        ),
+      );
+      expect(ws.shaderController.kittyGpuCacheImages, equals(128));
+      expect(ws.shaderController.kittyGpuCacheBytes, equals(512 * 1024 * 1024));
+      expect(
+        backends.last.recordedLimits.last,
+        equals((128, 512 * 1024 * 1024)),
+      );
+
+      // Resetting to defaults restores default limits on controller and backend.
+      ws.resetSettingsToDefaults();
+      expect(
+        ws.shaderController.kittyGpuCacheImages,
+        equals(FtermPreferences.defaultKittyGpuCacheImages),
+      );
+      expect(
+        ws.shaderController.kittyGpuCacheBytes,
+        equals(FtermPreferences.defaultKittyGpuCacheMiB * 1024 * 1024),
+      );
+      expect(
+        backends.last.recordedLimits.last,
+        equals((
+          FtermPreferences.defaultKittyGpuCacheImages,
+          FtermPreferences.defaultKittyGpuCacheMiB * 1024 * 1024,
+        )),
+      );
+
+      // Reloading from storage applies newly persisted limits.
+      storage.setItem(
+        ftermPreferencesStorageKey,
+        jsonEncode(<String, Object?>{
+          'kittyGpuCacheImages': 32,
+          'kittyGpuCacheMiB': 128,
+        }),
+      );
+      ws.reloadSettingsFromStorage();
+      expect(ws.shaderController.kittyGpuCacheImages, equals(32));
+      expect(ws.shaderController.kittyGpuCacheBytes, equals(128 * 1024 * 1024));
+      expect(
+        backends.last.recordedLimits.last,
+        equals((32, 128 * 1024 * 1024)),
+      );
+    });
   });
 }

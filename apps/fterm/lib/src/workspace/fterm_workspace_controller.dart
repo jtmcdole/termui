@@ -4168,6 +4168,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     unawaited(_syncActiveShaders());
     _syncClipboardPolicies();
     _syncKittyLocalMediaPolicies();
+    _syncKittyGpuCacheLimits();
     _syncPaneCliShaderPolicies();
     updateViewModel.onPreferencesChanged();
     _notifyChromeChanged();

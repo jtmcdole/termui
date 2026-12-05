@@ -2008,6 +2008,138 @@ void main() {
       },
     );
 
+    test(
+      'TerminalSurface asserts positive maxKittyGpuImages and maxKittyGpuBytes',
+      () {
+        final buf = Buffer(4, 2);
+        expect(
+          () => TerminalSurface(buffer: buf, maxKittyGpuImages: 0),
+          throwsAssertionError,
+        );
+        expect(
+          () => TerminalSurface(buffer: buf, maxKittyGpuImages: -1),
+          throwsAssertionError,
+        );
+        expect(
+          () => TerminalSurface(buffer: buf, maxKittyGpuBytes: 0),
+          throwsAssertionError,
+        );
+        expect(
+          () => TerminalSurface(buffer: buf, maxKittyGpuBytes: -1),
+          throwsAssertionError,
+        );
+      },
+    );
+
+    testWidgets(
+      'TerminalSurface invalidates direct GPU batch when Kitty cache limits shrink independently of shaderController',
+      (tester) async {
+        final atlasController = GlyphAtlasController(
+          fontSize: 14.0,
+          fontFamily: 'Roboto Mono',
+          devicePixelRatio: 1.0,
+        );
+        addTearDown(atlasController.dispose);
+        await tester.runAsync(atlasController.ensureInitialized);
+
+        final seedImage = await tester.runAsync(() async {
+          final recorder = ui.PictureRecorder();
+          ui.Canvas(recorder).drawRect(
+            const ui.Rect.fromLTWH(0, 0, 4, 4),
+            ui.Paint()..color = const ui.Color(0xFF336699),
+          );
+          final picture = recorder.endRecording();
+          final image = await picture.toImage(4, 4);
+          picture.dispose();
+          return image;
+        });
+        addTearDown(() => seedImage?.dispose());
+
+        final backend = _ConfigurableFakeDirectShaderBackend(
+          outputFactory: () => seedImage!.clone(),
+        );
+        final controller = TerminalShaderController(
+          backendFactory: (_) => backend,
+        );
+        addTearDown(controller.dispose);
+
+        final registry = KittyImageRegistry();
+        final buf = Buffer(6, 2)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 6, 2), registry);
+        final list = ValueNotifier<int>(0);
+        addTearDown(list.dispose);
+
+        final sharedPixels = Uint8List(2 * 2 * 4);
+        for (var id = 1; id <= 2; id++) {
+          registry.registerImage(
+            KittyImageData(
+              imageId: id,
+              pixelWidth: 2,
+              pixelHeight: 2,
+              rgbaPixels: sharedPixels,
+              gridCols: 1,
+              gridRows: 1,
+            ),
+          );
+          buf.setAttributes(
+            id - 1,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000000 | id,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+        }
+
+        var maxImages = 2;
+        late StateSetter setHostState;
+        await tester.pumpWidget(
+          _testApp(
+            home: StatefulBuilder(
+              builder: (_, setState) {
+                setHostState = setState;
+                return SizedBox(
+                  width: 300,
+                  height: 200,
+                  child: TerminalSurface(
+                    atlasController: atlasController,
+                    bufferProvider: () => buf,
+                    bufferListenable: list,
+                    shaderController: controller,
+                    shaderConfig: const TerminalShaderConfig(),
+                    maxKittyGpuImages: maxImages,
+                    maxKittyGpuBytes: 1024 * 1024,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+
+        for (var i = 0; i < 100; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await tester.pump();
+          if ((backend.lastBatch?.kittyQuads.length ?? 0) == 2) break;
+        }
+        expect(backend.lastBatch?.kittyQuads, hasLength(2));
+
+        // Shrink maxKittyGpuImages without notifying controller: direct batch
+        // must rebuild so evicted ui.Image handles are never submitted disposed.
+        setHostState(() => maxImages = 1);
+        await tester.pump();
+        await tester.pump();
+
+        final batchAfterShrink = backend.lastBatch!;
+        expect(
+          batchAfterShrink.kittyQuads.where((q) => q.image.debugDisposed),
+          isEmpty,
+        );
+        expect(batchAfterShrink.kittyQuads, hasLength(1));
+      },
+    );
+
     testWidgets(
       'TerminalSurface evicts oldest Kitty GPU images when distinct imageIds exceed 64',
       (tester) async {
@@ -2717,4 +2849,37 @@ final class _ConfigurableFakeShaderBackend
 
   @override
   void dispose() {}
+}
+
+final class _ConfigurableFakeDirectShaderBackend
+    extends _ConfigurableFakeShaderBackend
+    implements DirectTerminalShaderBackend {
+  final ui.Image Function() outputFactory;
+  GpuAtlasQuadBatch? lastBatch;
+
+  _ConfigurableFakeDirectShaderBackend({required this.outputFactory});
+
+  @override
+  bool get supportsDirectTerminalRender => true;
+
+  @override
+  Future<bool> prepareDirectResources({
+    required ui.Image atlasImage,
+    ui.Image? wallpaperImage,
+    Iterable<ui.Image> kittyImages = const <ui.Image>[],
+  }) async => true;
+
+  @override
+  ui.Image? renderTerminalFrameSync({
+    required List<ShaderPassInvocation> backgroundPasses,
+    required List<ShaderPassInvocation> foregroundPasses,
+    required ui.Size physicalSize,
+    required ui.Image atlasImage,
+    required GpuAtlasQuadBatch batch,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) {
+    lastBatch = batch;
+    return outputFactory();
+  }
 }

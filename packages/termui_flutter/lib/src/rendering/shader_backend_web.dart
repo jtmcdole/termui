@@ -426,11 +426,16 @@ final class WebGl2ShaderBackend
   }) async {
     if (_isContextUnavailable || _directAtlasInitFailed) return false;
 
-    final distinctKitty = <ui.Image>{...kittyImages};
+    final distinctKitty = LinkedHashSet<ui.Image>.identity()
+      ..addAll(kittyImages);
     final frameMinEntries = distinctKitty.length;
     var frameMinBytes = 0;
     for (final img in distinctKitty) {
       frameMinBytes += img.width * img.height * 4;
+      final cached = _kittyTextures.remove(img);
+      if (cached != null) {
+        _kittyTextures[img] = cached;
+      }
     }
 
     final pending = <Future<bool>>[
