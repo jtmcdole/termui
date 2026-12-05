@@ -11,6 +11,30 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - [`fterm` - `v0.11.0`](#fterm---v0110)
+
+Packages with other changes:
+
+ - There are no other changes in this release.
+
+---
+
+#### `fterm` - `v0.11.0`
+
+ - **FIX**(fterm): preserve inverse cursor over single-cell SGR 7 highlights (#620).
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+ - **FEAT**(fterm): bundle Linux .desktop entry, icons, and install helper (#619).
+ - **BREAKING** **FIX**(fterm): pre-size and cloak Windows startup window and trim startup font loads (#618).
+
+
+## 2026-12-05
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - There are no breaking changes in this release.
 
 Packages with other changes:
