@@ -218,8 +218,9 @@ bool HasDisallowedNumberPrefix(const std::string& json, size_t pos) {
   if (first == '+') {
     return true;
   }
-  return first == '0' && pos + 1 < json.size() &&
-         (json[pos + 1] == 'x' || json[pos + 1] == 'X');
+  const size_t digit_pos = (first == '-') ? pos + 1 : pos;
+  return digit_pos + 1 < json.size() && json[digit_pos] == '0' &&
+         (json[digit_pos + 1] == 'x' || json[digit_pos + 1] == 'X');
 }
 
 std::optional<double> ExtractNumberMember(const std::string& json,

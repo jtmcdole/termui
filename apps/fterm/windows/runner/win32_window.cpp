@@ -177,8 +177,9 @@ bool Win32Window::Create(const std::wstring& title,
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
-  const double probe_scale =
-      (std::isfinite(probe_dpr) && probe_dpr > 0.0) ? probe_dpr : 1.0;
+  const double probe_scale = (std::isfinite(probe_dpr) && probe_dpr > 0.0)
+                                 ? std::clamp(probe_dpr, 0.25, 16.0)
+                                 : 1.0;
   const POINT target_point = {
       static_cast<LONG>(Scale(origin.x, probe_scale)),
       static_cast<LONG>(Scale(origin.y, probe_scale)),
@@ -235,9 +236,12 @@ bool Win32Window::ShowCloaked(bool maximized) {
   }
   const int cmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNOACTIVATE;
   const bool shown = ShowWindow(window_handle_, cmd) != FALSE;
-  if (!IsWindowVisible(window_handle_)) {
+  const bool needs_maximize_retry =
+      maximized && !IsZoomed(window_handle_) && !IsIconic(window_handle_);
+  if (!IsWindowVisible(window_handle_) || needs_maximize_retry) {
     // Win32 ignores the nCmdShow argument on a process's first ShowWindow call
-    // when the parent passed STARTF_USESHOWWINDOW with SW_HIDE.
+    // when the parent passed STARTF_USESHOWWINDOW (e.g. SW_HIDE or
+    // SW_SHOWNORMAL). A second call applies the requested visibility/maximize.
     ShowWindow(window_handle_, cmd);
   }
   return shown || IsWindowVisible(window_handle_) != FALSE;
@@ -250,10 +254,13 @@ bool Win32Window::Show(bool maximized) {
   const int first_cmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
   const int retry_cmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOW;
   const bool shown = ShowWindow(window_handle_, first_cmd) != FALSE;
-  if (!IsWindowVisible(window_handle_)) {
+  const bool needs_maximize_retry =
+      maximized && !IsZoomed(window_handle_) && !IsIconic(window_handle_);
+  if (!IsWindowVisible(window_handle_) || needs_maximize_retry) {
     // Win32 ignores the nCmdShow argument on a process's first ShowWindow call
-    // when the parent passed STARTF_USESHOWWINDOW with SW_HIDE (e.g. Dart's
-    // ProcessStartMode.detached). A second call guarantees the window shows.
+    // when the parent passed STARTF_USESHOWWINDOW (e.g. SW_HIDE from Dart's
+    // ProcessStartMode.detached or SW_SHOWNORMAL from Explorer). A second call
+    // guarantees the requested visibility and maximized state.
     ShowWindow(window_handle_, retry_cmd);
   }
   return shown || IsWindowVisible(window_handle_) != FALSE;

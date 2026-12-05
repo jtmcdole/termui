@@ -130,6 +130,13 @@ void TestStrictJsonTokenDelimitersNullAndInvalidFields() {
   Expect(!fterm::ParseStartupSettingsJson(hex_float).window_geometry.has_value(),
          "rejects non-JSON 0x hex numeric literal");
 
+  const std::string negative_hex_x =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"x\":-0x400,\"y\":0,\"width\":800,\"height\":600}}}";
+  Expect(!fterm::ParseStartupSettingsJson(negative_hex_x)
+              .window_geometry.has_value(),
+         "rejects non-JSON negative -0x hex numeric literal");
+
   const std::string bad_null_x =
       "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
       "{\"x\":nullish,\"width\":800,\"height\":600}}}";

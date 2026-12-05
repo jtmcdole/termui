@@ -814,9 +814,15 @@ bool FlutterWindow::OnCreate() {
 
   // Keep the window cloaked until Dart restores saved bounds and commits the
   // first shell frame via `revealWindow`. A 2-second safety timer guarantees
-  // the window still appears even if Dart startup aborts early.
-  SetTimer(GetHandle(), kStartupRevealFallbackTimerId, kStartupRevealFallbackMs,
-           nullptr);
+  // interactive launches still appear even if Dart startup aborts early, while
+  // skipping headless `--internal-swap-update` self-update runs.
+  const auto& launch_args = project_.dart_entrypoint_arguments();
+  const bool is_internal_swap =
+      !launch_args.empty() && launch_args.front() == "--internal-swap-update";
+  if (!is_internal_swap) {
+    SetTimer(GetHandle(), kStartupRevealFallbackTimerId,
+             kStartupRevealFallbackMs, nullptr);
+  }
 
   // Kick off the initial Flutter frame immediately while the window is cloaked.
   flutter_controller_->ForceRedraw();
