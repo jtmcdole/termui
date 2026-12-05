@@ -274,9 +274,12 @@ class LazyTableElement extends Element {
     final usableHeight = h - headerRowsCount;
     if (usableHeight <= 0) return;
 
-    final columnsTotalWidth =
-        resolvedColumnWidths.fold<int>(0, (prev, val) => prev + val) +
-        (hasHeaders ? table.headers.length - 1 : 0);
+    var columnsTotalWidth = resolvedColumnWidths.isNotEmpty
+        ? resolvedColumnWidths.length - 1
+        : 0;
+    for (final colWidth in resolvedColumnWidths) {
+      columnsTotalWidth += colWidth;
+    }
 
     if (hasHeaders) {
       final headerStr = _formatLine(table.headers, columnsTotalWidth, w);
