@@ -1115,6 +1115,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               maxAmbientFps: widget.workspace.maxShaderFps?.toDouble(),
               cliShaderRegistry: pane.cliShaderRegistry,
               gpuFrameWatchdog: pane.gpuFrameWatchdog,
+              maxKittyGpuImages:
+                  widget.workspace.preferences.effectiveKittyGpuCacheImages,
+              maxKittyGpuBytes:
+                  widget.workspace.preferences.effectiveKittyGpuCacheBytes,
               faintOpacity:
                   widget.workspace.workspaceSettings.themeSettings.faintOpacity,
               palette: theme,

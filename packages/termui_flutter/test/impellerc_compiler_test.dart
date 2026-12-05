@@ -2177,5 +2177,60 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(cache.cachedBytes, lessThanOrEqualTo(32));
       expect(cache.contains(img4), isTrue);
     });
+
+    test('KittyTextureUploadCache.updateLimits validates bounds and immediately evicts excess entries', () async {
+      final cache = KittyTextureUploadCache<String>(
+        initialCapacity: 4,
+        maxBytes: 64,
+      );
+      Future<ui.Image> makeImg() async {
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawRect(
+          const ui.Rect.fromLTWH(0, 0, 2, 2),
+          ui.Paint()..color = const ui.Color(0xFFFFFFFF),
+        );
+        final picture = recorder.endRecording();
+        final img = await picture.toImage(2, 2);
+        picture.dispose();
+        addTearDown(img.dispose);
+        return img;
+      }
+
+      final img1 = await makeImg();
+      final img2 = await makeImg();
+      final img3 = await makeImg();
+
+      expect(
+        () => cache.updateLimits(initialCapacity: 0, maxBytes: 64),
+        throwsRangeError,
+      );
+      expect(
+        () => cache.updateLimits(initialCapacity: 4, maxBytes: 0),
+        throwsRangeError,
+      );
+
+      cache.store(img1, 't1', cacheSlot: 's1');
+      cache.store(img2, 't2', cacheSlot: 's2');
+      cache.store(img3, 't3', cacheSlot: 's3');
+      expect(cache.length, equals(3));
+      expect(cache.cachedBytes, equals(48));
+
+      // Shrinking initialCapacity to 2 evicts oldest entry (img1).
+      cache.updateLimits(initialCapacity: 2, maxBytes: 64);
+      expect(cache.capacity, equals(2));
+      expect(cache.length, equals(2));
+      expect(cache.contains(img1), isFalse);
+      expect(cache.contains(img2), isTrue);
+      expect(cache.contains(img3), isTrue);
+      expect(cache.cachedBytes, equals(32));
+
+      // Shrinking maxBytes to 16 evicts img2, leaving only img3.
+      cache.updateLimits(initialCapacity: 2, maxBytes: 16);
+      expect(cache.maxBytes, equals(16));
+      expect(cache.length, equals(1));
+      expect(cache.contains(img2), isFalse);
+      expect(cache.contains(img3), isTrue);
+      expect(cache.cachedBytes, equals(16));
+    });
   });
 }

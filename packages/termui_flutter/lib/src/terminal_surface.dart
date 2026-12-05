@@ -322,6 +322,14 @@ final class TerminalSurface extends StatefulWidget {
   /// Optional base color used for the active search highlight span and border.
   final Color? activeSearchMatchColor;
 
+  /// Maximum number of decoded Kitty GPU images retained in cache before LRU
+  /// eviction. Defaults to [kittyGpuCacheMaxImages] (`64`).
+  final int maxKittyGpuImages;
+
+  /// Maximum aggregate VRAM bytes retained across cached Kitty GPU images
+  /// before LRU eviction. Defaults to [kittyGpuCacheMaxBytes] (`256 MiB`).
+  final int maxKittyGpuBytes;
+
   /// Creates a `Scaffold`-free [TerminalSurface].
   const TerminalSurface({
     super.key,
@@ -393,6 +401,8 @@ final class TerminalSurface extends StatefulWidget {
     this.cursorVisibleProvider,
     this.cliShaderRegistry,
     this.gpuFrameWatchdog,
+    this.maxKittyGpuImages = kittyGpuCacheMaxImages,
+    this.maxKittyGpuBytes = kittyGpuCacheMaxBytes,
     this.onCliShaderQuarantined,
     this.tweenClock,
     this.maxAmbientFps = TerminalShaderHost.defaultMaxAmbientFps,
@@ -721,7 +731,11 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _initAtlasController();
     _initFocusAndSelection();
     _initImeClient();
-    _kittyCache = _KittyGpuImageCache(onDecoded: _onKittyImageDecoded);
+    _kittyCache = _KittyGpuImageCache(
+      onDecoded: _onKittyImageDecoded,
+      maxImages: widget.maxKittyGpuImages,
+      maxBytes: widget.maxKittyGpuBytes,
+    );
     _initModeFlags();
     _bindTerminalStreams();
     HardwareKeyboard.instance.addHandler(_onHardwareKeyEvent);
@@ -1154,6 +1168,13 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _syncThemeAndModeBindings(oldWidget);
     _syncCliShaderAndWatchdogBindings(oldWidget);
     _syncSearchHighlightsBinding(oldWidget);
+    if (oldWidget.maxKittyGpuImages != widget.maxKittyGpuImages ||
+        oldWidget.maxKittyGpuBytes != widget.maxKittyGpuBytes) {
+      _kittyCache.updateLimits(
+        maxImages: widget.maxKittyGpuImages,
+        maxBytes: widget.maxKittyGpuBytes,
+      );
+    }
   }
 
   bool _didDirectBatchPropsChange(TerminalSurface oldWidget) =>
@@ -3655,6 +3676,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     regionFallbackRenderer: buf == null ? null : _renderRegionsFallbackAsync,
     mouseLogicalListenable: _shaderMouseNotifier,
     maxAmbientFps: widget.maxAmbientFps,
+    maxKittyGpuImages: widget.maxKittyGpuImages,
+    maxKittyGpuBytes: widget.maxKittyGpuBytes,
     child: canvasBox,
   );
 
@@ -3783,8 +3806,6 @@ final class _TerminalComposingOverlayPainter extends CustomPainter {
 }
 
 final class _KittyGpuImageCache {
-  static const int _maxKittyGpuImages = kittyGpuCacheMaxImages;
-  static const int _maxKittyGpuBytes = kittyGpuCacheMaxBytes;
   static const List<int> _pngMagic = [
     0x89,
     0x50,
@@ -3797,6 +3818,8 @@ final class _KittyGpuImageCache {
   ];
 
   final VoidCallback onDecoded;
+  int _maxKittyGpuImages;
+  int _maxKittyGpuBytes;
   final Map<KittyImageData, ui.Image> images = {};
   final Map<KittyImageData, Uint8List> decodedRgbaPixels = {};
   final Map<(KittyImageRegistry, int), ui.Image> imagesById = {};
@@ -3820,7 +3843,27 @@ final class _KittyGpuImageCache {
   bool _postFrameDisposalScheduled = false;
   bool _disposed = false;
 
-  _KittyGpuImageCache({required this.onDecoded});
+  _KittyGpuImageCache({
+    required this.onDecoded,
+    int maxImages = kittyGpuCacheMaxImages,
+    int maxBytes = kittyGpuCacheMaxBytes,
+  }) : _maxKittyGpuImages = maxImages > 0 ? maxImages : 1,
+       _maxKittyGpuBytes = maxBytes > 0 ? maxBytes : 1;
+
+  void updateLimits({required int maxImages, required int maxBytes}) {
+    _maxKittyGpuImages = maxImages > 0 ? maxImages : 1;
+    _maxKittyGpuBytes = maxBytes > 0 ? maxBytes : 1;
+    var evictedAny = false;
+    while (images.isNotEmpty &&
+        (images.length > _maxKittyGpuImages ||
+            _cachedGpuBytes > _maxKittyGpuBytes)) {
+      _evictOldest();
+      evictedAny = true;
+    }
+    if (evictedAny) {
+      onDecoded();
+    }
+  }
 
   static int _imageByteSize(ui.Image image) => image.width * image.height * 4;
 

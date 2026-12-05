@@ -690,5 +690,138 @@ void main() {
         ]),
       );
     });
+
+    test('FtermPreferences round-trips and clamps kittyGpuCacheImages and kittyGpuCacheMiB', () {
+      const defaults = FtermPreferences();
+      expect(
+        defaults.kittyGpuCacheImages,
+        equals(FtermPreferences.defaultKittyGpuCacheImages),
+      );
+      expect(
+        defaults.kittyGpuCacheMiB,
+        equals(FtermPreferences.defaultKittyGpuCacheMiB),
+      );
+      expect(
+        defaults.effectiveKittyGpuCacheBytes,
+        equals(FtermPreferences.defaultKittyGpuCacheMiB * 1024 * 1024),
+      );
+
+      final custom = defaults.copyWith(
+        kittyGpuCacheImages: 128,
+        kittyGpuCacheMiB: 512,
+      );
+      final roundTripped = FtermPreferences.fromJsonString(
+        custom.toJsonString(),
+      );
+      expect(roundTripped.kittyGpuCacheImages, equals(128));
+      expect(roundTripped.kittyGpuCacheMiB, equals(512));
+      expect(
+        roundTripped.effectiveKittyGpuCacheBytes,
+        equals(512 * 1024 * 1024),
+      );
+
+      // Out-of-range JSON values clamp cleanly to supported bounds.
+      final clampedLow = FtermPreferences.fromJsonString(
+        '{"kittyGpuCacheImages":1,"kittyGpuCacheMiB":4}',
+      );
+      expect(
+        clampedLow.kittyGpuCacheImages,
+        equals(FtermPreferences.minKittyGpuCacheImages),
+      );
+      expect(
+        clampedLow.kittyGpuCacheMiB,
+        equals(FtermPreferences.minKittyGpuCacheMiB),
+      );
+
+      final clampedHigh = FtermPreferences.fromJsonString(
+        '{"kittyGpuCacheImages":9999,"kittyGpuCacheMiB":99999}',
+      );
+      expect(
+        clampedHigh.kittyGpuCacheImages,
+        equals(FtermPreferences.maxKittyGpuCacheImages),
+      );
+      expect(
+        clampedHigh.kittyGpuCacheMiB,
+        equals(FtermPreferences.maxKittyGpuCacheMiB),
+      );
+    });
+
+    testWidgets(
+      'SystemSettingsSection renders Kitty GPU cache sliders and updates preferences',
+      (tester) async {
+        final router = PtyRouter();
+        final driver = IoLocalHostDriver(
+          router: router,
+          backendFactory: ({
+            required executable,
+            required arguments,
+            required initialCols,
+            required initialRows,
+            required pixelWidth,
+            required pixelHeight,
+            workingDirectory,
+            environment,
+          }) => _FakeRoutedBackend(),
+          ensureConPtyReady: ({
+            bool download = false,
+            void Function(String)? onWarning,
+          }) async => null,
+        );
+        final ws = _createWorkspace(storage: _MemStorage(), driver: driver);
+        addTearDown(() async {
+          await ws.dispose();
+          await driver.dispose();
+        });
+
+        final palette = FtermOverlayPalette.fromTerminalTheme(
+          ws.activeTerminalTheme,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(platform: .linux),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ListenableBuilder(
+                  listenable: ws,
+                  builder: (_, _) => SettingsSystemSection(
+                    workspace: ws,
+                    palette: palette,
+                    isWeb: false,
+                    platformOverride: .linux,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('settings-kitty-gpu-cache-images-slider')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-kitty-gpu-cache-mib-slider')),
+          findsOneWidget,
+        );
+        expect(find.text('64 images'), findsOneWidget);
+        expect(find.text('256 MiB'), findsOneWidget);
+
+        // Invoke slider onChanged callbacks and confirm preferences and labels update.
+        final imagesSlider = tester.widget<Slider>(
+          find.byKey(const ValueKey('settings-kitty-gpu-cache-images-slider')),
+        );
+        imagesSlider.onChanged!(128.0);
+        final mibSlider = tester.widget<Slider>(
+          find.byKey(const ValueKey('settings-kitty-gpu-cache-mib-slider')),
+        );
+        mibSlider.onChanged!(512.0);
+        await tester.pump();
+        expect(ws.preferences.kittyGpuCacheImages, equals(128));
+        expect(ws.preferences.kittyGpuCacheMiB, equals(512));
+        expect(find.text('128 images'), findsOneWidget);
+        expect(find.text('512 MiB'), findsOneWidget);
+      },
+    );
   });
 }

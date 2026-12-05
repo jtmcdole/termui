@@ -168,6 +168,12 @@ final class TerminalShaderHost extends StatefulWidget {
   /// to a positive value (e.g. `120.0`) to decimate ambient shader ticks.
   final double? maxAmbientFps;
 
+  /// Maximum number of Kitty GPU textures retained in backend upload cache.
+  final int maxKittyGpuImages;
+
+  /// Maximum aggregate VRAM bytes retained in backend Kitty texture cache.
+  final int maxKittyGpuBytes;
+
   /// Wrapped terminal canvas widget.
   final Widget child;
 
@@ -204,6 +210,8 @@ final class TerminalShaderHost extends StatefulWidget {
     this.regionFallbackRenderer,
     this.mouseLogicalListenable,
     this.maxAmbientFps = defaultMaxAmbientFps,
+    this.maxKittyGpuImages = kittyGpuCacheMaxImages,
+    this.maxKittyGpuBytes = kittyGpuCacheMaxBytes,
     required this.child,
   });
 
@@ -510,6 +518,17 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     widget.mouseLogicalListenable?.addListener(_onMouseChanged);
     _lastDirectBackend = _directBackend;
     _syncWatchdogCustomShaders();
+    _syncKittyTextureCacheLimits();
+  }
+
+  void _syncKittyTextureCacheLimits() {
+    final backend = widget.controller?.backend;
+    if (backend case final KittyTextureCacheConfigurableBackend configurable) {
+      configurable.updateKittyTextureCacheLimits(
+        maxImages: widget.maxKittyGpuImages,
+        maxBytes: widget.maxKittyGpuBytes,
+      );
+    }
   }
 
   @override
@@ -651,7 +670,11 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       widget.controller?.addListener(_onControllerChanged);
       _backgroundDirty = true;
       _childCaptureDirty = true;
+      _syncKittyTextureCacheLimits();
       _frameNotifier.notify();
+    } else if (oldWidget.maxKittyGpuImages != widget.maxKittyGpuImages ||
+        oldWidget.maxKittyGpuBytes != widget.maxKittyGpuBytes) {
+      _syncKittyTextureCacheLimits();
     }
     if (!identical(oldWidget.cliShaderRegistry, widget.cliShaderRegistry)) {
       oldWidget.cliShaderRegistry?.removeListener(_onControllerChanged);
@@ -721,6 +744,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
 
   void _onControllerChanged() {
     if (!mounted) return;
+    _syncKittyTextureCacheLimits();
     _backgroundDirty = true;
     _childCaptureDirty = true;
     _regionFallbackDirty = true;

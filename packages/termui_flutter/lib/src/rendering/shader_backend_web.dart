@@ -32,10 +32,14 @@ final class WebGl2ShaderBackend
     implements
         DirectTerminalShaderBackend,
         WatchdogBindableShaderBackend,
-        DiagnosableShaderBackend {
+        DiagnosableShaderBackend,
+        KittyTextureCacheConfigurableBackend {
   static const int _uboBindingPoint = 0;
   static const int _maxParallelCompilePolls = 240;
-  static const int _maxKittyTextureCacheEntries = 32;
+
+  int _maxKittyTextureEntries = kittyGpuCacheMaxImages;
+  int _maxKittyTextureBytes = kittyGpuCacheMaxBytes;
+  int _cachedKittyTextureBytes = 0;
 
   static final Float32List _fullscreenTriangleVertices = Float32List.fromList(
     <double>[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0],
@@ -670,6 +674,7 @@ final class WebGl2ShaderBackend
     _cachedAtlasImage = null;
     _atlasFilterMode = web.WebGL2RenderingContext.LINEAR;
     _kittyTextures.clear();
+    _cachedKittyTextureBytes = 0;
     _uploadedInstanceData = null;
     _uploadedGeneration = -1;
     _uploadedInstanceCount = -1;
@@ -1390,9 +1395,46 @@ final class WebGl2ShaderBackend
     }
   }
 
+  @override
+  void updateKittyTextureCacheLimits({
+    required int maxImages,
+    required int maxBytes,
+  }) {
+    _maxKittyTextureEntries = maxImages > 0 ? maxImages : 1;
+    _maxKittyTextureBytes = maxBytes > 0 ? maxBytes : 1;
+    _evictExcessKittyTextures();
+  }
+
+  static int _kittyTextureByteSize(_GlCachedTexture cached) =>
+      cached.width * cached.height * 4;
+
+  void _evictExcessKittyTextures() {
+    while (_kittyTextures.isNotEmpty &&
+        (_kittyTextures.length > _maxKittyTextureEntries ||
+            _cachedKittyTextureBytes > _maxKittyTextureBytes)) {
+      final oldestKey = _kittyTextures.keys.first;
+      final evicted = _kittyTextures.remove(oldestKey);
+      if (evicted != null) {
+        final evictedBytes = _kittyTextureByteSize(evicted);
+        _cachedKittyTextureBytes = _cachedKittyTextureBytes > evictedBytes
+            ? _cachedKittyTextureBytes - evictedBytes
+            : 0;
+        if (!_gl.isContextLost()) {
+          _gl.deleteTexture(evicted.texture);
+        }
+      }
+    }
+  }
+
   bool _syncKittyTexture(ui.Image image, RgbaImagePixels? data) {
     if (data == null) return false;
     final existing = _kittyTextures.remove(image);
+    if (existing != null) {
+      final prevBytes = _kittyTextureByteSize(existing);
+      _cachedKittyTextureBytes = _cachedKittyTextureBytes > prevBytes
+          ? _cachedKittyTextureBytes - prevBytes
+          : 0;
+    }
     final uploaded = _uploadRgbaTexture(
       existing: existing?.texture,
       existingWidth: existing?.width ?? 0,
@@ -1402,18 +1444,14 @@ final class WebGl2ShaderBackend
       rgbaData: data.bytes,
     );
     if (uploaded == null) return false;
-    _kittyTextures[image] = _GlCachedTexture(
+    final entry = _GlCachedTexture(
       texture: uploaded,
       width: data.width,
       height: data.height,
     );
-    while (_kittyTextures.length > _maxKittyTextureCacheEntries) {
-      final oldestKey = _kittyTextures.keys.first;
-      final evicted = _kittyTextures.remove(oldestKey);
-      if (evicted != null && !_gl.isContextLost()) {
-        _gl.deleteTexture(evicted.texture);
-      }
-    }
+    _kittyTextures[image] = entry;
+    _cachedKittyTextureBytes += _kittyTextureByteSize(entry);
+    _evictExcessKittyTextures();
     return true;
   }
 

@@ -90,7 +90,12 @@ export 'src/rendering/cell_transform_painter.dart'
         EvaluatedCellTransform,
         StagedTransformGpuSlice;
 export 'src/rendering/gpu_atlas_batch.dart'
-    show GpuAtlasQuadBatch, GpuKittyQuad, GpuRegionMaskSlice;
+    show
+        GpuAtlasQuadBatch,
+        GpuKittyQuad,
+        GpuRegionMaskSlice,
+        kittyGpuCacheMaxBytes,
+        kittyGpuCacheMaxImages;
 export 'src/rendering/gpu_frame_watchdog.dart'
     show BuiltinShaderPredicate, GpuFrameWatchdog, ShaderQuarantinedCallback;
 export 'src/rendering/perf_trace.dart'
@@ -104,6 +109,7 @@ export 'src/rendering/shader_backend.dart'
         CompiledShaderHandle,
         DiagnosableShaderBackend,
         DirectTerminalShaderBackend,
+        KittyTextureCacheConfigurableBackend,
         ShaderBackendDiagnostics,
         ShaderCompileException,
         ShaderDiagnostic,
