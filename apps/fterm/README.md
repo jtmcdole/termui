@@ -53,8 +53,11 @@ mkdir -p fterm
 tar -xzf fterm-linux-x64.tar.gz -C fterm
 # or on ARM64 (aarch64):
 # tar -xzf fterm-linux-arm64.tar.gz -C fterm
+./fterm/install-desktop.sh   # optional: installs launcher entry + dock/app icons
 ./fterm/fterm
 ```
+
+Run `./fterm/install-desktop.sh --uninstall` to remove the desktop entry and icons from `${XDG_DATA_HOME:-~/.local/share}`.
 
 ### Relay Server & Caster Bundles (`termui_cast_server-<os>-<arch>`, `termui_cast-<os>-<arch>`, `fterm-web.tar.gz`)
 

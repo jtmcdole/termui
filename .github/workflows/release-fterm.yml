@@ -356,7 +356,12 @@ jobs:
               f.write("\n")
           ' "$LINUX_BUNDLE"
               tar -C "$LINUX_BUNDLE" -czf "dist/fterm-${TARGET}.tar.gz" .
-              tar -tzf "dist/fterm-${TARGET}.tar.gz" | grep -Eq '^(\./)?helpers/impellerc$'
+              tar -tzf "dist/fterm-${TARGET}.tar.gz" > "apps/fterm/build/linux/${LINUX_ARCH}/archive.list"
+              grep -Eq '^(\./)?helpers/impellerc$' "apps/fterm/build/linux/${LINUX_ARCH}/archive.list"
+              grep -Eq '^(\./)?install-desktop\.sh$' "apps/fterm/build/linux/${LINUX_ARCH}/archive.list"
+              grep -Eq '^(\./)?share/applications/org\.mcdole\.fterm\.desktop$' "apps/fterm/build/linux/${LINUX_ARCH}/archive.list"
+              grep -Eq '^(\./)?share/icons/hicolor/512x512/apps/org\.mcdole\.fterm\.png$' "apps/fterm/build/linux/${LINUX_ARCH}/archive.list"
+              grep -Eq '^(\./)?share/icons/hicolor/scalable/apps/org\.mcdole\.fterm\.svg$' "apps/fterm/build/linux/${LINUX_ARCH}/archive.list"
             fi
           fi
           dart build cli -t apps/termui_cast/caster_cli/bin/termui_cast.dart -o build/caster
