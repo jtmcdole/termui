@@ -61,7 +61,7 @@ class IntervalTree<T extends num> {
 
     final path = _insertLeaf(interval);
 
-    // 2. Backtrack & Balance
+    // Backtrack and rebalance along the insertion path.
     for (var i = path.length - 1; i >= 0; i--) {
       final node = path[i];
       node.update();
