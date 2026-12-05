@@ -7,7 +7,7 @@ See [SPEC.md](../SPEC.md) for the custom terminal escape sequences (audio, shade
 ## Features & Controls
 
 - **Desktop local startup**: Spawns your interactive shell (`$SHELL`, `pwsh.exe`, or `%COMSPEC%`) immediately on startup via `PtyRouter` and connects configured relays in the background.
-- **Desktop window geometry persistence**: Restores your last remembered window size, position, and maximized state across restarts on macOS, Linux, and Windows while displaying the `fterm` startup splash screen. Configure **Remember Last**, **Custom Default** (width, height, optional X/Y, maximized, Use Current Window, and Reset), or **System Default** under **Settings > Interface > Window** (`fterm.preferences.v1`).
+- **Desktop window geometry persistence**: Restores your last remembered window size, position, and maximized state across restarts on macOS, Linux, and Windows. On Windows, the runner reads saved geometry before window creation and keeps the window cloaked via `DWMWA_CLOAK` until the first rendered shell frame commits. Configure **Remember Last**, **Custom Default** (width, height, optional X/Y, maximized, Use Current Window, and Reset), or **System Default** under **Settings > Interface > Window** (`fterm.preferences.v1`).
 - **Per-pane relay sharing (`Ctrl+\ b`)**: Toggle relay broadcast on any local desktop pane (`killPty: false` on stop) while filtering self-cast `SessionId`s out of the Session Picker.
 - **Remote shell spawning**: Start new remote shells on casters running with `--allow-spawn` via the Command Palette (`> New Remote Shell`) or by right-clicking the tab bar `+` button. Active remote tabs target that tab's host directly, while local tabs list every spawnable remote session and append session IDs when titles collide.
 - **Binary split trees & single shared atlas**: Horizontal (`Ctrl+\ |`, `Ctrl+\ %`, `Cmd+D`) and vertical (`Ctrl+\ -`, `Ctrl+\ "`, `Cmd+Shift+D`) splits with `1px` draggable dividers, `hjkl`/arrow navigation, `Ctrl+\ z` zoom, and `TerminalSurface` leaves sharing one `GlyphAtlas`.
@@ -53,8 +53,11 @@ mkdir -p fterm
 tar -xzf fterm-linux-x64.tar.gz -C fterm
 # or on ARM64 (aarch64):
 # tar -xzf fterm-linux-arm64.tar.gz -C fterm
+./fterm/install-desktop.sh   # optional: installs launcher entry + dock/app icons
 ./fterm/fterm
 ```
+
+Run `./fterm/install-desktop.sh --uninstall` to remove the desktop entry and icons from `${XDG_DATA_HOME:-~/.local/share}`.
 
 ### Relay Server & Caster Bundles (`termui_cast_server-<os>-<arch>`, `termui_cast-<os>-<arch>`, `fterm-web.tar.gz`)
 

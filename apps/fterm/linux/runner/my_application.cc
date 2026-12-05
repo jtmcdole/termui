@@ -403,6 +403,27 @@ bool CopyPngToClipboard(const uint8_t* data, size_t length) {
   return copied;
 }
 
+void ApplyBundledWindowIcon(GtkWindow* window) {
+  g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", nullptr);
+  if (exe_path != nullptr) {
+    g_autofree gchar* exe_dir = g_path_get_dirname(exe_path);
+    static constexpr const char* kIconSubpaths[] = {
+        "share/icons/hicolor/512x512/apps/" APPLICATION_ID ".png",
+        "share/icons/hicolor/192x192/apps/" APPLICATION_ID ".png",
+        "../share/icons/hicolor/512x512/apps/" APPLICATION_ID ".png",
+        "../share/icons/hicolor/192x192/apps/" APPLICATION_ID ".png",
+    };
+    for (const char* subpath : kIconSubpaths) {
+      g_autofree gchar* icon_path = g_build_filename(exe_dir, subpath, nullptr);
+      if (g_file_test(icon_path, G_FILE_TEST_IS_REGULAR) &&
+          gtk_window_set_icon_from_file(window, icon_path, nullptr)) {
+        return;
+      }
+    }
+  }
+  gtk_window_set_icon_name(window, APPLICATION_ID);
+}
+
 void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
                         gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
@@ -422,6 +443,9 @@ void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
       g_autoptr(FlValue) bounds = ApplyWindowBounds(self, args);
       response = FL_METHOD_RESPONSE(fl_method_success_response_new(bounds));
     }
+  } else if (g_strcmp0(method, "revealWindow") == 0) {
+    g_autoptr(FlValue) result = fl_value_new_bool(TRUE);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else if (g_strcmp0(method, "copyPngToClipboard") == 0) {
     FlValue* args = fl_method_call_get_args(method_call);
     bool copied = false;
@@ -488,6 +512,7 @@ static void my_application_activate(GApplication* application) {
   }
 
   gtk_window_set_default_size(window, 1280, 720);
+  ApplyBundledWindowIcon(window);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(

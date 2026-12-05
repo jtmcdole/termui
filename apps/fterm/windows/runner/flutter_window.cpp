@@ -33,6 +33,9 @@ namespace {
 #define DWMWCP_DONOTROUND 1
 #endif
 
+constexpr UINT_PTR kStartupRevealFallbackTimerId = 1;
+constexpr UINT kStartupRevealFallbackMs = 2000;
+
 struct DwmFrameDeltas {
   LONG left;
   LONG top;
@@ -401,17 +404,39 @@ void ApplyCorrectiveWindowPosIfNeeded(HWND hwnd, const BoundsMutation& mutation,
                     /*allow_zorder=*/false);
 }
 
-void PrepareWindowVisibilityAndState(HWND hwnd,
-                                     const BoundsMutation& mutation) {
-  if (!IsWindowVisible(hwnd)) {
-    ShowWindow(hwnd, mutation.focus ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
+void EnsureVisibleForBoundsMutation(HWND hwnd, const BoundsMutation& mutation,
+                                    bool defer_reveal, bool is_cloaked) {
+  if (IsWindowVisible(hwnd)) {
+    return;
   }
+  if (!defer_reveal) {
+    ShowWindow(hwnd, mutation.focus ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
+    return;
+  }
+  if (!is_cloaked) {
+    return;
+  }
+  // Show while DWM-cloaked so DWMWA_EXTENDED_FRAME_BOUNDS reports real
+  // shadow deltas without displaying any unpainted frame on screen.
+  ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+  if (!IsWindowVisible(hwnd)) {
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+  }
+}
+
+void PrepareWindowVisibilityAndState(HWND hwnd,
+                                     const BoundsMutation& mutation,
+                                     bool defer_reveal, bool is_cloaked) {
+  EnsureVisibleForBoundsMutation(hwnd, mutation, defer_reveal, is_cloaked);
   const bool unmaximize =
       mutation.maximized.has_value() && !*mutation.maximized;
-  if ((mutation.has_move() || mutation.has_size() || unmaximize) &&
-      (IsIconic(hwnd) || IsZoomed(hwnd))) {
-    ShowWindow(hwnd, mutation.focus ? SW_RESTORE : SW_SHOWNOACTIVATE);
-  } else if (mutation.focus && IsIconic(hwnd)) {
+  const bool needs_restore =
+      mutation.has_move() || mutation.has_size() || unmaximize;
+  if (needs_restore && (IsIconic(hwnd) || IsZoomed(hwnd))) {
+    const int restore_cmd =
+        (!defer_reveal && mutation.focus) ? SW_RESTORE : SW_SHOWNOACTIVATE;
+    ShowWindow(hwnd, restore_cmd);
+  } else if (!defer_reveal && mutation.focus && IsIconic(hwnd)) {
     ShowWindow(hwnd, SW_RESTORE);
   }
   if (mutation.square_corners.has_value()) {
@@ -422,23 +447,36 @@ void PrepareWindowVisibilityAndState(HWND hwnd,
   }
 }
 
-void ApplyMaximizeAndFocus(HWND hwnd, const BoundsMutation& mutation) {
-  if (mutation.maximized.has_value() && *mutation.maximized) {
-    ShowWindow(hwnd, SW_MAXIMIZE);
+void ApplyMaximizeAndFocus(HWND hwnd, const BoundsMutation& mutation,
+                           bool defer_reveal, bool is_cloaked,
+                           bool* pending_startup_maximized) {
+  if (defer_reveal && pending_startup_maximized != nullptr &&
+      mutation.maximized.has_value()) {
+    *pending_startup_maximized = *mutation.maximized;
   }
-  if (mutation.focus) {
+  if (mutation.maximized.has_value() && *mutation.maximized) {
+    if (!defer_reveal || is_cloaked) {
+      ShowWindow(hwnd, SW_MAXIMIZE);
+    }
+  }
+  if (!defer_reveal && mutation.focus) {
     BringWindowToTop(hwnd);
     SetForegroundWindow(hwnd);
   }
 }
 
 flutter::EncodableMap ApplyWindowBounds(HWND hwnd,
-                                        const flutter::EncodableMap& args) {
+                                        const flutter::EncodableMap& args,
+                                        bool defer_reveal, bool is_cloaked,
+                                        bool* pending_startup_maximized) {
   if (hwnd == nullptr) {
     return MakeUnsupportedBounds();
   }
-  const BoundsMutation mutation = ParseBoundsMutation(args);
-  PrepareWindowVisibilityAndState(hwnd, mutation);
+  BoundsMutation mutation = ParseBoundsMutation(args);
+  if (defer_reveal) {
+    mutation.focus = false;
+  }
+  PrepareWindowVisibilityAndState(hwnd, mutation, defer_reveal, is_cloaked);
 
   RECT window_rect{};
   if (!GetWindowRect(hwnd, &window_rect)) {
@@ -465,7 +503,8 @@ flutter::EncodableMap ApplyWindowBounds(HWND hwnd,
     }
   }
 
-  ApplyMaximizeAndFocus(hwnd, mutation);
+  ApplyMaximizeAndFocus(hwnd, mutation, defer_reveal, is_cloaked,
+                        pending_startup_maximized);
   return QueryWindowBounds(hwnd);
 }
 
@@ -682,8 +721,9 @@ bool CopyPngToClipboard(HWND hwnd, const flutter::EncodableMap& args) {
 
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             bool initial_maximized)
+    : project_(project), startup_maximized_(initial_maximized) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -733,8 +773,14 @@ bool FlutterWindow::OnCreate() {
                           "setBounds expects a map of window bounds options.");
             return;
           }
-          result->Success(
-              flutter::EncodableValue(ApplyWindowBounds(GetHandle(), *args)));
+          result->Success(flutter::EncodableValue(ApplyWindowBounds(
+              GetHandle(), *args, /*defer_reveal=*/!startup_revealed_,
+              IsCloaked(), &startup_maximized_)));
+          return;
+        }
+        if (call.method_name() == "revealWindow") {
+          ArmStartupReveal();
+          result->Success(flutter::EncodableValue(true));
           return;
         }
         if (call.method_name() == "revealFile") {
@@ -766,19 +812,62 @@ bool FlutterWindow::OnCreate() {
       });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
-  });
+  // Keep the window cloaked until Dart restores saved bounds and commits the
+  // first shell frame via `revealWindow`. A 2-second safety timer guarantees
+  // interactive launches still appear even if Dart startup aborts early, while
+  // skipping headless `--internal-swap-update` self-update runs.
+  const auto& launch_args = project_.dart_entrypoint_arguments();
+  const bool is_internal_swap =
+      !launch_args.empty() && launch_args.front() == "--internal-swap-update";
+  if (!is_internal_swap) {
+    SetTimer(GetHandle(), kStartupRevealFallbackTimerId,
+             kStartupRevealFallbackMs, nullptr);
+  }
 
-  // Flutter can complete the first frame before the "show window" callback is
-  // registered. The following call ensures a frame is pending to ensure the
-  // window is shown. It is a no-op if the first frame hasn't completed yet.
+  // Kick off the initial Flutter frame immediately while the window is cloaked.
   flutter_controller_->ForceRedraw();
 
   return true;
 }
 
+void FlutterWindow::ArmStartupReveal() {
+  if (startup_revealed_ || startup_reveal_armed_) {
+    return;
+  }
+  startup_reveal_armed_ = true;
+  if (flutter_controller_ && flutter_controller_->engine()) {
+    flutter_controller_->engine()->SetNextFrameCallback([this]() {
+      RevealStartupWindow();
+    });
+    flutter_controller_->ForceRedraw();
+    return;
+  }
+  RevealStartupWindow();
+}
+
+void FlutterWindow::RevealStartupWindow() {
+  if (startup_revealed_) {
+    return;
+  }
+  startup_revealed_ = true;
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  KillTimer(hwnd, kStartupRevealFallbackTimerId);
+  Show(startup_maximized_);
+  SetCloaked(false);
+  if (!IsIconic(hwnd)) {
+    BringWindowToTop(hwnd);
+    SetForegroundWindow(hwnd);
+    FocusChildContent();
+  }
+}
+
 void FlutterWindow::OnDestroy() {
+  if (HWND hwnd = GetHandle()) {
+    KillTimer(hwnd, kStartupRevealFallbackTimerId);
+  }
   window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -802,6 +891,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_TIMER:
+      if (wparam == kStartupRevealFallbackTimerId) {
+        RevealStartupWindow();
+        return 0;
+      }
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

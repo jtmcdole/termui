@@ -146,6 +146,17 @@ jobs:
           fi
           flutter test --no-pub "${extra_args[@]}"
 
+      - name: Test fterm Windows startup settings parser
+        if: runner.os == 'Windows' && matrix.suite == 'fterm'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $out = Join-Path $env:RUNNER_TEMP "startup_settings_test.exe"
+          $objDir = Join-Path $env:RUNNER_TEMP "startup_settings_obj"
+          New-Item -ItemType Directory -Force -Path $objDir | Out-Null
+          cmd /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -no_logo && cl /nologo /std:c++17 /EHsc /W4 /WX /D_HAS_EXCEPTIONS=0 /Fo:`"$objDir/`" /Fe:`"$out`" apps\fterm\windows\runner\startup_settings.cpp apps\fterm\windows\test\startup_settings_test.cpp && `"$out`""
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Upload Golden Failures
         if: failure() && runner.os == 'Linux' && matrix.suite == 'fterm'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
