@@ -556,6 +556,10 @@ abstract interface class AutomationWindowBridge {
 
   /// Applies [request] to the native window and returns the updated snapshot.
   Future<WindowBoundsSnapshot> setBounds(WindowBoundsRequest request);
+
+  /// Signals the native runner that initial startup layout and the first shell
+  /// frame are ready so a cloaked/hidden startup window can be revealed.
+  Future<bool> revealWindow();
 }
 
 /// No-op [AutomationWindowBridge] returning [WindowBoundsSnapshot.unsupported].
@@ -571,6 +575,9 @@ final class UnsupportedAutomationWindowBridge
   @override
   Future<WindowBoundsSnapshot> setBounds(WindowBoundsRequest request) async =>
       WindowBoundsSnapshot.unsupported;
+
+  @override
+  Future<bool> revealWindow() async => false;
 }
 
 /// Platform-neutral loopback HTTP server backend for the automation driver.

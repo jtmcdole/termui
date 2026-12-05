@@ -438,6 +438,7 @@ void main() {
           await bridge.setBounds(const WindowBoundsRequest(width: 800)),
           equals(WindowBoundsSnapshot.unsupported),
         );
+        expect(await bridge.revealWindow(), isFalse);
       },
     );
   });

@@ -4,11 +4,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <sstream>
 #include <string>
 
 #include "flutter_window.h"
+#include "startup_settings.h"
 #include "utils.h"
 
 namespace {
@@ -62,84 +64,17 @@ std::string TrimAscii(const std::string& value) {
   return value.substr(start, end - start);
 }
 
-bool ParseGpuPreferenceValue(const std::string& raw,
-                             flutter::GpuPreference* out) {
-  const std::string normalized = ToLowerAscii(TrimAscii(raw));
-  if (normalized.empty()) {
-    return false;
+flutter::GpuPreference ToFlutterGpuPreference(
+    fterm::StartupGpuPreference pref) {
+  switch (pref) {
+    case fterm::StartupGpuPreference::kHighPerformance:
+      return flutter::GpuPreference::HighPerformancePreference;
+    case fterm::StartupGpuPreference::kPowerSaving:
+      return flutter::GpuPreference::LowPowerPreference;
+    case fterm::StartupGpuPreference::kAuto:
+      return flutter::GpuPreference::NoPreference;
   }
-  if (normalized == "high" || normalized == "highperformance" ||
-      normalized == "high_performance" || normalized == "discrete") {
-    *out = flutter::GpuPreference::HighPerformancePreference;
-    return true;
-  }
-  if (normalized == "low" || normalized == "powersaving" ||
-      normalized == "power_saving" || normalized == "integrated") {
-    *out = flutter::GpuPreference::LowPowerPreference;
-    return true;
-  }
-  if (normalized == "auto" || normalized == "default" ||
-      normalized == "none" || normalized == "nopreference") {
-    *out = flutter::GpuPreference::NoPreference;
-    return true;
-  }
-  return false;
-}
-
-bool SkipAsciiWhitespace(const std::string& text, size_t* index) {
-  while (*index < text.size() &&
-         std::isspace(static_cast<unsigned char>(text[*index]))) {
-    ++(*index);
-  }
-  return *index < text.size();
-}
-
-// Extracts a JSON string value for `key` where `key` is immediately followed
-// by optional ASCII whitespace, `:`, optional ASCII whitespace, and a quoted
-// string value (handling simple `\"` / `\\` escapes).
-std::string ExtractJsonStringField(const std::string& json,
-                                   const std::string& key) {
-  const std::string token = "\"" + key + "\"";
-  size_t search_pos = 0;
-  while (search_pos < json.size()) {
-    const size_t found = json.find(token, search_pos);
-    if (found == std::string::npos) {
-      return {};
-    }
-    search_pos = found + token.size();
-    size_t cursor = search_pos;
-    if (!SkipAsciiWhitespace(json, &cursor) || json[cursor] != ':') {
-      continue;
-    }
-    ++cursor;
-    if (!SkipAsciiWhitespace(json, &cursor) || json[cursor] != '"') {
-      continue;
-    }
-    ++cursor;
-    std::string result;
-    while (cursor < json.size()) {
-      const char ch = json[cursor++];
-      if (ch == '\\' && cursor < json.size()) {
-        result.push_back(json[cursor++]);
-        continue;
-      }
-      if (ch == '"') {
-        return result;
-      }
-      result.push_back(ch);
-    }
-    return {};
-  }
-  return {};
-}
-
-std::string ExtractGpuDriverPreference(const std::string& content) {
-  const std::string nested =
-      ExtractJsonStringField(content, "fterm.preferences.v1");
-  if (!nested.empty()) {
-    return ExtractJsonStringField(nested, "gpuDriverPreference");
-  }
-  return ExtractJsonStringField(content, "gpuDriverPreference");
+  return flutter::GpuPreference::NoPreference;
 }
 
 std::wstring ResolveSettingsFilePath() {
@@ -154,26 +89,23 @@ std::wstring ResolveSettingsFilePath() {
   return {};
 }
 
-flutter::GpuPreference ResolveStartupGpuPreference() {
-  flutter::GpuPreference pref = flutter::GpuPreference::NoPreference;
-  const std::string env_value = ReadEnvString("FTERM_GPU_PREFERENCE");
-  if (ParseGpuPreferenceValue(env_value, &pref)) {
-    return pref;
-  }
-
+fterm::StartupSettings LoadStartupSettings() {
+  fterm::StartupSettings settings;
   const std::wstring settings_path = ResolveSettingsFilePath();
-  if (settings_path.empty()) {
-    return pref;
+  if (!settings_path.empty()) {
+    std::ifstream file(settings_path, std::ios::in | std::ios::binary);
+    if (file.is_open()) {
+      std::ostringstream buffer;
+      buffer << file.rdbuf();
+      settings = fterm::ParseStartupSettingsJson(buffer.str());
+    }
   }
-  std::ifstream file(settings_path, std::ios::in | std::ios::binary);
-  if (!file.is_open()) {
-    return pref;
+  if (const auto env_pref =
+          fterm::ParseGpuPreferenceValue(ReadEnvString("FTERM_GPU_PREFERENCE"));
+      env_pref.has_value()) {
+    settings.gpu_preference = *env_pref;
   }
-  std::ostringstream buffer;
-  buffer << file.rdbuf();
-  const std::string stored = ExtractGpuDriverPreference(buffer.str());
-  ParseGpuPreferenceValue(stored, &pref);
-  return pref;
+  return settings;
 }
 
 flutter::UIThreadPolicy ResolveStartupUiThreadPolicy() {
@@ -251,18 +183,37 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   const std::wstring window_title =
       ResolveStartupWindowTitle(command_line_arguments);
 
+  const fterm::StartupSettings startup_settings = LoadStartupSettings();
+
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
   project.set_enable_flutter_gpu(true);
-  project.set_gpu_preference(ResolveStartupGpuPreference());
+  project.set_gpu_preference(
+      ToFlutterGpuPreference(startup_settings.gpu_preference));
   const flutter::UIThreadPolicy ui_policy = ResolveStartupUiThreadPolicy();
   if (ui_policy != flutter::UIThreadPolicy::Default) {
     project.set_ui_thread_policy(ui_policy);
   }
 
-  FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(window_title, origin, size)) {
+  bool clamp_to_work_area = false;
+  bool initial_maximized = false;
+  if (startup_settings.window_geometry.has_value()) {
+    const auto& geom = *startup_settings.window_geometry;
+    size = Win32Window::Size(
+        static_cast<unsigned int>(std::max<long long>(320, std::llround(geom.width))),
+        static_cast<unsigned int>(std::max<long long>(200, std::llround(geom.height))));
+    if (geom.x.has_value() && geom.y.has_value()) {
+      origin = Win32Window::Point(static_cast<int>(std::llround(*geom.x)),
+                                  static_cast<int>(std::llround(*geom.y)));
+    }
+    clamp_to_work_area = true;
+    initial_maximized = geom.maximized;
+  }
+
+  FlutterWindow window(project, initial_maximized);
+  if (!window.Create(window_title, origin, size, clamp_to_work_area,
+                     initial_maximized)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

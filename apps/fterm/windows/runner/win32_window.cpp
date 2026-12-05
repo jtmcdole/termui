@@ -3,9 +3,17 @@
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
+#include <algorithm>
+#include <cmath>
+
 #include "resource.h"
 
 namespace {
+
+/// Window attribute that cloaks the window in DWM without hiding its HWND.
+#ifndef DWMWA_CLOAK
+#define DWMWA_CLOAK 13
+#endif
 
 /// Window attribute that enables dark mode window decorations.
 ///
@@ -32,9 +40,37 @@ static int g_active_window_count = 0;
 using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 
 // Scale helper to convert logical scaler values to physical using passed in
-// scale factor
+// scale factor.
 int Scale(int source, double scale_factor) {
-  return static_cast<int>(source * scale_factor);
+  return static_cast<int>(std::llround(static_cast<double>(source) * scale_factor));
+}
+
+RECT ClampStartupRectToMonitorWorkArea(const RECT& desired) {
+  HMONITOR monitor = MonitorFromRect(&desired, MONITOR_DEFAULTTONEAREST);
+  if (monitor == nullptr) {
+    return desired;
+  }
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(MONITORINFO);
+  if (!GetMonitorInfo(monitor, &mi)) {
+    return desired;
+  }
+  const RECT& work = mi.rcWork;
+  const LONG work_w = work.right - work.left;
+  const LONG work_h = work.bottom - work.top;
+  if (work_w <= 0 || work_h <= 0) {
+    return desired;
+  }
+  const LONG desired_w = std::max<LONG>(1, desired.right - desired.left);
+  const LONG desired_h = std::max<LONG>(1, desired.bottom - desired.top);
+  const LONG clamped_w = std::min(desired_w, work_w);
+  const LONG clamped_h = std::min(desired_h, work_h);
+  const LONG clamped_x =
+      std::clamp(desired.left, work.left, work.right - clamped_w);
+  const LONG clamped_y =
+      std::clamp(desired.top, work.top, work.bottom - clamped_h);
+  return RECT{clamped_x, clamped_y, clamped_x + clamped_w,
+              clamped_y + clamped_h};
 }
 
 // Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
@@ -82,12 +118,18 @@ class WindowClassRegistrar {
   static WindowClassRegistrar* instance_;
 
   bool class_registered_ = false;
+  HBRUSH background_brush_ = nullptr;
 };
 
 WindowClassRegistrar* WindowClassRegistrar::instance_ = nullptr;
 
 const wchar_t* WindowClassRegistrar::GetWindowClass() {
   if (!class_registered_) {
+    if (background_brush_ == nullptr) {
+      // Match fterm's default dark surface (#0D1017) so resize/maximize
+      // invalidations never flash white.
+      background_brush_ = CreateSolidBrush(RGB(0x0D, 0x10, 0x17));
+    }
     WNDCLASS window_class{};
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
     window_class.lpszClassName = kWindowClassName;
@@ -97,7 +139,7 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     window_class.hInstance = GetModuleHandle(nullptr);
     window_class.hIcon =
         LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
-    window_class.hbrBackground = 0;
+    window_class.hbrBackground = background_brush_;
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = Win32Window::WndProc;
     RegisterClass(&window_class);
@@ -108,6 +150,10 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
 
 void WindowClassRegistrar::UnregisterWindowClass() {
   UnregisterClass(kWindowClassName, nullptr);
+  if (background_brush_ != nullptr) {
+    DeleteObject(background_brush_);
+    background_brush_ = nullptr;
+  }
   class_registered_ = false;
 }
 
@@ -122,7 +168,9 @@ Win32Window::~Win32Window() {
 
 bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
-                         const Size& size) {
+                         const Size& size,
+                         bool clamp_to_work_area,
+                         bool initial_maximized) {
   Destroy();
 
   const wchar_t* window_class =
@@ -134,10 +182,18 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
+  const int phys_x = Scale(origin.x, scale_factor);
+  const int phys_y = Scale(origin.y, scale_factor);
+  const int phys_w = Scale(static_cast<int>(size.width), scale_factor);
+  const int phys_h = Scale(static_cast<int>(size.height), scale_factor);
+  RECT rect{phys_x, phys_y, phys_x + phys_w, phys_y + phys_h};
+  if (clamp_to_work_area) {
+    rect = ClampStartupRectToMonitorWorkArea(rect);
+  }
+
   HWND window = CreateWindow(
       window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
@@ -145,19 +201,63 @@ bool Win32Window::Create(const std::wstring& title,
   }
 
   UpdateTheme(window);
+  SetCloaked(true);
+  if (initial_maximized && is_cloaked_) {
+    ShowCloaked(/*maximized=*/true);
+  }
 
   return OnCreate();
 }
 
-bool Win32Window::Show() {
-  const bool shown = ShowWindow(window_handle_, SW_SHOWNORMAL) != FALSE;
+bool Win32Window::SetCloaked(bool cloaked) {
+  if (!window_handle_) {
+    is_cloaked_ = false;
+    return false;
+  }
+  BOOL value = cloaked ? TRUE : FALSE;
+  const HRESULT hr =
+      DwmSetWindowAttribute(window_handle_, DWMWA_CLOAK, &value, sizeof(value));
+  if (SUCCEEDED(hr)) {
+    is_cloaked_ = cloaked;
+    return true;
+  }
+  return false;
+}
+
+bool Win32Window::ShowCloaked(bool maximized) {
+  if (!window_handle_ || !is_cloaked_) {
+    return false;
+  }
+  const int cmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNOACTIVATE;
+  const bool shown = ShowWindow(window_handle_, cmd) != FALSE;
+  if (!IsWindowVisible(window_handle_)) {
+    // Win32 ignores the nCmdShow argument on a process's first ShowWindow call
+    // when the parent passed STARTF_USESHOWWINDOW with SW_HIDE.
+    ShowWindow(window_handle_, cmd);
+  }
+  return shown || IsWindowVisible(window_handle_) != FALSE;
+}
+
+bool Win32Window::Show(bool maximized) {
+  if (!window_handle_) {
+    return false;
+  }
+  const int first_cmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+  const int retry_cmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOW;
+  const bool shown = ShowWindow(window_handle_, first_cmd) != FALSE;
   if (!IsWindowVisible(window_handle_)) {
     // Win32 ignores the nCmdShow argument on a process's first ShowWindow call
     // when the parent passed STARTF_USESHOWWINDOW with SW_HIDE (e.g. Dart's
     // ProcessStartMode.detached). A second call guarantees the window shows.
-    ShowWindow(window_handle_, SW_SHOW);
+    ShowWindow(window_handle_, retry_cmd);
   }
   return shown || IsWindowVisible(window_handle_) != FALSE;
+}
+
+void Win32Window::FocusChildContent() {
+  if (child_content_ != nullptr) {
+    SetFocus(child_content_);
+  }
 }
 
 // static
@@ -231,6 +331,7 @@ Win32Window::MessageHandler(HWND hwnd,
 void Win32Window::Destroy() {
   OnDestroy();
 
+  is_cloaked_ = false;
   if (window_handle_) {
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;

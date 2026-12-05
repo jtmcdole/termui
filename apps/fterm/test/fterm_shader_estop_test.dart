@@ -1045,7 +1045,7 @@ void main() {
             settingsStorage: _MemorySettingsStorage(),
             clock: Clock(() => now),
             resizeDebounce: Duration.zero,
-            showStartupSplashOverride: false,
+            deferStartupForWindowBoundsOverride: false,
             fileDropBridgeFactory: ({
               required onDragHoverChanged,
               required onFilesDropped,

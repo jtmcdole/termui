@@ -1122,6 +1122,9 @@ final class _RecordingWindowBridge implements AutomationWindowBridge {
   Future<WindowBoundsSnapshot> getBounds() async => _snapshot;
 
   @override
+  Future<bool> revealWindow() async => true;
+
+  @override
   Future<WindowBoundsSnapshot> setBounds(WindowBoundsRequest request) async {
     requests.add(request);
     final dpr = _snapshot.dpr;

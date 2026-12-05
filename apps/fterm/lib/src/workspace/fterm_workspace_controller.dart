@@ -3989,6 +3989,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
   }
 
+  /// Signals the native desktop runner that the first workspace frame is ready
+  /// so a cloaked startup window can be revealed without white flashes.
+  Future<bool> revealStartupWindow() async {
+    if (_disposed) return false;
+    try {
+      return await _windowBridge.revealWindow();
+    } on Object {
+      return false;
+    }
+  }
+
   /// Queries live desktop window bounds and persists them into
   /// [FtermPreferences.lastWindowGeometry] when [windowStartupPolicy] is
   /// [WindowStartupPolicy.rememberLast].
