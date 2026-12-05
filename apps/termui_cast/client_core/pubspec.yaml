@@ -16,7 +16,7 @@ dependencies:
   stream_channel: ^2.1.4
   termui: ^0.23.0
   termui_cast_protocol: ^0.7.1
-  termui_pty: ^0.17.1
+  termui_pty: ^0.17.2
   web_socket_channel: ^3.0.3
 
 dev_dependencies:

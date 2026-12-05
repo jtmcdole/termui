@@ -15,7 +15,7 @@ dependencies:
   args: ^2.7.0
   termui: ^0.23.0
   termui_recorder: ^0.10.16
-  termui_pty: ^0.17.1
+  termui_pty: ^0.17.2
   pty2: ^0.10.3
   characters: ^1.4.0
   clock: ^1.1.2

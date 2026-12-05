@@ -1,3 +1,11 @@
+## 0.19.3
+
+ - **PERF**(fterm): enable asyncLocalKittyMedia and handle pending async placeholders.
+ - **PERF**(termui_flutter): coalesce Kitty raw decodes, add pan fallback, and decode eagerly.
+ - **FIX**(termui_flutter,termui_cast): share single-replacement Kitty helpers, prefer live fallback, and clear synced data on head chunk prune.
+ - **FIX**(termui_flutter): protect active-frame Kitty textures above maxBytes and fix registry pruning tracking.
+ - **FIX**(termui_flutter): bound Kitty GPU caches to 64 MiB and prune deleted images.
+
 ## 0.19.2
 
  - **FIX**(termui_flutter): fill full terminal viewport with shaders and background (#602).
