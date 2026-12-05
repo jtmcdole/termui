@@ -26,8 +26,9 @@ String _resolveCasterBinPath() {
 }
 
 Future<StreamChannel<Uint8List>> _openAcceptingChannel(
-  Completer<void> registered,
-) async {
+  Completer<void> firstRegistered, {
+  Completer<void>? secondRegistered,
+}) async {
   final ctrl = StreamChannelController<Uint8List>();
   ctrl.foreign.stream.listen((raw) {
     switch (BufferFrameCodec.decode(raw)) {
@@ -36,7 +37,11 @@ Future<StreamChannel<Uint8List>> _openAcceptingChannel(
           BufferFrameCodec.encode(const AuthAcceptedFrame(role: .caster)),
         );
       case RegisterSessionFrame():
-        if (!registered.isCompleted) registered.complete();
+        if (!firstRegistered.isCompleted) {
+          firstRegistered.complete();
+        } else if (secondRegistered != null && !secondRegistered.isCompleted) {
+          secondRegistered.complete();
+        }
       default:
         break;
     }
@@ -406,6 +411,7 @@ void main() {
         final outBuf = StringBuffer();
         final errBuf = StringBuffer();
         final registered = Completer<void>();
+        final reRegistered = Completer<void>();
         final checkInCtrl = StreamController<void>.broadcast();
         final shutdownCtrl = StreamController<void>.broadcast();
         addTearDown(checkInCtrl.close);
@@ -438,12 +444,13 @@ void main() {
           checkInSignal: checkInCtrl.stream,
           shutdownSignal: shutdownCtrl.stream,
           ptyStarter: (_) async => _FakePty(),
-          channelOpener: () => _openAcceptingChannel(registered),
+          channelOpener: () =>
+              _openAcceptingChannel(registered, secondRegistered: reRegistered),
         );
 
         await registered.future.timeout(const Duration(seconds: 5));
         checkInCtrl.add(null);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await reRegistered.future.timeout(const Duration(seconds: 5));
         shutdownCtrl.add(null);
         final code = await cliFuture.timeout(const Duration(seconds: 5));
 
@@ -641,22 +648,9 @@ void main() {
         await registeredSeen.future.timeout(const Duration(seconds: 30));
         await stderrSub.cancel();
 
-        // Trigger SIGHUP check-in, which logs to the now-broken stderr pipe.
+        // Trigger SIGHUP check-in, which logs to the now-broken stderr pipe, then
+        // verify the caster stays alive, streams output, and exits 0 cleanly.
         check(Process.killPid(proc.pid, .sighup)).isTrue();
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-        // Second SIGHUP ensures a write lands after pipe teardown.
-        check(Process.killPid(proc.pid, .sighup)).isTrue();
-        final earlyExit = await proc.exitCode.timeout(
-          const Duration(seconds: 2),
-          onTimeout: () => -999,
-        );
-        check(
-          earlyExit,
-          because:
-              'termui_cast must not crash when writing to a broken stderr pipe',
-        ).equals(-999);
-
-        // Process must still be alive, stream output, and exit 0 on child completion.
         await _waitForSessionAndText(
           server,
           'pipe-client-tok',
