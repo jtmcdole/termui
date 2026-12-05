@@ -912,7 +912,13 @@ final class FtermPaneController {
 
     if (cellsChanged) {
       if (prevCursorIdx >= 0 && prevCursorIdx < totalCells) {
-        _copyResolvedSpan(out, src, prevCursorIdx, 1);
+        final restoreLen =
+            (prevCursorIdx % out.width) + 1 < out.width &&
+                out.glyphCodes[prevCursorIdx + 1] ==
+                    tui.GlyphCellList.wideContinuationCode
+            ? 2
+            : 1;
+        _copyResolvedSpan(out, src, prevCursorIdx, restoreLen);
       }
       _applyDirtySpans(out, src, sinceRev, totalCells);
       _lastCursorCellIndex = _paintCursorIfVisible(out);
@@ -1150,7 +1156,22 @@ final class FtermPaneController {
         _colorResolver.theme.id == 'termui_dark' &&
         _colorResolver.settings.customOverrides.cursorColor == null;
     if (useInverse) {
-      out.attributes[base + 2] = mods ^ tui.Modifier.reverse;
+      // Only invert back when adjacent cells are also reversed (e.g., a
+      // multi-cell selection bar); for single-cell SGR 7 highlights such as
+      // zsh's cursor standout (\x1b[7m...\x1b[27m), keep reverse active so
+      // the cursor does not cancel itself out and disappear.
+      final inReversedRun =
+          tui.Modifier.has(mods, tui.Modifier.reverse) &&
+          _hasReversedNeighbor(out, cx, cy);
+      out.attributes[base + 2] = inReversedRun
+          ? (mods & ~tui.Modifier.reverse)
+          : (mods | tui.Modifier.reverse);
+      if (inReversedRun &&
+          cx + 1 < out.width &&
+          out.glyphCodes[cellIdx + 1] ==
+              tui.GlyphCellList.wideContinuationCode) {
+        out.attributes[(cellIdx + 1) * 3 + 2] &= ~tui.Modifier.reverse;
+      }
       return cellIdx;
     }
     final (cursorColor, cursorTextColor) = _colorResolver.resolveCursorColors(
@@ -1164,6 +1185,26 @@ final class FtermPaneController {
     out.attributes[base + 1] = cursorColor;
     out.attributes[base + 2] = mods & ~tui.Modifier.reverse;
     return cellIdx;
+  }
+
+  static bool _isVisuallyReversed(tui.Buffer out, int cellIdx) {
+    final mods = out.attributes[cellIdx * 3 + 2];
+    return tui.Modifier.has(mods, tui.Modifier.reverse) &&
+        !tui.Modifier.has(mods, tui.Modifier.kittyPlaceholder);
+  }
+
+  static bool _hasReversedNeighbor(tui.Buffer out, int cx, int cy) {
+    final rowStart = cy * out.width;
+    if (cx > 0 && _isVisuallyReversed(out, rowStart + cx - 1)) {
+      return true;
+    }
+    final rightX =
+        cx + 1 < out.width &&
+            out.glyphCodes[rowStart + cx + 1] ==
+                tui.GlyphCellList.wideContinuationCode
+        ? cx + 2
+        : cx + 1;
+    return rightX < out.width && _isVisuallyReversed(out, rowStart + rightX);
   }
 
   tui.KittyImageRegistry? _resolveLocalKittyRegistry(tui.Buffer src) {

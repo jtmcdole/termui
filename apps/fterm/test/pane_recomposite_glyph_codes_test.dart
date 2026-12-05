@@ -131,6 +131,234 @@ void main() {
       await router.dispose();
     });
 
+    test('default termui_dark cursor stays visible over single-cell SGR 7 zsh cursor highlight while punching out of multi-cell reversed runs', () async {
+      final backend = _FakePtyBackend();
+      final router = PtyRouter();
+      final session = router.createSession(
+        backend: backend,
+        initialCols: 16,
+        initialRows: 3,
+        emitIndexedColors: true,
+      );
+      final port = session.openPort(initialCols: 16, initialRows: 3);
+      final resolver = TerminalColorResolver(
+        theme: tui.TerminalColorTheme.termuiDark,
+        settings: const TerminalThemeSettings(),
+      );
+      final pane = FtermPaneController(
+        paneId: 'zsh-cursor-pane',
+        port: port,
+        colorResolver: resolver,
+      )..setFocused(true);
+
+      // 1. End of line after typing "echo hello": cursor at col 10 (space).
+      backend.emitUtf8('echo hello');
+      await Future<void>.delayed(Duration.zero);
+      var buf = pane.displayBuffer;
+      expect(
+        tui.Modifier.has(buf.getModifiers(10, 0), tui.Modifier.reverse),
+        isTrue,
+      );
+
+      // 2. Left arrow in zsh with zle cursor standout (\x1b[7mo\x1b[27m):
+      // single-cell SGR 7 must NOT cancel out the inverse cursor.
+      backend.emitUtf8('\x08\x1b[7mo\x1b[27m\x08');
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(buf.getCharacter(9, 0), equals('o'));
+      expect(
+        tui.Modifier.has(buf.getModifiers(9, 0), tui.Modifier.reverse),
+        isTrue,
+        reason: 'Cursor on single-cell SGR 7 highlight must stay inverted.',
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(10, 0), tui.Modifier.reverse),
+        isFalse,
+      );
+
+      // 3. Second left arrow onto 'l': 'l' is inverted and 'o' is restored.
+      backend.emitUtf8('\x08\x1b[7ml\x1b[27m\x1b[27mo\x08\x08');
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(buf.getCharacter(8, 0), equals('l'));
+      expect(
+        tui.Modifier.has(buf.getModifiers(8, 0), tui.Modifier.reverse),
+        isTrue,
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(9, 0), tui.Modifier.reverse),
+        isFalse,
+      );
+
+      // 4. Multi-cell reversed run (e.g., vim visual selection / status bar):
+      // cursor punches out at the start (right-neighbor only), middle, and end.
+      backend.emitUtf8('\x1b[2;1H\x1b[7mSELECT\x1b[27m\x1b[2;1H');
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(buf.getCharacter(0, 1), equals('S'));
+      expect(
+        tui.Modifier.has(buf.getModifiers(0, 1), tui.Modifier.reverse),
+        isFalse,
+        reason:
+            'Cursor at start of a multi-cell reversed run should invert back '
+            'via the right-neighbor check.',
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(1, 1), tui.Modifier.reverse),
+        isTrue,
+      );
+
+      backend.emitUtf8('\x1b[2;3H');
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(buf.getCharacter(2, 1), equals('L'));
+      expect(
+        tui.Modifier.has(buf.getModifiers(1, 1), tui.Modifier.reverse),
+        isTrue,
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(2, 1), tui.Modifier.reverse),
+        isFalse,
+        reason:
+            'Cursor inside a multi-cell reversed run should invert back '
+            'so it contrasts with surrounding reversed cells.',
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(3, 1), tui.Modifier.reverse),
+        isTrue,
+      );
+
+      backend.emitUtf8('\x1b[2;6H');
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(buf.getCharacter(5, 1), equals('T'));
+      expect(
+        tui.Modifier.has(buf.getModifiers(4, 1), tui.Modifier.reverse),
+        isTrue,
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(5, 1), tui.Modifier.reverse),
+        isFalse,
+      );
+
+      // 5. Single wide glyph (CJK) under SGR 7: its continuation cell at cx + 1
+      // must not be treated as a reversed neighbor.
+      backend.emitUtf8('\x1b[3;1Ha\x1b[7m漢\x1b[27mb\x1b[3;2H');
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(buf.getCharacter(1, 2), equals('漢'));
+      expect(
+        tui.Modifier.has(buf.getModifiers(1, 2), tui.Modifier.reverse),
+        isTrue,
+        reason:
+            'Single wide glyph under SGR 7 must keep Modifier.reverse active.',
+      );
+
+      // 6. Wide glyph inside a multi-cell reversed run: punching out must clear
+      // Modifier.reverse on both the lead cell and its continuation cell, and
+      // moving the cursor away must restore both via incremental recomposition.
+      backend.emitUtf8('\x1b[3;1H\x1b[2K\x1b[7m漢b\x1b[27m\x1b[3;1H');
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(buf.getCharacter(0, 2), equals('漢'));
+      expect(
+        buf.glyphCodes[2 * 16 + 1],
+        equals(tui.GlyphCellList.wideContinuationCode),
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(0, 2), tui.Modifier.reverse),
+        isFalse,
+        reason:
+            'Wide glyph inside a multi-cell reversed run should punch out '
+            'via the cx + 2 right-neighbor check.',
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(1, 2), tui.Modifier.reverse),
+        isFalse,
+        reason:
+            'Wide continuation cell at cx + 1 must also clear Modifier.reverse '
+            'so the right half of the glyph does not stay inverted.',
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(2, 2), tui.Modifier.reverse),
+        isTrue,
+      );
+
+      // Moving cursor onto 'b' restores both cells of '漢' and punches out 'b'.
+      backend.emitUtf8('\x1b[3;3H');
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(
+        tui.Modifier.has(buf.getModifiers(0, 2), tui.Modifier.reverse),
+        isTrue,
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(1, 2), tui.Modifier.reverse),
+        isTrue,
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(2, 2), tui.Modifier.reverse),
+        isFalse,
+      );
+
+      // 7. Kitty placeholder neighbor carrying Modifier.reverse must be ignored
+      // by _isVisuallyReversed so an adjacent single-cell SGR 7 cursor stays
+      // inverted.
+      final pxB64 = base64Encode(Uint8List.fromList([0, 255, 0, 255]));
+      backend.emitUtf8(
+        '\x1b[3;1H\x1b[2K'
+        '\x1b_Ga=t,U=1,i=42,s=1,v=1,f=32,c=1,r=1;$pxB64\x1b\\'
+        '\x1b[7m${tui.kittyPlaceholderCell(0, 0)}x\x1b[27m\x1b[3;2H',
+      );
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(
+        tui.Modifier.has(buf.getModifiers(0, 2), tui.Modifier.kittyPlaceholder),
+        isTrue,
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(0, 2), tui.Modifier.reverse),
+        isTrue,
+      );
+      expect(buf.getCharacter(1, 2), equals('x'));
+      expect(
+        tui.Modifier.has(buf.getModifiers(1, 2), tui.Modifier.reverse),
+        isTrue,
+        reason:
+            'Reversed Kitty placeholder neighbor must not cancel out an '
+            'adjacent single-cell SGR 7 cursor.',
+      );
+
+      // 8. Right-edge column boundaries: single-cell SGR 7 at cx == width - 1
+      // and single wide glyph under SGR 7 at cx == width - 2 stay bounds-safe
+      // and keep Modifier.reverse active.
+      backend.emitUtf8('\x1b[3;1H\x1b[2K\x1b[3;16H\x1b[7mz\x1b[27m\x1b[3;16H');
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(buf.getCharacter(15, 2), equals('z'));
+      expect(
+        tui.Modifier.has(buf.getModifiers(15, 2), tui.Modifier.reverse),
+        isTrue,
+      );
+
+      backend.emitUtf8('\x1b[3;1H\x1b[2K\x1b[3;15H\x1b[7m漢\x1b[27m\x1b[3;15H');
+      await Future<void>.delayed(Duration.zero);
+      buf = pane.displayBuffer;
+      expect(buf.getCharacter(14, 2), equals('漢'));
+      expect(
+        buf.glyphCodes[2 * 16 + 15],
+        equals(tui.GlyphCellList.wideContinuationCode),
+      );
+      expect(
+        tui.Modifier.has(buf.getModifiers(14, 2), tui.Modifier.reverse),
+        isTrue,
+      );
+
+      await pane.dispose(disposePort: false);
+      await port.dispose();
+      await router.dispose();
+    });
+
     test('scrollback row blending copies ZWJ, CJK, underline colors, OSC 8 URIs, blank tails, cleared rows, and scrollbar thumb', () async {
       final backend = _FakePtyBackend();
       final router = PtyRouter();
