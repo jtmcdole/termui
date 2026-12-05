@@ -198,14 +198,20 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   Win32Window::Size size(1280, 720);
   bool clamp_to_work_area = false;
   bool initial_maximized = false;
+  double probe_dpr = 1.0;
   if (startup_settings.window_geometry.has_value()) {
     const auto& geom = *startup_settings.window_geometry;
+    const double clamped_w = std::clamp(geom.width, 320.0, 32768.0);
+    const double clamped_h = std::clamp(geom.height, 200.0, 32768.0);
     size = Win32Window::Size(
-        static_cast<unsigned int>(std::max<long long>(320, std::llround(geom.width))),
-        static_cast<unsigned int>(std::max<long long>(200, std::llround(geom.height))));
+        static_cast<unsigned int>(std::llround(clamped_w)),
+        static_cast<unsigned int>(std::llround(clamped_h)));
     if (geom.x.has_value() && geom.y.has_value()) {
-      origin = Win32Window::Point(static_cast<int>(std::llround(*geom.x)),
-                                  static_cast<int>(std::llround(*geom.y)));
+      const double clamped_x = std::clamp(*geom.x, -1000000.0, 1000000.0);
+      const double clamped_y = std::clamp(*geom.y, -1000000.0, 1000000.0);
+      origin = Win32Window::Point(static_cast<int>(std::llround(clamped_x)),
+                                  static_cast<int>(std::llround(clamped_y)));
+      probe_dpr = geom.dpr.value_or(1.0);
     }
     clamp_to_work_area = true;
     initial_maximized = geom.maximized;
@@ -213,7 +219,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   FlutterWindow window(project, initial_maximized);
   if (!window.Create(window_title, origin, size, clamp_to_work_area,
-                     initial_maximized)) {
+                     initial_maximized, probe_dpr)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

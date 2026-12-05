@@ -52,6 +52,16 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
+if(BUILD_TESTING)
+  enable_testing()
+  add_executable(startup_settings_test
+    "test/startup_settings_test.cpp"
+    "runner/startup_settings.cpp"
+  )
+  apply_standard_settings(startup_settings_test)
+  add_test(NAME startup_settings_test COMMAND startup_settings_test)
+endif()
+
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.

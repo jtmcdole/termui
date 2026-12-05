@@ -18,6 +18,7 @@ struct StartupWindowGeometry {
   double width = 1280.0;
   double height = 720.0;
   bool maximized = false;
+  std::optional<double> dpr;
 };
 
 struct StartupSettings {

@@ -404,25 +404,35 @@ void ApplyCorrectiveWindowPosIfNeeded(HWND hwnd, const BoundsMutation& mutation,
                     /*allow_zorder=*/false);
 }
 
+void EnsureVisibleForBoundsMutation(HWND hwnd, const BoundsMutation& mutation,
+                                    bool defer_reveal, bool is_cloaked) {
+  if (IsWindowVisible(hwnd)) {
+    return;
+  }
+  if (!defer_reveal) {
+    ShowWindow(hwnd, mutation.focus ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
+    return;
+  }
+  if (!is_cloaked) {
+    return;
+  }
+  // Show while DWM-cloaked so DWMWA_EXTENDED_FRAME_BOUNDS reports real
+  // shadow deltas without displaying any unpainted frame on screen.
+  ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+  if (!IsWindowVisible(hwnd)) {
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+  }
+}
+
 void PrepareWindowVisibilityAndState(HWND hwnd,
                                      const BoundsMutation& mutation,
                                      bool defer_reveal, bool is_cloaked) {
-  if (!IsWindowVisible(hwnd)) {
-    if (!defer_reveal) {
-      ShowWindow(hwnd, mutation.focus ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE);
-    } else if (is_cloaked) {
-      // Show while DWM-cloaked so DWMWA_EXTENDED_FRAME_BOUNDS reports real
-      // shadow deltas without displaying any unpainted frame on screen.
-      ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-      if (!IsWindowVisible(hwnd)) {
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-      }
-    }
-  }
+  EnsureVisibleForBoundsMutation(hwnd, mutation, defer_reveal, is_cloaked);
   const bool unmaximize =
       mutation.maximized.has_value() && !*mutation.maximized;
-  if ((mutation.has_move() || mutation.has_size() || unmaximize) &&
-      (IsIconic(hwnd) || IsZoomed(hwnd))) {
+  const bool needs_restore =
+      mutation.has_move() || mutation.has_size() || unmaximize;
+  if (needs_restore && (IsIconic(hwnd) || IsZoomed(hwnd))) {
     const int restore_cmd =
         (!defer_reveal && mutation.focus) ? SW_RESTORE : SW_SHOWNOACTIVATE;
     ShowWindow(hwnd, restore_cmd);

@@ -137,6 +137,34 @@ bool SkipJsonValue(const std::string& json, size_t* cursor) {
   return *cursor > start;
 }
 
+bool IsJsonValueDelimiter(char ch) {
+  return ch == '\0' || ch == ',' || ch == '}' || ch == ']' ||
+         std::isspace(static_cast<unsigned char>(ch));
+}
+
+bool MatchesJsonLiteral(const std::string& json, size_t pos,
+                        const char* literal, size_t len) {
+  if (json.compare(pos, len, literal) != 0) {
+    return false;
+  }
+  const size_t after = pos + len;
+  return after == json.size() || IsJsonValueDelimiter(json[after]);
+}
+
+std::optional<std::string> ParseObjectMemberKey(const std::string& json,
+                                                size_t* cursor) {
+  auto member_key = ParseJsonStringAt(json, cursor);
+  if (!member_key.has_value() || !SkipWhitespace(json, cursor) ||
+      json[*cursor] != ':') {
+    return std::nullopt;
+  }
+  ++(*cursor);
+  if (!SkipWhitespace(json, cursor)) {
+    return std::nullopt;
+  }
+  return member_key;
+}
+
 // Finds the value start offset for top-level `key` inside a JSON object string.
 std::optional<size_t> FindObjectMemberValue(const std::string& json,
                                             const std::string& key) {
@@ -145,30 +173,19 @@ std::optional<size_t> FindObjectMemberValue(const std::string& json,
     return std::nullopt;
   }
   ++cursor;
-  while (SkipWhitespace(json, &cursor)) {
-    if (json[cursor] == '}') {
-      return std::nullopt;
-    }
-    const auto member_key = ParseJsonStringAt(json, &cursor);
-    if (!member_key.has_value() || !SkipWhitespace(json, &cursor) ||
-        json[cursor] != ':') {
-      return std::nullopt;
-    }
-    ++cursor;
-    if (!SkipWhitespace(json, &cursor)) {
+  while (SkipWhitespace(json, &cursor) && json[cursor] != '}') {
+    const auto member_key = ParseObjectMemberKey(json, &cursor);
+    if (!member_key.has_value()) {
       return std::nullopt;
     }
     if (*member_key == key) {
       return cursor;
     }
-    if (!SkipJsonValue(json, &cursor) || !SkipWhitespace(json, &cursor)) {
+    if (!SkipJsonValue(json, &cursor) || !SkipWhitespace(json, &cursor) ||
+        json[cursor] != ',') {
       return std::nullopt;
     }
-    if (json[cursor] == ',') {
-      ++cursor;
-      continue;
-    }
-    return std::nullopt;
+    ++cursor;
   }
   return std::nullopt;
 }
@@ -196,6 +213,15 @@ std::optional<std::string> ExtractObjectMember(const std::string& json,
   return json.substr(*pos, cursor - *pos);
 }
 
+bool HasDisallowedNumberPrefix(const std::string& json, size_t pos) {
+  const char first = json[pos];
+  if (first == '+') {
+    return true;
+  }
+  return first == '0' && pos + 1 < json.size() &&
+         (json[pos + 1] == 'x' || json[pos + 1] == 'X');
+}
+
 std::optional<double> ExtractNumberMember(const std::string& json,
                                           const std::string& key,
                                           bool* out_invalid_non_null) {
@@ -203,13 +229,19 @@ std::optional<double> ExtractNumberMember(const std::string& json,
   if (!pos.has_value()) {
     return std::nullopt;
   }
-  if (json.compare(*pos, 4, "null") == 0) {
+  if (MatchesJsonLiteral(json, *pos, "null", 4)) {
+    return std::nullopt;
+  }
+  if (HasDisallowedNumberPrefix(json, *pos)) {
+    if (out_invalid_non_null != nullptr) {
+      *out_invalid_non_null = true;
+    }
     return std::nullopt;
   }
   const char* begin = json.c_str() + *pos;
   char* end = nullptr;
   const double value = std::strtod(begin, &end);
-  if (end == begin || !std::isfinite(value)) {
+  if (end == begin || !IsJsonValueDelimiter(*end) || !std::isfinite(value)) {
     if (out_invalid_non_null != nullptr) {
       *out_invalid_non_null = true;
     }
@@ -223,7 +255,7 @@ bool ExtractBoolMember(const std::string& json, const std::string& key) {
   if (!pos.has_value()) {
     return false;
   }
-  return json.compare(*pos, 4, "true") == 0;
+  return MatchesJsonLiteral(json, *pos, "true", 4);
 }
 
 std::string ExtractPreferencesJson(const std::string& content) {
@@ -250,12 +282,16 @@ std::optional<StartupWindowGeometry> ParseWindowGeometryObject(
   if (invalid) {
     return std::nullopt;
   }
+  const auto raw_dpr = ExtractNumberMember(obj_json, "dpr", nullptr);
   StartupWindowGeometry geom;
   geom.x = x;
   geom.y = y;
   geom.width = *width;
   geom.height = *height;
   geom.maximized = ExtractBoolMember(obj_json, "maximized");
+  if (raw_dpr.has_value() && *raw_dpr > 0.0) {
+    geom.dpr = *raw_dpr;
+  }
   return geom;
 }
 

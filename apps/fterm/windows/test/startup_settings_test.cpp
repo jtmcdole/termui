@@ -38,6 +38,7 @@ void TestRememberLastFromEscapedPreferencesString() {
     Expect(Near(g.width, 1440.0), "width 1440");
     Expect(Near(g.height, 900.0), "height 900");
     Expect(g.maximized, "maximized true");
+    Expect(g.dpr.has_value() && Near(*g.dpr, 1.5), "dpr 1.5 parsed");
   }
 }
 
@@ -110,6 +111,46 @@ void TestInlineObjectFormatAndNestedStringKeysDoNotCollide() {
          "inline object geometry parsed without colliding with string values");
 }
 
+void TestStrictJsonTokenDelimitersNullAndInvalidFields() {
+  const std::string trailing_num =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"width\":800px,\"height\":600}}}";
+  Expect(!fterm::ParseStartupSettingsJson(trailing_num).window_geometry.has_value(),
+         "rejects trailing garbage on numeric width");
+
+  const std::string plus_prefix =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"width\":+800,\"height\":600}}}";
+  Expect(!fterm::ParseStartupSettingsJson(plus_prefix).window_geometry.has_value(),
+         "rejects non-JSON leading + on numeric width");
+
+  const std::string hex_float =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"width\":0x400,\"height\":600}}}";
+  Expect(!fterm::ParseStartupSettingsJson(hex_float).window_geometry.has_value(),
+         "rejects non-JSON 0x hex numeric literal");
+
+  const std::string bad_null_x =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"x\":nullish,\"width\":800,\"height\":600}}}";
+  Expect(!fterm::ParseStartupSettingsJson(bad_null_x).window_geometry.has_value(),
+         "rejects trailing characters after null");
+
+  const std::string valid_null_and_bad_bool =
+      "{\"fterm.preferences.v1\":{\"lastWindowGeometry\":"
+      "{\"x\":null,\"y\":null,\"width\":800,\"height\":600,"
+      "\"maximized\":trueish,\"dpr\":-1.0}}}";
+  const auto parsed = fterm::ParseStartupSettingsJson(valid_null_and_bad_bool);
+  Expect(parsed.window_geometry.has_value(),
+         "accepts null x/y with valid dimensions");
+  if (parsed.window_geometry.has_value()) {
+    const auto& g = *parsed.window_geometry;
+    Expect(!g.x.has_value() && !g.y.has_value(), "null x/y become nullopt");
+    Expect(!g.maximized, "trueish is not accepted as true");
+    Expect(!g.dpr.has_value(), "non-positive dpr is ignored");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -118,6 +159,7 @@ int main() {
   TestSystemDefaultPolicyIgnoresSavedGeometry();
   TestRejectsBelowMinimumSizeAndMalformedJson();
   TestInlineObjectFormatAndNestedStringKeysDoNotCollide();
+  TestStrictJsonTokenDelimitersNullAndInvalidFields();
 
   if (g_failures == 0) {
     std::cout << "ALL startup_settings tests passed.\n";

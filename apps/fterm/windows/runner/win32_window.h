@@ -30,12 +30,14 @@ class Win32Window {
 
   // Creates a win32 window with |title| that is positioned and sized using
   // |origin| and |size|. New windows are created on the monitor nearest
-  // |origin| and scaled from logical to physical pixels using that monitor's
-  // DPI. When |clamp_to_work_area| is true, the resulting rect is clamped into
-  // the monitor's work area. The window is cloaked/invisible until revealed.
+  // |origin| (scaled by |probe_dpr| into physical virtual-screen coordinates)
+  // and scaled from logical to physical pixels using that monitor's DPI. When
+  // |clamp_to_work_area| is true, the resulting rect is clamped into the
+  // monitor's work area. The window is cloaked/invisible until revealed.
   // Returns true if the window was created successfully.
   bool Create(const std::wstring& title, const Point& origin, const Size& size,
-              bool clamp_to_work_area = false, bool initial_maximized = false);
+              bool clamp_to_work_area = false, bool initial_maximized = false,
+              double probe_dpr = 1.0);
 
   // Show the current window (optionally maximized). Returns true if visible.
   bool Show(bool maximized = false);

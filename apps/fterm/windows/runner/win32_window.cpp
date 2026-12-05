@@ -118,18 +118,16 @@ class WindowClassRegistrar {
   static WindowClassRegistrar* instance_;
 
   bool class_registered_ = false;
-  HBRUSH background_brush_ = nullptr;
 };
 
 WindowClassRegistrar* WindowClassRegistrar::instance_ = nullptr;
 
 const wchar_t* WindowClassRegistrar::GetWindowClass() {
   if (!class_registered_) {
-    if (background_brush_ == nullptr) {
-      // Match fterm's default dark surface (#0D1017) so resize/maximize
-      // invalidations never flash white.
-      background_brush_ = CreateSolidBrush(RGB(0x0D, 0x10, 0x17));
-    }
+    // Match fterm's default dark surface (#0D1017) so resize/maximize
+    // invalidations never flash white. Ownership transfers to Win32 on
+    // RegisterClass and the system frees the brush on UnregisterClass.
+    HBRUSH background_brush = CreateSolidBrush(RGB(0x0D, 0x10, 0x17));
     WNDCLASS window_class{};
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
     window_class.lpszClassName = kWindowClassName;
@@ -139,22 +137,24 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     window_class.hInstance = GetModuleHandle(nullptr);
     window_class.hIcon =
         LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
-    window_class.hbrBackground = background_brush_;
+    window_class.hbrBackground = background_brush;
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = Win32Window::WndProc;
-    RegisterClass(&window_class);
-    class_registered_ = true;
+    if (RegisterClass(&window_class) == 0) {
+      if (background_brush != nullptr) {
+        DeleteObject(background_brush);
+      }
+    } else {
+      class_registered_ = true;
+    }
   }
   return kWindowClassName;
 }
 
 void WindowClassRegistrar::UnregisterWindowClass() {
-  UnregisterClass(kWindowClassName, nullptr);
-  if (background_brush_ != nullptr) {
-    DeleteObject(background_brush_);
-    background_brush_ = nullptr;
+  if (UnregisterClass(kWindowClassName, GetModuleHandle(nullptr)) != 0) {
+    class_registered_ = false;
   }
-  class_registered_ = false;
 }
 
 Win32Window::Win32Window() {
@@ -170,14 +170,19 @@ bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
                          const Size& size,
                          bool clamp_to_work_area,
-                         bool initial_maximized) {
+                         bool initial_maximized,
+                         double probe_dpr) {
   Destroy();
 
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
-  const POINT target_point = {static_cast<LONG>(origin.x),
-                              static_cast<LONG>(origin.y)};
+  const double probe_scale =
+      (std::isfinite(probe_dpr) && probe_dpr > 0.0) ? probe_dpr : 1.0;
+  const POINT target_point = {
+      static_cast<LONG>(Scale(origin.x, probe_scale)),
+      static_cast<LONG>(Scale(origin.y, probe_scale)),
+  };
   HMONITOR monitor = MonitorFromPoint(target_point, MONITOR_DEFAULTTONEAREST);
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
