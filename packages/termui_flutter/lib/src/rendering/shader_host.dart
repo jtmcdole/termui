@@ -509,8 +509,12 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     widget.activityListenable?.addListener(_onExternalActivity);
     widget.mouseLogicalListenable?.addListener(_onMouseChanged);
     _lastDirectBackend = _directBackend;
+    _lastKittyCacheLimitsGeneration =
+        widget.controller?.kittyCacheLimitsGeneration ?? 0;
     _syncWatchdogCustomShaders();
   }
+
+  int _lastKittyCacheLimitsGeneration = 0;
 
   @override
   void didChangeDependencies() {
@@ -649,6 +653,8 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller?.removeListener(_onControllerChanged);
       widget.controller?.addListener(_onControllerChanged);
+      _lastKittyCacheLimitsGeneration =
+          widget.controller?.kittyCacheLimitsGeneration ?? 0;
       _backgroundDirty = true;
       _childCaptureDirty = true;
       _frameNotifier.notify();
@@ -726,9 +732,16 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     _regionFallbackDirty = true;
     final nextDirectBackend = _directBackend;
     final backendChanged = !identical(_lastDirectBackend, nextDirectBackend);
+    final nextLimitsGen = widget.controller?.kittyCacheLimitsGeneration ?? 0;
+    final limitsChanged = nextLimitsGen != _lastKittyCacheLimitsGeneration;
+    if (limitsChanged) {
+      _lastKittyCacheLimitsGeneration = nextLimitsGen;
+    }
     if (backendChanged) {
       _lastDirectBackend = nextDirectBackend;
       _invalidateDirectPriming(clearAtlas: true, clearExternalInputs: true);
+    } else if (limitsChanged) {
+      _invalidateDirectPriming(clearAtlas: false, clearExternalInputs: false);
     }
     if (_directFallbackActive &&
         _canUseDirectTerminalRender &&

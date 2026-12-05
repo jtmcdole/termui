@@ -1163,6 +1163,68 @@ final FtermToggleSettingDescriptor _systemKittySharedMemory =
       ),
     );
 
+String _formatKittyGpuCacheImages(double value) => '${value.round()} images';
+
+String _formatKittyGpuCacheMiB(double value) => '${value.round()} MiB';
+
+final FtermSliderSettingDescriptor _systemKittyGpuCacheImages =
+    FtermSliderSettingDescriptor(
+      id: 'system-kitty-gpu-cache-images',
+      paletteId: 'system.kitty_gpu_cache_images',
+      section: .system,
+      panelId: 'system-graphics',
+      panelTitle: 'Graphics & Performance',
+      label: 'Max Cached Images',
+      searchTitle: 'Max Cached Kitty Images',
+      paletteCategory: 'System',
+      keywords:
+          'kitty graphics image gpu cache texture limit max images count vram',
+      icon: Icons.collections_outlined,
+      min: FtermPreferences.minKittyGpuCacheImages.toDouble(),
+      max: FtermPreferences.maxKittyGpuCacheImages.toDouble(),
+      step: 16.0,
+      divisions:
+          (FtermPreferences.maxKittyGpuCacheImages -
+              FtermPreferences.minKittyGpuCacheImages) ~/
+          16,
+      sliderKey: const ValueKey('settings-kitty-gpu-cache-images-slider'),
+      valueKey: const ValueKey('settings-kitty-gpu-cache-images-value'),
+      formatValue: _formatKittyGpuCacheImages,
+      read: (ws) => ws.preferences.effectiveKittyGpuCacheImages.toDouble(),
+      write: (ws, value) => ws.updatePreferences(
+        ws.preferences.copyWith(kittyGpuCacheImages: value.round()),
+      ),
+    );
+
+final FtermSliderSettingDescriptor
+_systemKittyGpuCacheMiB = FtermSliderSettingDescriptor(
+  id: 'system-kitty-gpu-cache-mib',
+  paletteId: 'system.kitty_gpu_cache_mib',
+  section: .system,
+  panelId: 'system-graphics',
+  panelTitle: 'Graphics & Performance',
+  label: 'Image Cache Memory',
+  searchTitle: 'Kitty Image Cache Memory',
+  paletteCategory: 'System',
+  keywords: 'kitty graphics image gpu cache memory vram budget bytes mib limit',
+  icon: Icons.sd_storage_outlined,
+  min: FtermPreferences.minKittyGpuCacheMiB.toDouble(),
+  max: FtermPreferences.maxKittyGpuCacheMiB.toDouble(),
+  step: 64.0,
+  divisions:
+      (FtermPreferences.maxKittyGpuCacheMiB -
+          FtermPreferences.minKittyGpuCacheMiB) ~/
+      64,
+  sliderKey: const ValueKey('settings-kitty-gpu-cache-mib-slider'),
+  valueKey: const ValueKey('settings-kitty-gpu-cache-mib-value'),
+  formatValue: _formatKittyGpuCacheMiB,
+  read: (ws) =>
+      (ws.preferences.effectiveKittyGpuCacheBytes ~/ (1024 * 1024)).toDouble(),
+  write: (ws, value) => ws.updatePreferences(
+    ws.preferences.copyWith(kittyGpuCacheMiB: value.round()),
+  ),
+);
+
 final FtermToggleSettingDescriptor _systemAudioMute =
     FtermToggleSettingDescriptor(
       id: 'system-audio-mute',
@@ -1387,6 +1449,8 @@ final List<FtermDescriptor> allSettingDescriptors =
       _systemKittyTempFile,
       _systemKittyFileMedium,
       _systemKittySharedMemory,
+      _systemKittyGpuCacheImages,
+      _systemKittyGpuCacheMiB,
       _systemAudioMute,
       _systemAudioVolume,
       // Automation
@@ -1443,6 +1507,8 @@ final List<FtermDescriptor> paletteSettingsToggleDescriptors =
       _systemKittyTempFile,
       _systemKittyFileMedium,
       _systemKittySharedMemory,
+      _systemKittyGpuCacheImages,
+      _systemKittyGpuCacheMiB,
       _keyboardMacosOption,
       _keyboardF12Shortcuts,
       _shellLogin,

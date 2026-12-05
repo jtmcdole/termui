@@ -1753,7 +1753,7 @@ void main() {
     );
 
     testWidgets(
-      'TerminalSurface evicts oldest Kitty GPU images when total cached pixel bytes exceed 64 MiB',
+      'TerminalSurface evicts oldest Kitty GPU images when total cached pixel bytes exceed 256 MiB',
       (tester) async {
         final registry = KittyImageRegistry();
         final terminal = FlutterTerminal();
@@ -1785,8 +1785,8 @@ void main() {
           return tester.widget<CustomPaint>(finder).painter! as TuiAtlasPainter;
         }
 
-        // 5 distinct 2048x2048 RGBA images = 5 * 16 MiB = 80 MiB (> 64 MiB cap).
-        const dim = 2048;
+        // 5 distinct 4096x4096 RGBA images = 5 * 64 MiB = 320 MiB (> 256 MiB cap).
+        const dim = 4096;
         final sharedPixels = Uint8List(dim * dim * 4);
         KittyImageData? firstData;
         for (var id = 1; id <= 5; id++) {
@@ -1827,14 +1827,316 @@ void main() {
           painter.kittyImages,
           hasLength(4),
           reason:
-              'Total cached Kitty GPU textures must stay within the 64 MiB '
-              'byte budget (at most 4 x 16 MiB images).',
+              'Total cached Kitty GPU textures must stay within the 256 MiB '
+              'byte budget (at most 4 x 64 MiB images).',
         );
         expect(
           painter.kittyImages,
           isNot(contains(firstData)),
           reason: 'Byte-budget eviction must evict the oldest image (id=1).',
         );
+      },
+    );
+
+    testWidgets(
+      'TerminalSurface honors custom maxKittyGpuImages and maxKittyGpuBytes and evicts on dynamic shrink',
+      (tester) async {
+        final registry = KittyImageRegistry();
+        final buf = Buffer(4, 2)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 2), registry);
+        final list = ValueNotifier<int>(0);
+        addTearDown(list.dispose);
+
+        var maxImages = 3;
+        var maxBytes = 1024 * 1024;
+        late StateSetter setHostState;
+
+        await tester.pumpWidget(
+          _testApp(
+            home: StatefulBuilder(
+              builder: (_, setState) {
+                setHostState = setState;
+                return SizedBox(
+                  width: 300,
+                  height: 200,
+                  child: TerminalSurface(
+                    bufferProvider: () => buf,
+                    bufferListenable: list,
+                    maxKittyGpuImages: maxImages,
+                    maxKittyGpuBytes: maxBytes,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        TuiAtlasPainter readPainter() {
+          final finder = find.descendant(
+            of: find.byType(TerminalSurface),
+            matching: find.byType(CustomPaint),
+          );
+          return tester.widget<CustomPaint>(finder).painter! as TuiAtlasPainter;
+        }
+
+        final sharedPixels = Uint8List(2 * 2 * 4);
+        final entries = <KittyImageData>[];
+        for (var id = 1; id <= 4; id++) {
+          final data = KittyImageData(
+            imageId: id,
+            pixelWidth: 2,
+            pixelHeight: 2,
+            rgbaPixels: sharedPixels,
+            gridCols: 1,
+            gridRows: 1,
+          );
+          entries.add(data);
+          registry.registerImage(data);
+          buf.setAttributes(
+            0,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000000 | id,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+          list.value++;
+          await tester.pump();
+          for (var attempt = 0; attempt < 100; attempt++) {
+            if (readPainter().kittyImages.containsKey(data)) break;
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)),
+            );
+            await tester.pump();
+          }
+        }
+
+        // Custom maxKittyGpuImages = 3 keeps ids 2, 3, 4 and evicts id 1.
+        expect(readPainter().kittyImages, hasLength(3));
+        expect(readPainter().kittyImages, isNot(contains(entries[0])));
+
+        // Shrinking maxKittyGpuImages to 2 dynamically evicts id 2 immediately.
+        setHostState(() {
+          maxImages = 2;
+        });
+        await tester.pump();
+        expect(readPainter().kittyImages, hasLength(2));
+        expect(readPainter().kittyImages, isNot(contains(entries[1])));
+
+        // Shrinking maxKittyGpuBytes to 16 (one 2x2 RGBA image) evicts id 3.
+        setHostState(() {
+          maxBytes = 16;
+        });
+        await tester.pump();
+        expect(readPainter().kittyImages, hasLength(1));
+        expect(readPainter().kittyImages, contains(entries[3]));
+      },
+    );
+
+    testWidgets(
+      'TerminalShaderController forwards Kitty GPU cache limits on init, update, and backend swap',
+      (tester) async {
+        final backends = <_ConfigurableFakeShaderBackend>[];
+        final controller = TerminalShaderController(
+          backendFactory: (_) {
+            final backend = _ConfigurableFakeShaderBackend();
+            backends.add(backend);
+            return backend;
+          },
+          maxKittyGpuImages: 32,
+          maxKittyGpuBytes: 128 * 1024 * 1024,
+        );
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          _testApp(
+            home: TerminalShaderHost(
+              controller: controller,
+              child: const SizedBox(width: 100, height: 100),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(backends, hasLength(1));
+        expect(
+          backends.first.recordedLimits,
+          equals(<(int, int)>[(32, 128 * 1024 * 1024)]),
+        );
+
+        // Invalid limits throw RangeError.
+        expect(
+          () => controller.setKittyTextureCacheLimits(
+            maxImages: 0,
+            maxBytes: 128 * 1024 * 1024,
+          ),
+          throwsRangeError,
+        );
+        expect(
+          () =>
+              controller.setKittyTextureCacheLimits(maxImages: 32, maxBytes: 0),
+          throwsRangeError,
+        );
+
+        // Identical values are a no-op.
+        controller.setKittyTextureCacheLimits(
+          maxImages: 32,
+          maxBytes: 128 * 1024 * 1024,
+        );
+        expect(backends.first.recordedLimits, hasLength(1));
+
+        // Live update forwards new limits to the active backend.
+        controller.setKittyTextureCacheLimits(
+          maxImages: 96,
+          maxBytes: 512 * 1024 * 1024,
+        );
+        await tester.pump();
+        expect(
+          backends.first.recordedLimits.last,
+          equals((96, 512 * 1024 * 1024)),
+        );
+
+        // Runtime backend override swap applies current limits to new backend.
+        await controller.setBackendOverride(ShaderBackendKind.flutterGpu);
+        await tester.pump();
+        expect(backends, hasLength(2));
+        expect(
+          backends.last.recordedLimits,
+          equals(<(int, int)>[(96, 512 * 1024 * 1024)]),
+        );
+      },
+    );
+
+    test(
+      'TerminalSurface asserts positive maxKittyGpuImages and maxKittyGpuBytes',
+      () {
+        final buf = Buffer(4, 2);
+        expect(
+          () => TerminalSurface(buffer: buf, maxKittyGpuImages: 0),
+          throwsAssertionError,
+        );
+        expect(
+          () => TerminalSurface(buffer: buf, maxKittyGpuImages: -1),
+          throwsAssertionError,
+        );
+        expect(
+          () => TerminalSurface(buffer: buf, maxKittyGpuBytes: 0),
+          throwsAssertionError,
+        );
+        expect(
+          () => TerminalSurface(buffer: buf, maxKittyGpuBytes: -1),
+          throwsAssertionError,
+        );
+      },
+    );
+
+    testWidgets(
+      'TerminalSurface invalidates direct GPU batch when Kitty cache limits shrink independently of shaderController',
+      (tester) async {
+        final atlasController = GlyphAtlasController(
+          fontSize: 14.0,
+          fontFamily: 'Roboto Mono',
+          devicePixelRatio: 1.0,
+        );
+        addTearDown(atlasController.dispose);
+        await tester.runAsync(atlasController.ensureInitialized);
+
+        final seedImage = await tester.runAsync(() async {
+          final recorder = ui.PictureRecorder();
+          ui.Canvas(recorder).drawRect(
+            const ui.Rect.fromLTWH(0, 0, 4, 4),
+            ui.Paint()..color = const ui.Color(0xFF336699),
+          );
+          final picture = recorder.endRecording();
+          final image = await picture.toImage(4, 4);
+          picture.dispose();
+          return image;
+        });
+        addTearDown(() => seedImage?.dispose());
+
+        final backend = _ConfigurableFakeDirectShaderBackend(
+          outputFactory: () => seedImage!.clone(),
+        );
+        final controller = TerminalShaderController(
+          backendFactory: (_) => backend,
+        );
+        addTearDown(controller.dispose);
+
+        final registry = KittyImageRegistry();
+        final buf = Buffer(6, 2)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 6, 2), registry);
+        final list = ValueNotifier<int>(0);
+        addTearDown(list.dispose);
+
+        final sharedPixels = Uint8List(2 * 2 * 4);
+        for (var id = 1; id <= 2; id++) {
+          registry.registerImage(
+            KittyImageData(
+              imageId: id,
+              pixelWidth: 2,
+              pixelHeight: 2,
+              rgbaPixels: sharedPixels,
+              gridCols: 1,
+              gridRows: 1,
+            ),
+          );
+          buf.setAttributes(
+            id - 1,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000000 | id,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+        }
+
+        var maxImages = 2;
+        late StateSetter setHostState;
+        await tester.pumpWidget(
+          _testApp(
+            home: StatefulBuilder(
+              builder: (_, setState) {
+                setHostState = setState;
+                return SizedBox(
+                  width: 300,
+                  height: 200,
+                  child: TerminalSurface(
+                    atlasController: atlasController,
+                    bufferProvider: () => buf,
+                    bufferListenable: list,
+                    shaderController: controller,
+                    shaderConfig: const TerminalShaderConfig(),
+                    maxKittyGpuImages: maxImages,
+                    maxKittyGpuBytes: 1024 * 1024,
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+
+        for (var i = 0; i < 100; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await tester.pump();
+          if ((backend.lastBatch?.kittyQuads.length ?? 0) == 2) break;
+        }
+        expect(backend.lastBatch?.kittyQuads, hasLength(2));
+
+        // Shrink maxKittyGpuImages without notifying controller: direct batch
+        // must rebuild so evicted ui.Image handles are never submitted disposed.
+        setHostState(() => maxImages = 1);
+        await tester.pump();
+        await tester.pump();
+
+        final batchAfterShrink = backend.lastBatch!;
+        expect(
+          batchAfterShrink.kittyQuads.where((q) => q.image.debugDisposed),
+          isEmpty,
+        );
+        expect(batchAfterShrink.kittyQuads, hasLength(1));
       },
     );
 
@@ -2494,4 +2796,90 @@ void main() {
       },
     );
   });
+}
+
+final class _ConfigurableFakeShaderBackend
+    implements TerminalShaderBackend, KittyTextureCacheConfigurableBackend {
+  final List<(int, int)> recordedLimits = <(int, int)>[];
+
+  @override
+  ShaderBackendKind get kind => ShaderBackendKind.flutterGpu;
+
+  @override
+  bool get supportsCustomGlsl => true;
+
+  @override
+  bool get supportsSyncBackground => false;
+
+  @override
+  void updateKittyTextureCacheLimits({
+    required int maxImages,
+    required int maxBytes,
+  }) {
+    recordedLimits.add((maxImages, maxBytes));
+  }
+
+  @override
+  Future<CompiledShaderHandle> compile(
+    String id,
+    String shadertoyGlsl, {
+    bool usesPrevFrame = false,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<void> reload(CompiledShaderHandle handle, String shadertoyGlsl) =>
+      throw UnimplementedError();
+
+  @override
+  ui.Image? renderBackgroundSync({
+    required List<ShaderPassInvocation> passes,
+    required ui.Size physicalSize,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) => null;
+
+  @override
+  Future<ui.Image?> renderPassesAsync({
+    required List<ShaderPassInvocation> passes,
+    required ui.Size physicalSize,
+    ui.Image? inputImage,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) => Future<ui.Image?>.value();
+
+  @override
+  void dispose() {}
+}
+
+final class _ConfigurableFakeDirectShaderBackend
+    extends _ConfigurableFakeShaderBackend
+    implements DirectTerminalShaderBackend {
+  final ui.Image Function() outputFactory;
+  GpuAtlasQuadBatch? lastBatch;
+
+  _ConfigurableFakeDirectShaderBackend({required this.outputFactory});
+
+  @override
+  bool get supportsDirectTerminalRender => true;
+
+  @override
+  Future<bool> prepareDirectResources({
+    required ui.Image atlasImage,
+    ui.Image? wallpaperImage,
+    Iterable<ui.Image> kittyImages = const <ui.Image>[],
+  }) async => true;
+
+  @override
+  ui.Image? renderTerminalFrameSync({
+    required List<ShaderPassInvocation> backgroundPasses,
+    required List<ShaderPassInvocation> foregroundPasses,
+    required ui.Size physicalSize,
+    required ui.Image atlasImage,
+    required GpuAtlasQuadBatch batch,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) {
+    lastBatch = batch;
+    return outputFactory();
+  }
 }

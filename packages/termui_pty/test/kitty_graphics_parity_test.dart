@@ -739,11 +739,11 @@ void main() {
           }
         }
 
-        // 6. Rejects > 16 MiB file with EFBIG without unlinking.
+        // 6. Rejects > 64 MiB file with EFBIG without unlinking.
         final hugeFile = File('${dir.path}/huge.rgba');
         final raf = hugeFile.openSync(mode: FileMode.write);
         try {
-          raf.truncateSync(16 * 1024 * 1024 + 64);
+          raf.truncateSync(64 * 1024 * 1024 + 64);
         } finally {
           raf.closeSync();
         }

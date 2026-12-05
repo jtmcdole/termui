@@ -6,7 +6,11 @@ import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart'
     show EnvironmentOverrides;
 import 'package:termui_flutter/termui_flutter.dart'
-    show ShaderAnimationMode, ShaderBackendKind;
+    show
+        ShaderAnimationMode,
+        ShaderBackendKind,
+        kittyGpuCacheMaxBytes,
+        kittyGpuCacheMaxImages;
 
 import 'automation/automation_models.dart';
 import 'input/key_chord.dart';
@@ -436,6 +440,25 @@ final class FtermPreferences {
   /// Maximum clamped terminal cell font size in logical pixels.
   static const double maxFontSize = 72.0;
 
+  /// Default maximum number of cached Kitty GPU images (`64`).
+  static const int defaultKittyGpuCacheImages = kittyGpuCacheMaxImages;
+
+  /// Minimum user-configurable Kitty GPU image cache count.
+  static const int minKittyGpuCacheImages = 16;
+
+  /// Maximum user-configurable Kitty GPU image cache count.
+  static const int maxKittyGpuCacheImages = 256;
+
+  /// Default maximum Kitty GPU image cache memory budget in MiB (`256`).
+  static const int defaultKittyGpuCacheMiB =
+      kittyGpuCacheMaxBytes ~/ (1024 * 1024);
+
+  /// Minimum user-configurable Kitty GPU image cache memory budget in MiB.
+  static const int minKittyGpuCacheMiB = 64;
+
+  /// Maximum user-configurable Kitty GPU image cache memory budget in MiB.
+  static const int maxKittyGpuCacheMiB = 1024;
+
   /// Default value for [FtermPreferences].
   static const FtermPreferences defaults = FtermPreferences();
 
@@ -551,6 +574,14 @@ final class FtermPreferences {
   /// shared-memory transfers (`APC t=s`).
   final bool kittySharedMemoryMedium;
 
+  /// Maximum number of decoded Kitty GPU images retained in cache before LRU
+  /// eviction, clamped to `[minKittyGpuCacheImages, maxKittyGpuCacheImages]`.
+  final int kittyGpuCacheImages;
+
+  /// Maximum aggregate VRAM memory retained across cached Kitty GPU images in
+  /// MiB, clamped to `[minKittyGpuCacheMiB, maxKittyGpuCacheMiB]`.
+  final int kittyGpuCacheMiB;
+
   /// Whether focused local desktop shells may write to the system clipboard
   /// via `OSC 52` or `OSC 5522`.
   final bool localClipboardWrite;
@@ -603,6 +634,8 @@ final class FtermPreferences {
     this.kittyTempFileMedium = true,
     this.kittyFileMedium = true,
     this.kittySharedMemoryMedium = true,
+    this.kittyGpuCacheImages = defaultKittyGpuCacheImages,
+    this.kittyGpuCacheMiB = defaultKittyGpuCacheMiB,
     this.localClipboardWrite = true,
     this.localClipboardRead = false,
     this.windowStartupPolicy = .rememberLast,
@@ -614,6 +647,18 @@ final class FtermPreferences {
   /// `[minFontSize, maxFontSize]`.
   double effectiveFontSize([double fallback = defaultFontSize]) =>
       (fontSize ?? fallback).clamp(minFontSize, maxFontSize).toDouble();
+
+  /// Effective Kitty GPU cache image count clamped to
+  /// `[minKittyGpuCacheImages, maxKittyGpuCacheImages]`.
+  int get effectiveKittyGpuCacheImages =>
+      kittyGpuCacheImages.clamp(minKittyGpuCacheImages, maxKittyGpuCacheImages);
+
+  /// Effective Kitty GPU cache memory budget in bytes clamped to
+  /// `[minKittyGpuCacheMiB, maxKittyGpuCacheMiB]` MiB.
+  int get effectiveKittyGpuCacheBytes =>
+      kittyGpuCacheMiB.clamp(minKittyGpuCacheMiB, maxKittyGpuCacheMiB) *
+      1024 *
+      1024;
 
   /// Resolves the logical [WindowGeometry] to apply at desktop startup under
   /// [windowStartupPolicy], or `null` when OS defaults should be kept.
@@ -669,6 +714,8 @@ final class FtermPreferences {
     bool? kittyTempFileMedium,
     bool? kittyFileMedium,
     bool? kittySharedMemoryMedium,
+    int? kittyGpuCacheImages,
+    int? kittyGpuCacheMiB,
     bool? localClipboardWrite,
     bool? localClipboardRead,
     WindowStartupPolicy? windowStartupPolicy,
@@ -761,6 +808,12 @@ final class FtermPreferences {
     kittyFileMedium: kittyFileMedium ?? this.kittyFileMedium,
     kittySharedMemoryMedium:
         kittySharedMemoryMedium ?? this.kittySharedMemoryMedium,
+    kittyGpuCacheImages: (kittyGpuCacheImages ?? this.kittyGpuCacheImages)
+        .clamp(minKittyGpuCacheImages, maxKittyGpuCacheImages),
+    kittyGpuCacheMiB: (kittyGpuCacheMiB ?? this.kittyGpuCacheMiB).clamp(
+      minKittyGpuCacheMiB,
+      maxKittyGpuCacheMiB,
+    ),
     localClipboardWrite: localClipboardWrite ?? this.localClipboardWrite,
     localClipboardRead: localClipboardRead ?? this.localClipboardRead,
     windowStartupPolicy: windowStartupPolicy ?? this.windowStartupPolicy,
@@ -866,6 +919,18 @@ final class FtermPreferences {
     kittySharedMemoryMedium: _parseBool(
       decoded['kittySharedMemoryMedium'],
       fallback: true,
+    ),
+    kittyGpuCacheImages: _parseClampedInt(
+      decoded['kittyGpuCacheImages'],
+      fallback: defaultKittyGpuCacheImages,
+      min: minKittyGpuCacheImages,
+      max: maxKittyGpuCacheImages,
+    ),
+    kittyGpuCacheMiB: _parseClampedInt(
+      decoded['kittyGpuCacheMiB'],
+      fallback: defaultKittyGpuCacheMiB,
+      min: minKittyGpuCacheMiB,
+      max: maxKittyGpuCacheMiB,
     ),
     localClipboardWrite: _parseBool(
       decoded['localClipboardWrite'],
@@ -1007,6 +1072,16 @@ final class FtermPreferences {
         _ => fallback,
       };
 
+  static int _parseClampedInt(
+    Object? raw, {
+    required int fallback,
+    required int min,
+    required int max,
+  }) => switch (raw) {
+    final num n when n.isFinite => n.round().clamp(min, max),
+    _ => fallback,
+  };
+
   DateTime? get _normalizedCheckUtc => lastUpdateCheckUtc?.toUtc();
 
   /// Serializes this preference set as a JSON object string.
@@ -1052,6 +1127,13 @@ final class FtermPreferences {
     'kittyTempFileMedium': kittyTempFileMedium,
     'kittyFileMedium': kittyFileMedium,
     'kittySharedMemoryMedium': kittySharedMemoryMedium,
+    if (kittyGpuCacheImages != defaultKittyGpuCacheImages)
+      'kittyGpuCacheImages': effectiveKittyGpuCacheImages,
+    if (kittyGpuCacheMiB != defaultKittyGpuCacheMiB)
+      'kittyGpuCacheMiB': kittyGpuCacheMiB.clamp(
+        minKittyGpuCacheMiB,
+        maxKittyGpuCacheMiB,
+      ),
     'localClipboardWrite': localClipboardWrite,
     'localClipboardRead': localClipboardRead,
     if (windowStartupPolicy != WindowStartupPolicy.rememberLast)
@@ -1099,6 +1181,8 @@ final class FtermPreferences {
           other.kittyTempFileMedium == kittyTempFileMedium &&
           other.kittyFileMedium == kittyFileMedium &&
           other.kittySharedMemoryMedium == kittySharedMemoryMedium &&
+          other.kittyGpuCacheImages == kittyGpuCacheImages &&
+          other.kittyGpuCacheMiB == kittyGpuCacheMiB &&
           other.localClipboardWrite == localClipboardWrite &&
           other.localClipboardRead == localClipboardRead &&
           other.windowStartupPolicy == windowStartupPolicy &&
@@ -1140,6 +1224,8 @@ final class FtermPreferences {
     kittyTempFileMedium,
     kittyFileMedium,
     kittySharedMemoryMedium,
+    kittyGpuCacheImages,
+    kittyGpuCacheMiB,
     localClipboardWrite,
     localClipboardRead,
     windowStartupPolicy,

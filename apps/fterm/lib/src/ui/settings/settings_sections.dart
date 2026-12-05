@@ -1398,11 +1398,18 @@ final class SettingsSystemSection extends StatelessWidget {
         (resolvedCapabilities.isLinuxDesktop ||
             resolvedCapabilities.isMacOsDesktop) &&
         filter.showItem('system-kitty-shared-memory');
+    final showKittyGpuCacheImages = filter.showItem(
+      'system-kitty-gpu-cache-images',
+    );
+    final showKittyGpuCacheMiB = filter.showItem('system-kitty-gpu-cache-mib');
 
     return SettingsSpacedColumn(
       children: [
         if (filter.showPanel('system-graphics') &&
-            (showPerfHud || showGpuDriver))
+            (showPerfHud ||
+                showGpuDriver ||
+                showKittyGpuCacheImages ||
+                showKittyGpuCacheMiB))
           _SystemGraphicsPanel(
             workspace: workspace,
             palette: palette,
@@ -1410,6 +1417,8 @@ final class SettingsSystemSection extends StatelessWidget {
             filter: filter,
             showPerfHud: showPerfHud,
             showGpuDriver: showGpuDriver,
+            showKittyGpuCacheImages: showKittyGpuCacheImages,
+            showKittyGpuCacheMiB: showKittyGpuCacheMiB,
           ),
         if (filter.showPanel('system-kitty-media') &&
             (showKittyTempFile || showKittyFileMedium || showKittySharedMemory))
@@ -1441,6 +1450,8 @@ final class _SystemGraphicsPanel extends StatelessWidget {
   final SettingsPanelFilter filter;
   final bool showPerfHud;
   final bool showGpuDriver;
+  final bool showKittyGpuCacheImages;
+  final bool showKittyGpuCacheMiB;
 
   const _SystemGraphicsPanel({
     required this.workspace,
@@ -1449,6 +1460,8 @@ final class _SystemGraphicsPanel extends StatelessWidget {
     required this.filter,
     required this.showPerfHud,
     required this.showGpuDriver,
+    required this.showKittyGpuCacheImages,
+    required this.showKittyGpuCacheMiB,
   });
 
   @override
@@ -1473,6 +1486,26 @@ final class _SystemGraphicsPanel extends StatelessWidget {
             workspace: workspace,
             palette: palette,
             capabilities: capabilities,
+          ),
+        if (showKittyGpuCacheImages)
+          _renderSettingRow(
+            'system-kitty-gpu-cache-images',
+            workspace: workspace,
+            palette: palette,
+            capabilities: capabilities,
+          ),
+        if (showKittyGpuCacheMiB)
+          _renderSettingRow(
+            'system-kitty-gpu-cache-mib',
+            workspace: workspace,
+            palette: palette,
+            capabilities: capabilities,
+          ),
+        if (showKittyGpuCacheImages || showKittyGpuCacheMiB)
+          Text(
+            'Per-cache limit for Kitty graphics retained in GPU memory. '
+            'Older images are evicted when either limit is reached.',
+            style: TextStyle(color: palette.muted, fontSize: 11),
           ),
       ],
     ),

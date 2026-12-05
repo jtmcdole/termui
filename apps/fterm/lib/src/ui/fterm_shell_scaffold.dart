@@ -360,6 +360,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ws.preferences.metaKeyMode,
       Object.hashAll(ws.preferences.passthroughShortcuts),
       ws.preferences.fontSize,
+      ws.preferences.effectiveKittyGpuCacheImages,
+      ws.preferences.effectiveKittyGpuCacheBytes,
       ws.updateViewModel.status,
       ws.automationDriver.isRunning,
       ws.automationDriver.allowPty,
@@ -1115,6 +1117,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               maxAmbientFps: widget.workspace.maxShaderFps?.toDouble(),
               cliShaderRegistry: pane.cliShaderRegistry,
               gpuFrameWatchdog: pane.gpuFrameWatchdog,
+              maxKittyGpuImages:
+                  widget.workspace.preferences.effectiveKittyGpuCacheImages,
+              maxKittyGpuBytes:
+                  widget.workspace.preferences.effectiveKittyGpuCacheBytes,
               faintOpacity:
                   widget.workspace.workspaceSettings.themeSettings.faintOpacity,
               palette: theme,

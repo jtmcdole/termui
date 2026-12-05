@@ -197,10 +197,11 @@ final class GpuReflectionBindingCache {
 /// instead of accumulating up to the global LRU limit.
 @visibleForTesting
 final class KittyTextureUploadCache<T extends Object> {
-  final int _initialCapacity;
+  int _initialCapacity;
+  int? _maxBytes;
 
   /// Optional maximum estimated texture bytes retained before LRU eviction.
-  final int? maxBytes;
+  int? get maxBytes => _maxBytes;
   int _capacity;
   int _cachedBytes = 0;
   final LinkedHashMap<ui.Image, ({T texture, int bytes})> _entries =
@@ -212,8 +213,9 @@ final class KittyTextureUploadCache<T extends Object> {
   ///
   /// Throws a [RangeError] if [initialCapacity] or [maxBytes] is less than or
   /// equal to zero.
-  KittyTextureUploadCache({required int initialCapacity, this.maxBytes})
+  KittyTextureUploadCache({required int initialCapacity, int? maxBytes})
     : _initialCapacity = initialCapacity,
+      _maxBytes = maxBytes,
       _capacity = initialCapacity {
     if (initialCapacity <= 0) {
       throw RangeError.value(
@@ -222,9 +224,41 @@ final class KittyTextureUploadCache<T extends Object> {
         'Must be positive.',
       );
     }
-    final budgetBytes = maxBytes;
-    if (budgetBytes != null && budgetBytes <= 0) {
-      throw RangeError.value(budgetBytes, 'maxBytes', 'Must be positive.');
+    if (maxBytes != null && maxBytes <= 0) {
+      throw RangeError.value(maxBytes, 'maxBytes', 'Must be positive.');
+    }
+  }
+
+  /// Updates the configured LRU [initialCapacity] and optional [maxBytes]
+  /// budget, evicting oldest entries immediately when the cache exceeds the new
+  /// bounds. No-op when both bounds are unchanged so dynamic `ensureCapacity`
+  /// headroom is preserved.
+  void updateLimits({required int initialCapacity, int? maxBytes}) {
+    if (initialCapacity <= 0) {
+      throw RangeError.value(
+        initialCapacity,
+        'initialCapacity',
+        'Must be positive.',
+      );
+    }
+    if (maxBytes != null && maxBytes <= 0) {
+      throw RangeError.value(maxBytes, 'maxBytes', 'Must be positive.');
+    }
+    if (initialCapacity == _initialCapacity && maxBytes == _maxBytes) {
+      return;
+    }
+    final shrunkCapacity = initialCapacity < _initialCapacity;
+    _initialCapacity = initialCapacity;
+    if (shrunkCapacity || initialCapacity > _capacity) {
+      _capacity = initialCapacity;
+    }
+    _maxBytes = maxBytes;
+    while (_entries.isNotEmpty &&
+        (_entries.length > _capacity ||
+            (_maxBytes != null && _cachedBytes > _maxBytes!))) {
+      final evicted = _entries.keys.first;
+      _removeKey(evicted);
+      _keyBySlot.removeWhere((_, tracked) => identical(tracked, evicted));
     }
   }
 
@@ -524,7 +558,8 @@ final class FlutterGpuShaderBackend
     implements
         DirectTerminalShaderBackend,
         WatchdogBindableShaderBackend,
-        DiagnosableShaderBackend {
+        DiagnosableShaderBackend,
+        KittyTextureCacheConfigurableBackend {
   static final Float32List _fullscreenTriangleVertices = Float32List.fromList(
     <double>[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0],
   );
@@ -598,8 +633,8 @@ final class FlutterGpuShaderBackend
   static const int _maxUploadedAtlasTextures = 4;
   static const int _maxUploadedWallpaperTextures = 4;
   static const int _maxUploadedInputTextures = 8;
-  static const int _maxUploadedKittyTextures = 64;
-  static const int _maxUploadedKittyTextureBytes = 64 * 1024 * 1024;
+  static const int _maxUploadedKittyTextures = kittyGpuCacheMaxImages;
+  static const int _maxUploadedKittyTextureBytes = kittyGpuCacheMaxBytes;
   static const int _maxPrimedPanes = 64;
 
   static final Stopwatch _gpuTimerClock = Stopwatch()..start();
@@ -772,6 +807,17 @@ final class FlutterGpuShaderBackend
     } on Object {
       return null;
     }
+  }
+
+  @override
+  void updateKittyTextureCacheLimits({
+    required int maxImages,
+    required int maxBytes,
+  }) {
+    _uploadedKittyTextures.updateLimits(
+      initialCapacity: maxImages,
+      maxBytes: maxBytes,
+    );
   }
 
   @override

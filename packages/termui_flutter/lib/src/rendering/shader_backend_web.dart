@@ -32,10 +32,14 @@ final class WebGl2ShaderBackend
     implements
         DirectTerminalShaderBackend,
         WatchdogBindableShaderBackend,
-        DiagnosableShaderBackend {
+        DiagnosableShaderBackend,
+        KittyTextureCacheConfigurableBackend {
   static const int _uboBindingPoint = 0;
   static const int _maxParallelCompilePolls = 240;
-  static const int _maxKittyTextureCacheEntries = 32;
+
+  int _maxKittyTextureEntries = kittyGpuCacheMaxImages;
+  int _maxKittyTextureBytes = kittyGpuCacheMaxBytes;
+  int _cachedKittyTextureBytes = 0;
 
   static final Float32List _fullscreenTriangleVertices = Float32List.fromList(
     <double>[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0],
@@ -422,6 +426,18 @@ final class WebGl2ShaderBackend
   }) async {
     if (_isContextUnavailable || _directAtlasInitFailed) return false;
 
+    final distinctKitty = LinkedHashSet<ui.Image>.identity()
+      ..addAll(kittyImages);
+    final frameMinEntries = distinctKitty.length;
+    var frameMinBytes = 0;
+    for (final img in distinctKitty) {
+      frameMinBytes += img.width * img.height * 4;
+      final cached = _kittyTextures.remove(img);
+      if (cached != null) {
+        _kittyTextures[img] = cached;
+      }
+    }
+
     final pending = <Future<bool>>[
       if (!_isAtlasTextureReady(atlasImage))
         _primeImageDeduplicated(atlasImage, _syncAtlasTexture),
@@ -430,9 +446,17 @@ final class WebGl2ShaderBackend
           wallpaperImage!,
           (image, data) => _syncWallpaperTexture(image, data, true),
         ),
-      for (final kittyImage in kittyImages)
+      for (final kittyImage in distinctKitty)
         if (!_kittyTextures.containsKey(kittyImage))
-          _primeImageDeduplicated(kittyImage, _syncKittyTexture),
+          _primeImageDeduplicated(
+            kittyImage,
+            (image, data) => _syncKittyTexture(
+              image,
+              data,
+              minEntries: frameMinEntries,
+              minBytes: frameMinBytes,
+            ),
+          ),
     ];
 
     if (pending.isNotEmpty) {
@@ -670,6 +694,7 @@ final class WebGl2ShaderBackend
     _cachedAtlasImage = null;
     _atlasFilterMode = web.WebGL2RenderingContext.LINEAR;
     _kittyTextures.clear();
+    _cachedKittyTextureBytes = 0;
     _uploadedInstanceData = null;
     _uploadedGeneration = -1;
     _uploadedInstanceCount = -1;
@@ -1390,9 +1415,72 @@ final class WebGl2ShaderBackend
     }
   }
 
-  bool _syncKittyTexture(ui.Image image, RgbaImagePixels? data) {
+  @override
+  void updateKittyTextureCacheLimits({
+    required int maxImages,
+    required int maxBytes,
+  }) {
+    if (maxImages <= 0) {
+      throw RangeError.value(maxImages, 'maxImages', 'Must be positive.');
+    }
+    if (maxBytes <= 0) {
+      throw RangeError.value(maxBytes, 'maxBytes', 'Must be positive.');
+    }
+    if (maxImages == _maxKittyTextureEntries &&
+        maxBytes == _maxKittyTextureBytes) {
+      return;
+    }
+    _maxKittyTextureEntries = maxImages;
+    _maxKittyTextureBytes = maxBytes;
+    _evictExcessKittyTextures();
+  }
+
+  static int _kittyTextureByteSize(_GlCachedTexture cached) =>
+      cached.width * cached.height * 4;
+
+  void _evictExcessKittyTextures({
+    int reserveEntries = 0,
+    int reserveBytes = 0,
+    int? minEntries,
+    int? minBytes,
+  }) {
+    final entryCap = minEntries != null && minEntries > _maxKittyTextureEntries
+        ? minEntries
+        : _maxKittyTextureEntries;
+    final byteCap = minBytes != null && minBytes > _maxKittyTextureBytes
+        ? minBytes
+        : _maxKittyTextureBytes;
+    while (_kittyTextures.isNotEmpty &&
+        (_kittyTextures.length + reserveEntries > entryCap ||
+            _cachedKittyTextureBytes + reserveBytes > byteCap)) {
+      final oldestKey = _kittyTextures.keys.first;
+      final evicted = _kittyTextures.remove(oldestKey);
+      if (evicted != null) {
+        final evictedBytes = _kittyTextureByteSize(evicted);
+        _cachedKittyTextureBytes = _cachedKittyTextureBytes > evictedBytes
+            ? _cachedKittyTextureBytes - evictedBytes
+            : 0;
+        if (!_gl.isContextLost()) {
+          _gl.deleteTexture(evicted.texture);
+        }
+      }
+    }
+  }
+
+  bool _syncKittyTexture(
+    ui.Image image,
+    RgbaImagePixels? data, {
+    int? minEntries,
+    int? minBytes,
+  }) {
     if (data == null) return false;
     final existing = _kittyTextures.remove(image);
+    if (existing != null) {
+      final prevBytes = _kittyTextureByteSize(existing);
+      _cachedKittyTextureBytes = _cachedKittyTextureBytes > prevBytes
+          ? _cachedKittyTextureBytes - prevBytes
+          : 0;
+    }
     final uploaded = _uploadRgbaTexture(
       existing: existing?.texture,
       existingWidth: existing?.width ?? 0,
@@ -1402,18 +1490,22 @@ final class WebGl2ShaderBackend
       rgbaData: data.bytes,
     );
     if (uploaded == null) return false;
-    _kittyTextures[image] = _GlCachedTexture(
+    final entry = _GlCachedTexture(
       texture: uploaded,
       width: data.width,
       height: data.height,
     );
-    while (_kittyTextures.length > _maxKittyTextureCacheEntries) {
-      final oldestKey = _kittyTextures.keys.first;
-      final evicted = _kittyTextures.remove(oldestKey);
-      if (evicted != null && !_gl.isContextLost()) {
-        _gl.deleteTexture(evicted.texture);
-      }
-    }
+    final entryBytes = _kittyTextureByteSize(entry);
+    // Evict older entries BEFORE inserting so a single oversized image or
+    // active multi-image frame is never self-evicted.
+    _evictExcessKittyTextures(
+      reserveEntries: 1,
+      reserveBytes: entryBytes,
+      minEntries: minEntries,
+      minBytes: minBytes,
+    );
+    _kittyTextures[image] = entry;
+    _cachedKittyTextureBytes += entryBytes;
     return true;
   }
 

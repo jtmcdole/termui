@@ -75,6 +75,21 @@ abstract interface class WatchdogBindableShaderBackend {
   GpuFrameWatchdog? watchdog;
 }
 
+/// Optional capability implemented by GPU shader backends that maintain an
+/// internal Kitty GPU texture upload cache whose limits can be adjusted at
+/// runtime.
+abstract interface class KittyTextureCacheConfigurableBackend {
+  /// Updates the maximum cached Kitty texture count and VRAM byte budget,
+  /// evicting oldest entries immediately when the new limits are smaller.
+  ///
+  /// Both [maxImages] and [maxBytes] must be strictly positive (`> 0`);
+  /// implementations throw a [RangeError] otherwise.
+  void updateKittyTextureCacheLimits({
+    required int maxImages,
+    required int maxBytes,
+  });
+}
+
 /// Opaque handle representing a compiled shader pipeline owned by a
 /// [TerminalShaderBackend].
 abstract interface class CompiledShaderHandle {
