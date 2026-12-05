@@ -1,3 +1,7 @@
+## 0.17.3
+
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+
 ## 0.17.2
 
  - **PERF**(termui_pty): adopt POSIX native buffers via NativeFinalizer for async Kitty media.

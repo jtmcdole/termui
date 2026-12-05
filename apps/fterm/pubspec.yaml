@@ -20,13 +20,13 @@ dependencies:
   path: ^1.9.1
   source_span: ^1.10.0
   stream_channel: ^2.1.4
-  termui: ^0.23.0
+  termui: ^0.23.1
   termui_audio_flutter: ^0.5.2
   termui_cast_client_core: ^0.6.2
   termui_cast_protocol: ^0.7.1
   termui_caster_cli: ^0.6.3
-  termui_flutter: ^0.19.3
-  termui_pty: ^0.17.2
+  termui_flutter: ^0.19.4
+  termui_pty: ^0.17.3
   web: ^1.1.0
 
 dev_dependencies:
@@ -34,7 +34,7 @@ dev_dependencies:
     sdk: flutter
   termui_cast_server: ^0.5.3
   termui_shared_examples: any
-  termui_test: ^0.4.16
+  termui_test: ^0.4.17
 
 flutter:
   uses-material-design: true
