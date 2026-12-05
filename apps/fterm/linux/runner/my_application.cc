@@ -403,6 +403,25 @@ bool CopyPngToClipboard(const uint8_t* data, size_t length) {
   return copied;
 }
 
+void ApplyBundledWindowIcon(GtkWindow* window) {
+  g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", nullptr);
+  if (exe_path == nullptr) {
+    return;
+  }
+  g_autofree gchar* exe_dir = g_path_get_dirname(exe_path);
+  static constexpr const char* kIconSubpaths[] = {
+      "share/icons/hicolor/512x512/apps/" APPLICATION_ID ".png",
+      "share/icons/hicolor/192x192/apps/" APPLICATION_ID ".png",
+  };
+  for (const char* subpath : kIconSubpaths) {
+    g_autofree gchar* icon_path = g_build_filename(exe_dir, subpath, nullptr);
+    if (g_file_test(icon_path, G_FILE_TEST_IS_REGULAR) &&
+        gtk_window_set_icon_from_file(window, icon_path, nullptr)) {
+      return;
+    }
+  }
+}
+
 void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
                         gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
@@ -488,6 +507,7 @@ static void my_application_activate(GApplication* application) {
   }
 
   gtk_window_set_default_size(window, 1280, 720);
+  ApplyBundledWindowIcon(window);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(

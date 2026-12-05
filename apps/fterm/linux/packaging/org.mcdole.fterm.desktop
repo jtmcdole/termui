@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=fterm
+GenericName=Terminal Emulator
+Comment=GPU-accelerated terminal emulator with remote session casting
+Exec=fterm
+Icon=org.mcdole.fterm
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;pty;termui;
+StartupNotify=true
+StartupWMClass=org.mcdole.fterm
