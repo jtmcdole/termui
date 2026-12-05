@@ -912,7 +912,13 @@ final class FtermPaneController {
 
     if (cellsChanged) {
       if (prevCursorIdx >= 0 && prevCursorIdx < totalCells) {
-        _copyResolvedSpan(out, src, prevCursorIdx, 1);
+        final restoreLen =
+            (prevCursorIdx % out.width) + 1 < out.width &&
+                out.glyphCodes[prevCursorIdx + 1] ==
+                    tui.GlyphCellList.wideContinuationCode
+            ? 2
+            : 1;
+        _copyResolvedSpan(out, src, prevCursorIdx, restoreLen);
       }
       _applyDirtySpans(out, src, sinceRev, totalCells);
       _lastCursorCellIndex = _paintCursorIfVisible(out);
@@ -1160,6 +1166,12 @@ final class FtermPaneController {
       out.attributes[base + 2] = inReversedRun
           ? (mods & ~tui.Modifier.reverse)
           : (mods | tui.Modifier.reverse);
+      if (inReversedRun &&
+          cx + 1 < out.width &&
+          out.glyphCodes[cellIdx + 1] ==
+              tui.GlyphCellList.wideContinuationCode) {
+        out.attributes[(cellIdx + 1) * 3 + 2] &= ~tui.Modifier.reverse;
+      }
       return cellIdx;
     }
     final (cursorColor, cursorTextColor) = _colorResolver.resolveCursorColors(
