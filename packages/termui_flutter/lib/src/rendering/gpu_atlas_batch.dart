@@ -1028,25 +1028,6 @@ final class GpuAtlasBatchBuilder {
     );
   }
 
-  static bool _isSingleReplacementRegistry(KittyImageRegistry registry) {
-    if (registry.registeredImageIds.length <= 1) return true;
-    final placements = registry.allPlacements;
-    if (placements.length <= 1) return false;
-    final first = placements.first;
-    for (final p in placements) {
-      if (p.gridCol != first.gridCol ||
-          p.gridRow != first.gridRow ||
-          p.cols != first.cols ||
-          p.rows != first.rows) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  static bool _isPendingAsyncPlaceholder(KittyImageData data) =>
-      data.rgbaPixels.isEmpty && data.pixelWidth > 0 && data.pixelHeight > 0;
-
   static ui.Image? _matchingFallbackImage(
     KittyImageRegistry registry,
     ui.Image? candidate,
@@ -1055,7 +1036,7 @@ final class GpuAtlasBatchBuilder {
       candidate != null &&
           candidate.width == data.pixelWidth &&
           candidate.height == data.pixelHeight &&
-          _isSingleReplacementRegistry(registry)
+          isSingleReplacementKittyRegistry(registry)
       ? candidate
       : null;
 
@@ -1109,7 +1090,7 @@ final class GpuAtlasBatchBuilder {
       final exactImage = kittyImages[data];
       final isDecoding =
           exactImage == null &&
-          (_isPendingAsyncPlaceholder(data) ||
+          (isPendingAsyncKittyPlaceholder(data) ||
               kittyDecodingImages.contains(data));
       final transientFallback = isDecoding
           ? _matchingFallbackImage(
@@ -1263,7 +1244,7 @@ final class GpuAtlasBatchBuilder {
     final exactImage = kittyImages[data];
     final isDecoding =
         exactImage == null &&
-        (_isPendingAsyncPlaceholder(data) ||
+        (isPendingAsyncKittyPlaceholder(data) ||
             kittyDecodingImages.contains(data));
     final transientFallback = isDecoding
         ? _matchingFallbackImage(registry, kittyFallbackImages[registry], data)

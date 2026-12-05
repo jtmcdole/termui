@@ -1142,6 +1142,9 @@ final class AuthoritativeTerminal {
       }
       _pendingKittyChunks.remove(transfer.imageId);
       _preparedChunkWire.remove(transfer.imageId);
+      if (identical(_syncedKittyData[transfer.imageId], transfer.data)) {
+        _syncedKittyData.remove(transfer.imageId);
+      }
     }
   }
 

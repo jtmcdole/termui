@@ -1055,6 +1055,175 @@ void main() {
       );
     });
 
+    test('filters alt-screen placements and rejects multi-image U=1 virtual grids for fallback matching', () async {
+      final fallbackImg = await _makeTestImage(4, 4);
+      addTearDown(fallbackImg.dispose);
+      final builder = GpuAtlasBatchBuilder();
+
+      // Alt-screen replacement must still use its promoted fallback even
+      // when an inactive primary-screen placement exists at different bounds.
+      final altRegistry = KittyImageRegistry()..activeAltScreen = true;
+      final primaryData = KittyImageData(
+        imageId: 1,
+        pixelWidth: 4,
+        pixelHeight: 4,
+        rgbaPixels: Uint8List(4 * 4 * 4)..fillRange(0, 64, 255),
+        gridCols: 1,
+        gridRows: 1,
+      );
+      final pendingAlt = KittyImageData(
+        imageId: 2,
+        pixelWidth: 4,
+        pixelHeight: 4,
+        rgbaPixels: Uint8List(0),
+        gridCols: 2,
+        gridRows: 2,
+      );
+      altRegistry
+        ..registerImage(primaryData)
+        ..registerPlacement(
+          const KittyPlacement(
+            imageId: 1,
+            placementId: 1,
+            gridCol: 5,
+            gridRow: 5,
+            cols: 1,
+            rows: 1,
+            zIndex: 1,
+            isAltScreen: false,
+          ),
+        )
+        ..registerImage(pendingAlt)
+        ..registerPlacement(
+          const KittyPlacement(
+            imageId: 2,
+            placementId: 1,
+            gridCol: 0,
+            gridRow: 0,
+            cols: 2,
+            rows: 2,
+            zIndex: 1,
+            isAltScreen: true,
+          ),
+        );
+      final altBuffer = Buffer(10, 10)
+        ..registerKittyRegistry(const tui_geo.Rect(0, 0, 10, 10), altRegistry);
+      final altStaged = StagingBufferSet()..ensureGridCapacity(10, 100);
+      final altBatch = builder.build(
+        staged: altStaged,
+        buffer: altBuffer,
+        logicalSize: const ui.Size(80.0, 160.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 8.0,
+        cellHeight: 16.0,
+        atlasPhysWidth: 256.0,
+        atlasPhysHeight: 256.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 19,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyFallbackImages: <KittyImageRegistry, ui.Image>{
+          altRegistry: fallbackImg,
+        },
+      );
+      expect(altBatch.kittyQuads, hasLength(1));
+      expect(identical(altBatch.kittyQuads.single.image, fallbackImg), isTrue);
+
+      // Multi-image U=1 virtual placements share (0, 0) bounds and must NOT
+      // apply another image's fallback to an unrelated pending virtual image.
+      final vRegistry = KittyImageRegistry();
+      final readyThumb = KittyImageData(
+        imageId: 10,
+        pixelWidth: 4,
+        pixelHeight: 4,
+        rgbaPixels: Uint8List(4 * 4 * 4)..fillRange(0, 64, 255),
+        gridCols: 1,
+        gridRows: 1,
+      );
+      final pendingThumb = KittyImageData(
+        imageId: 11,
+        pixelWidth: 4,
+        pixelHeight: 4,
+        rgbaPixels: Uint8List(0),
+        gridCols: 1,
+        gridRows: 1,
+      );
+      vRegistry
+        ..registerImage(readyThumb)
+        ..registerImage(pendingThumb)
+        ..registerPlacement(
+          const KittyPlacement(
+            imageId: 10,
+            placementId: 1,
+            gridCol: 0,
+            gridRow: 0,
+            cols: 1,
+            rows: 1,
+            isVirtual: true,
+          ),
+        )
+        ..registerPlacement(
+          const KittyPlacement(
+            imageId: 11,
+            placementId: 1,
+            gridCol: 0,
+            gridRow: 0,
+            cols: 1,
+            rows: 1,
+            isVirtual: true,
+          ),
+        );
+      final vBuffer = Buffer(10, 4)
+        ..registerKittyRegistry(const tui_geo.Rect(0, 0, 10, 4), vRegistry)
+        ..setAttributes(
+          0,
+          0,
+          char: kittyPlaceholderCell(0, 0),
+          fg: 0xFF000000 | 11,
+          bg: 0xFF000000,
+          modifiers: Modifier.kittyPlaceholder,
+        );
+      final vStaged = StagingBufferSet()..ensureGridCapacity(4, 40);
+      vStaged.addFallbackCell(
+        char: kittyPlaceholderCell(0, 0),
+        gridCol: 0,
+        gridRow: 0,
+        modifiers: Modifier.kittyPlaceholder,
+        fgArgb: 0xFF000000 | 11,
+        bgArgb: 0xFF000000,
+        resolvedFg: 0xFF000000 | 11,
+        x: 0.0,
+        y: 0.0,
+        w: 8.0,
+        h: 16.0,
+      );
+      final vBatch = builder.build(
+        staged: vStaged,
+        buffer: vBuffer,
+        logicalSize: const ui.Size(80.0, 64.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 8.0,
+        cellHeight: 16.0,
+        atlasPhysWidth: 256.0,
+        atlasPhysHeight: 256.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 20,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        kittyFallbackImages: <KittyImageRegistry, ui.Image>{
+          vRegistry: fallbackImg,
+        },
+      );
+      expect(vBatch.kittyQuads, isEmpty);
+      expect(vBatch.hasPendingKittyDecode, isTrue);
+    });
+
     test('reuses cached batch on unchanged generation and grows buffer cleanly beyond 256 instances', () {
       final builder = GpuAtlasBatchBuilder();
       final buffer = Buffer(40, 10);
