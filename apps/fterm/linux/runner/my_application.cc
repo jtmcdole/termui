@@ -405,21 +405,23 @@ bool CopyPngToClipboard(const uint8_t* data, size_t length) {
 
 void ApplyBundledWindowIcon(GtkWindow* window) {
   g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", nullptr);
-  if (exe_path == nullptr) {
-    return;
-  }
-  g_autofree gchar* exe_dir = g_path_get_dirname(exe_path);
-  static constexpr const char* kIconSubpaths[] = {
-      "share/icons/hicolor/512x512/apps/" APPLICATION_ID ".png",
-      "share/icons/hicolor/192x192/apps/" APPLICATION_ID ".png",
-  };
-  for (const char* subpath : kIconSubpaths) {
-    g_autofree gchar* icon_path = g_build_filename(exe_dir, subpath, nullptr);
-    if (g_file_test(icon_path, G_FILE_TEST_IS_REGULAR) &&
-        gtk_window_set_icon_from_file(window, icon_path, nullptr)) {
-      return;
+  if (exe_path != nullptr) {
+    g_autofree gchar* exe_dir = g_path_get_dirname(exe_path);
+    static constexpr const char* kIconSubpaths[] = {
+        "share/icons/hicolor/512x512/apps/" APPLICATION_ID ".png",
+        "share/icons/hicolor/192x192/apps/" APPLICATION_ID ".png",
+        "../share/icons/hicolor/512x512/apps/" APPLICATION_ID ".png",
+        "../share/icons/hicolor/192x192/apps/" APPLICATION_ID ".png",
+    };
+    for (const char* subpath : kIconSubpaths) {
+      g_autofree gchar* icon_path = g_build_filename(exe_dir, subpath, nullptr);
+      if (g_file_test(icon_path, G_FILE_TEST_IS_REGULAR) &&
+          gtk_window_set_icon_from_file(window, icon_path, nullptr)) {
+        return;
+      }
     }
   }
+  gtk_window_set_icon_name(window, APPLICATION_ID);
 }
 
 void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
