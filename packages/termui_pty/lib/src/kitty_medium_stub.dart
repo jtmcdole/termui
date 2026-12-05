@@ -38,7 +38,12 @@ Future<KittyMediumReadResult> readPlatformKittyMediumAsync(
   int expectedHeight = 0,
   bool Function()? isStillNeeded,
   bool Function()? isAllowed,
+  Object? claimKey,
 }) async => const KittyMediumReadUnsupported();
+
+/// Atomically claims and cancels a queued async read identified by [claimKey]
+/// without scheduling a deferred unlink. Always returns `false` on Web.
+bool claimQueuedPlatformKittyMediumRead(Object claimKey) => false;
 
 /// Shuts down the shared background Kitty media worker immediately if idle.
 /// No-op on non-`dart:io` platforms.

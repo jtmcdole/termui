@@ -306,21 +306,20 @@ final class KittyApcHandler {
 
   final Map<int, _PendingUpload> _pendingUploads = {};
   final Map<int, int> _imageNumberToId = {};
-  final Map<int, int> _asyncUploadTokens = {};
-  final Map<int, KittyImageData?> _asyncRollbackImages = {};
   final Map<
     int,
     ({
       _PendingUpload pending,
       Uint8List encodedPathBytes,
       int token,
+      Object claimKey,
       KittyImageData? previousImage,
       KittyPlacement? previousPlacement,
       int? previousMappedId,
       int quiet,
     })
   >
-  _asyncPendingMeta = {};
+  _pendingAsyncUploads = {};
   int _resetEpoch = 0;
   int _nextAsyncUploadToken = 1;
   int _totalPendingBase64 = 0;
@@ -352,9 +351,7 @@ final class KittyApcHandler {
   void reset() {
     _pendingUploads.clear();
     _imageNumberToId.clear();
-    _asyncUploadTokens.clear();
-    _asyncRollbackImages.clear();
-    _asyncPendingMeta.clear();
+    _pendingAsyncUploads.clear();
     _resetEpoch++;
     _totalPendingBase64 = 0;
     _lastActiveUploadId = null;
@@ -894,8 +891,7 @@ final class KittyApcHandler {
       if (_hasRemainingPlacements(id)) continue;
       registry.unregisterImage(id);
       _removePendingUpload(id);
-      _asyncUploadTokens.remove(id);
-      _asyncRollbackImages.remove(id);
+      _pendingAsyncUploads.remove(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
     }
   }
@@ -938,8 +934,7 @@ final class KittyApcHandler {
   void _evictUnreferencedImages({required bool hasVirtual}) {
     if (!hasVirtual && !registry.hasPlacements) {
       registry.clearImages();
-      _asyncUploadTokens.clear();
-      _asyncRollbackImages.clear();
+      _pendingAsyncUploads.clear();
       _imageNumberToId.clear();
       return;
     }
@@ -949,8 +944,7 @@ final class KittyApcHandler {
     ];
     for (final id in toEvict) {
       registry.unregisterImage(id);
-      _asyncUploadTokens.remove(id);
-      _asyncRollbackImages.remove(id);
+      _pendingAsyncUploads.remove(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
     }
   }
@@ -1474,8 +1468,7 @@ final class KittyApcHandler {
         _replyError(pending.replyPrefix, quiet, commitError);
         return;
       }
-      _asyncUploadTokens.remove(pending.imageId);
-      _asyncRollbackImages.remove(pending.imageId);
+      _pendingAsyncUploads.remove(pending.imageId);
       _replyOk(pending.replyPrefix, quiet);
     } on Exception catch (e) {
       _replyPayloadError(pending.replyPrefix, quiet, e);
@@ -1509,15 +1502,20 @@ final class KittyApcHandler {
       pending.height,
     );
     final existing = registry.lookupImage(pending.imageId);
+    final priorEntry = _pendingAsyncUploads[pending.imageId];
     final hasActivePlaceholder =
-        _asyncUploadTokens.containsKey(pending.imageId) &&
-        existing != null &&
-        existing.rgbaPixels.isEmpty;
+        priorEntry != null && existing != null && existing.rgbaPixels.isEmpty;
     final rollbackImage = hasActivePlaceholder
-        ? _asyncRollbackImages[pending.imageId]
+        ? priorEntry.previousImage
         : existing;
+    final samePendingPlacement =
+        hasActivePlaceholder &&
+        (priorEntry.pending.action == 'T' || priorEntry.pending.virtual) &&
+        priorEntry.pending.placementId == pending.placementId;
     final previousPlacement = (pending.action == 'T' || pending.virtual)
-        ? registry.lookupPlacement(pending.imageId, pending.placementId)
+        ? (samePendingPlacement
+              ? priorEntry.previousPlacement
+              : registry.lookupPlacement(pending.imageId, pending.placementId))
         : null;
     final previousMappedId = pending.explicitNumber > 0
         ? _imageNumberToId[pending.explicitNumber]
@@ -1543,12 +1541,12 @@ final class KittyApcHandler {
       return;
     }
     final token = _nextAsyncUploadToken++;
-    _asyncUploadTokens[pending.imageId] = token;
-    _asyncRollbackImages[pending.imageId] = rollbackImage;
-    _asyncPendingMeta[pending.imageId] = (
+    final claimKey = Object();
+    _pendingAsyncUploads[pending.imageId] = (
       pending: pending,
       encodedPathBytes: encodedPathBytes,
       token: token,
+      claimKey: claimKey,
       previousImage: rollbackImage,
       previousPlacement: previousPlacement,
       previousMappedId: previousMappedId,
@@ -1559,6 +1557,7 @@ final class KittyApcHandler {
         pending: pending,
         encodedPathBytes: encodedPathBytes,
         token: token,
+        claimKey: claimKey,
         previousImage: rollbackImage,
         previousPlacement: previousPlacement,
         previousMappedId: previousMappedId,
@@ -1568,26 +1567,26 @@ final class KittyApcHandler {
   }
 
   bool _isAsyncUploadActive(int imageId, int token) {
-    if (_asyncUploadTokens[imageId] != token) return false;
+    if (_pendingAsyncUploads[imageId]?.token != token) return false;
     final current = registry.lookupImage(imageId);
     return current != null && current.rgbaPixels.isEmpty;
   }
 
   void _clearAsyncTokenIfMatches(int imageId, int token) {
-    if (_asyncUploadTokens[imageId] == token) {
-      _asyncUploadTokens.remove(imageId);
-      _asyncRollbackImages.remove(imageId);
-      _asyncPendingMeta.remove(imageId);
+    if (_pendingAsyncUploads[imageId]?.token == token) {
+      _pendingAsyncUploads.remove(imageId);
     }
   }
 
   void _materializePendingAsyncRoot(int imageId) {
-    final meta = _asyncPendingMeta[imageId];
+    final meta = _pendingAsyncUploads[imageId];
     if (meta == null) return;
     if (!_isAsyncUploadActive(imageId, meta.token)) {
       _clearAsyncTokenIfMatches(imageId, meta.token);
       return;
     }
+    final claimed = claimQueuedPlatformKittyMediumRead(meta.claimKey);
+    if (!claimed && meta.pending.medium != 'f') return;
     try {
       final built = _decodeAndBuildImageDataWithBytes(
         meta.pending,
@@ -1622,6 +1621,7 @@ final class KittyApcHandler {
     required _PendingUpload pending,
     required Uint8List encodedPathBytes,
     required int token,
+    required Object claimKey,
     required KittyImageData? previousImage,
     required KittyPlacement? previousPlacement,
     required int? previousMappedId,
@@ -1641,6 +1641,7 @@ final class KittyApcHandler {
       expectedHeight: pending.height,
       isStillNeeded: () => _isAsyncUploadActive(pending.imageId, token),
       isAllowed: () => _isMediumAllowed(pending.medium),
+      claimKey: claimKey,
     );
     if (resetEpoch != _resetEpoch) return;
     switch (result) {
@@ -1648,17 +1649,14 @@ final class KittyApcHandler {
         _clearAsyncTokenIfMatches(pending.imageId, token);
       case KittyMediumReadOk(:final bytes):
         if (!_isMediumAllowed(pending.medium)) {
-          _rollbackAsyncPlaceholder(
+          _rollbackAndReplyAsyncError(
             pending,
             token,
             previousImage: previousImage,
             previousPlacement: previousPlacement,
             previousMappedId: previousMappedId,
-          );
-          _replyPayloadError(
-            pending.replyPrefix,
-            quiet,
-            const _UnsupportedMediumException(),
+            quiet: quiet,
+            error: const _UnsupportedMediumException(),
           );
           return;
         }
@@ -1772,16 +1770,12 @@ final class KittyApcHandler {
   ) {
     final imageId = pending.imageId;
     registry.removePlacement(imageId, pending.placementId);
-    if (pending.action == 'T') {
-      final hasSiblings = registry.allPlacements.any(
-        (p) => p.imageId == imageId,
+    if (pending.action == 'T' && !pending.virtual) {
+      onClearPlacements?.call(
+        imageId,
+        placementId: pending.placementId,
+        directOnly: true,
       );
-      if (pending.placementId > 0 || !hasSiblings) {
-        onClearPlacements?.call(
-          imageId,
-          placementId: pending.placementId > 0 ? pending.placementId : null,
-        );
-      }
     }
     if (previousPlacement != null) {
       registry.registerPlacement(previousPlacement);
