@@ -2361,5 +2361,137 @@ void main() {
         expect(readPainter()!.kittyFallbackImages, isEmpty);
       },
     );
+
+    testWidgets(
+      'TerminalSurface prefers live cached frame over retired stale frame during double-buffered pan updates',
+      (tester) async {
+        final registry = KittyImageRegistry();
+        final terminal = FlutterTerminal();
+        addTearDown(terminal.dispose);
+        late void Function(Buffer) drawFrame;
+
+        await tester.pumpWidget(
+          _testApp(
+            home: SizedBox(
+              width: 300,
+              height: 200,
+              child: Terminal(
+                terminal: terminal,
+                onRun: (_, onDraw) async {
+                  drawFrame = onDraw;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        TuiAtlasPainter? readPainter() {
+          final finder = find.descendant(
+            of: find.byType(PrivateTuiView),
+            matching: find.byType(CustomPaint),
+          );
+          if (finder.evaluate().isEmpty) return null;
+          return tester.widget<CustomPaint>(finder).painter! as TuiAtlasPainter;
+        }
+
+        Future<void> waitForDecoded(KittyImageData data) async {
+          final buf = Buffer(12, 4)
+            ..registerKittyRegistry(const tui_geom.Rect(0, 0, 12, 4), registry);
+          drawFrame(buf);
+          await tester.pump();
+          for (var attempt = 0; attempt < 150; attempt++) {
+            final p = readPainter();
+            if (p != null && p.kittyImages.containsKey(data)) break;
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 5)),
+            );
+            await tester.pump();
+          }
+          expect(readPainter()!.kittyImages, contains(data));
+        }
+
+        // Frame 1 (id=1, byte 11) and Frame 2 (id=2, byte 22) both decoded at same bounds.
+        final frame1 = KittyImageData(
+          imageId: 1,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: Uint8List(4 * 4 * 4)..fillRange(0, 4 * 4 * 4, 11),
+          gridCols: 2,
+          gridRows: 1,
+        );
+        final frame2 = KittyImageData(
+          imageId: 2,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: Uint8List(4 * 4 * 4)..fillRange(0, 4 * 4 * 4, 22),
+          gridCols: 2,
+          gridRows: 1,
+        );
+        registry
+          ..registerImage(frame1)
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 1,
+              placementId: 1,
+              gridCol: 0,
+              gridRow: 0,
+              cols: 2,
+              rows: 1,
+              zIndex: 1,
+            ),
+          )
+          ..registerImage(frame2)
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 2,
+              placementId: 1,
+              gridCol: 0,
+              gridRow: 0,
+              cols: 2,
+              rows: 1,
+              zIndex: 1,
+            ),
+          );
+        await waitForDecoded(frame1);
+        await waitForDecoded(frame2);
+
+        // Retire frame 1 while frame 2 stays live and frame 3 placeholder arrives.
+        final frame3Placeholder = KittyImageData(
+          imageId: 3,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: Uint8List(0),
+          gridCols: 2,
+          gridRows: 1,
+        );
+        registry
+          ..unregisterImage(1)
+          ..registerImage(frame3Placeholder)
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 3,
+              placementId: 1,
+              gridCol: 0,
+              gridRow: 0,
+              cols: 2,
+              rows: 1,
+              zIndex: 1,
+            ),
+          );
+        final bufNext = Buffer(12, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 12, 4), registry);
+        drawFrame(bufNext);
+        await tester.pump();
+
+        final painter = readPainter()!;
+        expect(painter.kittyFallbackImages, contains(registry));
+        expect(
+          painter.kittyFallbackRgba[registry]?.first,
+          equals(22),
+          reason: 'Must promote live frame 2 instead of flashing backward to retired frame 1.',
+        );
+      },
+    );
   });
 }

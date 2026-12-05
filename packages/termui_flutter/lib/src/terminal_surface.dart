@@ -3886,7 +3886,7 @@ final class _KittyGpuImageCache {
     for (final placement in registry.allPlacements) {
       if (placement.isAltScreen != activeAlt) continue;
       final active = registry.activeImageData(placement.imageId);
-      if (active != null && _isPendingAsyncPlaceholder(active)) {
+      if (active != null && isPendingAsyncKittyPlaceholder(active)) {
         hasPendingAsyncPlaceholder = true;
       }
       _ensureActiveAndNextFrame(registry, placement.imageId);
@@ -3897,7 +3897,7 @@ final class _KittyGpuImageCache {
         !kIsWeb &&
         !_inFlightRawByRegistry.containsKey(registry) &&
         !fallbackImagesByRegistry.containsKey(registry) &&
-        _isSingleReplacementRegistry(registry)) {
+        isSingleReplacementKittyRegistry(registry)) {
       _promoteLiveCachedFallback(registry);
     }
   }
@@ -4071,32 +4071,6 @@ final class _KittyGpuImageCache {
     return true;
   }
 
-  static bool _isSingleReplacementRegistry(KittyImageRegistry registry) {
-    if (registry.registeredImageIds.length <= 1) return true;
-    final activeAlt = registry.activeAltScreen;
-    KittyPlacement? first;
-    var activeCount = 0;
-    for (final p in registry.allPlacements) {
-      if (p.isAltScreen != activeAlt) continue;
-      activeCount++;
-      if (first == null) {
-        first = p;
-        continue;
-      }
-      if (p.isVirtual || first.isVirtual) return false;
-      if (p.gridCol != first.gridCol ||
-          p.gridRow != first.gridRow ||
-          p.cols != first.cols ||
-          p.rows != first.rows) {
-        return false;
-      }
-    }
-    return activeCount > 1;
-  }
-
-  static bool _isPendingAsyncPlaceholder(KittyImageData data) =>
-      data.rgbaPixels.isEmpty && data.pixelWidth > 0 && data.pixelHeight > 0;
-
   static Uint8List? _rgbaBytesForFallback(
     KittyImageData data,
     Uint8List? decodedRgba,
@@ -4254,9 +4228,10 @@ final class _KittyGpuImageCache {
       }
       staleKeys.add(data);
     }
-    if (staleKeys.isNotEmpty &&
+    if (remainingForRegistry == 0 &&
+        staleKeys.isNotEmpty &&
         !kIsWeb &&
-        _isSingleReplacementRegistry(registry) &&
+        isSingleReplacementKittyRegistry(registry) &&
         _registryHasPendingAsyncImage(registry)) {
       _promoteCachedFallback(registry, staleKeys);
     }
@@ -4304,13 +4279,13 @@ final class _KittyGpuImageCache {
       for (final placement in registry.allPlacements) {
         if (placement.isAltScreen != activeAlt) continue;
         final data = registry.activeImageData(placement.imageId);
-        if (data != null && _isPendingAsyncPlaceholder(data)) return true;
+        if (data != null && isPendingAsyncKittyPlaceholder(data)) return true;
       }
       return false;
     }
     for (final id in registry.registeredImageIds) {
       final data = registry.lookupImage(id);
-      if (data != null && _isPendingAsyncPlaceholder(data)) return true;
+      if (data != null && isPendingAsyncKittyPlaceholder(data)) return true;
     }
     return false;
   }
@@ -4358,7 +4333,7 @@ final class _KittyGpuImageCache {
       !kIsWeb &&
       _hasPendingRegistryWork(registry) &&
       registry.hasImages &&
-      _isSingleReplacementRegistry(registry);
+      isSingleReplacementKittyRegistry(registry);
 
   void _syncRegistryFallback(
     KittyImageRegistry registry,

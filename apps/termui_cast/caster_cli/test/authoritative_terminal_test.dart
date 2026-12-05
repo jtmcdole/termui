@@ -2597,6 +2597,16 @@ void _defineAuthoritativeTracerTests() {
         final reStaged = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
         check(reStaged).isNotNull();
         check(reStaged!.imageId).equals(92);
+
+        // 4. Same rollback when takeNextKittyChunkFrame prunes the head
+        //    transfer before takeNextFrame runs.
+        registry.registerImage(interruptingPlaceholder);
+        check(auth.takeNextKittyChunkFrame(maxChunkBytes: 4096)).isNull();
+        check(auth.hasPendingKittyChunks).isFalse();
+        registry.registerImage(dataA);
+        rawVt.writeString('f');
+        auth.takeNextFrame();
+        check(auth.hasPendingKittyChunks).isTrue();
       },
     );
   });

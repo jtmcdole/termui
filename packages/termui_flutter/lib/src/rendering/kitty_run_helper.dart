@@ -77,6 +77,37 @@ bool isKittyPlaceholderCell(String char, int modifiers) =>
     Modifier.has(modifiers, Modifier.kittyPlaceholder) ||
     (char.length >= 2 && char.startsWith(kittyPlaceholderChar));
 
+/// Returns whether [data] is an in-flight asynchronous local Kitty placeholder
+/// (positive dimensions with an empty pixel buffer).
+bool isPendingAsyncKittyPlaceholder(KittyImageData data) =>
+    data.rgbaPixels.isEmpty && data.pixelWidth > 0 && data.pixelHeight > 0;
+
+/// Returns whether [registry] represents a single-slot replacement viewport on
+/// its active screen, where promoting or matching a transient fallback texture
+/// cannot bleed across unrelated multi-image placements.
+bool isSingleReplacementKittyRegistry(KittyImageRegistry registry) {
+  if (registry.registeredImageIds.length <= 1) return true;
+  final activeAlt = registry.activeAltScreen;
+  KittyPlacement? first;
+  var activeCount = 0;
+  for (final p in registry.allPlacements) {
+    if (p.isAltScreen != activeAlt) continue;
+    activeCount++;
+    if (first == null) {
+      first = p;
+      continue;
+    }
+    if (p.isVirtual || first.isVirtual) return false;
+    if (p.gridCol != first.gridCol ||
+        p.gridRow != first.gridRow ||
+        p.cols != first.cols ||
+        p.rows != first.rows) {
+      return false;
+    }
+  }
+  return activeCount > 0;
+}
+
 /// Extracts the 24-bit Kitty `placementId` encoded in a placeholder cell's
 /// `underlineColor` (`0` when unset).
 int extractKittyCellPlacementId(int underlineColor) {
