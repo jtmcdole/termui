@@ -533,6 +533,9 @@ void main() {
         expect(fullImg.pixelHeight, equals(fullH));
         expect(fullImg.rgbaPixels.length, equals(fullBytes));
         expect(vt.imageRegistry.lookupPlacement(701, 1), isNotNull);
+        expect(vt.imageRegistry.lookupImage(700), isNull);
+        expect(vt.imageRegistry.lookupPlacement(700, 1), isNull);
+        expect(previewFile.existsSync(), isFalse);
         expect(fullAsyncFile.existsSync(), isFalse);
 
         // 2. Oversized (> 64 MiB) upload still fails with EFBIG and preserves file.
@@ -546,6 +549,14 @@ void main() {
         );
         expect(vt.imageRegistry.lookupImage(703), isNull);
         expect(tooBigFile.existsSync(), isTrue);
+        expect(
+          replies,
+          equals(<String>[
+            '\x1b_Gi=700,p=1;OK\x1b\\',
+            '\x1b_Gi=701,p=1;OK\x1b\\',
+            '\x1b_Gi=703;EFBIG:payload too large\x1b\\',
+          ]),
+        );
 
         // 3. Synchronous mode: 4K RGBA32 t=t upload succeeds directly.
         final syncReplies = <String>[];

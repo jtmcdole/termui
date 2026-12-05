@@ -532,6 +532,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       onResumed: _onShadersResumed,
       onAutoRecoveryExhausted: _notifyChromeChanged,
     );
+    _syncKittyGpuCacheLimits();
     _relayConnection = RelayConnectionMachine(
       initialWebResumeReconciled:
           localHostDriver.isSupported || initialWebResumeSnapshot.isEmpty,
@@ -3881,9 +3882,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       ..setVolume(next.audioVolume);
     _syncClipboardPolicies();
     _syncKittyLocalMediaPolicies();
+    _syncKittyGpuCacheLimits();
     _settingsSaver.savePreferences(next);
     updateViewModel.onPreferencesChanged();
     _notifyChromeChanged();
+  }
+
+  void _syncKittyGpuCacheLimits() {
+    _shaderController.setKittyTextureCacheLimits(
+      maxImages: _preferences.effectiveKittyGpuCacheImages,
+      maxBytes: _preferences.effectiveKittyGpuCacheBytes,
+    );
   }
 
   /// Sets the persisted base terminal font size to [size], clamped to

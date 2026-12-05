@@ -1935,7 +1935,7 @@ void main() {
     );
 
     testWidgets(
-      'TerminalShaderHost forwards maxKittyGpuImages and maxKittyGpuBytes on mount, prop update, and backend swap',
+      'TerminalShaderController forwards Kitty GPU cache limits on init, update, and backend swap',
       (tester) async {
         final backends = <_ConfigurableFakeShaderBackend>[];
         final controller = TerminalShaderController(
@@ -1944,25 +1944,16 @@ void main() {
             backends.add(backend);
             return backend;
           },
+          maxKittyGpuImages: 32,
+          maxKittyGpuBytes: 128 * 1024 * 1024,
         );
         addTearDown(controller.dispose);
 
-        var maxImages = 32;
-        var maxBytes = 128 * 1024 * 1024;
-        late StateSetter setHostState;
-
         await tester.pumpWidget(
           _testApp(
-            home: StatefulBuilder(
-              builder: (_, setState) {
-                setHostState = setState;
-                return TerminalShaderHost(
-                  controller: controller,
-                  maxKittyGpuImages: maxImages,
-                  maxKittyGpuBytes: maxBytes,
-                  child: const SizedBox(width: 100, height: 100),
-                );
-              },
+            home: TerminalShaderHost(
+              controller: controller,
+              child: const SizedBox(width: 100, height: 100),
             ),
           ),
         );
@@ -1974,18 +1965,39 @@ void main() {
           equals(<(int, int)>[(32, 128 * 1024 * 1024)]),
         );
 
-        // Prop update forwards new limits to the active backend.
-        setHostState(() {
-          maxImages = 96;
-          maxBytes = 512 * 1024 * 1024;
-        });
+        // Invalid limits throw RangeError.
+        expect(
+          () => controller.setKittyTextureCacheLimits(
+            maxImages: 0,
+            maxBytes: 128 * 1024 * 1024,
+          ),
+          throwsRangeError,
+        );
+        expect(
+          () =>
+              controller.setKittyTextureCacheLimits(maxImages: 32, maxBytes: 0),
+          throwsRangeError,
+        );
+
+        // Identical values are a no-op.
+        controller.setKittyTextureCacheLimits(
+          maxImages: 32,
+          maxBytes: 128 * 1024 * 1024,
+        );
+        expect(backends.first.recordedLimits, hasLength(1));
+
+        // Live update forwards new limits to the active backend.
+        controller.setKittyTextureCacheLimits(
+          maxImages: 96,
+          maxBytes: 512 * 1024 * 1024,
+        );
         await tester.pump();
         expect(
           backends.first.recordedLimits.last,
           equals((96, 512 * 1024 * 1024)),
         );
 
-        // Runtime backend override swap forwards current limits to new backend.
+        // Runtime backend override swap applies current limits to new backend.
         await controller.setBackendOverride(ShaderBackendKind.flutterGpu);
         await tester.pump();
         expect(backends, hasLength(2));

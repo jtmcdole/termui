@@ -81,6 +81,9 @@ abstract interface class WatchdogBindableShaderBackend {
 abstract interface class KittyTextureCacheConfigurableBackend {
   /// Updates the maximum cached Kitty texture count and VRAM byte budget,
   /// evicting oldest entries immediately when the new limits are smaller.
+  ///
+  /// Both [maxImages] and [maxBytes] must be strictly positive (`> 0`);
+  /// implementations throw a [RangeError] otherwise.
   void updateKittyTextureCacheLimits({
     required int maxImages,
     required int maxBytes,

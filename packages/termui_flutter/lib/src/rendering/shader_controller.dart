@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
 import 'builtin_shaders.dart';
+import 'gpu_atlas_batch.dart';
 import 'shader_backend.dart';
 import 'shader_backend_factory.dart';
 import 'shader_spec.dart';
@@ -48,6 +49,9 @@ final class TerminalShaderController extends ChangeNotifier {
 
   Future<void> _operationChain = Future<void>.value();
   int _wallpaperGeneration = 0;
+  int _kittyGpuCacheImages = kittyGpuCacheMaxImages;
+  int _kittyGpuCacheBytes = kittyGpuCacheMaxBytes;
+  int _kittyCacheLimitsGeneration = 0;
   bool _postFrameDisposalScheduled = false;
   bool _ambientTicksPaused = false;
   bool _disposed = false;
@@ -61,6 +65,8 @@ final class TerminalShaderController extends ChangeNotifier {
     TerminalShaderBackend? backend,
     ShaderBackendFactory? backendFactory,
     ShaderBackendKind? initialBackendOverride,
+    int maxKittyGpuImages = kittyGpuCacheMaxImages,
+    int maxKittyGpuBytes = kittyGpuCacheMaxBytes,
   }) : _backendFactory =
            backendFactory ??
            ((override) => createTerminalShaderBackend(override: override)),
@@ -69,10 +75,75 @@ final class TerminalShaderController extends ChangeNotifier {
            backend ??
            (backendFactory != null
                ? backendFactory(initialBackendOverride)
-               : createTerminalShaderBackend(override: initialBackendOverride));
+               : createTerminalShaderBackend(override: initialBackendOverride)),
+       _kittyGpuCacheImages = maxKittyGpuImages,
+       _kittyGpuCacheBytes = maxKittyGpuBytes {
+    if (maxKittyGpuImages <= 0) {
+      throw RangeError.value(
+        maxKittyGpuImages,
+        'maxKittyGpuImages',
+        'Must be positive.',
+      );
+    }
+    if (maxKittyGpuBytes <= 0) {
+      throw RangeError.value(
+        maxKittyGpuBytes,
+        'maxKittyGpuBytes',
+        'Must be positive.',
+      );
+    }
+    _applyKittyTextureCacheLimits();
+  }
 
   /// Active platform shader backend.
   TerminalShaderBackend get backend => _backend;
+
+  /// Configured maximum Kitty GPU texture count for the active backend cache.
+  int get kittyGpuCacheImages => _kittyGpuCacheImages;
+
+  /// Configured maximum Kitty GPU texture VRAM byte budget for the active
+  /// backend cache.
+  int get kittyGpuCacheBytes => _kittyGpuCacheBytes;
+
+  /// Monotonic counter incremented whenever [setKittyTextureCacheLimits]
+  /// changes the configured backend Kitty texture cache bounds.
+  int get kittyCacheLimitsGeneration => _kittyCacheLimitsGeneration;
+
+  /// Updates the shared backend's Kitty GPU texture cache limits (if the active
+  /// backend implements [KittyTextureCacheConfigurableBackend]) and preserves
+  /// those limits across runtime [setBackendOverride] swaps.
+  ///
+  /// Both [maxImages] and [maxBytes] must be strictly positive (`> 0`).
+  void setKittyTextureCacheLimits({
+    required int maxImages,
+    required int maxBytes,
+  }) {
+    if (maxImages <= 0) {
+      throw RangeError.value(maxImages, 'maxImages', 'Must be positive.');
+    }
+    if (maxBytes <= 0) {
+      throw RangeError.value(maxBytes, 'maxBytes', 'Must be positive.');
+    }
+    if (_disposed ||
+        (_kittyGpuCacheImages == maxImages &&
+            _kittyGpuCacheBytes == maxBytes)) {
+      return;
+    }
+    _kittyGpuCacheImages = maxImages;
+    _kittyGpuCacheBytes = maxBytes;
+    _kittyCacheLimitsGeneration++;
+    _applyKittyTextureCacheLimits();
+    notifyListeners();
+  }
+
+  void _applyKittyTextureCacheLimits() {
+    if (_backend case final KittyTextureCacheConfigurableBackend configurable) {
+      configurable.updateKittyTextureCacheLimits(
+        maxImages: _kittyGpuCacheImages,
+        maxBytes: _kittyGpuCacheBytes,
+      );
+    }
+  }
 
   /// Kind of the active shader backend (`flutterGpu`, `webGl2`, or `disabled`).
   ShaderBackendKind get backendKind => _backend.kind;
@@ -293,6 +364,7 @@ final class TerminalShaderController extends ChangeNotifier {
     _passGenerations.clear();
     final oldBackend = _backend;
     _backend = _backendFactory(override);
+    _applyKittyTextureCacheLimits();
     oldBackend.dispose();
     _lastCompileError = null;
     notifyListeners();

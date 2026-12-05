@@ -360,6 +360,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ws.preferences.metaKeyMode,
       Object.hashAll(ws.preferences.passthroughShortcuts),
       ws.preferences.fontSize,
+      ws.preferences.effectiveKittyGpuCacheImages,
+      ws.preferences.effectiveKittyGpuCacheBytes,
       ws.updateViewModel.status,
       ws.automationDriver.isRunning,
       ws.automationDriver.allowPty,

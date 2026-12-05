@@ -1503,8 +1503,8 @@ final class _SystemGraphicsPanel extends StatelessWidget {
           ),
         if (showKittyGpuCacheImages || showKittyGpuCacheMiB)
           Text(
-            'Caps Kitty graphics retained in GPU memory. Older images are '
-            'evicted when either limit is reached.',
+            'Per-cache limit for Kitty graphics retained in GPU memory. '
+            'Older images are evicted when either limit is reached.',
             style: TextStyle(color: palette.muted, fontSize: 11),
           ),
       ],

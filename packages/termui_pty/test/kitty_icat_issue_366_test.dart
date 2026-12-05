@@ -498,14 +498,15 @@ void main() {
         final replies = <String>[];
         final vt = VirtualTerminal(width: 10, height: 4, onReply: replies.add);
 
-        // Two aborted 15 MiB anonymous m=1 uploads interleaved with explicit i=1
-        // must evict unreachable anonymous bytes so a subsequent >2 MiB upload does not EFBIG.
+        // Two aborted 85 MiB anonymous m=1 uploads interleaved with explicit i=1
+        // must evict unreachable anonymous bytes so a subsequent >2 MiB upload
+        // does not exceed _maxTotalPendingBase64 (~170.7 MiB) and EFBIG.
         // Each APC frame stays under AnsiParser's 1.4 MB single-frame cap.
         final chunk1M = 'A' * (1024 * 1024);
         final pxB64 = base64Encode(Uint8List.fromList([11, 22, 33, 255]));
         for (var attempt = 0; attempt < 2; attempt++) {
           vt.writeString('\x1b_Ga=T,f=32,s=1,v=1,m=1;$chunk1M\x1b\\');
-          for (var i = 1; i < 15; i++) {
+          for (var i = 1; i < 85; i++) {
             vt.writeString('\x1b_Gm=1;$chunk1M\x1b\\');
           }
           if (attempt == 0) {
@@ -581,11 +582,11 @@ void main() {
           equals(['\x1b_Gi=51;EINVAL:unsupported compression\x1b\\']),
         );
 
-        // Chunked a=q exceeding 64 MiB base64 replies EFBIG on m=0.
+        // Chunked a=q exceeding ~85.3 MiB base64 (64 MiB raw) replies EFBIG on m=0.
         replies.clear();
         final chunk1M = 'A' * (1024 * 1024);
         vt.writeString('\x1b_Ga=q,t=d,f=32,i=52,m=1;$chunk1M\x1b\\');
-        for (var i = 1; i < 64; i++) {
+        for (var i = 1; i < 85; i++) {
           vt.writeString('\x1b_Gm=1;$chunk1M\x1b\\');
         }
         vt.writeString('\x1b_Gm=0;$chunk1M\x1b\\');

@@ -168,12 +168,6 @@ final class TerminalShaderHost extends StatefulWidget {
   /// to a positive value (e.g. `120.0`) to decimate ambient shader ticks.
   final double? maxAmbientFps;
 
-  /// Maximum number of Kitty GPU textures retained in backend upload cache.
-  final int maxKittyGpuImages;
-
-  /// Maximum aggregate VRAM bytes retained in backend Kitty texture cache.
-  final int maxKittyGpuBytes;
-
   /// Wrapped terminal canvas widget.
   final Widget child;
 
@@ -210,8 +204,6 @@ final class TerminalShaderHost extends StatefulWidget {
     this.regionFallbackRenderer,
     this.mouseLogicalListenable,
     this.maxAmbientFps = defaultMaxAmbientFps,
-    this.maxKittyGpuImages = kittyGpuCacheMaxImages,
-    this.maxKittyGpuBytes = kittyGpuCacheMaxBytes,
     required this.child,
   });
 
@@ -517,19 +509,12 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     widget.activityListenable?.addListener(_onExternalActivity);
     widget.mouseLogicalListenable?.addListener(_onMouseChanged);
     _lastDirectBackend = _directBackend;
+    _lastKittyCacheLimitsGeneration =
+        widget.controller?.kittyCacheLimitsGeneration ?? 0;
     _syncWatchdogCustomShaders();
-    _syncKittyTextureCacheLimits();
   }
 
-  void _syncKittyTextureCacheLimits() {
-    final backend = widget.controller?.backend;
-    if (backend case final KittyTextureCacheConfigurableBackend configurable) {
-      configurable.updateKittyTextureCacheLimits(
-        maxImages: widget.maxKittyGpuImages,
-        maxBytes: widget.maxKittyGpuBytes,
-      );
-    }
-  }
+  int _lastKittyCacheLimitsGeneration = 0;
 
   @override
   void didChangeDependencies() {
@@ -668,13 +653,11 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller?.removeListener(_onControllerChanged);
       widget.controller?.addListener(_onControllerChanged);
+      _lastKittyCacheLimitsGeneration =
+          widget.controller?.kittyCacheLimitsGeneration ?? 0;
       _backgroundDirty = true;
       _childCaptureDirty = true;
-      _syncKittyTextureCacheLimits();
       _frameNotifier.notify();
-    } else if (oldWidget.maxKittyGpuImages != widget.maxKittyGpuImages ||
-        oldWidget.maxKittyGpuBytes != widget.maxKittyGpuBytes) {
-      _syncKittyTextureCacheLimits();
     }
     if (!identical(oldWidget.cliShaderRegistry, widget.cliShaderRegistry)) {
       oldWidget.cliShaderRegistry?.removeListener(_onControllerChanged);
@@ -744,15 +727,21 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
 
   void _onControllerChanged() {
     if (!mounted) return;
-    _syncKittyTextureCacheLimits();
     _backgroundDirty = true;
     _childCaptureDirty = true;
     _regionFallbackDirty = true;
     final nextDirectBackend = _directBackend;
     final backendChanged = !identical(_lastDirectBackend, nextDirectBackend);
+    final nextLimitsGen = widget.controller?.kittyCacheLimitsGeneration ?? 0;
+    final limitsChanged = nextLimitsGen != _lastKittyCacheLimitsGeneration;
+    if (limitsChanged) {
+      _lastKittyCacheLimitsGeneration = nextLimitsGen;
+    }
     if (backendChanged) {
       _lastDirectBackend = nextDirectBackend;
       _invalidateDirectPriming(clearAtlas: true, clearExternalInputs: true);
+    } else if (limitsChanged) {
+      _invalidateDirectPriming(clearAtlas: false, clearExternalInputs: false);
     }
     if (_directFallbackActive &&
         _canUseDirectTerminalRender &&

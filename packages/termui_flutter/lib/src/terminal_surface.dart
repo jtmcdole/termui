@@ -322,12 +322,13 @@ final class TerminalSurface extends StatefulWidget {
   /// Optional base color used for the active search highlight span and border.
   final Color? activeSearchMatchColor;
 
-  /// Maximum number of decoded Kitty GPU images retained in cache before LRU
-  /// eviction. Defaults to [kittyGpuCacheMaxImages] (`64`).
+  /// Maximum number of decoded Kitty GPU images retained in this surface's
+  /// cache before LRU eviction. Defaults to [kittyGpuCacheMaxImages] (`64`).
   final int maxKittyGpuImages;
 
-  /// Maximum aggregate VRAM bytes retained across cached Kitty GPU images
-  /// before LRU eviction. Defaults to [kittyGpuCacheMaxBytes] (`256 MiB`).
+  /// Maximum per-cache VRAM bytes retained across decoded Kitty GPU images in
+  /// this surface before LRU eviction. Defaults to [kittyGpuCacheMaxBytes]
+  /// (`256 MiB`).
   final int maxKittyGpuBytes;
 
   /// Creates a `Scaffold`-free [TerminalSurface].
@@ -1170,9 +1171,12 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _syncSearchHighlightsBinding(oldWidget);
     if (oldWidget.maxKittyGpuImages != widget.maxKittyGpuImages ||
         oldWidget.maxKittyGpuBytes != widget.maxKittyGpuBytes) {
+      // didUpdateWidget is immediately followed by build/paint; avoid firing
+      // _paintNotifier synchronously during the build phase.
       _kittyCache.updateLimits(
         maxImages: widget.maxKittyGpuImages,
         maxBytes: widget.maxKittyGpuBytes,
+        notify: false,
       );
     }
   }
@@ -3676,8 +3680,6 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     regionFallbackRenderer: buf == null ? null : _renderRegionsFallbackAsync,
     mouseLogicalListenable: _shaderMouseNotifier,
     maxAmbientFps: widget.maxAmbientFps,
-    maxKittyGpuImages: widget.maxKittyGpuImages,
-    maxKittyGpuBytes: widget.maxKittyGpuBytes,
     child: canvasBox,
   );
 
@@ -3850,7 +3852,11 @@ final class _KittyGpuImageCache {
   }) : _maxKittyGpuImages = maxImages > 0 ? maxImages : 1,
        _maxKittyGpuBytes = maxBytes > 0 ? maxBytes : 1;
 
-  void updateLimits({required int maxImages, required int maxBytes}) {
+  void updateLimits({
+    required int maxImages,
+    required int maxBytes,
+    bool notify = true,
+  }) {
     _maxKittyGpuImages = maxImages > 0 ? maxImages : 1;
     _maxKittyGpuBytes = maxBytes > 0 ? maxBytes : 1;
     var evictedAny = false;
@@ -3860,7 +3866,7 @@ final class _KittyGpuImageCache {
       _evictOldest();
       evictedAny = true;
     }
-    if (evictedAny) {
+    if (evictedAny && notify) {
       onDecoded();
     }
   }

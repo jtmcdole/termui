@@ -231,7 +231,8 @@ final class KittyTextureUploadCache<T extends Object> {
 
   /// Updates the configured LRU [initialCapacity] and optional [maxBytes]
   /// budget, evicting oldest entries immediately when the cache exceeds the new
-  /// bounds.
+  /// bounds. No-op when both bounds are unchanged so dynamic `ensureCapacity`
+  /// headroom is preserved.
   void updateLimits({required int initialCapacity, int? maxBytes}) {
     if (initialCapacity <= 0) {
       throw RangeError.value(
@@ -243,8 +244,14 @@ final class KittyTextureUploadCache<T extends Object> {
     if (maxBytes != null && maxBytes <= 0) {
       throw RangeError.value(maxBytes, 'maxBytes', 'Must be positive.');
     }
+    if (initialCapacity == _initialCapacity && maxBytes == _maxBytes) {
+      return;
+    }
+    final shrunkCapacity = initialCapacity < _initialCapacity;
     _initialCapacity = initialCapacity;
-    _capacity = initialCapacity;
+    if (shrunkCapacity || initialCapacity > _capacity) {
+      _capacity = initialCapacity;
+    }
     _maxBytes = maxBytes;
     while (_entries.isNotEmpty &&
         (_entries.length > _capacity ||
@@ -808,8 +815,8 @@ final class FlutterGpuShaderBackend
     required int maxBytes,
   }) {
     _uploadedKittyTextures.updateLimits(
-      initialCapacity: maxImages > 0 ? maxImages : 1,
-      maxBytes: maxBytes > 0 ? maxBytes : 1,
+      initialCapacity: maxImages,
+      maxBytes: maxBytes,
     );
   }
 
