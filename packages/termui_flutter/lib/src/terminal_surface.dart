@@ -4030,7 +4030,11 @@ final class _KittyGpuImageCache {
   void _removeCachedImage(KittyImageData key) {
     final evicted = images.remove(key);
     decodedRgbaPixels.remove(key);
-    _registryByData.remove(key);
+    final owner = _registryByData.remove(key);
+    if (owner != null &&
+        !_registryByData.values.any((reg) => identical(reg, owner))) {
+      _lastPrunedRevision.remove(owner);
+    }
     if (evicted == null) return;
     _cachedGpuBytes = math.max(0, _cachedGpuBytes - _imageByteSize(evicted));
     imagesById.removeWhere((_, img) => identical(img, evicted));
@@ -4146,8 +4150,13 @@ final class _KittyGpuImageCache {
     }
     imagesById[slot] = decoded;
     _dataBySlot[slot] = data;
+    final lastPrunedRevision = _lastPrunedRevision[registry];
     _registryByData[data] = registry;
-    _lastPrunedRevision[registry] = registry.revision;
+    if (lastPrunedRevision != null && lastPrunedRevision != registry.revision) {
+      _pruneRegistry(registry);
+    } else {
+      _lastPrunedRevision[registry] = registry.revision;
+    }
     if (old != null && !identical(old, decoded)) {
       _scheduleImageDisposal(old);
     }

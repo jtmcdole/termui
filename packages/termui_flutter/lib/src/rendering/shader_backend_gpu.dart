@@ -203,15 +203,15 @@ final class KittyTextureUploadCache<T extends Object> {
   final int? maxBytes;
   int _capacity;
   int _cachedBytes = 0;
-  final LinkedHashMap<ui.Image, T> _textures =
-      LinkedHashMap<ui.Image, T>.identity();
-  final Map<ui.Image, int> _bytesByKey = Map<ui.Image, int>.identity();
+  final LinkedHashMap<ui.Image, ({T texture, int bytes})> _entries =
+      LinkedHashMap<ui.Image, ({T texture, int bytes})>.identity();
   final Map<Object, ui.Image> _keyBySlot = <Object, ui.Image>{};
 
   /// Creates an empty cache with a positive initial LRU [initialCapacity] and
-  /// optional [maxBytes] texture byte budget.
+  /// optional positive [maxBytes] texture byte budget.
   ///
-  /// Throws a [RangeError] if [initialCapacity] is less than or equal to zero.
+  /// Throws a [RangeError] if [initialCapacity] or [maxBytes] is less than or
+  /// equal to zero.
   KittyTextureUploadCache({required int initialCapacity, this.maxBytes})
     : _initialCapacity = initialCapacity,
       _capacity = initialCapacity {
@@ -222,10 +222,14 @@ final class KittyTextureUploadCache<T extends Object> {
         'Must be positive.',
       );
     }
+    final budgetBytes = maxBytes;
+    if (budgetBytes != null && budgetBytes <= 0) {
+      throw RangeError.value(budgetBytes, 'maxBytes', 'Must be positive.');
+    }
   }
 
   /// Number of cached textures currently retained.
-  int get length => _textures.length;
+  int get length => _entries.length;
 
   /// Current maximum number of textures retained before LRU eviction.
   int get capacity => _capacity;
@@ -234,7 +238,7 @@ final class KittyTextureUploadCache<T extends Object> {
   int get cachedBytes => _cachedBytes;
 
   /// Whether [image] currently has a cached texture.
-  bool contains(ui.Image image) => _textures.containsKey(image);
+  bool contains(ui.Image image) => _entries.containsKey(image);
 
   /// Raises [capacity] to at least [minCapacity] monotonically until [clear]
   /// is called.
@@ -245,8 +249,8 @@ final class KittyTextureUploadCache<T extends Object> {
   }
 
   void _removeKey(ui.Image key) {
-    _textures.remove(key);
-    final removedBytes = _bytesByKey.remove(key) ?? 0;
+    final removed = _entries.remove(key);
+    final removedBytes = removed?.bytes ?? 0;
     if (removedBytes > 0) {
       _cachedBytes = _cachedBytes > removedBytes
           ? _cachedBytes - removedBytes
@@ -258,26 +262,37 @@ final class KittyTextureUploadCache<T extends Object> {
   /// and enforcing the LRU [capacity] and optional byte budget bounds.
   ///
   /// When [byteSize] is omitted, defaults to `image.width * image.height * 4`
-  /// so primed uploads participate in [maxBytes] eviction.
-  void store(ui.Image image, T texture, {Object? cacheSlot, int? byteSize}) {
-    final resolvedBytes = byteSize ?? (image.width * image.height * 4);
+  /// so primed uploads participate in [maxBytes] eviction. Pass
+  /// [minBudgetBytes] to temporarily protect an active frame whose distinct
+  /// textures exceed [maxBytes] from self-evicting mid-frame.
+  void store(
+    ui.Image image,
+    T texture, {
+    Object? cacheSlot,
+    int? byteSize,
+    int? minBudgetBytes,
+  }) {
+    final rawBytes = byteSize ?? (image.width * image.height * 4);
+    final resolvedBytes = rawBytes > 0 ? rawBytes : 0;
     _bindSlot(image, cacheSlot);
     _removeKey(image);
-    final budgetBytes = maxBytes;
-    while (_textures.isNotEmpty &&
-        (_textures.length >= _capacity ||
+    final configuredBudget = maxBytes;
+    final budgetBytes = configuredBudget == null
+        ? null
+        : (minBudgetBytes != null && minBudgetBytes > configuredBudget
+              ? minBudgetBytes
+              : configuredBudget);
+    while (_entries.isNotEmpty &&
+        (_entries.length >= _capacity ||
             (budgetBytes != null &&
                 resolvedBytes > 0 &&
                 _cachedBytes + resolvedBytes > budgetBytes))) {
-      final evicted = _textures.keys.first;
+      final evicted = _entries.keys.first;
       _removeKey(evicted);
       _keyBySlot.removeWhere((_, tracked) => identical(tracked, evicted));
     }
-    _textures[image] = texture;
-    if (resolvedBytes > 0) {
-      _bytesByKey[image] = resolvedBytes;
-      _cachedBytes += resolvedBytes;
-    }
+    _entries[image] = (texture: texture, bytes: resolvedBytes);
+    _cachedBytes += resolvedBytes;
   }
 
   /// Resolves textures for all [quads], synchronously uploading cache misses
@@ -299,6 +314,7 @@ final class KittyTextureUploadCache<T extends Object> {
     if (quads.isEmpty) return <T>[];
     final resolved = <T>[];
     var ensuredCapacity = false;
+    int? frameBudgetBytes;
     for (var i = 0; i < quads.length; i++) {
       final quad = quads[i];
       final key = quad.image;
@@ -311,7 +327,9 @@ final class KittyTextureUploadCache<T extends Object> {
       final validBytes = _validatedRawRgbaBytes(quad);
       if (validBytes == null) return null;
       if (!ensuredCapacity) {
-        ensureCapacity(_countDistinctImages(quads));
+        final stats = _distinctFrameStats(quads);
+        ensureCapacity(stats.count);
+        frameBudgetBytes = stats.bytes;
         _touchRemainingQuads(quads, i + 1);
         ensuredCapacity = true;
       }
@@ -319,7 +337,13 @@ final class KittyTextureUploadCache<T extends Object> {
       final height = key.height;
       tex = uploadRawRgba(width, height, validBytes);
       if (tex == null) return null;
-      store(key, tex, cacheSlot: quad.cacheSlot, byteSize: width * height * 4);
+      store(
+        key,
+        tex,
+        cacheSlot: quad.cacheSlot,
+        byteSize: width * height * 4,
+        minBudgetBytes: frameBudgetBytes,
+      );
       resolved.add(tex);
     }
     return resolved;
@@ -332,10 +356,10 @@ final class KittyTextureUploadCache<T extends Object> {
   }
 
   T? _touch(ui.Image key) {
-    final existing = _textures.remove(key);
+    final existing = _entries.remove(key);
     if (existing == null) return null;
-    _textures[key] = existing;
-    return existing;
+    _entries[key] = existing;
+    return existing.texture;
   }
 
   void _bindSlot(ui.Image key, Object? cacheSlot) {
@@ -350,12 +374,19 @@ final class KittyTextureUploadCache<T extends Object> {
     _keyBySlot[cacheSlot] = key;
   }
 
-  static int _countDistinctImages(List<GpuKittyQuad> quads) {
+  static ({int count, int bytes}) _distinctFrameStats(
+    List<GpuKittyQuad> quads,
+  ) {
     final distinct = LinkedHashSet<ui.Image>.identity();
+    var totalBytes = 0;
     for (final quad in quads) {
-      distinct.add(quad.image);
+      final image = quad.image;
+      if (distinct.add(image)) {
+        final bytes = image.width * image.height * 4;
+        if (bytes > 0) totalBytes += bytes;
+      }
     }
-    return distinct.length;
+    return (count: distinct.length, bytes: totalBytes);
   }
 
   static ByteData? _validatedRawRgbaBytes(GpuKittyQuad quad) {
@@ -397,8 +428,7 @@ final class KittyTextureUploadCache<T extends Object> {
 
   /// Clears all cached textures and restores [capacity] to its initial bound.
   void clear() {
-    _textures.clear();
-    _bytesByKey.clear();
+    _entries.clear();
     _keyBySlot.clear();
     _cachedBytes = 0;
     _capacity = _initialCapacity;
@@ -3911,9 +3941,6 @@ final class FlutterGpuShaderBackend
         maxEntries: _maxUploadedInputTextures,
       );
 
-  void _storeUploadedKittyTexture(ui.Image image, gpu.Texture texture) =>
-      _uploadedKittyTextures.store(image, texture);
-
   Future<bool> _primeDirectPixelUploads({
     required ui.Image atlasImage,
     required ui.Image? wallpaperImage,
@@ -3921,7 +3948,18 @@ final class FlutterGpuShaderBackend
   }) async {
     final distinctKitty = LinkedHashSet<ui.Image>.identity()
       ..addAll(kittyImages);
+    var frameKittyBytes = 0;
+    for (final kittyImage in distinctKitty) {
+      final bytes = kittyImage.width * kittyImage.height * 4;
+      if (bytes > 0) frameKittyBytes += bytes;
+    }
     _uploadedKittyTextures.ensureCapacity(distinctKitty.length);
+    void storeKittyForFrame(ui.Image image, gpu.Texture texture) =>
+        _uploadedKittyTextures.store(
+          image,
+          texture,
+          minBudgetBytes: frameKittyBytes,
+        );
     final pending = <Future<bool>>[
       if (!_uploadedAtlasTextures.containsKey(atlasImage))
         _primeUploadedImage(atlasImage, _storeUploadedAtlasTexture),
@@ -3930,7 +3968,7 @@ final class FlutterGpuShaderBackend
         _primeUploadedImage(wallpaperImage, _storeUploadedWallpaperTexture),
       for (final kittyImage in distinctKitty)
         if (!_uploadedKittyTextures.contains(kittyImage))
-          _primeUploadedImage(kittyImage, _storeUploadedKittyTexture),
+          _primeUploadedImage(kittyImage, storeKittyForFrame),
     ];
     if (pending.isNotEmpty) {
       await Future.wait<bool>(pending);

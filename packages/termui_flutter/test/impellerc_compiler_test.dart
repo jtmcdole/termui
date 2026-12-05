@@ -2090,5 +2090,92 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(cache.length, equals(0));
       expect(cache.cachedBytes, equals(0));
     });
+
+    test('KittyTextureUploadCache rejects non-positive maxBytes and preserves active-frame textures above budget', () async {
+      expect(
+        () => KittyTextureUploadCache<String>(initialCapacity: 4, maxBytes: 0),
+        throwsRangeError,
+      );
+      expect(
+        () =>
+            KittyTextureUploadCache<String>(initialCapacity: 4, maxBytes: -16),
+        throwsRangeError,
+      );
+
+      final cache = KittyTextureUploadCache<String>(
+        initialCapacity: 2,
+        maxBytes: 32,
+      );
+      var uploads = 0;
+      String upload(int w, int h, ByteData bytes) {
+        uploads++;
+        return 'raw_${uploads}_${w}x$h';
+      }
+
+      Future<ui.Image> makeImg() async {
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawRect(
+          const ui.Rect.fromLTWH(0, 0, 2, 2),
+          ui.Paint()..color = const ui.Color(0xFFFFFFFF),
+        );
+        final picture = recorder.endRecording();
+        final img = await picture.toImage(2, 2);
+        picture.dispose();
+        addTearDown(img.dispose);
+        return img;
+      }
+
+      GpuKittyQuad makeQuad(ui.Image img, Object slot, {bool withRaw = true}) =>
+          GpuKittyQuad(
+            image: img,
+            rawRgbaPixels: withRaw
+                ? (Uint8List(16)..fillRange(0, 16, 255))
+                : null,
+            cacheSlot: slot,
+            dstX: 0,
+            dstY: 0,
+            dstWidth: 10,
+            dstHeight: 10,
+            u0: 0,
+            v0: 0,
+            u1: 1,
+            v1: 1,
+          );
+
+      final img1 = await makeImg();
+      final img2 = await makeImg();
+      final img3 = await makeImg();
+      final img4 = await makeImg();
+
+      // Slot replacement and duplicate-key re-store keep cachedBytes accurate.
+      cache.store(img1, 'slot_a_v1', cacheSlot: 'slot_a');
+      cache.store(img2, 'slot_a_v2', cacheSlot: 'slot_a');
+      expect(cache.length, equals(1));
+      expect(cache.cachedBytes, equals(16));
+      cache.store(img2, 'slot_a_v2_again', cacheSlot: 'slot_a');
+      expect(cache.length, equals(1));
+      expect(cache.cachedBytes, equals(16));
+      cache.clear();
+
+      // Single frame needing 3 x 16 = 48 bytes (> 32-byte steady-state cap)
+      // where img3 is already primed (rawRgbaPixels == null) must not evict
+      // img3 mid-frame and cause resolveQuads to return null.
+      cache.store(img3, 'primed_3', cacheSlot: 's3');
+      final frame = cache.resolveQuads(<GpuKittyQuad>[
+        makeQuad(img1, 's1'),
+        makeQuad(img2, 's2'),
+        makeQuad(img3, 's3', withRaw: false),
+      ], uploadRawRgba: upload);
+      expect(frame, equals(<String>['raw_1_2x2', 'raw_2_2x2', 'primed_3']));
+      expect(cache.cachedBytes, equals(48));
+
+      // Next smaller frame evicts back down to the 32-byte steady-state cap.
+      final next = cache.resolveQuads(<GpuKittyQuad>[
+        makeQuad(img4, 's4'),
+      ], uploadRawRgba: upload);
+      expect(next, equals(<String>['raw_3_2x2']));
+      expect(cache.cachedBytes, lessThanOrEqualTo(32));
+      expect(cache.contains(img4), isTrue);
+    });
   });
 }
