@@ -10,6 +10,8 @@ import 'package:stream_channel/stream_channel.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
 import 'package:termui_cast_server/termui_cast_server.dart';
+import 'package:termui_caster_cli/src/caster_cli.dart'
+    show daemonChildEnvVar, resolveDaemonCommand;
 import 'package:termui_caster_cli/termui_caster_cli.dart';
 import 'package:test/test.dart';
 
@@ -129,26 +131,46 @@ Future<void> _waitForSessionAndText(
   SessionId sessionId,
   String expectedText, {
   required String inputToExit,
+  Future<void> Function()? triggerReconnectAfterFirstRegister,
 }) async {
   final viewer = await connectCastWebSocket(server.clientUri);
   addTearDown(viewer.sink.close);
 
-  final sessionRegistered = Completer<void>();
+  final firstRegistered = Completer<void>();
+  final reRegistered = Completer<void>();
   final outputSeen = Completer<void>();
   final sessionClosed = Completer<void>();
   final textBuffer = StringBuffer();
+  final expectReconnect = triggerReconnectAfterFirstRegister != null;
+  var waitingReconnect = false;
+
+  void onDirectory(List<SessionSummary> sessions) {
+    final hasTarget = sessions.any((s) => s.id == sessionId);
+    if (hasTarget && !firstRegistered.isCompleted) {
+      firstRegistered.complete();
+      return;
+    }
+    if (expectReconnect) {
+      if (waitingReconnect && hasTarget && !reRegistered.isCompleted) {
+        reRegistered.complete();
+      } else if (!hasTarget &&
+          reRegistered.isCompleted &&
+          !sessionClosed.isCompleted) {
+        sessionClosed.complete();
+      }
+      return;
+    }
+    if (!hasTarget &&
+        firstRegistered.isCompleted &&
+        !sessionClosed.isCompleted) {
+      sessionClosed.complete();
+    }
+  }
 
   viewer.stream.listen((raw) {
     switch (BufferFrameCodec.decode(raw)) {
       case SessionDirectoryFrame(:final sessions):
-        final hasTarget = sessions.any((s) => s.id == sessionId);
-        if (hasTarget && !sessionRegistered.isCompleted) {
-          sessionRegistered.complete();
-        } else if (!hasTarget &&
-            sessionRegistered.isCompleted &&
-            !sessionClosed.isCompleted) {
-          sessionClosed.complete();
-        }
+        onDirectory(sessions);
       case BufferSnapshotFrame(:final snapshot):
         textBuffer.write(snapshot.characters.join());
         if (!outputSeen.isCompleted && '$textBuffer'.contains(expectedText)) {
@@ -170,7 +192,13 @@ Future<void> _waitForSessionAndText(
     BufferFrameCodec.encode(AuthFrame(role: .client, token: clientToken)),
   );
 
-  await sessionRegistered.future.timeout(const Duration(seconds: 30));
+  await firstRegistered.future.timeout(const Duration(seconds: 30));
+  if (triggerReconnectAfterFirstRegister != null) {
+    waitingReconnect = true;
+    await triggerReconnectAfterFirstRegister();
+    await reRegistered.future.timeout(const Duration(seconds: 15));
+  }
+
   viewer.sink.add(
     BufferFrameCodec.encode(
       SubscribeSessionFrame(sessionId: sessionId, cols: 80, rows: 24),
@@ -520,8 +548,12 @@ void main() {
         final pidFile = File('${tempDir.path}/child.pid');
         addTearDown(() {
           if (pidFile.existsSync()) {
-            final childPid = int.tryParse(pidFile.readAsStringSync().trim());
-            if (childPid != null) Process.killPid(childPid, .sigkill);
+            for (final line in pidFile.readAsLinesSync()) {
+              final recordedPid = int.tryParse(line.trim());
+              if (recordedPid != null && recordedPid > 1) {
+                Process.killPid(recordedPid, .sigkill);
+              }
+            }
           }
           if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
         });
@@ -545,7 +577,7 @@ void main() {
             '--',
             '/bin/sh',
             '-c',
-            'printf "%d\\n" "\$\$" > "${pidFile.path}"; printf "DAEMON_ALIVE\\n"; read line',
+            'printf "%d\\n%d\\n" "\$\$" "\$PPID" > "${pidFile.path}"; printf "DAEMON_ALIVE\\n"; read line',
           ],
           environment: <String, String>{
             ...Platform.environment,
@@ -555,13 +587,22 @@ void main() {
             'TERMUI_CAST_IAP_KEY_FILE': '',
           },
         );
-        final outSub = pty.out.listen(ptyOutput.write);
+        addTearDown(pty.kill);
+        final outDone = Completer<void>();
+        final outSub = pty.out.listen(
+          ptyOutput.write,
+          onDone: () {
+            if (!outDone.isCompleted) outDone.complete();
+          },
+        );
         addTearDown(outSub.cancel);
 
-        // Parent must return immediately with exit code 0 and zero log output.
+        // Parent must return immediately with exit code 0 and zero log output,
+        // and the launching PTY must reach EOF (proving the daemon closed slave fds).
         final parentExit = await pty.exitCode.timeout(
           const Duration(seconds: 30),
         );
+        await outDone.future.timeout(const Duration(seconds: 5));
         // Simulate closing the terminal tab immediately after parent exits.
         pty.kill();
 
@@ -576,6 +617,7 @@ void main() {
           'DAEMON_ALIVE',
           inputToExit: 'DONE\n',
         );
+        if (pidFile.existsSync()) pidFile.deleteSync();
       },
       testOn: 'posix',
       timeout: const Timeout(Duration(seconds: 60)),
@@ -646,17 +688,19 @@ void main() {
           }),
         );
         await registeredSeen.future.timeout(const Duration(seconds: 30));
-        await stderrSub.cancel();
 
-        // Trigger SIGHUP check-in, which logs to the now-broken stderr pipe, then
-        // verify the caster stays alive, streams output, and exits 0 cleanly.
-        check(Process.killPid(proc.pid, .sighup)).isTrue();
+        // Connect viewer first, then close stderr pipe and send SIGHUP, waiting
+        // for disconnect + post-SIGHUP re-registration before subscribing.
         await _waitForSessionAndText(
           server,
           'pipe-client-tok',
           const SessionId('closed-stderr-e2e'),
           'PIPE_READY',
           inputToExit: 'EXIT\n',
+          triggerReconnectAfterFirstRegister: () async {
+            await stderrSub.cancel();
+            check(Process.killPid(proc.pid, .sighup)).isTrue();
+          },
         );
         final exitCode = await proc.exitCode.timeout(
           const Duration(seconds: 10),
