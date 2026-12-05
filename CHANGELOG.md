@@ -3,6 +3,39 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-05
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`termui_flutter` - `v0.19.3`](#termui_flutter---v0193)
+ - [`termui_pty` - `v0.17.2`](#termui_pty---v0172)
+
+---
+
+#### `termui_flutter` - `v0.19.3`
+
+ - **PERF**(fterm): enable asyncLocalKittyMedia and handle pending async placeholders.
+ - **PERF**(termui_flutter): coalesce Kitty raw decodes, add pan fallback, and decode eagerly.
+ - **FIX**(termui_flutter,termui_cast): share single-replacement Kitty helpers, prefer live fallback, and clear synced data on head chunk prune.
+ - **FIX**(termui_flutter): protect active-frame Kitty textures above maxBytes and fix registry pruning tracking.
+ - **FIX**(termui_flutter): bound Kitty GPU caches to 64 MiB and prune deleted images.
+
+#### `termui_pty` - `v0.17.2`
+
+ - **PERF**(termui_pty): adopt POSIX native buffers via NativeFinalizer for async Kitty media.
+ - **PERF**(termui_pty): incremental Kitty base64 decoder and direct @Native pread.
+ - **FIX**(termui_pty): consolidate async upload metadata, claim queued reads on materialization, and fix rollback edge cases.
+ - **FEAT**(termui_pty): add asyncLocalKittyMedia worker with superseded-frame coalescing.
+
+
 ## 2026-12-04
 
 ### Changes
