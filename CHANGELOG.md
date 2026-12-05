@@ -15,6 +15,52 @@ Packages with breaking changes:
 
 Packages with other changes:
 
+ - [`termui` - `v0.23.1`](#termui---v0231)
+ - [`termui_flutter` - `v0.19.4`](#termui_flutter---v0194)
+ - [`termui_pty` - `v0.17.3`](#termui_pty---v0173)
+ - [`termui_recorder` - `v0.10.17`](#termui_recorder---v01017)
+ - [`termui_test` - `v0.4.17`](#termui_test---v0417)
+ - [`termui_hotreload` - `v0.6.43`](#termui_hotreload---v0643)
+ - [`termui_tinpot` - `v0.5.15`](#termui_tinpot---v0515)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_recorder` - `v0.10.17`
+ - `termui_test` - `v0.4.17`
+ - `termui_hotreload` - `v0.6.43`
+ - `termui_tinpot` - `v0.5.15`
+
+---
+
+#### `termui` - `v0.23.1`
+
+ - **REFACTOR**(termui): reduce cognitive complexity in IntervalTree (#438).
+ - **REFACTOR**(termui): reduce cognitive complexity in LazyTable (#436).
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+
+#### `termui_flutter` - `v0.19.4`
+
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+
+#### `termui_pty` - `v0.17.3`
+
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+
+
+## 2026-12-05
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
  - [`fterm` - `v0.10.7`](#fterm---v0107)
  - [`termui_caster_cli` - `v0.6.3`](#termui_caster_cli---v063)
 

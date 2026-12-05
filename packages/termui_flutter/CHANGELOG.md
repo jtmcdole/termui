@@ -1,3 +1,7 @@
+## 0.19.4
+
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+
 ## 0.19.3
 
  - **PERF**(fterm): enable asyncLocalKittyMedia and handle pending async placeholders.
