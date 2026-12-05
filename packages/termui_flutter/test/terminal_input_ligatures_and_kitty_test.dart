@@ -1694,7 +1694,7 @@ void main() {
         final img1 = makeImg(1);
         registry.registerImage(img1);
         await drawAndWait(img1);
-        expect(readPainter()!.kittyImages.containsKey(img1), isTrue);
+        expect(readPainter()!.kittyImages, contains(img1));
 
         // Simulate zoom/pan deleting old imageId=1 and registering new imageId=2.
         registry.unregisterImage(1);
@@ -1703,15 +1703,52 @@ void main() {
         await drawAndWait(img2);
 
         final painter = readPainter()!;
-        expect(painter.kittyImages.containsKey(img2), isTrue);
+        expect(painter.kittyImages, contains(img2));
         expect(
-          painter.kittyImages.containsKey(img1),
-          isFalse,
+          painter.kittyImages,
+          isNot(contains(img1)),
           reason:
               'Unregistered Kitty images must be pruned immediately rather than '
               'staying pinned in _KittyGpuImageCache until 64 entries accumulate.',
         );
-        expect(painter.kittyImagesById.containsKey((registry, 1)), isFalse);
+        expect(painter.kittyImagesById, isNot(contains((registry, 1))));
+
+        // Unregistering img2 while img3's decode is already in flight must still
+        // prune img2 rather than masking the revision bump in _onImageDecoded.
+        final img3 = makeImg(3);
+        registry.registerImage(img3);
+        final inFlightBuf = Buffer(4, 2)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 2), registry)
+          ..setAttributes(
+            0,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000000 | img3.imageId,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+        drawFrame(inFlightBuf);
+        await tester.pump();
+        registry.unregisterImage(2);
+        for (var attempt = 0; attempt < 100; attempt++) {
+          if (readPainter()?.kittyImages.containsKey(img3) ?? false) break;
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
+          await tester.pump();
+        }
+        drawFrame(inFlightBuf);
+        await tester.pump();
+
+        final afterInFlight = readPainter()!;
+        expect(afterInFlight.kittyImages, contains(img3));
+        expect(
+          afterInFlight.kittyImages,
+          isNot(contains(img2)),
+          reason:
+              'Unregistering img2 while img3 decodes in flight must not be '
+              'hidden by _onImageDecoded overwriting _lastPrunedRevision.',
+        );
       },
     );
 
@@ -1751,6 +1788,7 @@ void main() {
         // 5 distinct 2048x2048 RGBA images = 5 * 16 MiB = 80 MiB (> 64 MiB cap).
         const dim = 2048;
         final sharedPixels = Uint8List(dim * dim * 4);
+        KittyImageData? firstData;
         for (var id = 1; id <= 5; id++) {
           final data = KittyImageData(
             imageId: id,
@@ -1760,6 +1798,7 @@ void main() {
             gridCols: 2,
             gridRows: 1,
           );
+          firstData ??= data;
           registry.registerImage(data);
           final buf = Buffer(4, 2)
             ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 2), registry)
@@ -1780,16 +1819,21 @@ void main() {
             );
             await tester.pump();
           }
-          expect(readPainter()?.kittyImages.containsKey(data), isTrue);
+          expect(readPainter()!.kittyImages, contains(data));
         }
 
         final painter = readPainter()!;
         expect(
-          painter.kittyImages.length,
-          lessThanOrEqualTo(4),
+          painter.kittyImages,
+          hasLength(4),
           reason:
               'Total cached Kitty GPU textures must stay within the 64 MiB '
               'byte budget (at most 4 x 16 MiB images).',
+        );
+        expect(
+          painter.kittyImages,
+          isNot(contains(firstData)),
+          reason: 'Byte-budget eviction must evict the oldest image (id=1).',
         );
       },
     );
