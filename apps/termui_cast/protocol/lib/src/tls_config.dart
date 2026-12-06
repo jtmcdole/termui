@@ -148,27 +148,38 @@ final class TlsServerConfig {
             operatingSystem: operatingSystem,
           );
 
-    final loaded = await Future.wait<Uint8List>(<Future<Uint8List>>[
-      _readRequiredBytes(reader, resolvedCertPath, 'TLS certificate'),
-      _readRequiredBytes(reader, resolvedKeyPath, 'TLS private key'),
-      if (resolvedPasswordPath != null)
-        _readRequiredBytes(reader, resolvedPasswordPath, 'TLS key password'),
-    ]);
-
-    final password = resolvedPasswordPath == null
-        ? null
-        : _decodeKeyPassword(loaded[2], resolvedPasswordPath);
+    final certBytes = await _readRequiredBytes(
+      reader,
+      resolvedCertPath,
+      'TLS certificate',
+    );
+    final keyBytes = await _readRequiredBytes(
+      reader,
+      resolvedKeyPath,
+      'TLS private key',
+    );
+    final String? password;
+    if (resolvedPasswordPath == null) {
+      password = null;
+    } else {
+      final passwordBytes = await _readRequiredBytes(
+        reader,
+        resolvedPasswordPath,
+        'TLS key password',
+      );
+      password = _decodeKeyPassword(passwordBytes, resolvedPasswordPath);
+    }
 
     final context = SecurityContext();
     _applyTlsMaterial(
       'TLS certificate chain',
       resolvedCertPath,
-      () => context.useCertificateChainBytes(loaded[0]),
+      () => context.useCertificateChainBytes(certBytes),
     );
     _applyTlsMaterial(
       'TLS private key',
       resolvedKeyPath,
-      () => context.usePrivateKeyBytes(loaded[1], password: password),
+      () => context.usePrivateKeyBytes(keyBytes, password: password),
     );
     return context;
   }

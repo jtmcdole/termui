@@ -295,6 +295,33 @@ void main() {
         ).throws<TlsException>();
       },
     );
+
+    test(
+      'reports missing TLS materials deterministically in cert, key, password order',
+      () async {
+        final readOrder = <String>[];
+        Future<Uint8List> delayedCertReader(String path) async {
+          readOrder.add(path);
+          if (path == '/tls/missing-cert.pem') {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          throw FileSystemException('No such file', path);
+        }
+
+        try {
+          await TlsServerConfig(
+            certPath: '/tls/missing-cert.pem',
+            keyPath: '/tls/missing.key',
+            keyPasswordFilePath: '/tls/missing.pass',
+          ).buildSecurityContext(readFileBytes: delayedCertReader);
+          fail('Expected FileSystemException for missing cert');
+        } on FileSystemException catch (e) {
+          check(e.message).contains('Failed to read TLS certificate file');
+          check(e.path).equals('/tls/missing-cert.pem');
+        }
+        check(readOrder).deepEquals(const <String>['/tls/missing-cert.pem']);
+      },
+    );
   });
 
   group('End-to-end TLS WebSocket with connectCastWebSocket', () {
