@@ -317,16 +317,26 @@ final class AutomationRouter {
     }
     final sanitized = sanitizeFontFamily(rawFontFamily);
     if (sanitized == null) {
+      if (rawFontFamily.trim().isNotEmpty ||
+          (parsedSource != null && parsedSource != .bundled)) {
+        throw FormatException(
+          'Invalid fontFamily "$rawFontFamily" for source '
+          '"${(parsedSource ?? FtermFontSource.bundled).wireName}".',
+        );
+      }
       return (null, null, true);
     }
+    final canonicalBundled = matchBundledFontFamily(sanitized);
     final resolvedSource =
         parsedSource ??
-        (bundledSelectableFontFamilies.contains(sanitized)
+        (canonicalBundled != null
             ? FtermFontSource.bundled
             : FtermFontSource.system);
-    if (resolvedSource == .bundled &&
-        !bundledSelectableFontFamilies.contains(sanitized)) {
-      throw FormatException('Unknown bundled font family "$sanitized".');
+    if (resolvedSource == .bundled) {
+      if (canonicalBundled == null) {
+        throw FormatException('Unknown bundled font family "$sanitized".');
+      }
+      return (canonicalBundled, .bundled, false);
     }
     return (sanitized, resolvedSource, false);
   }

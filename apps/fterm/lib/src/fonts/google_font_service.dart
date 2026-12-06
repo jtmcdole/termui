@@ -51,4 +51,4 @@ abstract interface class GoogleFontService {
 
 /// Creates the default [GoogleFontService].
 GoogleFontService createDefaultGoogleFontService() =>
-    const PackageGoogleFontService();
+    PackageGoogleFontService();

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/automation/automation_models.dart';
@@ -12,6 +13,7 @@ import 'package:fterm/src/fonts/google_font_service.dart';
 import 'package:fterm/src/fonts/package_google_font_service.dart';
 import 'package:fterm/src/fonts/system_font_models.dart';
 import 'package:fterm/src/fonts/system_font_service.dart';
+import 'package:fterm/src/fonts/system_font_service_io.dart';
 import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
@@ -50,11 +52,20 @@ final class _FakeSystemFontService implements SystemFontService {
   ];
   bool osDiscoverySupported = true;
   Object? nextError;
+  Object? nextSyncError;
 
   @override
   Future<({List<FontCatalogEntry> fonts, bool osDiscoverySupported})>
-  listFonts() async {
+  listFonts() {
     listCalls++;
+    if (nextSyncError case final syncError?) {
+      throw syncError;
+    }
+    return _listFontsAsync();
+  }
+
+  Future<({List<FontCatalogEntry> fonts, bool osDiscoverySupported})>
+  _listFontsAsync() async {
     if (pendingGate case final gate?) {
       return gate.future;
     }
@@ -76,10 +87,14 @@ final class _FakeGoogleFontService implements GoogleFontService {
   ];
   final Map<String, Completer<ResolvedTerminalFont>> pendingByFamily = {};
   final List<String> requestedFamilies = [];
+  int listAvailableFontsCalls = 0;
   Object? nextError;
 
   @override
-  List<FontCatalogEntry> listAvailableFonts() => catalog;
+  List<FontCatalogEntry> listAvailableFonts() {
+    listAvailableFontsCalls++;
+    return catalog;
+  }
 
   @override
   Future<ResolvedTerminalFont> loadFamily(String family) async {
@@ -332,21 +347,13 @@ void main() {
       );
     });
 
-    test('mergeFontCatalog deduplicates bundled over system and filterFontCatalog filters by source/query/monospace', () {
-      final merged = mergeFontCatalog(
-        bundled: const [
-          FontCatalogEntry(
-            family: 'Cascadia Mono',
-            source: .bundled,
-            isMonospace: true,
-          ),
-          FontCatalogEntry(
-            family: 'MesloLGS NF',
-            source: .bundled,
-            isMonospace: true,
-          ),
-        ],
-        system: const [
+    test('normalizeFontCatalogEntries deduplicates/sorts and filterFontCatalog filters by source/query/monospace', () {
+      final bundled = bundledFontCatalogEntries();
+      final bundledLower = <String>{
+        for (final e in bundled) e.family.toLowerCase(),
+      };
+      final system = normalizeFontCatalogEntries(
+        const [
           FontCatalogEntry(
             family: 'Cascadia Mono',
             source: .system,
@@ -368,19 +375,18 @@ void main() {
             isMonospace: false,
           ),
         ],
-        google: const [
-          FontCatalogEntry(
-            family: 'JetBrains Mono',
-            source: .google,
-            isMonospace: true,
-          ),
-          FontCatalogEntry(
-            family: 'Inter',
-            source: .google,
-            isMonospace: false,
-          ),
-        ],
+        source: .system,
+        excludedLower: bundledLower,
       );
+      final google = normalizeFontCatalogEntries(const [
+        FontCatalogEntry(
+          family: 'JetBrains Mono',
+          source: .google,
+          isMonospace: true,
+        ),
+        FontCatalogEntry(family: 'Inter', source: .google, isMonospace: false),
+      ], source: .google);
+      final merged = <FontCatalogEntry>[...bundled, ...system, ...google];
       expect(merged.where((e) => e.family == 'Cascadia Mono'), hasLength(1));
       expect(
         filterFontCatalog(merged, monospaceOnly: true).map((e) => e.family),
@@ -421,8 +427,9 @@ void main() {
       );
       addTearDown(catalog.dispose);
 
-      // Lazy: zero OS calls on construction.
+      // Lazy: zero OS calls and zero Google catalog calls on construction.
       expect(sys.listCalls, equals(0));
+      expect(google.listAvailableFontsCalls, equals(0));
       expect(catalog.hasLoadedSystemFonts, isFalse);
 
       // Concurrent ensureLoaded() coalesces to one listFonts() call.
@@ -616,11 +623,23 @@ void main() {
       expect(catalog.resolvedTerminalFont.displayFamily, equals('Fira Code'));
       expect(catalog.resolvedTerminalFont.fontFamilyByVariant, isNull);
 
+      // Switching back to JetBrains Mono uses the background-resolved cache hit.
+      google.requestedFamilies.clear();
+      final cachedJetBrains = await catalog.selectFont(
+        'JetBrains Mono',
+        source: .google,
+      );
+      expect(
+        cachedJetBrains?.primaryFontFamily,
+        equals('JetBrainsMono_regular'),
+      );
+      expect(google.requestedFamilies, isEmpty);
+
       // Generic (non-GoogleFontLoadException) errors are marked retryable.
       google.pendingByFamily.clear();
       google.nextError = StateError('Socket closed');
       await expectLater(
-        () => catalog.selectFont('JetBrains Mono', source: .google),
+        () => catalog.selectFont('Inter', source: .google),
         throwsStateError,
       );
       expect(catalog.loadState, isA<FontLoadError>());
@@ -633,6 +652,195 @@ void main() {
       expect(
         catalog.resolvedTerminalFont,
         equals(ResolvedTerminalFont.defaultBundled),
+      );
+    });
+
+    test('lazy Google catalog indexing defers listAvailableFonts until entries access (M8)', () {
+      final sys = _FakeSystemFontService();
+      final google = _FakeGoogleFontService();
+      final catalog = FontCatalogController(
+        systemFontService: sys,
+        googleFontService: google,
+      );
+      addTearDown(catalog.dispose);
+
+      expect(google.listAvailableFontsCalls, equals(0));
+      expect([
+        for (final e in catalog.entries) e.family,
+      ], contains('JetBrains Mono'));
+      expect(google.listAvailableFontsCalls, equals(1));
+      // Subsequent reads reuse cached entries without re-calling GoogleFontService.
+      expect(catalog.entries, isNotEmpty);
+      expect(google.listAvailableFontsCalls, equals(1));
+    });
+
+    test('MethodChannel PlatformException during refresh preserves cached OS fonts and allows retry (M2)', () async {
+      const testChannel = MethodChannel('fterm/window_m2_repro_test');
+      var shouldThrow = false;
+      var channelCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(testChannel, (call) async {
+            channelCalls++;
+            if (shouldThrow) {
+              throw PlatformException(
+                code: 'FONT_QUERY_FAILED',
+                message: 'Transient DirectWrite error',
+              );
+            }
+            return <Map<String, Object?>>[
+              <String, Object?>{'family': 'Fira Code', 'monospace': true},
+            ];
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(testChannel, null);
+      });
+
+      final catalog = FontCatalogController(
+        systemFontService: const MethodChannelSystemFontService(
+          channel: testChannel,
+        ),
+        googleFontService: _FakeGoogleFontService(),
+      );
+      addTearDown(catalog.dispose);
+
+      await catalog.ensureLoaded();
+      expect(channelCalls, equals(1));
+      expect(catalog.osDiscoverySupported, isTrue);
+      expect([
+        for (final e in catalog.entries) e.family,
+      ], contains('Fira Code'));
+
+      shouldThrow = true;
+      await catalog.refreshSystemFonts();
+      expect(channelCalls, equals(2));
+      expect(catalog.osDiscoverySupported, isTrue);
+      expect([
+        for (final e in catalog.entries) e.family,
+      ], contains('Fira Code'));
+
+      shouldThrow = false;
+      await catalog.refreshSystemFonts();
+      expect(channelCalls, equals(3));
+      expect(catalog.osDiscoverySupported, isTrue);
+      expect([
+        for (final e in catalog.entries) e.family,
+      ], contains('Fira Code'));
+    });
+
+    test('transient systemFonts refresh failure preserves isPersistedSystemFontMissing and keeps future notifications active (M5)', () async {
+      final sys = _FakeSystemFontService();
+      final google = _FakeGoogleFontService();
+      final sysNotifier = _FakeSystemFontsNotifier();
+      addTearDown(sysNotifier.dispose);
+
+      final catalog = FontCatalogController(
+        systemFontService: sys,
+        googleFontService: google,
+        systemFontsListenable: sysNotifier,
+      );
+      addTearDown(catalog.dispose);
+
+      await catalog.ensureLoaded();
+      expect(sys.listCalls, equals(1));
+      expect(catalog.isPersistedSystemFontMissing('Menlo', .system), isTrue);
+
+      sys.nextError = StateError('Transient OS query failure');
+      sysNotifier.triggerChange();
+      await pumpEventQueue();
+      expect(sys.listCalls, equals(2));
+      expect(catalog.hasLoadedSystemFonts, isTrue);
+      expect(catalog.isPersistedSystemFontMissing('Menlo', .system), isTrue);
+
+      sys.nextError = null;
+      sys.fonts = const [
+        FontCatalogEntry(family: 'Menlo', source: .system, isMonospace: true),
+      ];
+      sysNotifier.triggerChange();
+      await pumpEventQueue();
+      expect(sys.listCalls, equals(3));
+      expect(catalog.isPersistedSystemFontMissing('Menlo', .system), isFalse);
+    });
+
+    test('refreshSystemFonts prevents listener re-entrancy and recovers when listFonts throws synchronously (L2)', () async {
+      final sys = _FakeSystemFontService();
+      final google = _FakeGoogleFontService();
+      final catalog = FontCatalogController(
+        systemFontService: sys,
+        googleFontService: google,
+      );
+      addTearDown(catalog.dispose);
+
+      var reentrantStarted = false;
+      void listener() {
+        if (!reentrantStarted && catalog.isDiscoveringSystemFonts) {
+          reentrantStarted = true;
+          unawaited(catalog.ensureLoaded());
+        }
+      }
+
+      catalog.addListener(listener);
+      await catalog.refreshSystemFonts();
+      catalog.removeListener(listener);
+      expect(reentrantStarted, isTrue);
+      expect(sys.listCalls, equals(1));
+
+      // Synchronous throw from listFonts() must not leave _inFlightDiscovery wedged.
+      final syncSys = _FakeSystemFontService()
+        ..nextSyncError = StateError('Sync failure');
+      final syncCatalog = FontCatalogController(
+        systemFontService: syncSys,
+        googleFontService: _FakeGoogleFontService(),
+      );
+      addTearDown(syncCatalog.dispose);
+
+      await syncCatalog.refreshSystemFonts();
+      expect(syncSys.listCalls, equals(1));
+      expect(syncCatalog.isDiscoveringSystemFonts, isFalse);
+      expect(syncCatalog.hasLoadedSystemFonts, isFalse);
+
+      syncSys.nextSyncError = null;
+      await syncCatalog.refreshSystemFonts();
+      expect(syncSys.listCalls, equals(2));
+      expect(syncCatalog.hasLoadedSystemFonts, isTrue);
+    });
+
+    test('clearLoadError resets FontLoadError to idle and resolved Google Fonts are cached across reselections (M1, L4)', () async {
+      final sys = _FakeSystemFontService();
+      final google = _FakeGoogleFontService();
+      final catalog = FontCatalogController(
+        systemFontService: sys,
+        googleFontService: google,
+      );
+      addTearDown(catalog.dispose);
+
+      // clearLoadError is a no-op while idle.
+      var notifications = 0;
+      catalog.addListener(() => notifications++);
+      catalog.clearLoadError();
+      expect(notifications, equals(0));
+
+      // Non-retryable error clears via clearLoadError.
+      await expectLater(
+        () => catalog.selectFont('MissingGoogleFont', source: .google),
+        throwsA(isA<GoogleFontLoadException>()),
+      );
+      expect(catalog.loadState, isA<FontLoadError>());
+      notifications = 0;
+      catalog.clearLoadError();
+      expect(catalog.loadState, isA<FontLoadIdle>());
+      expect(notifications, equals(1));
+
+      // Selecting an already-resolved Google Font reuses cache without re-loading.
+      google.requestedFamilies.clear();
+      await catalog.selectFont('JetBrains Mono', source: .google);
+      expect(google.requestedFamilies, equals(['JetBrains Mono']));
+      await catalog.selectFont('Fira Code', source: .system);
+      await catalog.selectFont('jetbrains mono', source: .google);
+      expect(google.requestedFamilies, equals(['JetBrains Mono']));
+      expect(
+        catalog.resolvedTerminalFont.primaryFontFamily,
+        equals('JetBrainsMono_regular'),
       );
     });
   });
@@ -768,6 +976,49 @@ void main() {
       expect(ws.effectiveFontFamily, equals('Fira Code'));
       expect(ws.activeFontSource, equals(FtermFontSource.system));
       expect(ws.resolvedTerminalFont.primaryFontFamily, equals('Fira Code'));
+
+      // Direct updatePreferences() syncs font changes including Google Fonts hydration (M6).
+      final wsDirect = _createTestWorkspace(
+        storage: _MemorySettingsStorage(),
+        systemFontService: sys,
+        googleFontService: google,
+      );
+      addTearDown(wsDirect.dispose);
+      wsDirect.updatePreferences(
+        wsDirect.preferences.copyWith(
+          fontFamily: 'JetBrains Mono',
+          fontSource: .google,
+        ),
+      );
+      await pumpEventQueue();
+      expect(wsDirect.effectiveFontFamily, equals('JetBrains Mono'));
+      expect(wsDirect.activeFontSource, equals(FtermFontSource.google));
+      expect(
+        wsDirect.resolvedTerminalFont.primaryFontFamily,
+        equals('JetBrainsMono_regular'),
+      );
+      expect(
+        wsDirect.resolvedTerminalFont.fontFamilyByVariant,
+        equals(const <GlyphStyleVariant, String>{
+          .regular: 'JetBrainsMono_regular',
+          .bold: 'JetBrainsMono_700',
+          .italic: 'JetBrainsMono_italic',
+          .boldItalic: 'JetBrainsMono_700italic',
+        }),
+      );
+
+      wsDirect.updatePreferences(
+        wsDirect.preferences.copyWith(
+          clearFontFamily: true,
+          fontSource: .bundled,
+        ),
+      );
+      expect(wsDirect.effectiveFontFamily, equals(castPrimaryFontFamily));
+      expect(wsDirect.activeFontSource, equals(FtermFontSource.bundled));
+      expect(
+        wsDirect.resolvedTerminalFont,
+        equals(ResolvedTerminalFont.defaultBundled),
+      );
     });
 
     test('Automation /v1/state and /v1/ui expose, validate, infer, and await font mutations', () async {
@@ -903,9 +1154,9 @@ void main() {
       );
       expect(googleNotFound.statusCode, equals(400));
 
-      // Upstream Google Font download failure -> 502.
+      // Upstream Google Font download failure for uncached family -> 502.
       google.nextError = const GoogleFontLoadException(
-        family: 'JetBrains Mono',
+        family: 'Inter',
         kind: .networkOrCache,
         message: 'Upstream 503',
       );
@@ -914,7 +1165,7 @@ void main() {
           method: 'POST',
           path: '/v1/ui',
           body: <String, Object?>{
-            'fontFamily': 'JetBrains Mono',
+            'fontFamily': 'Inter',
             'fontSource': 'google',
           },
         ),
@@ -933,6 +1184,64 @@ void main() {
       expect(resetRes.statusCode, equals(200));
       expect(decodeResult(resetRes)['fontFamily'], equals('Cascadia Mono'));
       expect(decodeResult(resetRes)['fontSource'], equals('bundled'));
+
+      // Empty fontFamily with non-bundled fontSource -> 400 (M7).
+      final emptyWithGoogle = await router.handleRequest(
+        const AutomationHttpRequest(
+          method: 'POST',
+          path: '/v1/ui',
+          body: <String, Object?>{'fontFamily': '', 'fontSource': 'google'},
+        ),
+      );
+      expect(emptyWithGoogle.statusCode, equals(400));
+
+      // Control-character-only fontFamily -> 400 (M7).
+      final controlOnly = await router.handleRequest(
+        const AutomationHttpRequest(
+          method: 'POST',
+          path: '/v1/ui',
+          body: <String, Object?>{'fontFamily': '\u0007'},
+        ),
+      );
+      expect(controlOnly.statusCode, equals(400));
+
+      // Case-insensitive bundled fontFamily canonicalizes to official name & bundled source (L1).
+      final lowerBundledInferred = await router.handleRequest(
+        const AutomationHttpRequest(
+          method: 'POST',
+          path: '/v1/ui',
+          body: <String, Object?>{'fontFamily': 'meslolgs nf'},
+        ),
+      );
+      expect(lowerBundledInferred.statusCode, equals(200));
+      expect(
+        decodeResult(lowerBundledInferred)['fontFamily'],
+        equals('MesloLGS NF'),
+      );
+      expect(
+        decodeResult(lowerBundledInferred)['fontSource'],
+        equals('bundled'),
+      );
+
+      final lowerBundledExplicit = await router.handleRequest(
+        const AutomationHttpRequest(
+          method: 'POST',
+          path: '/v1/ui',
+          body: <String, Object?>{
+            'fontFamily': 'meslolgs nf',
+            'fontSource': 'bundled',
+          },
+        ),
+      );
+      expect(lowerBundledExplicit.statusCode, equals(200));
+      expect(
+        decodeResult(lowerBundledExplicit)['fontFamily'],
+        equals('MesloLGS NF'),
+      );
+      expect(
+        decodeResult(lowerBundledExplicit)['fontSource'],
+        equals('bundled'),
+      );
     });
 
     testWidgets(

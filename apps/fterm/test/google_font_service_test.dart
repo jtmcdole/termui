@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show FontStyle, FontWeight;
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -368,6 +369,66 @@ void main() {
               .having((e) => e.cause, 'cause', isA<StateError>()),
         ),
       );
+    });
+
+    test('concurrent loadFamily calls do not cross-contaminate shared pendingFontFutures failures (M1)', () async {
+      final pendingFontFutures = <Future<void>>{};
+      final fontACompleter = Completer<void>();
+      final fontBCompleter = Completer<void>();
+      var fontAAwaiterEntered = false;
+      final fontAAwaiterReady = Completer<void>();
+
+      final service = PackageGoogleFontService(
+        fontFamiliesProvider: () => const ['Fira Code', 'JetBrains Mono'],
+        variantStyleResolver: (family, {fontWeight, fontStyle}) {
+          if (fontWeight == FontWeight.w400 && fontStyle == FontStyle.normal) {
+            final completer = family == 'Fira Code'
+                ? fontACompleter
+                : fontBCompleter;
+            final f = completer.future;
+            pendingFontFutures.add(f);
+            unawaited(
+              f.then(
+                (_) => pendingFontFutures.remove(f),
+                onError: (Object _) => pendingFontFutures.remove(f),
+              ),
+            );
+          }
+          final prefix = family.replaceAll(' ', '');
+          return TextStyle(fontFamily: '${prefix}_regular');
+        },
+        pendingFontsAwaiter: () async {
+          if (!fontAAwaiterEntered) {
+            fontAAwaiterEntered = true;
+            fontAAwaiterReady.complete();
+          }
+          await Future.wait([...pendingFontFutures]);
+        },
+      );
+
+      final futureA = service.loadFamily('Fira Code');
+      await fontAAwaiterReady.future;
+      final futureB = service.loadFamily('JetBrains Mono');
+
+      // Font A fails while Font B succeeds. Font B must NOT fail with Font A's error.
+      fontACompleter.completeError(StateError('Font A download failed'));
+      fontBCompleter.complete();
+
+      await expectLater(
+        futureA,
+        throwsA(
+          isA<GoogleFontLoadException>()
+              .having((e) => e.family, 'family', 'Fira Code')
+              .having(
+                (e) => e.kind,
+                'kind',
+                GoogleFontLoadErrorKind.networkOrCache,
+              ),
+        ),
+      );
+      final resolvedB = await futureB;
+      expect(resolvedB.displayFamily, equals('JetBrains Mono'));
+      expect(resolvedB.primaryFontFamily, equals('JetBrainsMono_regular'));
     });
   });
 }

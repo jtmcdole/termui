@@ -2,8 +2,13 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart'
     show MethodChannel, MissingPluginException, PlatformException;
 
+import '../font_loader.dart' show bundledSelectableFontFamilies;
 import 'system_font_models.dart';
 import 'system_font_service.dart';
+
+final Set<String> _bundledFamiliesLower = Set<String>.unmodifiable(<String>{
+  for (final family in bundledSelectableFontFamilies) family.toLowerCase(),
+});
 
 /// Desktop/IO [SystemFontService] querying installed OS fonts over the native
 /// `fterm/window` [MethodChannel].
@@ -35,7 +40,7 @@ final class MethodChannelSystemFontService implements SystemFontService {
       debugPrint(
         'MethodChannelSystemFontService: listSystemFonts failed: $error',
       );
-      return (fonts: bundledFontCatalogEntries(), osDiscoverySupported: false);
+      rethrow;
     }
   }
 }
@@ -56,11 +61,13 @@ List<FontCatalogEntry> _parseSystemFontPayload(List<Object?> rawEntries) {
       ),
     );
   }
-  return mergeFontCatalog(
-    bundled: bundledFontCatalogEntries(),
-    system: parsed,
-    google: const <FontCatalogEntry>[],
+  final bundled = bundledFontCatalogEntries();
+  final system = normalizeFontCatalogEntries(
+    parsed,
+    source: .system,
+    excludedLower: _bundledFamiliesLower,
   );
+  return List<FontCatalogEntry>.unmodifiable([...bundled, ...system]);
 }
 
 /// Creates the IO [SystemFontService] backed by `MethodChannel('fterm/window')`.

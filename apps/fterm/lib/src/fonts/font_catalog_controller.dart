@@ -18,11 +18,14 @@ final class FontCatalogController extends ChangeNotifier {
   final Listenable? _systemFontsListenable;
   final List<FontCatalogEntry> _bundledEntries;
   final Set<String> _bundledFamiliesLower;
-  final List<FontCatalogEntry> _googleEntries;
   final Map<String, Future<ResolvedTerminalFont>> _inFlightGoogleLoads =
       <String, Future<ResolvedTerminalFont>>{};
+  final Map<String, ResolvedTerminalFont> _resolvedGoogleFonts =
+      <String, ResolvedTerminalFont>{};
 
-  List<FontCatalogEntry> _entries;
+  List<FontCatalogEntry>? _googleEntries;
+  List<FontCatalogEntry> _systemEntries = const <FontCatalogEntry>[];
+  List<FontCatalogEntry>? _entries;
   Set<String> _systemFamiliesLower = const <String>{};
   bool _isDiscoveringSystemFonts = false;
   bool _hasLoadedSystemFonts = false;
@@ -48,16 +51,7 @@ final class FontCatalogController extends ChangeNotifier {
        _bundledFamiliesLower = Set<String>.unmodifiable(<String>{
          for (final family in bundledSelectableFontFamilies)
            family.toLowerCase(),
-       }),
-       _googleEntries = normalizeFontCatalogEntries(
-         _googleFontService.listAvailableFonts(),
-         source: .google,
-       ),
-       _entries = const <FontCatalogEntry>[] {
-    _entries = List<FontCatalogEntry>.unmodifiable([
-      ..._bundledEntries,
-      ..._googleEntries,
-    ]);
+       }) {
     _systemFontsListenable?.addListener(_handleSystemFontsChanged);
   }
 
@@ -70,7 +64,39 @@ final class FontCatalogController extends ChangeNotifier {
   }
 
   /// Merged, deduplicated, and sorted font catalog entries.
-  List<FontCatalogEntry> get entries => _entries;
+  List<FontCatalogEntry> get entries {
+    if (_entries case final cached?) return cached;
+    final googleEntries = _ensureGoogleEntries();
+    return _entries = List<FontCatalogEntry>.unmodifiable([
+      ..._bundledEntries,
+      ..._systemEntries,
+      ...googleEntries,
+    ]);
+  }
+
+  List<FontCatalogEntry> _ensureGoogleEntries() {
+    if (_googleEntries case final cached?) return cached;
+    final raw = _googleFontService.listAvailableFonts();
+    return _googleEntries = _isSortedNormalized(raw, source: .google)
+        ? List<FontCatalogEntry>.unmodifiable(raw)
+        : normalizeFontCatalogEntries(raw, source: .google);
+  }
+
+  static bool _isSortedNormalized(
+    List<FontCatalogEntry> entries, {
+    required FtermFontSource source,
+  }) {
+    String? prevLower;
+    for (final entry in entries) {
+      if (entry.source != source) return false;
+      final clean = sanitizeFontFamily(entry.family);
+      if (clean == null || clean != entry.family) return false;
+      final lower = clean.toLowerCase();
+      if (prevLower != null && prevLower.compareTo(lower) >= 0) return false;
+      prevLower = lower;
+    }
+    return true;
+  }
 
   /// Whether OS font enumeration is currently running.
   bool get isDiscoveringSystemFonts => _isDiscoveringSystemFonts;
@@ -116,9 +142,11 @@ final class FontCatalogController extends ChangeNotifier {
     }
     final gen = ++_discoveryGeneration;
     _isDiscoveringSystemFonts = true;
-    notifyListeners();
     final future = _runSystemDiscovery(gen);
-    _inFlightDiscovery = future;
+    if (_isDiscoveringSystemFonts && gen == _discoveryGeneration) {
+      _inFlightDiscovery = future;
+      notifyListeners();
+    }
     return future;
   }
 
@@ -137,13 +165,10 @@ final class FontCatalogController extends ChangeNotifier {
       _systemFamiliesLower = Set<String>.unmodifiable(<String>{
         for (final entry in normalizedSystem) entry.family.toLowerCase(),
       });
+      _systemEntries = normalizedSystem;
       _osDiscoverySupported = result.osDiscoverySupported;
       _hasLoadedSystemFonts = true;
-      _entries = List<FontCatalogEntry>.unmodifiable([
-        ..._bundledEntries,
-        ...normalizedSystem,
-        ..._googleEntries,
-      ]);
+      _entries = null;
     } on Object catch (error) {
       debugPrint('FontCatalogController: OS font discovery failed: $error');
     } finally {
@@ -173,9 +198,15 @@ final class FontCatalogController extends ChangeNotifier {
       return;
     }
     if (_hasLoadedSystemFonts) {
-      _hasLoadedSystemFonts = false;
       unawaited(refreshSystemFonts());
     }
+  }
+
+  /// Dismisses any active [FontLoadError] banner state, returning to idle.
+  void clearLoadError() {
+    if (_disposed || _loadState is! FontLoadError) return;
+    _loadState = const .idle();
+    notifyListeners();
   }
 
   /// Resolves [family] from [source], downloading via [GoogleFontService] when
@@ -209,11 +240,21 @@ final class FontCatalogController extends ChangeNotifier {
       return _resolvedTerminalFont;
     }
 
+    final cacheKey = clean.toLowerCase();
+    if (_resolvedGoogleFonts[cacheKey] case final cached?) {
+      _resolvedTerminalFont = cached;
+      _loadState = const .idle();
+      notifyListeners();
+      return cached;
+    }
+
     _loadState = FontLoadState.loading(family: clean);
     notifyListeners();
     try {
       final resolved = await _loadGoogleFontDeduplicated(clean);
-      if (_disposed || gen != _selectionGeneration) return null;
+      if (_disposed) return null;
+      _resolvedGoogleFonts[cacheKey] = resolved;
+      if (gen != _selectionGeneration) return null;
       _resolvedTerminalFont = resolved;
       _loadState = const .idle();
       notifyListeners();
@@ -264,6 +305,13 @@ final class FontCatalogController extends ChangeNotifier {
       return;
     }
 
+    if (_resolvedGoogleFonts[family.toLowerCase()] case final cached?) {
+      _resolvedTerminalFont = cached;
+      _loadState = const .idle();
+      notifyListeners();
+      return;
+    }
+
     _resolvedTerminalFont = ResolvedTerminalFont(
       displayFamily: family,
       source: .google,
@@ -277,7 +325,9 @@ final class FontCatalogController extends ChangeNotifier {
   Future<void> _hydrateGoogleFont(String family, int gen) async {
     try {
       final resolved = await _loadGoogleFontDeduplicated(family);
-      if (_disposed || gen != _selectionGeneration) return;
+      if (_disposed) return;
+      _resolvedGoogleFonts[family.toLowerCase()] = resolved;
+      if (gen != _selectionGeneration) return;
       _resolvedTerminalFont = resolved;
       _loadState = const .idle();
       notifyListeners();
@@ -320,6 +370,7 @@ final class FontCatalogController extends ChangeNotifier {
     _discoveryGeneration++;
     _systemFontsListenable?.removeListener(_handleSystemFontsChanged);
     _inFlightGoogleLoads.clear();
+    _resolvedGoogleFonts.clear();
     super.dispose();
   }
 }

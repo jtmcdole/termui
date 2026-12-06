@@ -131,6 +131,14 @@ void main() {
       'TuiAtlasPainter and CellTransformPainter resolve variant families across OSC 66 and fallback canvas glyphs',
       _testVariantFontOsc66AndTransformFallback,
     );
+    test(
+      'GlyphAtlasController.updateConfig clears stale fontFamilyByVariant on fontFamily change and applies variant-only updates without updateVariantFamilies flag (M3, M6)',
+      _testUpdateConfigVariantLifecycleWithoutFlag,
+    );
+    testWidgets(
+      'TerminalSurface owning its internal GlyphAtlasController updates fontFamilyByVariant across widget rebuilds (M6)',
+      _testOwnedAtlasControllerUpdatesVariantFamilies,
+    );
   });
 
   group('Clamped viewport dimming & pre-edit overlay', () {
@@ -2247,9 +2255,13 @@ Future<void> _testVariantFontOsc66AndTransformFallback() async {
     ..setTextSizing(0, 0, KittyTextSizing.pack(scale: 2).bits)
     ..writeString(2, 1, '\u042F', const Style(modifiers: Modifier.italic));
 
+  final repaint = ValueNotifier<int>(0);
+  addTearDown(repaint.dispose);
+
   final painterA = TuiAtlasPainter(
     buffer: buffer,
     atlas: atlasA,
+    repaint: repaint,
     fontFamily: 'FontA',
     fontFamilyByVariant: variantsA,
     fallbackPainters: const {},
@@ -2258,13 +2270,14 @@ Future<void> _testVariantFontOsc66AndTransformFallback() async {
   final painterB = TuiAtlasPainter(
     buffer: buffer,
     atlas: atlasA,
+    repaint: repaint,
     fontFamily: 'FontA',
     fontFamilyByVariant: variantsB,
     fallbackPainters: const {},
     onMissingGlyphs: null,
   );
+  expect(painterA.shouldRepaint(painterA), isFalse);
   expect(painterB.shouldRepaint(painterA), isTrue);
-  expect(painterA.shouldRepaint(painterA), isTrue); // repaint == null
 
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
@@ -2274,7 +2287,7 @@ Future<void> _testVariantFontOsc66AndTransformFallback() async {
   picture.dispose();
   expect(TuiAtlasPainter.debugOsc66PainterCacheLength, greaterThanOrEqualTo(2));
 
-  // Verify CellTransformPainter fallback glyph resolves variant font family.
+  // Verify CellTransformPainter fallback glyph resolves variant font family and paints observable pixels.
   final transformPainter = CellTransformPainter();
   final rec2 = ui.PictureRecorder();
   transformPainter.paintCanvas(
@@ -2298,5 +2311,115 @@ Future<void> _testVariantFontOsc66AndTransformFallback() async {
     fontFamilyFallback: null,
     fallbackPainters: const {},
   );
-  rec2.endRecording().dispose();
+  final pic2 = rec2.endRecording();
+  final img2 = await pic2.toImage(120, 48);
+  pic2.dispose();
+  addTearDown(img2.dispose);
+  final bytes2 = (await img2.toByteData())!.buffer.asUint8List();
+  var nonZeroAlphaPixels = 0;
+  for (var i = 3; i < bytes2.length; i += 4) {
+    if (bytes2[i] > 0) nonZeroAlphaPixels++;
+  }
+  expect(nonZeroAlphaPixels, greaterThan(0));
+}
+
+Future<void> _testUpdateConfigVariantLifecycleWithoutFlag() async {
+  const variantsA = <GlyphStyleVariant, String>{
+    .regular: 'FontA_regular',
+    .bold: 'FontA_700',
+  };
+  const variantsB = <GlyphStyleVariant, String>{
+    .regular: 'FontB_regular',
+    .bold: 'FontB_700',
+  };
+  final controller = GlyphAtlasController(
+    fontSize: 13.0,
+    fontFamily: 'FontA',
+    fontFamilyByVariant: variantsA,
+  );
+  addTearDown(controller.dispose);
+  await controller.ensureInitialized();
+  expect(controller.fontFamilyByVariant, equals(variantsA));
+
+  // Changing fontFamily without updateVariantFamilies clears stale variants.
+  await controller.updateConfig(fontFamily: 'FontB');
+  expect(controller.fontFamily, equals('FontB'));
+  expect(controller.fontFamilyByVariant, isNull);
+  expect(
+    controller.atlas!.resolveFontFamilyForVariant(bold: true),
+    equals('FontB'),
+  );
+
+  // Passing non-null fontFamilyByVariant without changing fontFamily or
+  // setting updateVariantFamilies still applies the variant map.
+  final genBefore = controller.generationId;
+  await controller.updateConfig(fontFamilyByVariant: variantsB);
+  expect(controller.generationId, equals(genBefore + 1));
+  expect(controller.fontFamily, equals('FontB'));
+  expect(controller.fontFamilyByVariant, equals(variantsB));
+  expect(
+    controller.atlas!.resolveFontFamilyForVariant(bold: true),
+    equals('FontB_700'),
+  );
+}
+
+Future<void> _testOwnedAtlasControllerUpdatesVariantFamilies(
+  WidgetTester tester,
+) async {
+  final buf = Buffer(10, 4)..writeString(0, 0, 'hello', Style.empty);
+  const variants = <GlyphStyleVariant, String>{
+    .regular: 'CustomMono_regular',
+    .bold: 'CustomMono_700',
+    .italic: 'CustomMono_italic',
+    .boldItalic: 'CustomMono_700italic',
+  };
+
+  await tester.runAsync<void>(() async {
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: SizedBox(
+          width: 320,
+          height: 200,
+          child: TerminalSurface(buffer: buf, fontFamily: 'CustomMono'),
+        ),
+      ),
+    );
+    await _pumpUntilSurfaceReady(tester);
+  });
+  await tester.pumpAndSettle();
+
+  final state = tester.state<TerminalSurfaceState>(
+    find.byType(TerminalSurface),
+  );
+  expect(state.atlasController.fontFamilyByVariant, isNull);
+
+  await tester.runAsync<void>(() async {
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: SizedBox(
+          width: 320,
+          height: 200,
+          child: TerminalSurface(
+            buffer: buf,
+            fontFamily: 'CustomMono',
+            fontFamilyByVariant: variants,
+          ),
+        ),
+      ),
+    );
+    for (
+      var i = 0;
+      i < 30 && state.atlasController.atlas?.fontFamilyByVariant == null;
+      i++
+    ) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await tester.pump();
+    }
+  });
+  await tester.pumpAndSettle();
+
+  expect(state.atlasController.fontFamilyByVariant, equals(variants));
+  expect(state.atlasController.atlas?.fontFamilyByVariant, equals(variants));
 }

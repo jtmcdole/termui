@@ -202,12 +202,17 @@ final class GlyphAtlasController extends ChangeNotifier {
     final fallbackChanged =
         updateFallbackList &&
         !listEquals(_fontFamilyFallback, fontFamilyFallback);
+    final familyChanged = _fontFamily != nextFamily;
+    final shouldUpdateVariants =
+        updateVariantFamilies || fontFamilyByVariant != null || familyChanged;
+    final nextVariants = shouldUpdateVariants
+        ? fontFamilyByVariant
+        : _fontFamilyByVariant;
     final variantsChanged =
-        updateVariantFamilies &&
-        !mapEquals(_fontFamilyByVariant, fontFamilyByVariant);
+        shouldUpdateVariants && !mapEquals(_fontFamilyByVariant, nextVariants);
     final changed =
         _fontSize != nextSize ||
-        _fontFamily != nextFamily ||
+        familyChanged ||
         fallbackChanged ||
         variantsChanged ||
         _devicePixelRatio != nextDpr;
@@ -219,7 +224,7 @@ final class GlyphAtlasController extends ChangeNotifier {
       _fontFamilyFallback = _freezeFallback(fontFamilyFallback);
     }
     if (variantsChanged) {
-      _fontFamilyByVariant = _freezeVariants(fontFamilyByVariant);
+      _fontFamilyByVariant = _freezeVariants(nextVariants);
     }
     _devicePixelRatio = nextDpr;
     await recreateAtlas();

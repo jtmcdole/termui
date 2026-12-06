@@ -241,31 +241,6 @@ List<FontCatalogEntry> bundledFontCatalogEntries() =>
         FontCatalogEntry(family: family, source: .bundled, isMonospace: true),
     ]);
 
-/// Merges, deduplicates, and deterministically sorts bundled, system, and
-/// Google Font catalog entries (`bundled` -> `system` -> `google`, alphabetical
-/// within each source).
-List<FontCatalogEntry> mergeFontCatalog({
-  required List<FontCatalogEntry> bundled,
-  required List<FontCatalogEntry> system,
-  required List<FontCatalogEntry> google,
-}) {
-  final bundledList = normalizeFontCatalogEntries(bundled, source: .bundled);
-  final bundledNames = <String>{
-    for (final entry in bundledList) entry.family.toLowerCase(),
-  };
-  final systemList = normalizeFontCatalogEntries(
-    system,
-    source: .system,
-    excludedLower: bundledNames,
-  );
-  final googleList = normalizeFontCatalogEntries(google, source: .google);
-  return List<FontCatalogEntry>.unmodifiable([
-    ...bundledList,
-    ...systemList,
-    ...googleList,
-  ]);
-}
-
 /// Sanitizes, deduplicates (preferring `isMonospace: true`), and sorts
 /// [entries] for a single [source].
 List<FontCatalogEntry> normalizeFontCatalogEntries(

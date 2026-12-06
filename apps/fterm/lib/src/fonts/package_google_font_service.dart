@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show FontStyle, FontWeight;
 
 import 'package:flutter/painting.dart' show TextStyle;
@@ -40,9 +41,10 @@ final class PackageGoogleFontService implements GoogleFontService {
   final GoogleFontFamiliesProvider _fontFamiliesProvider;
   final GoogleFontVariantStyleResolver _variantStyleResolver;
   final GoogleFontPendingAwaiter _pendingFontsAwaiter;
+  Future<void> _loadQueue = Future<void>.value();
 
   /// Creates a [PackageGoogleFontService] with optional test seams.
-  const PackageGoogleFontService({
+  PackageGoogleFontService({
     this._fontFamiliesProvider = _defaultFamiliesProvider,
     this._variantStyleResolver = _defaultVariantStyleResolver,
     this._pendingFontsAwaiter = _defaultPendingFontsAwaiter,
@@ -63,10 +65,22 @@ final class PackageGoogleFontService implements GoogleFontService {
       );
     }
 
+    // Serialize getFont() + pendingFonts() across concurrent callers because
+    // upstream GoogleFontsLite.pendingFonts() awaits a package-global set.
+    final previous = _loadQueue;
+    final done = Completer<void>();
+    _loadQueue = done.future;
+    try {
+      await previous;
+      return await _loadFamilyQueued(clean);
+    } finally {
+      done.complete();
+    }
+  }
+
+  Future<ResolvedTerminalFont> _loadFamilyQueued(String clean) async {
     final (:regular, :byVariant) = _resolveVariantFamilies(clean);
     try {
-      // Upstream GoogleFontsLite.pendingFonts() awaits the package-global
-      // pendingFontFutures set.
       await _pendingFontsAwaiter();
     } on GoogleFontLoadException {
       rethrow;

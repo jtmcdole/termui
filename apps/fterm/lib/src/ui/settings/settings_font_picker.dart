@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, debugPrint, kIsWeb;
+    show TargetPlatform, debugPrint, kIsWeb, visibleForTesting;
 import 'package:material_ui/material_ui.dart';
 import 'package:termui_flutter/termui_flutter.dart' show GlyphStyleVariant;
 
@@ -37,10 +37,11 @@ final class SettingsFontFamilyRow extends StatefulWidget {
   });
 
   @override
-  State<SettingsFontFamilyRow> createState() => _SettingsFontFamilyRowState();
+  State<SettingsFontFamilyRow> createState() => SettingsFontFamilyRowState();
 }
 
-final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
+/// State backing [SettingsFontFamilyRow].
+final class SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
   late final TextEditingController _searchCtrl;
   late final TextEditingController _customCtrl;
   late Listenable _mergedListenable;
@@ -48,6 +49,16 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
   String _query = '';
   FtermFontSource? _sourceFilter;
   bool _monospaceOnly = true;
+  List<FontCatalogEntry>? _cachedSourceEntries;
+  String _cachedQuery = '';
+  FtermFontSource? _cachedSourceFilter;
+  bool _cachedMonospaceOnly = true;
+  bool _cachedHasExactMatch = true;
+  List<FontCatalogEntry>? _cachedFiltered;
+
+  /// Latest filtered catalog entries produced for the expanded picker panel.
+  @visibleForTesting
+  List<FontCatalogEntry>? get debugFilteredEntries => _cachedFiltered;
 
   @override
   void initState() {
@@ -60,7 +71,7 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
       widget.workspace.fontCatalog,
     ]);
     if (_expanded) {
-      unawaited(widget.workspace.fontCatalog.ensureLoaded());
+      _scheduleEnsureLoaded();
     }
   }
 
@@ -73,9 +84,17 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
         widget.workspace.fontCatalog,
       ]);
       if (_expanded) {
-        unawaited(widget.workspace.fontCatalog.ensureLoaded());
+        _scheduleEnsureLoaded();
       }
     }
+  }
+
+  void _scheduleEnsureLoaded() {
+    scheduleMicrotask(() {
+      if (mounted && _expanded) {
+        unawaited(widget.workspace.fontCatalog.ensureLoaded());
+      }
+    });
   }
 
   @override
@@ -103,14 +122,6 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
     }
   }
 
-  static String? _matchBundledFamily(String clean) {
-    final lower = clean.toLowerCase();
-    for (final bundled in bundledSelectableFontFamilies) {
-      if (bundled.toLowerCase() == lower) return bundled;
-    }
-    return null;
-  }
-
   void _applyCustomFamily() {
     final customText = _customCtrl.text;
     final raw = customText.trim().isNotEmpty
@@ -119,7 +130,7 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
     final clean = sanitizeFontFamily(raw);
     if (clean == null) return;
     _customCtrl.clear();
-    final bundledMatch = _matchBundledFamily(clean);
+    final bundledMatch = matchBundledFontFamily(clean);
     final resolvedFamily = bundledMatch ?? clean;
     final source = bundledMatch != null
         ? FtermFontSource.bundled
@@ -139,6 +150,32 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
     return false;
   }
 
+  ({List<FontCatalogEntry> filtered, bool hasExactMatch})
+  _resolveFilteredCatalog(List<FontCatalogEntry> entries) {
+    final cached = _cachedFiltered;
+    if (cached != null &&
+        identical(_cachedSourceEntries, entries) &&
+        _cachedQuery == _query &&
+        _cachedSourceFilter == _sourceFilter &&
+        _cachedMonospaceOnly == _monospaceOnly) {
+      return (filtered: cached, hasExactMatch: _cachedHasExactMatch);
+    }
+    final filtered = filterFontCatalog(
+      entries,
+      query: _query,
+      sourceFilter: _sourceFilter,
+      monospaceOnly: _monospaceOnly,
+    );
+    final hasExactMatch = _hasExactCatalogMatch(entries, _query.trim());
+    _cachedSourceEntries = entries;
+    _cachedQuery = _query;
+    _cachedSourceFilter = _sourceFilter;
+    _cachedMonospaceOnly = _monospaceOnly;
+    _cachedFiltered = filtered;
+    _cachedHasExactMatch = hasExactMatch;
+    return (filtered: filtered, hasExactMatch: hasExactMatch);
+  }
+
   @override
   Widget build(BuildContext context) {
     final ws = widget.workspace;
@@ -156,6 +193,9 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
           activeFamily,
           activeSource,
         );
+        final resolvedCatalog = _expanded
+            ? _resolveFilteredCatalog(catalog.entries)
+            : null;
 
         return SettingsSpacedColumn(
           spacing: 8,
@@ -170,7 +210,7 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
               onToggleExpanded: _toggleExpanded,
               onReset: ws.resetFontFamily,
             ),
-            if (_expanded)
+            if (resolvedCatalog != null)
               _ExpandedFontPickerPanel(
                 palette: palette,
                 isWeb: widget.isWeb,
@@ -183,15 +223,8 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
                 activeSource: activeSource,
                 isDiscoveringSystemFonts: catalog.isDiscoveringSystemFonts,
                 loadState: catalog.loadState,
-                showCustomInput:
-                    widget.isWeb ||
-                    !_hasExactCatalogMatch(catalog.entries, _query.trim()),
-                filteredEntries: filterFontCatalog(
-                  catalog.entries,
-                  query: _query,
-                  sourceFilter: _sourceFilter,
-                  monospaceOnly: _monospaceOnly,
-                ),
+                showCustomInput: widget.isWeb || !resolvedCatalog.hasExactMatch,
+                filteredEntries: resolvedCatalog.filtered,
                 onQueryChanged: (value) => setState(() {
                   _query = value;
                   if (!widget.isWeb && _customCtrl.text.isNotEmpty) {
@@ -206,6 +239,7 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
                     unawaited(catalog.refreshSystemFonts()),
                 onSelectFont: (family, source) =>
                     unawaited(_selectFont(family, source)),
+                onDismissLoadError: catalog.clearLoadError,
                 onApplyCustom: _applyCustomFamily,
               ),
           ],
@@ -391,6 +425,7 @@ final class _ExpandedFontPickerPanel extends StatelessWidget {
   final ValueChanged<bool> onMonospaceChanged;
   final VoidCallback onRefreshSystemFonts;
   final void Function(String family, FtermFontSource source) onSelectFont;
+  final VoidCallback onDismissLoadError;
   final VoidCallback onApplyCustom;
 
   const _ExpandedFontPickerPanel({
@@ -412,6 +447,7 @@ final class _ExpandedFontPickerPanel extends StatelessWidget {
     required this.onMonospaceChanged,
     required this.onRefreshSystemFonts,
     required this.onSelectFont,
+    required this.onDismissLoadError,
     required this.onApplyCustom,
   });
 
@@ -474,6 +510,7 @@ final class _ExpandedFontPickerPanel extends StatelessWidget {
             error: error,
             palette: palette,
             onRetry: () => onSelectFont(error.family, .google),
+            onDismiss: onDismissLoadError,
           ),
         _FontCatalogListView(
           palette: palette,
@@ -671,11 +708,13 @@ final class _FontErrorBanner extends StatelessWidget {
   final FontLoadError error;
   final FtermOverlayPalette palette;
   final VoidCallback onRetry;
+  final VoidCallback onDismiss;
 
   const _FontErrorBanner({
     required this.error,
     required this.palette,
     required this.onRetry,
+    required this.onDismiss,
   });
 
   @override
@@ -711,6 +750,16 @@ final class _FontErrorBanner extends StatelessWidget {
             ),
           ),
         ],
+        const SizedBox(width: 4),
+        IconButton(
+          key: const ValueKey('settings-font-error-dismiss'),
+          tooltip: 'Dismiss',
+          onPressed: onDismiss,
+          padding: .zero,
+          constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+          visualDensity: .compact,
+          icon: Icon(Icons.close, size: 14, color: palette.danger),
+        ),
       ],
     ),
   );

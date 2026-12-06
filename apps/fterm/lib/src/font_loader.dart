@@ -19,6 +19,17 @@ const List<String> bundledSelectableFontFamilies = <String>[
   castPrimaryFontFamily,
   _mesloFontFamily,
 ];
+
+/// Returns the canonical bundled font family name matching [family]
+/// case-insensitively, or `null` when [family] is not a bundled selectable font.
+String? matchBundledFontFamily(String family) {
+  final lower = family.toLowerCase();
+  for (final bundled in bundledSelectableFontFamilies) {
+    if (bundled.toLowerCase() == lower) return bundled;
+  }
+  return null;
+}
+
 const String _symbolsNerdFontFamily = 'Symbols Nerd Font Mono';
 const String _notoColorEmojiFontFamily = 'Noto Color Emoji';
 const String _segoeUiEmojiFontFamily = 'Segoe UI Emoji';

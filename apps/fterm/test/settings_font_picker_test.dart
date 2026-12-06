@@ -460,7 +460,7 @@ void main() {
         expect(ws.activeFontSource, equals(FtermFontSource.google));
         expect(find.text('Retry'), findsNothing);
 
-        // Non-retryable error (e.g. notFound) hides Retry button.
+        // Non-retryable error (e.g. notFound) hides Retry button but shows Dismiss (L4).
         google.pendingByFamily.clear();
         google.nextError = const GoogleFontLoadException(
           family: 'Mono Google 1',
@@ -472,6 +472,11 @@ void main() {
         await tester.pump();
         expect(find.textContaining('Unknown font family'), findsOneWidget);
         expect(_k('settings-font-retry'), findsNothing);
+        expect(_k('settings-font-error-dismiss'), findsOneWidget);
+
+        await tester.tap(_k('settings-font-error-dismiss'));
+        await tester.pump();
+        expect(_k('settings-font-error'), findsNothing);
 
         await _disposeWorkspace(tester, ws);
       },
@@ -811,5 +816,227 @@ void main() {
         await tester.runAsync(ws.dispose);
       },
     );
+
+    testWidgets(
+      'initiallyExpanded defers ensureLoaded past initState and didUpdateWidget so sibling catalog listeners never throw during build (M4)',
+      (tester) async {
+        final sys1 = _FakeSystemFontService();
+        final ws1 = _buildWorkspace(
+          systemFontService: sys1,
+          googleFontService: _FakeGoogleFontService(),
+        );
+        final sys2 = _FakeSystemFontService();
+        final ws2 = _buildWorkspace(
+          systemFontService: sys2,
+          googleFontService: _FakeGoogleFontService(),
+        );
+        final palette = FtermOverlayPalette.fromTerminalTheme(
+          ws1.activeTerminalTheme,
+        );
+
+        // Put _CatalogSetStateSibling in a separate branch from _M4Host so
+        // _M4Host's dirty rebuild does not have _CatalogSetStateSibling as a
+        // descendant (matching real FtermShellScaffold sibling listeners).
+        late void Function(FtermWorkspaceController ws, bool show) updateHost;
+        late void Function(FtermWorkspaceController ws) updateSibling;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  _M4SiblingBranch(
+                    initialCatalog: ws1.fontCatalog,
+                    onReady: (updater) => updateSibling = updater,
+                  ),
+                  Expanded(
+                    child: _M4Host(
+                      initialWorkspace: ws1,
+                      palette: palette,
+                      onReady: (updater) => updateHost = updater,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        // Trigger mount of SettingsFontFamilyRow(initiallyExpanded: true) inside
+        // _M4Host's dirty rebuild while _M4SiblingBranch is NOT an ancestor descendant.
+        updateHost(ws1, true);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        await tester.pump();
+        expect(sys1.listCalls, equals(1));
+
+        // Switch sibling to ws2 first, then swap SettingsFontFamilyRow's workspace
+        // inside _M4Host's dirty rebuild (didUpdateWidget).
+        updateSibling(ws2);
+        await tester.pump();
+        updateHost(ws2, true);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        await tester.pump();
+        expect(sys2.listCalls, equals(1));
+
+        await _disposeWorkspace(tester, ws2);
+        await tester.runAsync(ws1.dispose);
+      },
+    );
+
+    testWidgets(
+      'memoizes filteredEntries across unrelated workspace updates while expanded (M9)',
+      (tester) async {
+        final sys = _FakeSystemFontService();
+        final google = _FakeGoogleFontService();
+        final ws = _buildWorkspace(
+          systemFontService: sys,
+          googleFontService: google,
+        );
+
+        await _pumpPickerHarness(tester, ws, initiallyExpanded: true);
+        await tester.pump();
+
+        final state = tester.state<SettingsFontFamilyRowState>(
+          find.byType(SettingsFontFamilyRow),
+        );
+        final beforeResize = state.debugFilteredEntries;
+        expect(beforeResize, isNotNull);
+        expect(beforeResize, isNotEmpty);
+
+        // Unrelated workspace update (changing font size) must keep the identical
+        // memoized filteredEntries list instead of re-filtering on every build.
+        ws.setFontSize(18.0);
+        await tester.pump();
+
+        final afterResize = state.debugFilteredEntries;
+        expect(identical(afterResize, beforeResize), isTrue);
+
+        // Changing query/filter invalidates the cache and produces a new list.
+        await tester.enterText(_k('settings-font-search'), 'Fira');
+        await tester.pump();
+        final afterSearch = state.debugFilteredEntries;
+        expect(identical(afterSearch, beforeResize), isFalse);
+        expect(afterSearch!.map((e) => e.family), equals(['Fira Code']));
+
+        await _disposeWorkspace(tester, ws);
+      },
+    );
   });
+}
+
+final class _M4SiblingBranch extends StatefulWidget {
+  final Listenable initialCatalog;
+  final void Function(void Function(FtermWorkspaceController)) onReady;
+
+  const _M4SiblingBranch({required this.initialCatalog, required this.onReady});
+
+  @override
+  State<_M4SiblingBranch> createState() => _M4SiblingBranchState();
+}
+
+final class _M4SiblingBranchState extends State<_M4SiblingBranch> {
+  late Listenable _catalog = widget.initialCatalog;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.onReady((ws) {
+      setState(() {
+        _catalog = ws.fontCatalog;
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      _CatalogSetStateSibling(catalog: _catalog);
+}
+
+final class _M4Host extends StatefulWidget {
+  final FtermWorkspaceController initialWorkspace;
+  final FtermOverlayPalette palette;
+  final void Function(void Function(FtermWorkspaceController, bool)) onReady;
+
+  const _M4Host({
+    required this.initialWorkspace,
+    required this.palette,
+    required this.onReady,
+  });
+
+  @override
+  State<_M4Host> createState() => _M4HostState();
+}
+
+final class _M4HostState extends State<_M4Host> {
+  late FtermWorkspaceController _ws = widget.initialWorkspace;
+  bool _showPicker = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.onReady((ws, show) {
+      setState(() {
+        _ws = ws;
+        _showPicker = show;
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    child: _showPicker
+        ? SettingsFontFamilyRow(
+            workspace: _ws,
+            palette: widget.palette,
+            isWeb: false,
+            initiallyExpanded: true,
+          )
+        : const SizedBox.shrink(),
+  );
+}
+
+final class _CatalogSetStateSibling extends StatefulWidget {
+  final Listenable catalog;
+
+  const _CatalogSetStateSibling({required this.catalog});
+
+  @override
+  State<_CatalogSetStateSibling> createState() =>
+      _CatalogSetStateSiblingState();
+}
+
+final class _CatalogSetStateSiblingState
+    extends State<_CatalogSetStateSibling> {
+  int _notifications = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.catalog.addListener(_onCatalogChanged);
+  }
+
+  @override
+  void didUpdateWidget(_CatalogSetStateSibling oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.catalog, widget.catalog)) {
+      oldWidget.catalog.removeListener(_onCatalogChanged);
+      widget.catalog.addListener(_onCatalogChanged);
+    }
+  }
+
+  void _onCatalogChanged() {
+    setState(() {
+      _notifications++;
+    });
+  }
+
+  @override
+  void dispose() {
+    widget.catalog.removeListener(_onCatalogChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text('n=$_notifications');
 }

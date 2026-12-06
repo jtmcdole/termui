@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -766,17 +767,33 @@ bool IsFontFamilyMonospace(IDWriteFontFamily* family) {
   return font1->IsMonospacedFont() != FALSE;
 }
 
-std::optional<flutter::EncodableList> QuerySystemFonts() {
+std::string FormatStepHresult(const char* step, HRESULT hr) {
+  char buffer[160];
+  std::snprintf(buffer, sizeof(buffer), "%s failed (HRESULT=0x%08lX).", step,
+                static_cast<unsigned long>(hr));
+  return std::string(buffer);
+}
+
+std::optional<flutter::EncodableList> QuerySystemFonts(
+    std::string* error_message) {
   Microsoft::WRL::ComPtr<IDWriteFactory> factory;
-  if (FAILED(DWriteCreateFactory(
-          DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-          reinterpret_cast<IUnknown**>(factory.GetAddressOf()))) ||
-      !factory) {
+  const HRESULT factory_hr = DWriteCreateFactory(
+      DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+      reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
+  if (FAILED(factory_hr) || !factory) {
+    if (error_message != nullptr) {
+      *error_message = FormatStepHresult("DWriteCreateFactory", factory_hr);
+    }
     return std::nullopt;
   }
   Microsoft::WRL::ComPtr<IDWriteFontCollection> collection;
-  if (FAILED(factory->GetSystemFontCollection(&collection, TRUE)) ||
-      !collection) {
+  const HRESULT collection_hr =
+      factory->GetSystemFontCollection(&collection, TRUE);
+  if (FAILED(collection_hr) || !collection) {
+    if (error_message != nullptr) {
+      *error_message =
+          FormatStepHresult("GetSystemFontCollection", collection_hr);
+    }
     return std::nullopt;
   }
   const UINT32 family_count = collection->GetFontFamilyCount();
@@ -891,10 +908,10 @@ bool FlutterWindow::OnCreate() {
           return;
         }
         if (call.method_name() == "listSystemFonts") {
-          auto fonts = QuerySystemFonts();
+          std::string error_message;
+          auto fonts = QuerySystemFonts(&error_message);
           if (!fonts.has_value()) {
-            result->Error("FONT_QUERY_FAILED",
-                          "DirectWrite system font collection unavailable.");
+            result->Error("FONT_QUERY_FAILED", error_message);
             return;
           }
           result->Success(flutter::EncodableValue(std::move(*fonts)));

@@ -145,21 +145,30 @@ void main() {
     expect(result.fonts, bundledFontCatalogEntries());
   });
 
-  test('PlatformException degrades cleanly to bundled fonts with discovery disabled', () async {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(testChannel, (call) async {
-          throw PlatformException(
-            code: 'FONT_QUERY_FAILED',
-            message: 'DirectWrite unavailable',
-          );
-        });
+  test(
+    'PlatformException is rethrown instead of disabling OS discovery (M2)',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(testChannel, (call) async {
+            throw PlatformException(
+              code: 'FONT_QUERY_FAILED',
+              message: 'DirectWrite unavailable',
+            );
+          });
 
-    const service = MethodChannelSystemFontService(channel: testChannel);
-    final result = await service.listFonts();
-
-    expect(result.osDiscoverySupported, isFalse);
-    expect(result.fonts, bundledFontCatalogEntries());
-  });
+      const service = MethodChannelSystemFontService(channel: testChannel);
+      await expectLater(
+        service.listFonts,
+        throwsA(
+          isA<PlatformException>().having(
+            (e) => e.code,
+            'code',
+            'FONT_QUERY_FAILED',
+          ),
+        ),
+      );
+    },
+  );
 
   test('non-list payload degrades cleanly to bundled fonts with discovery disabled', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
