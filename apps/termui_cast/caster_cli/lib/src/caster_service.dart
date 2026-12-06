@@ -141,6 +141,9 @@ final class CasterConfig {
   /// Optional custom PEM CA trust configuration for `wss://` and `https://`.
   final TlsClientConfig? tlsConfig;
 
+  /// Optional environment map used when expanding `~/` paths hermetically.
+  final Map<String, String>? environment;
+
   /// Whether to download `Microsoft.Windows.Console.ConPTY` (`conpty.dll` +
   /// `OpenConsole.exe`) on Windows if not already present locally.
   final bool downloadConPty;
@@ -192,6 +195,7 @@ final class CasterConfig {
     String? iapKeyFilePath,
     IapServiceAccountKey? iapServiceAccountKey,
     this.tlsConfig,
+    Map<String, String>? environment,
     this.downloadConPty = false,
     this.uploadEnabled = true,
     String? uploadDirPath,
@@ -216,6 +220,9 @@ final class CasterConfig {
              _normalizeOptionalString(iapKeyFilePath),
            ),
        uploadDirPath = _normalizeOptionalString(uploadDirPath),
+       environment = environment == null
+           ? null
+           : Map<String, String>.unmodifiable(environment),
        keepAliveOnHup = keepAliveOnHup ?? daemon,
        allowSpawn = allowSpawn ?? isInteractiveShellCommand(command),
        warnings = List<String>.unmodifiable(warnings),
@@ -720,6 +727,7 @@ final class CasterConfig {
       iapServiceAccount: iapAccount,
       iapKeyFilePath: iapKeyFile,
       tlsConfig: tlsConfig,
+      environment: environment,
       downloadConPty: downloadConPty,
       daemon: daemon,
       keepAliveOnHup: keepAliveOnHup,
@@ -1188,7 +1196,10 @@ final class CasterService {
           ? resolvedTokenProvider
           : null,
       httpClientFactory: useDefaultHttpProbe
-          ? _buildRevisionHttpClientFactory(config.tlsConfig)
+          ? _buildRevisionHttpClientFactory(
+              config.tlsConfig,
+              config.environment,
+            )
           : null,
       hasActiveUploadsProvider: _hasActiveUploads,
       onConnectAttempt: _onConnectAttempt,
@@ -1277,7 +1288,9 @@ final class CasterService {
       final tlsConfig = config.tlsConfig;
       final securityContext = tlsConfig == null
           ? null
-          : await tlsConfig.buildSecurityContext();
+          : await tlsConfig.buildSecurityContext(
+              environment: config.environment,
+            );
       return connectCastWebSocket(
         config.serverUri,
         headers: headers,
@@ -1288,10 +1301,12 @@ final class CasterService {
 
   static FutureOr<HttpClient> Function()? _buildRevisionHttpClientFactory(
     TlsClientConfig? tlsConfig,
+    Map<String, String>? environment,
   ) {
     if (tlsConfig == null) return null;
-    return () async =>
-        HttpClient(context: await tlsConfig.buildSecurityContext());
+    return () async => HttpClient(
+      context: await tlsConfig.buildSecurityContext(environment: environment),
+    );
   }
 
   static Uri _buildRevisionProbeUri(CasterConfig config) {

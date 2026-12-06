@@ -510,185 +510,329 @@ void main() {
     );
   });
 
-  group(
-    'CasterService and CasterSupervisor private-CA TLS without HttpOverrides',
-    () {
-      test(
-        'connects over wss:// with trusted CA, succeeds on async HEAD probe, and reconnects on revision bump',
-        () async {
-          check(HttpOverrides.current).isNull();
-          final relay = await _startPrivateTlsRelay(
-            certPath: certFile.path,
-            keyPath: keyFile.path,
-            initialRevision: 'rev-1',
-          );
-          addTearDown(relay.close);
+  group('CasterService and CasterSupervisor private-CA TLS without HttpOverrides', () {
+    test(
+      'connects over wss:// with trusted CA, succeeds on async HEAD probe, and reconnects on revision bump',
+      () async {
+        check(HttpOverrides.current).isNull();
+        final relay = await _startPrivateTlsRelay(
+          certPath: certFile.path,
+          keyPath: keyFile.path,
+          initialRevision: 'rev-1',
+        );
+        addTearDown(relay.close);
 
-          final pty = _FakePtySession();
-          final logs = <String>[];
-          final service = CasterService(
-            config: CasterConfig(
-              serverUri: relay.wssUri,
-              token: 'caster-secret',
-              sessionId: const SessionId('tls-probe-1'),
-              title: 'zsh',
-              tlsConfig: TlsClientConfig(caCertPath: caFile.path),
-              command: const <String>['zsh'],
-            ),
-            pty: pty,
-            revisionPollInterval: const Duration(milliseconds: 60),
-            onLog: logs.add,
-          );
-          addTearDown(() => service.stop(killPty: true));
-
-          await service.start();
-          final deadline = DateTime.now().add(const Duration(seconds: 5));
-          while (DateTime.now().isBefore(deadline)) {
-            if (service.stateMachine.isRegistered &&
-                service.stateMachine.connectedRevision == 'rev-1') {
-              break;
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 15));
-          }
-
-          check(service.stateMachine.isRegistered).isTrue();
-          check(service.stateMachine.connectedRevision).equals('rev-1');
-          check(relay.registeredSessions.length).equals(1);
-          check(relay.headMethods).isNotEmpty();
-
-          // Bump server revision and verify periodic async HEAD probe triggers reconnect.
-          relay.setRevision('rev-2');
-          final reconnectDeadline = DateTime.now().add(
-            const Duration(seconds: 5),
-          );
-          while (DateTime.now().isBefore(reconnectDeadline)) {
-            if (relay.registeredSessions.length >= 2 &&
-                service.stateMachine.connectedRevision == 'rev-2') {
-              break;
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 20));
-          }
-          check(relay.registeredSessions.length).isGreaterOrEqual(2);
-          check(service.stateMachine.connectedRevision).equals('rev-2');
-
-          await pty.finish(0);
-          check(
-            await service.done.timeout(const Duration(seconds: 3)),
-          ).equals(0);
-        },
-      );
-
-      test(
-        'rejects untrusted CA on wss:// handshake without HttpOverrides',
-        () async {
-          check(HttpOverrides.current).isNull();
-          final relay = await _startPrivateTlsRelay(
-            certPath: certFile.path,
-            keyPath: keyFile.path,
-          );
-          addTearDown(relay.close);
-
-          final pty = _FakePtySession();
-          final logs = <String>[];
-          final failed = Completer<void>();
-          final service = CasterService(
-            config: CasterConfig(
-              serverUri: relay.wssUri,
-              token: 'caster-secret',
-              sessionId: const SessionId('tls-untrusted-1'),
-              title: 'zsh',
-              tlsConfig: TlsClientConfig(caCertPath: otherCaFile.path),
-              command: const <String>['zsh'],
-            ),
-            pty: pty,
-            baseReconnectDelay: const Duration(seconds: 30),
-            onLog: (msg) {
-              logs.add(msg);
-              if (msg.contains('Connection attempt failed:') &&
-                  !failed.isCompleted) {
-                failed.complete();
-              }
-            },
-          );
-          addTearDown(() => service.stop(killPty: true));
-
-          await service.start();
-          await failed.future.timeout(const Duration(seconds: 5));
-          check(relay.registeredSessions).isEmpty();
-          check(logs.any((m) => m.contains('HandshakeException'))).isTrue();
-
-          await service.stop(killPty: true);
-          await service.done.timeout(const Duration(seconds: 3));
-        },
-      );
-
-      test(
-        'CasterSupervisor propagates tlsConfig to remotely spawned child shells',
-        () async {
-          check(HttpOverrides.current).isNull();
-          final relay = await _startPrivateTlsRelay(
-            certPath: certFile.path,
-            keyPath: keyFile.path,
-          );
-          addTearDown(relay.close);
-
-          final startedConfigs = <CasterConfig>[];
-          final startedPtys = <_FakePtySession>[];
-          final primaryConfig = CasterConfig(
+        final pty = _FakePtySession();
+        final logs = <String>[];
+        final service = CasterService(
+          config: CasterConfig(
             serverUri: relay.wssUri,
             token: 'caster-secret',
-            sessionId: const SessionId('tls-sup-primary'),
+            sessionId: const SessionId('tls-probe-1'),
             title: 'zsh',
             tlsConfig: TlsClientConfig(caCertPath: caFile.path),
-            command: const <String>['/bin/zsh'],
-          );
+            command: const <String>['zsh'],
+          ),
+          pty: pty,
+          revisionPollInterval: const Duration(milliseconds: 60),
+          onLog: logs.add,
+        );
+        addTearDown(() => service.stop(killPty: true));
 
-          final supervisor = CasterSupervisor(
-            primaryConfig: primaryConfig,
-            environment: const <String, String>{'SHELL': '/bin/sh'},
-            isWindows: false,
-            random: Random(42),
-            ptyStarter: (cfg) async {
-              startedConfigs.add(cfg);
-              final pty = _FakePtySession();
-              startedPtys.add(pty);
-              return pty;
-            },
-          );
-          addTearDown(() => supervisor.stop(killPty: true));
+        await service.start();
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (DateTime.now().isBefore(deadline)) {
+          if (service.stateMachine.isRegistered &&
+              service.stateMachine.connectedRevision == 'rev-1') {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+        }
 
-          check(await supervisor.start()).isTrue();
-          final primaryDeadline = DateTime.now().add(
-            const Duration(seconds: 5),
-          );
-          while (DateTime.now().isBefore(primaryDeadline)) {
-            if (relay.registeredSessions.contains(primaryConfig.sessionId)) {
-              break;
+        check(service.stateMachine.isRegistered).isTrue();
+        check(service.stateMachine.connectedRevision).equals('rev-1');
+        check(relay.registeredSessions.length).equals(1);
+        check(relay.headMethods).isNotEmpty();
+
+        // Bump server revision and verify periodic async HEAD probe triggers reconnect.
+        relay.setRevision('rev-2');
+        final reconnectDeadline = DateTime.now().add(
+          const Duration(seconds: 5),
+        );
+        while (DateTime.now().isBefore(reconnectDeadline)) {
+          if (relay.registeredSessions.length >= 2 &&
+              service.stateMachine.connectedRevision == 'rev-2') {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        check(relay.registeredSessions.length).isGreaterOrEqual(2);
+        check(service.stateMachine.connectedRevision).equals('rev-2');
+
+        await pty.finish(0);
+        check(await service.done.timeout(const Duration(seconds: 3))).equals(0);
+      },
+    );
+
+    test(
+      'rejects untrusted CA on wss:// handshake without HttpOverrides',
+      () async {
+        check(HttpOverrides.current).isNull();
+        final relay = await _startPrivateTlsRelay(
+          certPath: certFile.path,
+          keyPath: keyFile.path,
+        );
+        addTearDown(relay.close);
+
+        final pty = _FakePtySession();
+        final logs = <String>[];
+        final failed = Completer<void>();
+        final service = CasterService(
+          config: CasterConfig(
+            serverUri: relay.wssUri,
+            token: 'caster-secret',
+            sessionId: const SessionId('tls-untrusted-1'),
+            title: 'zsh',
+            tlsConfig: TlsClientConfig(caCertPath: otherCaFile.path),
+            command: const <String>['zsh'],
+          ),
+          pty: pty,
+          baseReconnectDelay: const Duration(seconds: 30),
+          onLog: (msg) {
+            logs.add(msg);
+            if (msg.contains('Connection attempt failed:') &&
+                !failed.isCompleted) {
+              failed.complete();
             }
-            await Future<void>.delayed(const Duration(milliseconds: 15));
-          }
-          check(relay.registeredSessions).contains(primaryConfig.sessionId);
+          },
+        );
+        addTearDown(() => service.stop(killPty: true));
 
-          relay.sendSpawn(primaryConfig.sessionId);
-          final spawnDeadline = DateTime.now().add(const Duration(seconds: 5));
-          while (DateTime.now().isBefore(spawnDeadline)) {
-            if (relay.registeredSessions.length >= 2) break;
-            await Future<void>.delayed(const Duration(milliseconds: 15));
-          }
+        await service.start();
+        await failed.future.timeout(const Duration(seconds: 5));
+        check(relay.registeredSessions).isEmpty();
+        check(logs.any((m) => m.contains('HandshakeException'))).isTrue();
 
-          check(startedConfigs.length).equals(2);
-          final childConfig = startedConfigs[1];
-          check(childConfig.tlsConfig).equals(primaryConfig.tlsConfig);
-          check(relay.registeredSessions).contains(childConfig.sessionId);
+        await service.stop(killPty: true);
+        await service.done.timeout(const Duration(seconds: 3));
+      },
+    );
 
-          for (final pty in startedPtys) {
-            await pty.finish(0);
+    test(
+      'CasterSupervisor propagates tlsConfig to remotely spawned child shells',
+      () async {
+        check(HttpOverrides.current).isNull();
+        final relay = await _startPrivateTlsRelay(
+          certPath: certFile.path,
+          keyPath: keyFile.path,
+        );
+        addTearDown(relay.close);
+
+        final startedConfigs = <CasterConfig>[];
+        final startedPtys = <_FakePtySession>[];
+        final primaryConfig = CasterConfig(
+          serverUri: relay.wssUri,
+          token: 'caster-secret',
+          sessionId: const SessionId('tls-sup-primary'),
+          title: 'zsh',
+          tlsConfig: TlsClientConfig(caCertPath: caFile.path),
+          command: const <String>['/bin/zsh'],
+        );
+
+        final supervisor = CasterSupervisor(
+          primaryConfig: primaryConfig,
+          environment: const <String, String>{'SHELL': '/bin/sh'},
+          isWindows: false,
+          random: Random(42),
+          ptyStarter: (cfg) async {
+            startedConfigs.add(cfg);
+            final pty = _FakePtySession();
+            startedPtys.add(pty);
+            return pty;
+          },
+        );
+        addTearDown(() => supervisor.stop(killPty: true));
+
+        check(await supervisor.start()).isTrue();
+        final primaryDeadline = DateTime.now().add(const Duration(seconds: 5));
+        while (DateTime.now().isBefore(primaryDeadline)) {
+          if (relay.registeredSessions.contains(primaryConfig.sessionId)) {
+            break;
           }
-          check(
-            await supervisor.done.timeout(const Duration(seconds: 3)),
-          ).equals(0);
-        },
-      );
-    },
-  );
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+        }
+        check(relay.registeredSessions).contains(primaryConfig.sessionId);
+
+        relay.sendSpawn(primaryConfig.sessionId);
+        final spawnDeadline = DateTime.now().add(const Duration(seconds: 5));
+        while (DateTime.now().isBefore(spawnDeadline)) {
+          if (relay.registeredSessions.length >= 2) break;
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+        }
+
+        check(startedConfigs.length).equals(2);
+        final childConfig = startedConfigs[1];
+        check(childConfig.tlsConfig).equals(primaryConfig.tlsConfig);
+        check(relay.registeredSessions).contains(childConfig.sessionId);
+
+        for (final pty in startedPtys) {
+          await pty.finish(0);
+        }
+        check(
+          await supervisor.done.timeout(const Duration(seconds: 3)),
+        ).equals(0);
+      },
+    );
+
+    test(
+      'preserves injected empty environment for ~/ca.pem in CasterService and CasterSupervisor without falling back to Platform.environment',
+      () async {
+        check(HttpOverrides.current).isNull();
+        final hostExpandedPath = expandHomePath(
+          '~/ca.pem',
+          environment: Platform.environment,
+        );
+        final requestedPaths = <String>[];
+        final rootZone = Zone.root;
+        final pty = _FakePtySession();
+        final failed = Completer<void>();
+
+        final noHomeConfig = CasterConfig.fromArgs(const <String>[
+          '--server',
+          'wss://127.0.0.1:1/v1/caster',
+          '--tls-ca=~/ca.pem',
+          '--',
+          'zsh',
+        ], environment: const <String, String>{})!;
+        check(noHomeConfig.environment).isNotNull().deepEquals(const {});
+        check(
+          () => noHomeConfig.environment!['HOME'] = '/tmp',
+        ).throws<UnsupportedError>();
+
+        await IOOverrides.runZoned(
+          () async {
+            final service = CasterService(
+              config: noHomeConfig,
+              pty: pty,
+              baseReconnectDelay: const Duration(seconds: 30),
+              onLog: (msg) {
+                if (msg.contains('Connection attempt failed:') &&
+                    !failed.isCompleted) {
+                  failed.complete();
+                }
+              },
+            );
+            addTearDown(() => service.stop(killPty: true));
+            await service.start();
+            await failed.future.timeout(const Duration(seconds: 5));
+            await service.stop(killPty: true);
+            await service.done.timeout(const Duration(seconds: 3));
+          },
+          createFile: (path) {
+            requestedPaths.add(path);
+            return rootZone.run(() => File(path));
+          },
+        );
+
+        check(requestedPaths).contains('~/ca.pem');
+        if (hostExpandedPath != '~/ca.pem') {
+          check(requestedPaths).not((it) => it.contains(hostExpandedPath));
+        }
+
+        // Also verify revision HTTP probe and CasterSupervisor child configs
+        // forward primaryConfig.environment hermetically.
+        final relay = await _startPrivateTlsRelay(
+          certPath: certFile.path,
+          keyPath: keyFile.path,
+        );
+        addTearDown(relay.close);
+
+        final relayPaths = <String>[];
+        final startedConfigs = <CasterConfig>[];
+        final startedPtys = <_FakePtySession>[];
+        final primaryConfig = CasterConfig.fromArgs(<String>[
+          '--server',
+          '${relay.wssUri}',
+          '--token',
+          'caster-secret',
+          '--tls-ca=~/ca.pem',
+          '--session-id',
+          'tls-env-primary',
+          '--',
+          '/bin/zsh',
+        ], environment: const <String, String>{})!;
+
+        await IOOverrides.runZoned(
+          () async {
+            final supervisor = CasterSupervisor(
+              primaryConfig: primaryConfig,
+              environment: const <String, String>{'SHELL': '/bin/sh'},
+              isWindows: false,
+              random: Random(7),
+              revisionPollInterval: const Duration(milliseconds: 60),
+              ptyStarter: (cfg) async {
+                startedConfigs.add(cfg);
+                final spawnedPty = _FakePtySession();
+                startedPtys.add(spawnedPty);
+                return spawnedPty;
+              },
+            );
+            addTearDown(() => supervisor.stop(killPty: true));
+
+            check(await supervisor.start()).isTrue();
+            final primaryDeadline = DateTime.now().add(
+              const Duration(seconds: 5),
+            );
+            while (DateTime.now().isBefore(primaryDeadline)) {
+              if (relay.registeredSessions.contains(primaryConfig.sessionId) &&
+                  relay.headMethods.isNotEmpty) {
+                break;
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 15));
+            }
+            check(relay.registeredSessions).contains(primaryConfig.sessionId);
+            check(relay.headMethods).isNotEmpty();
+
+            relay.sendSpawn(primaryConfig.sessionId);
+            final spawnDeadline = DateTime.now().add(
+              const Duration(seconds: 5),
+            );
+            while (DateTime.now().isBefore(spawnDeadline)) {
+              if (relay.registeredSessions.length >= 2) break;
+              await Future<void>.delayed(const Duration(milliseconds: 15));
+            }
+
+            check(startedConfigs.length).equals(2);
+            final childConfig = startedConfigs[1];
+            check(
+              childConfig.environment,
+            ).isNotNull().deepEquals(const <String, String>{});
+            check(relay.registeredSessions).contains(childConfig.sessionId);
+
+            for (final spawnedPty in startedPtys) {
+              await spawnedPty.finish(0);
+            }
+            check(
+              await supervisor.done.timeout(const Duration(seconds: 3)),
+            ).equals(0);
+          },
+          createFile: (path) {
+            relayPaths.add(path);
+            final resolved = path == '~/ca.pem' ? caFile.path : path;
+            return rootZone.run(() => File(resolved));
+          },
+        );
+
+        // Primary WS connect + primary HEAD probe + child WS connect >= 3 reads.
+        var literalCaReads = 0;
+        for (final path in relayPaths) {
+          if (path == '~/ca.pem') literalCaReads++;
+        }
+        check(literalCaReads).isGreaterOrEqual(3);
+        if (hostExpandedPath != '~/ca.pem') {
+          check(relayPaths).not((it) => it.contains(hostExpandedPath));
+        }
+      },
+    );
+  });
 }
