@@ -1,3 +1,7 @@
+## 0.5.4
+
+ - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).
+
 ## 0.5.3
 
  - **PERF**(fterm,termui_audio): cut desktop release size via arm64-only macOS, link-hook SoLoud pruning, stripped impellerc, and split symbols (#596).

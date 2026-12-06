@@ -1,3 +1,7 @@
+## 0.6.4
+
+ - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).
+
 ## 0.6.3
 
  - **PERF**(fterm): enable asyncLocalKittyMedia and handle pending async placeholders.

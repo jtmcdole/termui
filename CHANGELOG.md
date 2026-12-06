@@ -15,6 +15,48 @@ Packages with breaking changes:
 
 Packages with other changes:
 
+ - [`fterm` - `v0.11.1`](#fterm---v0111)
+ - [`termui_cast_client_core` - `v0.6.3`](#termui_cast_client_core---v063)
+ - [`termui_cast_protocol` - `v0.7.2`](#termui_cast_protocol---v072)
+ - [`termui_cast_server` - `v0.5.4`](#termui_cast_server---v054)
+ - [`termui_caster_cli` - `v0.6.4`](#termui_caster_cli---v064)
+
+---
+
+#### `fterm` - `v0.11.1`
+
+ - **FEAT**(fterm): support user-defined bundled, system, and Google fonts (#623).
+ - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).
+
+#### `termui_cast_client_core` - `v0.6.3`
+
+ - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).
+
+#### `termui_cast_protocol` - `v0.7.2`
+
+ - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).
+
+#### `termui_cast_server` - `v0.5.4`
+
+ - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).
+
+#### `termui_caster_cli` - `v0.6.4`
+
+ - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).
+
+
+## 2026-12-06
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
  - [`termui` - `v0.23.2`](#termui---v0232)
  - [`termui_flutter` - `v0.19.5`](#termui_flutter---v0195)
  - [`termui_pty` - `v0.17.4`](#termui_pty---v0174)
