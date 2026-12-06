@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 /// pair of this constant against the bumped `apps/fterm/pubspec.yaml` version
 /// and adds a refresh reminder to the release PR whenever a minor or major
 /// release advances ahead of these cards.
-const String whatsNewContentVersion = '0.10.1';
+const String whatsNewContentVersion = '0.11.1';
 
 /// Optional interactive footer rendered at the bottom of a [WhatsNewHighlight]
 /// card inside the What's New modal.
@@ -56,6 +56,34 @@ final class WhatsNewHighlight {
 /// [whatsNewContentVersion].
 const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
   WhatsNewHighlight(
+    id: 'custom-fonts',
+    icon: Icons.format_size,
+    title: 'Custom Bundled, System & Google Fonts',
+    description:
+        'Pick from bundled fonts, installed OS fonts, or Google Fonts '
+        'monospace families under Settings > Typography with a live specimen '
+        'preview and instant glyph-atlas hot-swap.',
+    action: .openSettings,
+  ),
+  WhatsNewHighlight(
+    id: 'tls-custom-ca-tokens',
+    icon: Icons.security_outlined,
+    title: 'In-App TLS, Custom CA Trust & Live Tokens',
+    description:
+        'Terminate HTTPS/WSS directly in termui_cast_server with ACME '
+        'HTTP-01 and live tokens.yaml reloads, and trust custom PEM CA '
+        'bundles on desktop from the Connect to Relay dialog.',
+  ),
+  WhatsNewHighlight(
+    id: 'linux-desktop-and-kitty',
+    icon: Icons.layers_outlined,
+    title: 'Linux Desktop Integration, Remote Shells & 16 MP Kitty',
+    description:
+        'Install the bundled Linux .desktop entry and icons, launch remote '
+        'shells from the Command Palette or + menu, and render up to 16 MP '
+        'Kitty images with configurable GPU cache and faster Windows startup.',
+  ),
+  WhatsNewHighlight(
     id: 'companion-binary-updates',
     icon: Icons.system_update_alt,
     title: 'Companion Binary Upgrades & Downloads',
@@ -63,25 +91,6 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
         'Portable desktop installs detect local bin/termui_cast and '
         'bin/termui_cast_server binaries to upgrade them alongside fterm, '
         'and let you download missing companions under Settings > Updates.',
-  ),
-  WhatsNewHighlight(
-    id: 'casted-kitty-graphics',
-    icon: Icons.cast_connected,
-    title: 'Remote Kitty Graphics & Animations (v10)',
-    description:
-        'Streams Kitty placements, cropping, animations, and local media '
-        'over termui_cast wire protocol v10 (0x1E) with automatic v9 relay '
-        'compatibility and local-vs-casted parity.',
-  ),
-  WhatsNewHighlight(
-    id: 'kitty-protocol-expansion',
-    icon: Icons.layers_outlined,
-    title: 'Expanded Kitty Protocol Support',
-    description:
-        'Renders 3-pass Kitty graphics layering, cropping, animations '
-        '(a=f/a/c), and OSC 66 scaled multi-cell text across GPU and WebGL2, '
-        'plus XTGETTCAP, DECRQSS, color stacks (OSC 30001 / CSI #P/#Q), and '
-        'DECSET 2048 resizes.',
   ),
   WhatsNewHighlight(
     id: 'command-palette',
@@ -93,16 +102,6 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
         'sliders, jump to scrollback lines or prompts (:), search history (%), '
         'or switch tabs and panes.',
     action: .openCommandPalette,
-  ),
-  WhatsNewHighlight(
-    id: 'blender-settings',
-    icon: Icons.tune,
-    title: 'Blender-Style Settings Overhaul & Live Search',
-    description:
-        'Navigate categorized sidebar panels with collapsible sections, '
-        'cross-category live search with per-section match badges, and unified '
-        'controls synced with the Command Palette.',
-    action: .openSettings,
   ),
   WhatsNewHighlight(
     id: 'shader-editor-estop',

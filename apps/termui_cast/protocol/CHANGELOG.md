@@ -1,3 +1,7 @@
+## 0.7.2
+
+ - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).
+
 ## 0.7.1
 
  - **FEAT**(fterm): add gcloud environment overrides and surface relay connect errors (#585).

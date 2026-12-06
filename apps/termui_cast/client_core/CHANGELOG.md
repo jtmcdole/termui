@@ -1,3 +1,7 @@
+## 0.6.3
+
+ - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).
+
 ## 0.6.2
 
  - Update a dependency to the latest release.

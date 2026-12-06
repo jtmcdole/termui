@@ -1,3 +1,8 @@
+## 0.11.1
+
+ - **FEAT**(fterm): support user-defined bundled, system, and Google fonts (#623).
+ - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).
+
 ## 0.11.0
 
 > Note: This release has breaking changes.
