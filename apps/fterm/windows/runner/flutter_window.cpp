@@ -1,6 +1,7 @@
 #include "flutter_window.h"
 
 #include <dwmapi.h>
+#include <dwrite_1.h>
 #include <dxgi.h>
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
@@ -15,6 +16,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -719,6 +721,86 @@ bool CopyPngToClipboard(HWND hwnd, const flutter::EncodableMap& args) {
   return ok;
 }
 
+std::optional<std::string> ReadFontFamilyName(IDWriteFontFamily* family) {
+  Microsoft::WRL::ComPtr<IDWriteLocalizedStrings> names;
+  if (FAILED(family->GetFamilyNames(&names)) || !names ||
+      names->GetCount() == 0) {
+    return std::nullopt;
+  }
+  UINT32 locale_index = 0;
+  BOOL exists = FALSE;
+  if (FAILED(names->FindLocaleName(L"en-us", &locale_index, &exists)) ||
+      !exists) {
+    locale_index = 0;
+  }
+  UINT32 length = 0;
+  if (FAILED(names->GetStringLength(locale_index, &length)) || length == 0 ||
+      length >= UNICODE_STRING_MAX_CHARS) {
+    return std::nullopt;
+  }
+  std::wstring wide_name(static_cast<size_t>(length) + 1, L'\0');
+  if (FAILED(names->GetString(locale_index, wide_name.data(), length + 1))) {
+    return std::nullopt;
+  }
+  std::string utf8_name = Utf8FromUtf16(wide_name.c_str());
+  if (utf8_name.empty()) {
+    return std::nullopt;
+  }
+  return utf8_name;
+}
+
+bool IsFontFamilyMonospace(IDWriteFontFamily* family) {
+  Microsoft::WRL::ComPtr<IDWriteFont> font;
+  if (FAILED(family->GetFirstMatchingFont(
+          DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+          DWRITE_FONT_STYLE_NORMAL, &font)) ||
+      !font) {
+    if (FAILED(family->GetFont(0, &font)) || !font) {
+      return false;
+    }
+  }
+  Microsoft::WRL::ComPtr<IDWriteFont1> font1;
+  if (FAILED(font.As(&font1)) || !font1) {
+    return false;
+  }
+  return font1->IsMonospacedFont() != FALSE;
+}
+
+std::optional<flutter::EncodableList> QuerySystemFonts() {
+  Microsoft::WRL::ComPtr<IDWriteFactory> factory;
+  if (FAILED(DWriteCreateFactory(
+          DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+          reinterpret_cast<IUnknown**>(factory.GetAddressOf()))) ||
+      !factory) {
+    return std::nullopt;
+  }
+  Microsoft::WRL::ComPtr<IDWriteFontCollection> collection;
+  if (FAILED(factory->GetSystemFontCollection(&collection, TRUE)) ||
+      !collection) {
+    return std::nullopt;
+  }
+  const UINT32 family_count = collection->GetFontFamilyCount();
+  flutter::EncodableList results;
+  results.reserve(family_count);
+  for (UINT32 i = 0; i < family_count; ++i) {
+    Microsoft::WRL::ComPtr<IDWriteFontFamily> family;
+    if (FAILED(collection->GetFontFamily(i, &family)) || !family ||
+        family->GetFontCount() == 0) {
+      continue;
+    }
+    const auto name = ReadFontFamilyName(family.Get());
+    if (!name.has_value()) {
+      continue;
+    }
+    flutter::EncodableMap entry;
+    entry[flutter::EncodableValue("family")] = flutter::EncodableValue(*name);
+    entry[flutter::EncodableValue("monospace")] =
+        flutter::EncodableValue(IsFontFamilyMonospace(family.Get()));
+    results.push_back(flutter::EncodableValue(std::move(entry)));
+  }
+  return results;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project,
@@ -806,6 +888,16 @@ bool FlutterWindow::OnCreate() {
           }
           result->Success(
               flutter::EncodableValue(CopyPngToClipboard(GetHandle(), *args)));
+          return;
+        }
+        if (call.method_name() == "listSystemFonts") {
+          const auto fonts = QuerySystemFonts();
+          if (!fonts.has_value()) {
+            result->Error("FONT_QUERY_FAILED",
+                          "DirectWrite system font collection unavailable.");
+            return;
+          }
+          result->Success(flutter::EncodableValue(*fonts));
           return;
         }
         result->NotImplemented();
