@@ -597,15 +597,23 @@ final class _MeteredWebSocketSocket extends Stream<Uint8List>
 }
 
 /// Connects to a `ws://` or `wss://` [uri] with uncompressed frames, optional
-/// HTTP upgrade [headers], and [maxPayloadLength] enforcement.
+/// HTTP upgrade [headers], optional TLS [securityContext], and
+/// [maxPayloadLength] enforcement.
 Future<StreamChannel<Uint8List>> connectCastWebSocket(
   Uri uri, {
   Map<String, Object>? headers,
   int maxPayloadLength = BufferFrameCodec.maxFrameBytes,
   Duration timeout = const Duration(seconds: 10),
   Duration pingInterval = const Duration(seconds: 20),
+  SecurityContext? securityContext,
 }) async {
-  final client = HttpClient()..connectionTimeout = timeout;
+  if (securityContext != null && uri.scheme != 'wss') {
+    throw const FormatException(
+      'Custom TLS securityContext requires a wss:// server URI.',
+    );
+  }
+  final client = HttpClient(context: securityContext)
+    ..connectionTimeout = timeout;
   var canceled = false;
   final openFuture = _openUpgradedClientWebSocket(
     client,

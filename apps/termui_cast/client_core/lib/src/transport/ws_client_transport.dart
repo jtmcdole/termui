@@ -27,6 +27,9 @@ final class WsClientTransport {
   /// Optional Cloud Run IAP bearer token provider (`dart:io` `wss://` only).
   final IapTokenProvider? iapTokenProvider;
 
+  /// Optional custom PEM CA certificate path (`dart:io` `wss://` only).
+  final String? tlsCaPath;
+
   final ClientChannelFactory? _customChannelFactory;
   final ClientChannelFactory _channelFactory;
   final StreamController<CastMessage> _messages =
@@ -49,6 +52,7 @@ final class WsClientTransport {
     String token = '',
     bool enableShaderFrames = true,
     IapTokenProvider? iapTokenProvider,
+    String? tlsCaPath,
     ClientChannelFactory? channelFactory,
   }) {
     final resolvedUri = _validateServerUri(serverUri);
@@ -57,17 +61,25 @@ final class WsClientTransport {
         'Cloud Run IAP authentication requires a wss:// server URI.',
       );
     }
+    final normalizedTlsCaPath = _normalizeOptionalTlsCaPath(tlsCaPath);
+    if (normalizedTlsCaPath != null && resolvedUri.scheme != 'wss') {
+      throw const FormatException(
+        'Custom TLS CA certificate requires a wss:// server URI.',
+      );
+    }
     return WsClientTransport._(
       serverUri: resolvedUri,
       token: token,
       enableShaderFrames: enableShaderFrames,
       iapTokenProvider: iapTokenProvider,
+      tlsCaPath: normalizedTlsCaPath,
       customChannelFactory: channelFactory,
       channelFactory:
           channelFactory ??
           (() => openPlatformClientWebSocket(
             resolvedUri,
             iapTokenProvider: iapTokenProvider,
+            tlsCaPath: normalizedTlsCaPath,
           )),
     );
   }
@@ -77,18 +89,22 @@ final class WsClientTransport {
     required this.token,
     required this.enableShaderFrames,
     required this.iapTokenProvider,
+    required this.tlsCaPath,
     required ClientChannelFactory? customChannelFactory,
     required ClientChannelFactory channelFactory,
   }) : _customChannelFactory = customChannelFactory,
        _channelFactory = channelFactory;
 
   /// Creates a fresh transport targeting [endpoint], preserving any injected
-  /// channel factory seam or compatible `wss://` IAP signer unless
-  /// [replaceIapTokenProvider] is `true`.
+  /// channel factory seam, compatible `wss://` IAP signer unless
+  /// [replaceIapTokenProvider] is `true`, and `wss://` custom TLS CA path
+  /// unless [replaceTlsCaPath] is `true`.
   WsClientTransport copyWithEndpoint(
     CastEndpoint endpoint, {
     IapTokenProvider? iapTokenProvider,
     bool replaceIapTokenProvider = false,
+    String? tlsCaPath,
+    bool replaceTlsCaPath = false,
   }) {
     if (!replaceIapTokenProvider && iapTokenProvider != null) {
       throw ArgumentError.value(
@@ -97,39 +113,85 @@ final class WsClientTransport {
         'Requires replaceIapTokenProvider: true.',
       );
     }
-    final resolvedUri = _validateServerUri(endpoint.serverUri);
-    final IapTokenProvider? nextIapProvider;
-    if (replaceIapTokenProvider) {
-      if (iapTokenProvider != null && resolvedUri.scheme != 'wss') {
-        throw const FormatException(
-          'Cloud Run IAP authentication requires a wss:// server URI.',
-        );
-      }
-      nextIapProvider = iapTokenProvider;
-    } else {
-      nextIapProvider =
-          this.iapTokenProvider != null &&
-              resolvedUri.scheme == 'wss' &&
-              serverUri.scheme == 'wss' &&
-              TokenAuthenticator.iapAudienceForWebSocketUri(resolvedUri) ==
-                  TokenAuthenticator.iapAudienceForWebSocketUri(serverUri)
-          ? this.iapTokenProvider
-          : null;
+    if (!replaceTlsCaPath && tlsCaPath != null) {
+      throw ArgumentError.value(
+        tlsCaPath,
+        'tlsCaPath',
+        'Requires replaceTlsCaPath: true.',
+      );
     }
+    final resolvedUri = _validateServerUri(endpoint.serverUri);
+    final nextIapProvider = _resolveNextIapProvider(
+      resolvedUri: resolvedUri,
+      iapTokenProvider: iapTokenProvider,
+      replaceIapTokenProvider: replaceIapTokenProvider,
+    );
+    final nextTlsCaPath = _resolveNextTlsCaPath(
+      resolvedUri: resolvedUri,
+      tlsCaPath: tlsCaPath,
+      replaceTlsCaPath: replaceTlsCaPath,
+    );
     final customFactory = _customChannelFactory;
     return WsClientTransport._(
       serverUri: resolvedUri,
       token: endpoint.token,
       enableShaderFrames: enableShaderFrames,
       iapTokenProvider: nextIapProvider,
+      tlsCaPath: nextTlsCaPath,
       customChannelFactory: customFactory,
       channelFactory:
           customFactory ??
           (() => openPlatformClientWebSocket(
             resolvedUri,
             iapTokenProvider: nextIapProvider,
+            tlsCaPath: nextTlsCaPath,
           )),
     );
+  }
+
+  IapTokenProvider? _resolveNextIapProvider({
+    required Uri resolvedUri,
+    required IapTokenProvider? iapTokenProvider,
+    required bool replaceIapTokenProvider,
+  }) {
+    if (replaceIapTokenProvider) {
+      if (iapTokenProvider != null && resolvedUri.scheme != 'wss') {
+        throw const FormatException(
+          'Cloud Run IAP authentication requires a wss:// server URI.',
+        );
+      }
+      return iapTokenProvider;
+    }
+    final canInherit =
+        this.iapTokenProvider != null &&
+        resolvedUri.scheme == 'wss' &&
+        serverUri.scheme == 'wss' &&
+        TokenAuthenticator.iapAudienceForWebSocketUri(resolvedUri) ==
+            TokenAuthenticator.iapAudienceForWebSocketUri(serverUri);
+    return canInherit ? this.iapTokenProvider : null;
+  }
+
+  String? _resolveNextTlsCaPath({
+    required Uri resolvedUri,
+    required String? tlsCaPath,
+    required bool replaceTlsCaPath,
+  }) {
+    if (replaceTlsCaPath) {
+      final normalized = _normalizeOptionalTlsCaPath(tlsCaPath);
+      if (normalized != null && resolvedUri.scheme != 'wss') {
+        throw const FormatException(
+          'Custom TLS CA certificate requires a wss:// server URI.',
+        );
+      }
+      return normalized;
+    }
+    return resolvedUri.scheme == 'wss' ? this.tlsCaPath : null;
+  }
+
+  static String? _normalizeOptionalTlsCaPath(String? path) {
+    if (path == null) return null;
+    final trimmed = path.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   static Uri _validateServerUri(Uri? uri) {

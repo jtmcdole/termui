@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:checks/checks.dart';
+import 'package:crypto/crypto.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:test/test.dart';
 
@@ -630,6 +632,206 @@ void main() {
         check(loopbackAuth.requiresToken(.client)).isFalse();
         check(loopbackAuth.verify(.caster, '')).isTrue();
         check(loopbackAuth.verify(.client, 'anything')).isTrue();
+        check(
+          loopbackAuth.authenticate(.caster, ''),
+        ).equals(AuthMatch.unrestricted);
+        check(
+          loopbackAuth.authenticate(.client, 'anything'),
+        ).equals(AuthMatch.unrestricted);
+        check(loopbackAuth.isDigestActive(.caster, null)).isTrue();
+      },
+    );
+
+    test(
+      'single-token constructor assigns default label and sha256 fingerprint',
+      () {
+        final auth = TokenAuthenticator(
+          casterToken: 'test',
+          clientToken: 'viewer-secret',
+        );
+        final match = auth.authenticate(.caster, 'test');
+        check(match).isNotNull();
+        check(match!.label).equals('default');
+        check(match.isUnrestricted).isFalse();
+        // SHA-256('test') begins with 9f86d081.
+        check(match.fingerprint).equals('sha256:9f86d081');
+        check(match.digest).isNotNull();
+        check(match.digest!.length).equals(32);
+        check(auth.isDigestActive(.caster, match.digest)).isTrue();
+        check(auth.isDigestActive(.client, match.digest)).isFalse();
+      },
+    );
+
+    test('parseDigestOrPlaintext handles plaintext and sha256:<64-hex>', () {
+      final expectedBytes = Uint8List.fromList(
+        sha256.convert(utf8.encode('test')).bytes,
+      );
+      check(
+        TokenAuthenticator.parseDigestOrPlaintext('test'),
+      ).deepEquals(expectedBytes);
+
+      const lowerHex =
+          '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08';
+      final upperHex = lowerHex.toUpperCase();
+      check(
+        TokenAuthenticator.parseDigestOrPlaintext('sha256:$lowerHex'),
+      ).deepEquals(expectedBytes);
+      check(
+        TokenAuthenticator.parseDigestOrPlaintext('sha256:$upperHex'),
+      ).deepEquals(expectedBytes);
+
+      check(
+        () => TokenAuthenticator.parseDigestOrPlaintext(''),
+      ).throws<FormatException>();
+      check(
+        () => TokenAuthenticator.parseDigestOrPlaintext('   '),
+      ).throws<FormatException>();
+      check(
+        () => TokenAuthenticator.parseDigestOrPlaintext('sha256:9f86d081'),
+      ).throws<FormatException>();
+      check(
+        () => TokenAuthenticator.parseDigestOrPlaintext('sha256:${'z' * 64}'),
+      ).throws<FormatException>();
+    });
+
+    test('AuthMatch and AllowDigestsRolePolicy validate invariants', () {
+      check(AuthMatch.unrestricted.isUnrestricted).isTrue();
+      check(AuthMatch.unrestricted.digest).isNull();
+      check(AuthMatch.unrestricted.label).equals('unrestricted');
+      check(AuthMatch.unrestricted.fingerprint).equals('unrestricted');
+
+      final d1 = TokenAuthenticator.parseDigestOrPlaintext('test');
+      final d2 = TokenAuthenticator.parseDigestOrPlaintext('other');
+      final matchA = AuthMatch(label: 'alice', digest: d1);
+      final matchB = AuthMatch(label: 'alice', digest: Uint8List.fromList(d1));
+      final matchDiffLabel = AuthMatch(label: 'bob', digest: d1);
+      final matchDiffDigest = AuthMatch(label: 'alice', digest: d2);
+      check(matchA).equals(matchB);
+      check(matchA.hashCode).equals(matchB.hashCode);
+      check(matchA).not((it) => it.equals(matchDiffLabel));
+      check(matchA).not((it) => it.equals(matchDiffDigest));
+      check(matchA).not((it) => it.equals(AuthMatch.unrestricted));
+      check(AuthMatch.unrestricted).not((it) => it.equals(matchA));
+      check(
+        AuthMatch.unrestricted.hashCode,
+      ).equals(Object.hash('unrestricted', 'unrestricted', null));
+      check(
+        '$matchA',
+      ).equals('AuthMatch(label: alice, fingerprint: sha256:9f86d081)');
+
+      check(
+        () => AuthMatch(label: '', digest: Uint8List(32)),
+      ).throws<ArgumentError>();
+      check(
+        () => AuthMatch(label: 'bad', digest: Uint8List(16)),
+      ).throws<ArgumentError>();
+      check(
+        () => AllowDigestsRolePolicy(<String, Uint8List>{'': Uint8List(32)}),
+      ).throws<ArgumentError>();
+      check(
+        () =>
+            AllowDigestsRolePolicy(<String, Uint8List>{'short': Uint8List(12)}),
+      ).throws<ArgumentError>();
+    });
+
+    test(
+      'TokenAuthenticator.fromPolicies enforces Unrestricted, DenyAll, and AllowDigests policies and rotation eviction',
+      () {
+        final aliceDigest = TokenAuthenticator.parseDigestOrPlaintext(
+          'alice-secret',
+        );
+        final bobDigest = TokenAuthenticator.parseDigestOrPlaintext(
+          'sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+        );
+
+        final authV1 = TokenAuthenticator.fromPolicies(
+          casterPolicy: AllowDigestsRolePolicy(<String, Uint8List>{
+            'alice-mac': aliceDigest,
+            'bob-linux': bobDigest,
+          }),
+          clientPolicy: const UnrestrictedRolePolicy(),
+        );
+
+        check(authV1.requiresToken(.caster)).isTrue();
+        check(authV1.requiresToken(.client)).isFalse();
+
+        final aliceMatch = authV1.authenticate(.caster, 'alice-secret');
+        check(aliceMatch).isNotNull();
+        check(aliceMatch!.label).equals('alice-mac');
+        check(aliceMatch.fingerprint).startsWith('sha256:');
+        check(aliceMatch.fingerprint.length).equals(15);
+
+        final bobMatch = authV1.authenticate(.caster, 'test');
+        check(bobMatch).isNotNull();
+        check(bobMatch!.label).equals('bob-linux');
+        check(bobMatch.fingerprint).equals('sha256:9f86d081');
+
+        check(authV1.authenticate(.caster, 'wrong')).isNull();
+        check(authV1.verify(.caster, 'wrong')).isFalse();
+        check(authV1.verify(.caster, 'test')).isTrue();
+
+        final proxyMatch = authV1.authenticate(.client, '');
+        check(proxyMatch).equals(AuthMatch.unrestricted);
+        check(authV1.isDigestActive(.client, null)).isTrue();
+        check(authV1.isDigestActive(.caster, null)).isFalse();
+        check(authV1.isDigestActive(.caster, Uint8List(10))).isFalse();
+        check(authV1.isDigestActive(.caster, aliceMatch.digest)).isTrue();
+        check(authV1.isDigestActive(.caster, bobMatch.digest)).isTrue();
+
+        // Rotate alice's token, keep bob, keep client unrestricted.
+        final aliceNewDigest = TokenAuthenticator.parseDigestOrPlaintext(
+          'alice-rotated',
+        );
+        final authV2 = TokenAuthenticator.fromPolicies(
+          casterPolicy: AllowDigestsRolePolicy(<String, Uint8List>{
+            'alice-mac': aliceNewDigest,
+            'bob-linux': bobDigest,
+          }),
+          clientPolicy: const UnrestrictedRolePolicy(),
+        );
+        check(authV2.isDigestActive(.caster, aliceMatch.digest)).isFalse();
+        check(authV2.isDigestActive(.caster, bobMatch.digest)).isTrue();
+        check(authV2.isDigestActive(.client, null)).isTrue();
+
+        // Fail-closed DenyAllRolePolicy rejects everyone and deactivates digests.
+        final authDenyAll = TokenAuthenticator.fromPolicies(
+          casterPolicy: const DenyAllRolePolicy(),
+          clientPolicy: const DenyAllRolePolicy(),
+        );
+        check(authDenyAll.requiresToken(.caster)).isTrue();
+        check(authDenyAll.requiresToken(.client)).isTrue();
+        check(authDenyAll.authenticate(.caster, 'test')).isNull();
+        check(authDenyAll.authenticate(.client, '')).isNull();
+        check(authDenyAll.isDigestActive(.caster, bobMatch.digest)).isFalse();
+        check(authDenyAll.isDigestActive(.client, null)).isFalse();
+      },
+    );
+
+    test(
+      'constantTimeEquals32 enforces 32-byte lengths and constant-time equality',
+      () {
+        final expected = Uint8List.fromList(List<int>.generate(32, (i) => i));
+        final equal = Uint8List.fromList(List<int>.generate(32, (i) => i));
+        final singleBitMismatch = Uint8List.fromList(expected)..[31] ^= 0x01;
+
+        check(
+          TokenAuthenticator.constantTimeEquals32(expected, equal),
+        ).isTrue();
+        check(
+          TokenAuthenticator.constantTimeEquals32(expected, singleBitMismatch),
+        ).isFalse();
+        check(
+          TokenAuthenticator.constantTimeEquals32(Uint8List(31), Uint8List(32)),
+        ).isFalse();
+        check(
+          TokenAuthenticator.constantTimeEquals32(Uint8List(32), Uint8List(16)),
+        ).isFalse();
+        check(
+          TokenAuthenticator.constantTimeEquals32(Uint8List(0), Uint8List(0)),
+        ).isFalse();
+        check(
+          TokenAuthenticator.constantTimeEquals32(expected, Uint8List(0)),
+        ).isFalse();
       },
     );
   });

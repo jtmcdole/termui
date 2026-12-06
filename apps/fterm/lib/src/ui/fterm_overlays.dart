@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:file_selector/file_selector.dart' show XTypeGroup, openFile;
 import 'package:flutter/foundation.dart' show TargetPlatform, listEquals;
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as path;
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
@@ -20,6 +22,25 @@ import 'palette/fterm_command_palette_overlay.dart';
 import 'settings/fterm_settings_overlay.dart';
 import 'whats_new_catalog.dart';
 
+/// Async file picker callback returning a selected PEM/CRT/CER CA bundle path
+/// or `null` when the user cancels.
+typedef TlsCaFilePicker = Future<String?> Function({String? initialDirectory});
+
+/// Opens the native OS file picker filtered for TLS CA certificate files.
+Future<String?> pickTlsCaCertificatePath({String? initialDirectory}) async {
+  const certGroup = XTypeGroup(
+    label: 'TLS CA Certificates',
+    extensions: <String>['pem', 'crt', 'cer'],
+  );
+  const allFilesGroup = XTypeGroup(label: 'All files');
+  final picked = await openFile(
+    acceptedTypeGroups: const <XTypeGroup>[certGroup, allFilesGroup],
+    initialDirectory: initialDirectory,
+    confirmButtonText: 'Select CA',
+  );
+  return picked?.path;
+}
+
 /// Modal overlays rendered over the terminal workspace when [FtermOverlay] !=
 /// [FtermOverlay.none].
 final class FtermOverlayHost extends StatelessWidget {
@@ -28,6 +49,9 @@ final class FtermOverlayHost extends StatelessWidget {
 
   /// External URL launcher invoked for release links.
   final UrlOpener onOpenUrl;
+
+  /// Native file picker invoked from the Connect overlay for custom TLS CA certs.
+  final TlsCaFilePicker onPickTlsCaFile;
 
   /// Whether this host renders in Web mode (hides native desktop update UI).
   final bool isWeb;
@@ -44,6 +68,7 @@ final class FtermOverlayHost extends StatelessWidget {
     super.key,
     required this.workspace,
     this.onOpenUrl = openExternalUrl,
+    this.onPickTlsCaFile = pickTlsCaCertificatePath,
     this.isWeb = false,
     this.platformOverride,
     this.onCaptureScreenshot,
@@ -127,6 +152,7 @@ final class FtermOverlayHost extends StatelessWidget {
                       FtermOverlay.connect => _ConnectOverlay(
                         workspace: workspace,
                         palette: palette,
+                        onPickTlsCaFile: onPickTlsCaFile,
                       ),
                       FtermOverlay.sessionPicker => _SessionPickerOverlay(
                         workspace: workspace,
@@ -338,11 +364,76 @@ Widget buildFtermOverlayHeader({
 
 enum _ConnectIapMode { none, serviceAccount, keyFile }
 
+final class _ConnectTlsCaRow extends StatelessWidget {
+  final FtermOverlayPalette palette;
+  final TextEditingController controller;
+  final bool enabled;
+  final VoidCallback onBrowse;
+  final VoidCallback onSubmit;
+
+  const _ConnectTlsCaRow({
+    required this.palette,
+    required this.controller,
+    required this.enabled,
+    required this.onBrowse,
+    required this.onSubmit,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = palette;
+    return Row(
+      children: [
+        Expanded(
+          child: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: controller,
+            builder: (_, value, _) => TextField(
+              key: const ValueKey('connect-tls-ca-field'),
+              controller: controller,
+              decoration: _ConnectOverlayState._inputDeco(
+                'Custom TLS CA Certificate (optional, wss://)',
+                p,
+                hint: 'Select ca.pem...',
+                suffixIcon: value.text.isEmpty
+                    ? null
+                    : IconButton(
+                        key: const ValueKey('connect-tls-ca-clear'),
+                        tooltip: 'Clear CA certificate path',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 28,
+                          height: 28,
+                        ),
+                        icon: Icon(Icons.close, size: 14, color: p.muted),
+                        onPressed: enabled ? controller.clear : null,
+                      ),
+              ),
+              onSubmitted: (_) => onSubmit(),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        OutlinedButton.icon(
+          key: const ValueKey('connect-tls-ca-browse'),
+          onPressed: enabled ? onBrowse : null,
+          icon: const Icon(Icons.folder_open, size: 14),
+          label: const Text('Browse'),
+        ),
+      ],
+    );
+  }
+}
+
 final class _ConnectOverlay extends StatefulWidget {
   final FtermWorkspaceController workspace;
   final FtermOverlayPalette palette;
+  final TlsCaFilePicker onPickTlsCaFile;
 
-  const _ConnectOverlay({required this.workspace, required this.palette});
+  const _ConnectOverlay({
+    required this.workspace,
+    required this.palette,
+    required this.onPickTlsCaFile,
+  });
 
   @override
   State<_ConnectOverlay> createState() => _ConnectOverlayState();
@@ -352,6 +443,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
   late final TextEditingController _urlCtrl;
   late final TextEditingController _clientTokenCtrl;
   late final TextEditingController _casterTokenCtrl;
+  late final TextEditingController _tlsCaCtrl;
   late final TextEditingController _iapSaCtrl;
   late final TextEditingController _iapKeyCtrl;
   late final TextEditingController _gcloudPathCtrl;
@@ -360,6 +452,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
   String? _probedGcloudPath;
   String? _validationError;
   bool _submitting = false;
+  bool _pickingCaFile = false;
 
   @override
   void initState() {
@@ -368,6 +461,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     _urlCtrl = TextEditingController(text: ws.activeRelayUri.toString());
     _clientTokenCtrl = TextEditingController(text: ws.activeClientToken);
     _casterTokenCtrl = TextEditingController(text: ws.activeCasterToken);
+    _tlsCaCtrl = TextEditingController(text: ws.activeTlsCaPath);
     _iapSaCtrl = TextEditingController(text: ws.activeIapServiceAccount);
     _iapKeyCtrl = TextEditingController(text: ws.activeIapKeyFilePath);
     _gcloudPathCtrl = TextEditingController(text: ws.activeGcloudPath);
@@ -391,6 +485,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     _urlCtrl.dispose();
     _clientTokenCtrl.dispose();
     _casterTokenCtrl.dispose();
+    _tlsCaCtrl.dispose();
     _iapSaCtrl.dispose();
     _iapKeyCtrl.dispose();
     _gcloudPathCtrl.dispose();
@@ -454,8 +549,53 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     }
   }
 
+  static String? _initialTlsCaPickerDirectory(String rawPath) {
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty ||
+        trimmed == '~' ||
+        trimmed.startsWith('~/') ||
+        trimmed.startsWith(r'~\')) {
+      return null;
+    }
+    final isWindowsPath =
+        trimmed.contains(r'\') || (trimmed.length >= 2 && trimmed[1] == ':');
+    final ctx = isWindowsPath ? path.windows : path.posix;
+    final dir = ctx.dirname(trimmed);
+    if (dir.isEmpty || dir == '.' || dir == trimmed) return null;
+    return dir;
+  }
+
+  Future<void> _browseTlsCaFile() async {
+    if (_pickingCaFile || _submitting) return;
+    setState(() {
+      _pickingCaFile = true;
+      _validationError = null;
+    });
+    try {
+      final picked = await widget.onPickTlsCaFile(
+        initialDirectory: _initialTlsCaPickerDirectory(_tlsCaCtrl.text),
+      );
+      if (!mounted) return;
+      final trimmed = picked?.trim();
+      if (trimmed != null && trimmed.isNotEmpty) {
+        _tlsCaCtrl.value = TextEditingValue(
+          text: trimmed,
+          selection: TextSelection.collapsed(offset: trimmed.length),
+        );
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() => _validationError = 'Failed to select CA file: $e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _pickingCaFile = false);
+      }
+    }
+  }
+
   Future<void> _submit() async {
-    if (_submitting) return;
+    if (_submitting || _pickingCaFile) return;
     final Uri parsed;
     final ({
       String? serviceAccount,
@@ -484,6 +624,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
         iapKeyFilePath: iapFields.keyFilePath,
         gcloudPath: iapFields.gcloudPath,
         gcloudEnvironment: iapFields.gcloudEnvironment,
+        tlsCaPath: widget.workspace.isDesktopHost ? _tlsCaCtrl.text : null,
       );
     } on FormatException catch (e) {
       if (mounted) {
@@ -513,7 +654,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
             ClientConnectionState.authenticated ||
         remoteCount > 0;
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       child: FocusTraversalGroup(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -525,10 +666,10 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
               onClose: widget.workspace.dismissOverlay,
             ),
             if (statusMsg != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               Text(statusMsg, style: TextStyle(color: p.danger, fontSize: 11)),
             ],
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             TextField(
               key: const ValueKey('connect-url-field'),
               controller: _urlCtrl,
@@ -539,7 +680,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
               ),
               onSubmitted: (_) => unawaited(_submit()),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             TextField(
               key: const ValueKey('connect-token-field'),
               controller: _clientTokenCtrl,
@@ -548,7 +689,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
               onSubmitted: (_) => unawaited(_submit()),
             ),
             if (widget.workspace.isDesktopHost) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               TextField(
                 key: const ValueKey('connect-caster-token-field'),
                 controller: _casterTokenCtrl,
@@ -559,7 +700,15 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
                 ),
                 onSubmitted: (_) => unawaited(_submit()),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
+              _ConnectTlsCaRow(
+                palette: p,
+                controller: _tlsCaCtrl,
+                enabled: !_submitting && !_pickingCaFile,
+                onBrowse: () => unawaited(_browseTlsCaFile()),
+                onSubmit: () => unawaited(_submit()),
+              ),
+              const SizedBox(height: 10),
               _ConnectIapSection(
                 palette: p,
                 mode: _iapMode,
@@ -576,7 +725,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
                 onSubmit: () => unawaited(_submit()),
               ),
             ],
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             Wrap(
               alignment: WrapAlignment.end,
               spacing: 8,
@@ -596,7 +745,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
                 ),
                 FilledButton(
                   key: const ValueKey('connect-submit-button'),
-                  onPressed: _submitting ? null : _submit,
+                  onPressed: _submitting || _pickingCaFile ? null : _submit,
                   child: Text(_submitting ? 'Connecting...' : 'Connect'),
                 ),
               ],
@@ -611,12 +760,16 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     String label,
     FtermOverlayPalette p, {
     String? hint,
+    Widget? suffixIcon,
   }) => InputDecoration(
     labelText: label,
     hintText: hint,
+    suffixIcon: suffixIcon,
+    suffixIconConstraints: const BoxConstraints.tightFor(width: 32, height: 32),
     labelStyle: TextStyle(color: p.muted, fontSize: 11),
     hintStyle: TextStyle(color: p.muted.withValues(alpha: 0.6), fontSize: 11),
     isDense: true,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
     border: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
     enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
   );
@@ -687,7 +840,7 @@ final class _ConnectIapSection extends StatelessWidget {
           ],
         ),
         if (mode == _ConnectIapMode.serviceAccount) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           TextField(
             key: const ValueKey('connect-iap-sa-field'),
             controller: saController,
@@ -698,7 +851,7 @@ final class _ConnectIapSection extends StatelessWidget {
             ),
             onSubmitted: (_) => onSubmit(),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           TextField(
             key: const ValueKey('connect-gcloud-path-field'),
             controller: gcloudPathController,
@@ -718,7 +871,7 @@ final class _ConnectIapSection extends StatelessWidget {
               style: TextStyle(color: helperColor, fontSize: 10),
             ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           TextField(
             key: const ValueKey('connect-gcloud-env-field'),
             controller: gcloudEnvController,
@@ -735,7 +888,7 @@ final class _ConnectIapSection extends StatelessWidget {
           ),
         ],
         if (mode == _ConnectIapMode.keyFile) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           TextField(
             key: const ValueKey('connect-iap-key-field'),
             controller: keyController,

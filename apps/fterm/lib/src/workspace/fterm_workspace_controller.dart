@@ -355,6 +355,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   String _activeIapServiceAccount;
   String _activeIapKeyFilePath;
   String _activeGcloudPath;
+  String _activeTlsCaPath;
   Map<String, String> _activeGcloudEnvironment = const <String, String>{};
   bool _hasRuntimeIapOverride = false;
   bool _shouldAutoConnectRelay = false;
@@ -506,6 +507,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
        _activeIapServiceAccount = launchConfig.iapServiceAccount.trim(),
        _activeIapKeyFilePath = launchConfig.iapKeyFilePath.trim(),
        _activeGcloudPath = launchConfig.gcloudPath.trim(),
+       _activeTlsCaPath = launchConfig.tlsCaPath.trim(),
        _colorResolver = _buildColorResolver(
          initialSettings.themeSettings,
          initialBrightness,
@@ -648,6 +650,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
       }
     }
     _hydrateSavedIapSettings();
+    if (_activeTlsCaPath.isEmpty &&
+        _relayCredentials.tlsCaPath.trim().isNotEmpty) {
+      _activeTlsCaPath = _relayCredentials.tlsCaPath.trim();
+    }
     _shouldAutoConnectRelay =
         !launchConfig.promptForConnection ||
         _activeClientToken.isNotEmpty ||
@@ -964,6 +970,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     iapKeyFilePath: _activeIapKeyFilePath,
     gcloudPath: _activeGcloudPath,
     gcloudEnvironment: _activeGcloudEnvironment,
+    tlsCaPath: _activeTlsCaPath,
   );
 
   /// Active relay `/v1/client` URI.
@@ -974,6 +981,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// Active caster bearer token used when publishing local panes.
   String get activeCasterToken => _activeCasterToken;
+
+  /// Active custom PEM CA certificate path (`''` when unset).
+  String get activeTlsCaPath => _activeTlsCaPath;
 
   /// Active Cloud Run IAP service account email (`''` when unset).
   String get activeIapServiceAccount => _activeIapServiceAccount;
@@ -1621,6 +1631,13 @@ final class FtermWorkspaceController extends ChangeNotifier {
     final gcloudHydrated =
         _activeGcloudPath != launchConfig.gcloudPath.trim() ||
         _activeGcloudEnvironment.isNotEmpty;
+    final startupTlsCaPath =
+        _activeRelayUri.scheme == 'wss' && _activeTlsCaPath.isNotEmpty
+        ? _activeTlsCaPath
+        : null;
+    final tlsCaChanged =
+        _activeTlsCaPath != launchConfig.tlsCaPath.trim() ||
+        startupTlsCaPath != repository.transport.tlsCaPath;
     IapTokenProvider? startupIap;
     var replaceIap = false;
     if (_activeRelayUri.scheme == 'wss' &&
@@ -1635,12 +1652,14 @@ final class FtermWorkspaceController extends ChangeNotifier {
         return;
       }
     }
-    if (endpointChanged || replaceIap) {
+    if (endpointChanged || replaceIap || tlsCaChanged) {
       unawaited(
         repository.reconnect(
           (serverUri: _activeRelayUri, token: _activeClientToken),
           iapTokenProvider: startupIap,
           replaceIapTokenProvider: replaceIap,
+          tlsCaPath: startupTlsCaPath,
+          replaceTlsCaPath: true,
         ),
       );
       return;
@@ -1707,11 +1726,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Connects or reconnects the relay client repository using explicit credentials
   /// and optionally persists them to `0600` desktop storage.
   ///
-  /// Optional IAP parameters use patch semantics: passing `null` preserves the
-  /// active value, while passing an empty string (or empty map for
-  /// [gcloudEnvironment]) clears it. Throws [FormatException] for invalid relay
-  /// IAP combinations and [ArgumentError] for invalid [gcloudEnvironment] keys
-  /// or values.
+  /// Optional IAP and TLS CA parameters use patch semantics: passing `null`
+  /// preserves the active value, while passing an empty string (or empty map
+  /// for [gcloudEnvironment]) clears it. Throws [FormatException] for invalid
+  /// relay IAP or TLS CA combinations and [ArgumentError] for invalid
+  /// [gcloudEnvironment] keys or values.
   Future<void> connectRelay({
     required Uri serverUri,
     required String clientToken,
@@ -1720,6 +1739,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     String? iapKeyFilePath,
     String? gcloudPath,
     Map<String, String>? gcloudEnvironment,
+    String? tlsCaPath,
     bool persistCredentials = true,
   }) async {
     if (_disposed) return;
@@ -1730,7 +1750,14 @@ final class FtermWorkspaceController extends ChangeNotifier {
       gcloudPath: gcloudPath,
       gcloudEnvironment: gcloudEnvironment,
     );
+    final nextTlsCa = tlsCaPath?.trim() ?? _activeTlsCaPath;
+    _validateRelayTlsCaPath(
+      serverUri: serverUri,
+      explicitTlsCaPath: tlsCaPath,
+      nextTlsCa: nextTlsCa,
+    );
     _commitRelayIapUpdate(serverUri: serverUri, update: iap);
+    _activeTlsCaPath = nextTlsCa;
 
     final relayUriChanged = _activeRelayUri != serverUri;
     _activeRelayUri = serverUri;
@@ -1759,6 +1786,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
       (serverUri: serverUri, token: clientToken),
       iapTokenProvider: iap.provider,
       replaceIapTokenProvider: true,
+      tlsCaPath: serverUri.scheme == 'wss' && nextTlsCa.isNotEmpty
+          ? nextTlsCa
+          : null,
+      replaceTlsCaPath: true,
     );
   }
 
@@ -1876,8 +1907,23 @@ final class FtermWorkspaceController extends ChangeNotifier {
       iapKeyFilePath: _activeIapKeyFilePath,
       gcloudPath: _activeGcloudPath,
       gcloudEnvironment: _activeGcloudEnvironment,
+      tlsCaPath: _activeTlsCaPath,
     );
     saveStoredRelayCredentials(_storage, _relayCredentials);
+  }
+
+  static void _validateRelayTlsCaPath({
+    required Uri serverUri,
+    required String? explicitTlsCaPath,
+    required String nextTlsCa,
+  }) {
+    if (explicitTlsCaPath != null &&
+        nextTlsCa.isNotEmpty &&
+        serverUri.scheme != 'wss') {
+      throw const FormatException(
+        'Custom TLS CA certificate requires a wss:// relay URL.',
+      );
+    }
   }
 
   static void _validateRelayIapSelection({
@@ -2737,6 +2783,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       }
 
       final tabTitle = _resolveShareTitle(targetId, pane);
+      if (host case final TlsShareConfigurablePaneHost tlsHost) {
+        tlsHost.setShareTlsCaPath(
+          resolvedServer.scheme == 'wss' && _activeTlsCaPath.isNotEmpty
+              ? _activeTlsCaPath
+              : null,
+        );
+      }
       try {
         final assignedId = await host.startShare(
           serverUri: resolvedServer,

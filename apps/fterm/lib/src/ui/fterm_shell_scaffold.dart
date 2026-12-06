@@ -53,6 +53,9 @@ final class FtermShellScaffold extends StatefulWidget {
   /// External URL launcher invoked on `Ctrl/Cmd+Click`.
   final UrlOpener onOpenUrl;
 
+  /// Native file picker invoked from the Connect overlay for custom TLS CA certs.
+  final TlsCaFilePicker onPickTlsCaFile;
+
   /// Optional platform override for testing macOS vs Linux/Windows chrome.
   final TargetPlatform? platformOverride;
 
@@ -67,6 +70,7 @@ final class FtermShellScaffold extends StatefulWidget {
     super.key,
     required this.workspace,
     required this.onOpenUrl,
+    this.onPickTlsCaFile = pickTlsCaCertificatePath,
     this.fontSize = 13.0,
     this.platformOverride,
     this.isWebOverride,
@@ -704,6 +708,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                 builder: (_, _) => FtermOverlayHost(
                   workspace: widget.workspace,
                   onOpenUrl: widget.onOpenUrl,
+                  onPickTlsCaFile: widget.onPickTlsCaFile,
                   isWeb: _isWeb,
                   platformOverride: widget.platformOverride,
                   onCaptureScreenshot: _captureFocusedPaneScreenshot,

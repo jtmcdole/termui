@@ -3,3 +3,4 @@ library;
 
 export 'src/iap_token_signer.dart';
 export 'src/io_websocket_channel.dart';
+export 'src/tls_config.dart';

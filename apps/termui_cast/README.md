@@ -72,11 +72,11 @@ sequenceDiagram
 | Path | Role |
 | :--- | :--- |
 | `apps/termui_cast/protocol` | Binary frame codec (`0x09` `BufferSnapshot`, `0x0A` `BufferDelta`, `0x11` `ScrollbackChunk` with `compressionFlag=0x01` `deflate-raw` tails, `0x1B` `KittyImageChunk`, `0x1C` `ShaderFrame`, `0x1E` `KittyStateFrame` on v10 with v9 relay compatibility), control messages, `dart:io` WebSocket adapter, and constant-time SHA-256 token verification |
-| `apps/termui_cast/server` | Stateless `HttpServer` WebSocket relay (`--port 8420`, `/v1/caster`, `/v1/client`, `/healthz`) and static WASM web host behind TLS-terminating bastion |
+| `apps/termui_cast/server` | Stateless `HttpServer` WebSocket relay (`--port 8420`, `/v1/caster`, `/v1/client`, `/healthz`) and static WASM web host supporting in-app TLS, ACME HTTP-01, and reverse-proxy or bastion mode |
 | `apps/termui_cast/caster_cli` | `termui_cast` CLI (`pty2` + `VirtualTerminal` + jittered reconnect state machine + bounded uplink pump) |
 | `apps/termui_cast/client_core` | Pure-Dart client transport, `CastClientRepository`, `RemoteTerminalPort`, `TerminalThemeSettings`, `FileUploadCoordinator`, and session sync state |
 | `apps/fterm` | `fterm` Flutter desktop MUX & WASM web client (`TerminalSurface` splits sharing one `GlyphAtlas`, `PtyRouter` local shells, `Ctrl+\ b` pane share, `BEL`/`APC` audio) |
-| `apps/termui_cast/docs/setup.md` | Deployment guide for Google Cloud Run with Identity-Aware Proxy (`--iap`) and self-hosted reverse proxies |
+| `apps/termui_cast/docs/setup.md` | Deployment guide for Google Cloud Run (`--iap`), self-hosted reverse proxies, and LAN TLS with `tokens.yaml` rotation |
 
 ## Local Quickstart
 
@@ -208,7 +208,7 @@ See **[docs/setup.md](docs/setup.md)** for the complete production deployment wa
 4. Locking down ingress with **Identity-Aware Proxy (`--iap`)** and `roles/run.invoker`.
 5. Provisioning per-host caster service accounts for keyless `gcloud` JWT signing (`TERMUI_CAST_IAP_SERVICE_ACCOUNT`) or pure-Dart local RS256 key signing (`TERMUI_CAST_IAP_KEY_FILE`).
 
-For self-hosted deployments behind Tailscale Serve, `oauth2-proxy`, or Caddy on loopback, see **[Self-Hosted Reverse Proxy Setup](docs/setup.md#self-hosted-reverse-proxy-setup)**.
+For self-hosted deployments behind Tailscale Serve, `oauth2-proxy`, or Caddy on loopback, see **[Self-Hosted Reverse Proxy Setup](docs/setup.md#self-hosted-reverse-proxy-setup)**. For direct in-app LAN TLS and live-reloaded multi-token auth, see **[Self-Hosted LAN TLS & `tokens.yaml` Rotation](docs/setup.md#self-hosted-lan-tls--tokensyaml-rotation)**.
 
 ## Environment Variables Reference
 
@@ -230,6 +230,13 @@ All runtime environment variables use the `TERMUI_CAST_*` prefix.
 | `TERMUI_CAST_WEB_DIR` | Server | Directory path containing the compiled Flutter web assets (`web/` or `apps/fterm/build/web`) |
 | `TERMUI_CAST_ALLOWED_ORIGINS` | Server | Comma-separated list of additional allowed `Origin` URLs for WebSocket upgrades (also permits matching `Host` headers on loopback) |
 | `TERMUI_CAST_REVISION` | Server | Explicit revision string reported on `/healthz` (defaults to `K_REVISION` on Cloud Run) |
+| `TERMUI_CAST_TLS_CERT` | Server | Path to the PEM X.509 certificate chain file for in-app TLS (`https://` and `wss://`; supports `~/`) |
+| `TERMUI_CAST_TLS_KEY` | Server | Path to the PEM private key file for in-app TLS (must pair with `TERMUI_CAST_TLS_CERT`; supports `~/`) |
+| `TERMUI_CAST_TLS_KEY_PASSWORD_FILE` | Server | Optional UTF-8 passphrase file for an encrypted TLS private key (supports `~/`) |
+| `TERMUI_CAST_TOKENS_FILE` | Server | Path to a live-reloaded YAML tokens file defining `casters:` and `clients:` secrets or `sha256:<64-hex>` digests (supports `~/`) |
+| `TERMUI_CAST_ACME_WEBROOT` | Server | Webroot directory serving `/.well-known/acme-challenge/` files for Let's Encrypt HTTP-01 validation (supports `~/`) |
+| `TERMUI_CAST_HTTP_CHALLENGE_PORT` | Server | Optional dedicated plain-HTTP port (such as `80`) serving only `/.well-known/acme-challenge/` (requires `TERMUI_CAST_ACME_WEBROOT`) |
+| `TERMUI_CAST_TLS_CA` | Caster CLI & `fterm` Desktop | Path to a custom PEM CA certificate bundle for verifying `wss://` relay servers (supports `~/`; ignored on `ws://`; `fterm` Web uses the OS trust store) |
 | `TERMUI_CAST_ALLOW_SPAWN` | Caster CLI | Set to `true`/`1` or `false`/`0` to control remote shell spawning (auto-enabled for interactive shells, off for non-shell commands) |
 | `TERMUI_CAST_KEEP_ALIVE_ON_HUP` | Caster CLI | Set to `true`/`1` or `false`/`0` to control whether `SIGHUP` reconnects and checks in instead of shutting down cleanly (defaults on with `--daemon`) |
 | `TERMUI_CAST_SCROLLBACK_LINES` | Caster CLI | Maximum scrollback ring buffer lines retained per session (default `5000`) |
@@ -259,6 +266,12 @@ All runtime environment variables use the `TERMUI_CAST_*` prefix.
 | `--web-dir` | `$TERMUI_CAST_WEB_DIR` (auto-discovers `../web` or `./web` next to a compiled binary, or workspace `apps/fterm/build/web`) | Directory of static WASM web viewer assets (raw or gzip-only `.gz`) |
 | `--no-web` | `false` | Disable static web asset serving at `/` |
 | `--revision` | `$TERMUI_CAST_REVISION` (or `$K_REVISION`) | Server revision string reported on `/healthz` |
+| `--tls-cert` | `$TERMUI_CAST_TLS_CERT` | Path to PEM X.509 certificate chain file for in-app TLS (must pair with `--tls-key`) |
+| `--tls-key` | `$TERMUI_CAST_TLS_KEY` | Path to PEM private key file for in-app TLS (must pair with `--tls-cert`) |
+| `--tls-key-password-file` | `$TERMUI_CAST_TLS_KEY_PASSWORD_FILE` | Optional UTF-8 passphrase file for an encrypted TLS private key |
+| `--tokens-file` | `$TERMUI_CAST_TOKENS_FILE` | Live-reloaded YAML file defining `casters:` and `clients:` tokens or `sha256:<64-hex>` digests (cannot combine with `--caster-token*`, `--client-token*`, or `--insecure-no-auth`) |
+| `--acme-webroot` | `$TERMUI_CAST_ACME_WEBROOT` | Webroot directory serving `/.well-known/acme-challenge/` tokens for ACME HTTP-01 validation |
+| `--http-challenge-port` | `$TERMUI_CAST_HTTP_CHALLENGE_PORT` | Dedicated plain-HTTP port serving only `/.well-known/acme-challenge/` (requires `--acme-webroot`) |
 
 ### Caster CLI Flags (`termui_cast`)
 
@@ -275,6 +288,7 @@ All runtime environment variables use the `TERMUI_CAST_*` prefix.
 | `--upload-dir` | Host default (`$TERMUI_CAST_UPLOAD_DIR`) | Destination directory for uploaded files |
 | `--max-upload-bytes` | `268435456` (`$TERMUI_CAST_MAX_UPLOAD_BYTES`) | Maximum size in bytes per uploaded file |
 | `--iap-service-account` / `--iap-key-file` | `$TERMUI_CAST_IAP_SERVICE_ACCOUNT` / `$TERMUI_CAST_IAP_KEY_FILE` | Google Cloud IAP JWT signing via `gcloud` or a local service-account key file |
+| `--tls-ca` | `$TERMUI_CAST_TLS_CA` | Path to a custom PEM CA certificate bundle for verifying `wss://` servers (rejects explicit `--tls-ca` on `ws://`; desktop `fterm` also accepts `--tls-ca`, `$TERMUI_CAST_TLS_CA`, and the Connect dialog `Custom TLS CA Certificate Path` field, while Web relies on the OS trust store) |
 | `--download-conpty` | `false` (`$TERMUI_CAST_DOWNLOAD_CONPTY`) | Download SHA-256-verified ConPTY binaries on Windows if missing |
 | `--kitty-temp-file` / `--no-kitty-temp-file` | `true` (`$TERMUI_CAST_KITTY_TEMP_FILE`) | Allow or block local Kitty Graphics temp-file (`t=t`) transmission |
 | `--kitty-shm` / `--no-kitty-shm` | `true` (`$TERMUI_CAST_KITTY_SHM`) | Allow or block local Kitty Graphics POSIX shared-memory (`t=s`) transmission |
@@ -321,7 +335,8 @@ All runtime environment variables use the `TERMUI_CAST_*` prefix.
 - Peers authenticate via an initial binary `AuthFrame` rather than URL query strings, and `termui_cast` strips all `TERMUI_CAST_*` variables from spawned child shell environments.
 - Settings and saved relay credentials on native desktop live in `~/.config/fterm/settings.json` (`0700` directory, atomic `0600` POSIX temp-file write before rename) on macOS/Linux and `%APPDATA%\fterm\settings.json` on Windows.
 - WebAudio unlock uses external [audio_unlock.js](../fterm/web/audio_unlock.js) with zero inline scripts for strict CSP compatibility.
-- TLS terminates at the bastion or reverse proxy (such as Google Cloud Run + Identity-Aware Proxy, Tailscale Serve, `oauth2-proxy`, nginx, or Caddy). `termui_cast_server` binds plain HTTP/WS behind that perimeter rather than taking in-app TLS certificate flags.
+- TLS can terminate at a reverse proxy (Cloud Run IAP, Tailscale Serve, `oauth2-proxy`, nginx, or Caddy) in front of a loopback HTTP/WS listener. Alternatively, `termui_cast_server` serves `https://` and `wss://` directly on a LAN using `--tls-cert`, `--tls-key`, and optional `--tls-key-password-file`, rejecting `http://` WebSocket `Origin` headers. `termui_cast` and desktop `fterm` trust private CAs through `--tls-ca` (`$TERMUI_CAST_TLS_CA` or the desktop Connect dialog). `fterm` Web browsers rely on the OS trust store.
+- Multi-peer relays can replace single shared tokens with `--tokens-file` (`$TERMUI_CAST_TOKENS_FILE`) to load named `casters:` and `clients:` secrets or `sha256:<64-hex>` digests from YAML (`0600` recommended). `termui_cast_server` watches the parent directory (`200ms` debounce, catching atomic editor renames) and reloads on `SIGHUP` on POSIX. Valid peers stay connected, while removed or rotated peers close immediately with code `1008` (`Token revoked`). Parse errors preserve the last valid tokens, and logs print peer labels with `sha256:` prefixes instead of raw secrets.
 - Web WASM builds compiled with `--dart-define=TERMUI_CAST_TOKEN=...` embed that token inside public static JS/WASM assets readable by anyone able to fetch `/`. Gate static asset hosting behind perimeter auth when baking a token, or pass tokens via `#token=...` fragments (scrubbed synchronously before WASM loads).
 
 ## Running Tests

@@ -37,6 +37,10 @@ final class CastLaunchConfig {
   /// (`--gcloud-path` / `TERMUI_CAST_GCLOUD_PATH`).
   final String gcloudPath;
 
+  /// Optional startup custom PEM CA certificate path
+  /// (`--tls-ca` / `TERMUI_CAST_TLS_CA`).
+  final String tlsCaPath;
+
   /// Sanitized CLI arguments forwarded when relaunching `fterm` after an
   /// in-place desktop update (file paths canonicalized, raw secrets stripped).
   final List<String> relaunchArgs;
@@ -80,6 +84,7 @@ final class CastLaunchConfig {
     this.iapServiceAccount = '',
     this.iapKeyFilePath = '',
     this.gcloudPath = '',
+    this.tlsCaPath = '',
     List<String> relaunchArgs = const [],
     this.traceOutPath,
     this.traceDuration,

@@ -178,12 +178,21 @@ final class CastClientRepository {
     bool retryOnFailure = true,
     IapTokenProvider? iapTokenProvider,
     bool replaceIapTokenProvider = false,
+    String? tlsCaPath,
+    bool replaceTlsCaPath = false,
   }) async {
     if (!replaceIapTokenProvider && iapTokenProvider != null) {
       throw ArgumentError.value(
         iapTokenProvider,
         'iapTokenProvider',
         'Requires replaceIapTokenProvider: true.',
+      );
+    }
+    if (!replaceTlsCaPath && tlsCaPath != null) {
+      throw ArgumentError.value(
+        tlsCaPath,
+        'tlsCaPath',
+        'Requires replaceTlsCaPath: true.',
       );
     }
     if (_disposed) return;
@@ -194,6 +203,8 @@ final class CastClientRepository {
           endpoint,
           iapTokenProvider: iapTokenProvider,
           replaceIapTokenProvider: replaceIapTokenProvider,
+          tlsCaPath: tlsCaPath,
+          replaceTlsCaPath: replaceTlsCaPath,
         );
     final epoch = ++_epoch;
     _reconnectTimer?.cancel();

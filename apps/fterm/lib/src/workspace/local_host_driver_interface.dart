@@ -217,6 +217,14 @@ abstract interface class ClipboardConfigurablePaneHost
   });
 }
 
+/// Opt-in [LocalPaneHost] capability allowing live runtime updates to the
+/// custom PEM CA certificate path used when sharing a local pane over `wss://`.
+abstract interface class TlsShareConfigurablePaneHost implements LocalPaneHost {
+  /// Sets or clears the PEM CA certificate path used by [startShare] for
+  /// `wss://` relay connections.
+  void setShareTlsCaPath(String? tlsCaPath);
+}
+
 /// Platform seam spawning local interactive shells and optional relay shares.
 abstract interface class LocalHostDriver {
   /// Whether this host supports spawning local native PTY shells (`true` on

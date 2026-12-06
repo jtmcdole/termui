@@ -1,9 +1,9 @@
-# Setup Guide: Cloud Run (IAP) and Self-Hosted Reverse Proxies
+# Setup Guide: Cloud Run (IAP), Reverse Proxies, and LAN TLS
 
 > [!WARNING]
 > `termui_caster` relays live interactive shells (`zsh`, `bash`, `pwsh`) over WebSockets. Always protect internet-facing deployments with strong perimeter authentication (such as Identity-Aware Proxy, Tailscale Serve, or `oauth2-proxy`) and store shared tokens outside shell history. Exposing a relay publicly without perimeter auth lets any leaked bearer token grant immediate Remote Code Execution (RCE) on every connected casting host.
 
-Follow the steps below to deploy on Google Cloud Run with Identity-Aware Proxy (`--iap`). For Linux, macOS, Tailscale, `oauth2-proxy`, or Caddy, jump to [Self-Hosted Reverse Proxy Setup](#self-hosted-reverse-proxy-setup).
+Follow the steps below to deploy on Google Cloud Run with Identity-Aware Proxy (`--iap`). For Linux, macOS, Tailscale, `oauth2-proxy`, or Caddy, jump to [Self-Hosted Reverse Proxy Setup](#self-hosted-reverse-proxy-setup). For private-CA LAN relays with live-reloaded tokens, jump to [Self-Hosted LAN TLS & `tokens.yaml` Rotation](#self-hosted-lan-tls--tokensyaml-rotation).
 
 The `buildpack:` block in the root [pubspec.yaml](../../../pubspec.yaml) compiles `apps/termui_cast/server/bin/server.dart` as the server binary and builds `apps/fterm` to WebAssembly (`build/web`). Run `gcloud run deploy --source .` from the `termui` repository root so `.gcloudignore` uploads only the workspace manifests, `packages/`, and `apps/` required by Cloud Build. On startup, `termui_cast_server` binds `0.0.0.0:$PORT` and serves both the static `fterm` WASM client at `/` and the WebSocket endpoints at `/v1/caster` and `/v1/client`.
 
@@ -511,3 +511,197 @@ termui_cast --keep-alive-on-hup --title "$(hostname -s)-zsh" -- zsh
 ```
 
 Interactive shells enable remote shell spawning (`--allow-spawn`) automatically so browser tabs can open new shells from the same `termui_cast` process. Pass `--no-allow-spawn` if you want viewers restricted to the single initial shell.
+
+## Self-Hosted LAN TLS & `tokens.yaml` Rotation
+
+Use this setup to serve `https://` and `wss://` directly from `termui_cast_server` on a local network without a reverse proxy. You can also manage revocable per-peer tokens in a YAML file.
+
+### 1. Mint a Local CA and Server Certificate
+
+Generate a local Certificate Authority (`ca.pem`) and a server certificate (`server.pem` and `server.key`). Include the server's LAN IP or hostname as a Subject Alternative Name (SAN).
+
+**Option A: `mkcert` (quick LAN setup)**
+
+```bash
+mkdir -p ~/.config/termui_cast/tls && chmod 700 ~/.config/termui_cast/tls
+cd ~/.config/termui_cast/tls
+
+# Issue a server cert for your LAN IP and hostname (creates rootCA.pem on first run)
+mkcert -cert-file server.pem -key-file server.key 192.168.1.50 term-host.local localhost 127.0.0.1
+chmod 600 server.key
+
+# Copy the root CA bundle to a known path for casters and desktop fterm
+cp "$(mkcert -CAROOT)/rootCA.pem" ca.pem
+```
+
+Run `mkcert -install` on machines that open the `fterm` Web viewer in a browser so the OS trust store accepts `server.pem`.
+
+**Option B: `openssl` (no extra tools)**
+
+```bash
+mkdir -p ~/.config/termui_cast/tls && chmod 700 ~/.config/termui_cast/tls
+cd ~/.config/termui_cast/tls
+
+# 1. Mint a local CA (valid 10 years)
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+  -keyout ca.key -out ca.pem \
+  -subj "/CN=TermUI Cast Local CA"
+chmod 600 ca.key
+
+# 2. Mint a server key and SAN-enabled leaf cert (valid 825 days)
+cat > san.ext <<'EOF'
+subjectAltName = IP:192.168.1.50,IP:127.0.0.1,DNS:term-host.local,DNS:localhost
+extendedKeyUsage = serverAuth
+EOF
+
+openssl req -newkey rsa:2048 -nodes \
+  -keyout server.key -out server.csr \
+  -subj "/CN=192.168.1.50"
+openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+  -out server.pem -days 825 -extfile san.ext
+rm -f server.csr san.ext ca.srl
+chmod 600 server.key
+```
+
+If you encrypt `server.key` with a passphrase, put the passphrase in a `0600` UTF-8 file and pass `--tls-key-password-file` (`$TERMUI_CAST_TLS_KEY_PASSWORD_FILE`).
+
+### 2. Create `tokens.yaml`
+
+Create a YAML mapping with top-level `casters:` and `clients:` sections. Each entry maps a human-readable peer label to either a plaintext secret or a `sha256:<64-hex>` digest:
+
+```bash
+mkdir -p ~/.config/termui_cast && chmod 700 ~/.config/termui_cast
+
+CASTER_SECRET="$(openssl rand -hex 32)"
+CLIENT_SECRET="$(openssl rand -hex 32)"
+CLIENT_SHA256="sha256:$(printf '%s' "$CLIENT_SECRET" | openssl dgst -sha256 -r | awk '{print $1}')"
+
+(umask 077 && cat > ~/.config/termui_cast/tokens.yaml <<EOF
+casters:
+  build-box: ${CASTER_SECRET}
+
+clients:
+  john-laptop: ${CLIENT_SHA256}
+EOF
+)
+chmod 600 ~/.config/termui_cast/tokens.yaml
+```
+
+Keep these rules in mind when editing `tokens.yaml`:
+
+- Restrict file permissions (`chmod 600` on Linux and macOS). `termui_cast_server` logs a warning on startup if group or other permission bits are set.
+- Empty or omitted sections (`casters: {}` or `clients: {}`) fail closed and reject all connections for that role.
+- Never combine `--tokens-file` with `--caster-token*`, `--client-token*`, or `--insecure-no-auth`.
+- When pairing `--tokens-file` with `--trust-proxy-client-auth`, omit the `clients:` section from YAML (defining `clients:` alongside `--trust-proxy-client-auth` fails validation). Proxy-authenticated clients stay connected across reloads.
+
+### 3. Start `termui_cast_server` with In-App TLS
+
+Start the server with `--tls-cert`, `--tls-key`, and `--tokens-file`:
+
+```bash
+termui_cast_server \
+  --host 0.0.0.0 \
+  --port 8420 \
+  --web-dir apps/fterm/build/web \
+  --tls-cert ~/.config/termui_cast/tls/server.pem \
+  --tls-key ~/.config/termui_cast/tls/server.key \
+  --tokens-file ~/.config/termui_cast/tokens.yaml
+```
+
+`termui_cast_server` reads and validates the certificate, private key, and initial `tokens.yaml` before binding the port. If startup files are missing or invalid, the CLI exits with status `78`. With TLS enabled, WebSocket upgrades reject `http://` `Origin` headers. TLS certificates and keys are loaded only at startup, so renewing `server.pem` or `server.key` requires restarting `termui_cast_server` (`SIGHUP` reloads `tokens.yaml` only).
+
+### 4. Rotate or Revoke Tokens Live
+
+Edit `tokens.yaml` in place or replace it atomically (`mv tokens.yaml.tmp tokens.yaml`). `termui_cast_server` watches the parent directory for `create`, `modify`, and `move` events (with a `200ms` debounce) and reloads immediately on `SIGHUP` on POSIX:
+
+```bash
+# Optional manual reload signal (prebuilt binary)
+pkill -HUP -x termui_cast_server
+```
+
+When a reload succeeds:
+
+- Peers whose token digest is unchanged stay connected.
+- If a reload removes a peer's entry or changes its secret, the server disconnects that peer immediately with WebSocket close code `1008` (`Token revoked`). Revoked caster sessions detach with no reconnect grace window.
+- Server logs show peer labels and 8-hex SHA-256 prefixes (such as `Connected client "john-laptop" (sha256:9f86d081)` and `Revoked caster "build-box" (sha256:a1b2c3d4): token removed or rotated`), never raw secrets.
+- If a mid-edit save leaves invalid YAML or temporarily removes the file, `termui_cast_server` logs a warning and keeps the last valid token policy active.
+
+### 5. Connect `termui_cast`, Desktop `fterm`, and Web Browsers
+
+Pass `--tls-ca` (or `$TERMUI_CAST_TLS_CA`) pointing to `ca.pem` on each casting host. Prefer `--token-file` or `TERMUI_CAST_CASTER_TOKEN` over `--token` so secrets stay out of process listings:
+
+```bash
+export TERMUI_CAST_SERVER_URL="wss://192.168.1.50:8420/v1/caster"
+export TERMUI_CAST_TLS_CA="$HOME/.config/termui_cast/tls/ca.pem"
+export TERMUI_CAST_CASTER_TOKEN="$CASTER_SECRET"
+termui_cast --keep-alive-on-hup --title "$(hostname -s)-zsh" -- zsh
+```
+
+For native desktop `fterm` (`macos`, `linux`, `windows`), pass `--tls-ca` (or `TERMUI_CAST_TLS_CA`) when you start the app:
+
+```bash
+TERMUI_CAST_TLS_CA="$HOME/.config/termui_cast/tls/ca.pem" \
+  fterm --server wss://192.168.1.50:8420/v1/client
+```
+
+You can also enter these settings in the desktop `fterm` Connect dialog. Set the server URL to `wss://192.168.1.50:8420/v1/client`, fill in your tokens, and click **Browse** next to **Custom TLS CA Certificate (optional, wss://)** to pick `ca.pem` (or enter `~/.config/termui_cast/tls/ca.pem`). Desktop `fterm` saves this path in `settings.json` and forwards it automatically when you press `Ctrl+\ b` to share a local pane over `wss://`.
+
+For `fterm` Web in Chrome or another browser, browser WASM cannot read a local `.pem` file path. Trust `ca.pem` in your operating system certificate store (for example with `mkcert -install`) before visiting `https://192.168.1.50:8420/`.
+
+### Let's Encrypt Certificates (HTTP-01 and DNS-01)
+
+If your relay has a public DNS name, use Let's Encrypt instead of a private CA. Browsers, `termui_cast`, and desktop `fterm` then trust the certificate without `--tls-ca`.
+
+#### Public Hosts with Port 80 (`HTTP-01`)
+
+`termui_cast_server` serves ACME HTTP-01 tokens from `--acme-webroot` (`$TERMUI_CAST_ACME_WEBROOT`). Pass `--http-challenge-port 80` (`$TERMUI_CAST_HTTP_CHALLENGE_PORT`) to open a plain-HTTP listener for `/.well-known/acme-challenge/<token>` requests while your main port serves HTTPS and WSS traffic.
+
+On Linux, grant the server binary `CAP_NET_BIND_SERVICE` so it can bind port 80 without root privileges:
+
+```bash
+sudo setcap 'cap_net_bind_service=+ep' /path/to/termui_cast_server
+```
+
+Create the webroot directory, start `termui_cast_server` with `--acme-webroot` and `--http-challenge-port 80`, and request the certificate with `certbot certonly --webroot`:
+
+```bash
+mkdir -p ~/.config/termui_cast/acme-webroot
+
+termui_cast_server \
+  --host 0.0.0.0 \
+  --port 8420 \
+  --acme-webroot ~/.config/termui_cast/acme-webroot \
+  --http-challenge-port 80 \
+  --tokens-file ~/.config/termui_cast/tokens.yaml
+
+sudo certbot certonly --webroot \
+  -w ~/.config/termui_cast/acme-webroot \
+  -d term.example.com
+```
+
+After Certbot writes the certificate, restart `termui_cast_server` with `--tls-cert` and `--tls-key` (keeping `--acme-webroot` and `--http-challenge-port 80` enabled for renewals):
+
+```bash
+termui_cast_server \
+  --host 0.0.0.0 \
+  --port 8420 \
+  --acme-webroot ~/.config/termui_cast/acme-webroot \
+  --http-challenge-port 80 \
+  --tls-cert /etc/letsencrypt/live/term.example.com/fullchain.pem \
+  --tls-key /etc/letsencrypt/live/term.example.com/privkey.pem \
+  --tokens-file ~/.config/termui_cast/tokens.yaml
+```
+
+Verify that the user running `termui_cast_server` can read `fullchain.pem` and `privkey.pem`. Because `termui_cast_server` loads TLS keys only at startup, install a persistent Certbot deploy hook so scheduled `certbot.timer` renewals restart `termui-cast-server` automatically:
+
+```bash
+sudo install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+sudo install -m 0755 /dev/stdin /etc/letsencrypt/renewal-hooks/deploy/termui-cast-server.sh <<'EOF'
+#!/bin/sh
+systemctl restart termui-cast-server
+EOF
+```
+
+#### LAN-Only Hosts without Port 80 (`DNS-01`)
+
+For hosts on a private LAN or Tailnet without public port 80, issue a certificate using `DNS-01` instead of `--acme-webroot`. Certbot DNS plugins (such as `certbot-dns-cloudflare` or `certbot-dns-route53`) prove domain ownership with TXT records. Point `--tls-cert` and `--tls-key` at the resulting `fullchain.pem` and `privkey.pem` files, and use the same `/etc/letsencrypt/renewal-hooks/deploy/termui-cast-server.sh` deploy hook to restart `termui_cast_server` after each renewal.

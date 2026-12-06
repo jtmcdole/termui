@@ -17,6 +17,7 @@ import 'file_drop_bridge.dart';
 import 'font_loader.dart';
 import 'launch_config.dart';
 import 'settings_storage.dart';
+import 'ui/fterm_overlays.dart';
 import 'ui/fterm_shell_scaffold.dart';
 import 'update/update_service.dart';
 import 'update/update_view_model.dart';
@@ -84,6 +85,9 @@ final class FtermApp extends StatefulWidget {
   /// Optional desktop `gcloud` executable prober seam for tests.
   final String? Function()? gcloudPathProber;
 
+  /// Native file picker invoked from the Connect overlay for custom TLS CA certs.
+  final TlsCaFilePicker onPickTlsCaFile;
+
   /// Optional test hook invoked with the created [FtermWorkspaceController].
   final void Function(FtermWorkspaceController workspace)? onWorkspaceCreated;
 
@@ -114,6 +118,7 @@ final class FtermApp extends StatefulWidget {
     this.onFrameRedrawn,
     this.fileDropBridgeFactory = attachFileDropBridge,
     this.onOpenUrl = openExternalUrl,
+    this.onPickTlsCaFile = pickTlsCaCertificatePath,
     this.settingsStorage,
     this.clock,
     this.platformOverride,
@@ -215,6 +220,11 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       serverUri: widget.config.serverUri,
       token: widget.config.token,
       iapTokenProvider: widget.config.iapTokenProvider,
+      tlsCaPath:
+          widget.config.serverUri.scheme == 'wss' &&
+              widget.config.tlsCaPath.isNotEmpty
+          ? widget.config.tlsCaPath
+          : null,
       channelFactory: widget.channelFactory,
     );
     String? lastLoggedError;
@@ -397,6 +407,7 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
               workspace: _workspace,
               fontSize: widget.fontSize,
               onOpenUrl: widget.onOpenUrl,
+              onPickTlsCaFile: widget.onPickTlsCaFile,
               platformOverride: widget.platformOverride,
               isWebOverride: widget.isWebOverride,
               isDraggingOverFiles: _isDraggingOverFiles,

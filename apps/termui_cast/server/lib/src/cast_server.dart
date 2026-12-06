@@ -6,9 +6,12 @@ import 'package:clock/clock.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
 
+import 'acme_challenge_handler.dart';
 import 'server_config.dart';
 import 'session_registry.dart';
 import 'static_web_handler.dart';
+import 'tokens_file.dart';
+import 'tokens_file_watcher.dart';
 import 'ws_relay_handler.dart';
 
 /// Running HTTP / HTTPS WebSocket relay and optional static web server instance.
@@ -23,8 +26,13 @@ final class CastServer {
   final WsRelayHandler handler;
 
   final HttpServer _httpServer;
+  final HttpServer? _httpChallengeServer;
   final StaticWebHandler? _staticHandler;
+  final AcmeChallengeHandler? _acmeHandler;
+  final TokensFileWatcher? _tokensWatcher;
   late final StreamSubscription<HttpRequest> _requestSub;
+  late final StreamSubscription<HttpRequest>? _challengeSub;
+  Future<void>? _closeFuture;
   bool _closed = false;
 
   CastServer._({
@@ -32,12 +40,22 @@ final class CastServer {
     required this.registry,
     required this.handler,
     required HttpServer httpServer,
+    HttpServer? httpChallengeServer,
     StaticWebHandler? staticHandler,
+    AcmeChallengeHandler? acmeHandler,
+    TokensFileWatcher? tokensWatcher,
   }) : _httpServer = httpServer,
-       _staticHandler = staticHandler {
+       _httpChallengeServer = httpChallengeServer,
+       _staticHandler = staticHandler,
+       _acmeHandler = acmeHandler,
+       _tokensWatcher = tokensWatcher {
     _requestSub = _httpServer.listen(
       _handleHttpRequest,
       onError: (Object error) => handler.onLog?.call('HTTP error: $error'),
+    );
+    _challengeSub = _httpChallengeServer?.listen(
+      _handleChallengeHttpRequest,
+      onError: (Object error) => handler.onLog?.call('ACME HTTP error: $error'),
     );
   }
 
@@ -47,26 +65,53 @@ final class CastServer {
   /// Bound TCP port.
   int get port => _httpServer.port;
 
-  /// Local-connectable HTTP base URI for the server (`<basePath>/`).
+  /// Bound TCP port for the dedicated plain-HTTP ACME HTTP-01 listener, or `null`.
+  int? get httpChallengePort => _httpChallengeServer?.port;
+
+  /// Local-connectable plain-HTTP URI for the dedicated ACME HTTP-01 listener,
+  /// or `null` when `--http-challenge-port` is not configured.
+  Uri? get httpChallengeUri {
+    final challengeServer = _httpChallengeServer;
+    if (challengeServer == null) return null;
+    return _endpointUriFor(
+      challengeServer,
+      'http',
+      AcmeChallengeHandler.challengePrefix,
+    );
+  }
+
+  /// Local-connectable HTTP / HTTPS base URI for the server (`<basePath>/`).
   ///
   /// Wildcard bind addresses (`0.0.0.0` and `::`) are normalized to loopback
   /// (`127.0.0.1` and `::1`). Serves static web assets when [ServerConfig.webRoot]
   /// is configured; `<basePath>/healthz` is always served relative to this URI.
-  Uri get httpUri => _endpointUri('http', '${config.basePath}/');
+  Uri get httpUri => _endpointUri(
+    config.isTlsEnabled ? 'https' : 'http',
+    '${config.basePath}/',
+  );
 
   /// Local-connectable WebSocket URI for caster peers (`<basePath>/v1/caster`).
   ///
   /// Wildcard bind addresses (`0.0.0.0` and `::`) are normalized to loopback
   /// (`127.0.0.1` and `::1`).
-  Uri get casterUri => _endpointUri('ws', '${config.basePath}/v1/caster');
+  Uri get casterUri => _endpointUri(
+    config.isTlsEnabled ? 'wss' : 'ws',
+    '${config.basePath}/v1/caster',
+  );
 
   /// Local-connectable WebSocket URI for viewer client peers (`<basePath>/v1/client`).
   ///
   /// Wildcard bind addresses (`0.0.0.0` and `::`) are normalized to loopback
   /// (`127.0.0.1` and `::1`).
-  Uri get clientUri => _endpointUri('ws', '${config.basePath}/v1/client');
+  Uri get clientUri => _endpointUri(
+    config.isTlsEnabled ? 'wss' : 'ws',
+    '${config.basePath}/v1/client',
+  );
 
   /// Binds an HTTP or HTTPS server according to [config].
+  ///
+  /// Validates TLS materials and initial `--tokens-file` contents before
+  /// binding the listening socket so startup failures never leak a port.
   static Future<CastServer> bind(
     ServerConfig config, {
     Clock clock = const Clock(),
@@ -75,46 +120,167 @@ final class CastServer {
     int maxPendingAuth = WsRelayHandler.defaultMaxPendingAuth,
     int maxTotalPeers = WsRelayHandler.defaultMaxTotalPeers,
     void Function(String message)? onLog,
+    Stream<void>? tokenReloadSignals,
   }) async {
     final staticHandler = config.webRoot == null
         ? null
         : StaticWebHandler(config.webRoot!, basePath: config.basePath);
-    final httpServer = await _bindHttpServer(config);
-    final registry = SessionRegistry(
-      clock: clock,
-      scrollbackRequestTimeout: scrollbackRequestTimeout,
+    final acmeHandler = config.acmeWebroot == null
+        ? null
+        : AcmeChallengeHandler(
+            config.acmeWebroot!,
+            environment: config.environment,
+          );
+    final tlsConfig = config.tlsConfig;
+    final securityContext = tlsConfig == null
+        ? null
+        : await tlsConfig.buildSecurityContext(environment: config.environment);
+    final authenticator = await _loadInitialAuthenticator(config, onLog: onLog);
+    final httpServer = await _bindHttpServer(
+      config,
+      securityContext: securityContext,
     );
-    final authenticator = TokenAuthenticator(
-      casterToken: config.casterToken,
-      clientToken: config.clientToken,
+    HttpServer? httpChallengeServer;
+    TokensFileWatcher? tokensWatcher;
+    try {
+      if (config.httpChallengePort != null) {
+        httpChallengeServer = await HttpServer.bind(
+          config.host,
+          config.httpChallengePort!,
+        );
+      }
+      final registry = SessionRegistry(
+        clock: clock,
+        scrollbackRequestTimeout: scrollbackRequestTimeout,
+      );
+      final handler = WsRelayHandler(
+        registry: registry,
+        authenticator: authenticator,
+        authTimeout: config.authTimeout,
+        maxPendingAuth: maxPendingAuth,
+        maxTotalPeers: maxTotalPeers,
+        onLog: onLog,
+      );
+      tokensWatcher = _startTokensWatcher(
+        config,
+        handler: handler,
+        onLog: onLog,
+        reloadSignals: tokenReloadSignals,
+      );
+      return CastServer._(
+        config: config,
+        registry: registry,
+        handler: handler,
+        httpServer: httpServer,
+        httpChallengeServer: httpChallengeServer,
+        staticHandler: staticHandler,
+        acmeHandler: acmeHandler,
+        tokensWatcher: tokensWatcher,
+      );
+    } on Object {
+      await tokensWatcher?.close();
+      await httpChallengeServer?.close(force: true);
+      await httpServer.close(force: true);
+      rethrow;
+    }
+  }
+
+  static Future<TokenAuthenticator> _loadInitialAuthenticator(
+    ServerConfig config, {
+    void Function(String message)? onLog,
+  }) async {
+    final tokensPath = config.tokensFilePath;
+    if (tokensPath == null) {
+      return TokenAuthenticator(
+        casterToken: config.casterToken,
+        clientToken: config.clientToken,
+      );
+    }
+    final permissionWarning = checkTokensFilePermissions(
+      tokensPath,
+      environment: config.environment,
     );
-    final handler = WsRelayHandler(
-      registry: registry,
-      authenticator: authenticator,
-      authTimeout: config.authTimeout,
-      maxPendingAuth: maxPendingAuth,
-      maxTotalPeers: maxTotalPeers,
-      onLog: onLog,
-    );
-    return CastServer._(
-      config: config,
-      registry: registry,
-      handler: handler,
-      httpServer: httpServer,
-      staticHandler: staticHandler,
+    if (permissionWarning != null) {
+      onLog?.call('WARNING: $permissionWarning');
+    }
+    return TokensFileParser.parseFile(
+      tokensPath,
+      trustProxyClientAuth: config.trustProxyClientAuth,
+      environment: config.environment,
     );
   }
 
-  /// Gracefully closes the HTTP listener and all active WebSocket peers.
-  Future<void> close() async {
+  static TokensFileWatcher? _startTokensWatcher(
+    ServerConfig config, {
+    required WsRelayHandler handler,
+    void Function(String message)? onLog,
+    Stream<void>? reloadSignals,
+  }) {
+    final tokensPath = config.tokensFilePath;
+    if (tokensPath == null) return null;
+    return TokensFileWatcher(
+      path: tokensPath,
+      trustProxyClientAuth: config.trustProxyClientAuth,
+      environment: config.environment,
+      reloadSignals: reloadSignals,
+      onReload: (next) async {
+        final evicted = await handler.updateAuthenticator(next);
+        onLog?.call(
+          'Reloaded tokens file "$tokensPath" '
+          '(evicted $evicted stale peer${evicted == 1 ? '' : 's'})',
+        );
+      },
+      onError: (error, _) {
+        onLog?.call(
+          'WARNING: Failed to reload tokens file "$tokensPath": $error; '
+          'keeping previous active tokens',
+        );
+      },
+    )..start();
+  }
+
+  /// Manually reloads [ServerConfig.tokensFilePath] and evicts any stale peers.
+  ///
+  /// Returns `true` when a valid policy was loaded and applied, or `false` if
+  /// no tokens file is configured, the server is closed, or parsing failed.
+  Future<bool> reloadTokensFile() async {
+    final watcher = _tokensWatcher;
+    if (_closed || watcher == null) return false;
+    return watcher.reloadNow();
+  }
+
+  /// Gracefully closes the HTTP listener, tokens watcher, and active peers.
+  Future<void> close() => _closeFuture ??= _closeInternal();
+
+  Future<void> _closeInternal() async {
     _closed = true;
-    await _requestSub.cancel();
-    await [handler.close(), registry.close()].wait;
-    await _httpServer.close(force: true);
+    try {
+      await [
+        _requestSub.cancel(),
+        if (_challengeSub case final challengeSub?) challengeSub.cancel(),
+      ].wait;
+    } finally {
+      try {
+        await _tokensWatcher?.close();
+      } finally {
+        try {
+          await [handler.close(), registry.close()].wait;
+        } finally {
+          try {
+            await _httpServer.close(force: true);
+          } finally {
+            await _httpChallengeServer?.close(force: true);
+          }
+        }
+      }
+    }
   }
 
-  Uri _endpointUri(String scheme, String path) {
-    final bound = _httpServer.address;
+  Uri _endpointUri(String scheme, String path) =>
+      _endpointUriFor(_httpServer, scheme, path);
+
+  Uri _endpointUriFor(HttpServer server, String scheme, String path) {
+    final bound = server.address;
     final String connectHost;
     if (bound == InternetAddress.anyIPv4) {
       connectHost = InternetAddress.loopbackIPv4.address;
@@ -123,12 +289,30 @@ final class CastServer {
     } else {
       connectHost = bound.address;
     }
-    return Uri(scheme: scheme, host: connectHost, port: port, path: path);
+    return Uri(
+      scheme: scheme,
+      host: connectHost,
+      port: server.port,
+      path: path,
+    );
+  }
+
+  Future<void> _handleChallengeHttpRequest(HttpRequest request) async {
+    try {
+      await _acmeHandler!.handle(request);
+    } on Object catch (error) {
+      handler.onLog?.call('ACME HTTP error: $error');
+    }
   }
 
   Future<void> _handleHttpRequest(HttpRequest request) async {
     try {
       final rawPath = request.uri.path;
+      final acmeHandler = _acmeHandler;
+      if (acmeHandler != null && acmeHandler.isChallengePath(rawPath)) {
+        await acmeHandler.handle(request);
+        return;
+      }
       final basePath = config.basePath;
       if (basePath.isNotEmpty) {
         if (await _handleBasePathRedirect(request, rawPath, basePath)) return;
@@ -282,6 +466,10 @@ final class CastServer {
     return values.any((value) => value.trim().isNotEmpty);
   }
 
-  static Future<HttpServer> _bindHttpServer(ServerConfig config) =>
-      HttpServer.bind(config.host, config.port);
+  static Future<HttpServer> _bindHttpServer(
+    ServerConfig config, {
+    SecurityContext? securityContext,
+  }) => securityContext != null
+      ? HttpServer.bindSecure(config.host, config.port, securityContext)
+      : HttpServer.bind(config.host, config.port);
 }

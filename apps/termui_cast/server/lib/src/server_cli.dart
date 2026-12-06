@@ -9,12 +9,14 @@ import 'server_config.dart';
 /// Runs the `termui_cast_server` CLI with [args], returning the process exit code.
 ///
 /// Optional [currentDirectory] and [resolvedExecutable] overrides are forwarded
-/// to [ServerConfig.fromArgs] for deterministic testing.
+/// to [ServerConfig.fromArgs] for deterministic testing. Optional [reloadSignal]
+/// overrides POSIX `SIGHUP` watching when `--tokens-file` is active.
 Future<int> runServerCli(
   List<String> args, {
   StringSink? out,
   StringSink? err,
   Stream<void>? shutdownSignal,
+  Stream<void>? reloadSignal,
   Map<String, String>? environment,
   Directory? currentDirectory,
   String? resolvedExecutable,
@@ -45,44 +47,33 @@ Future<int> runServerCli(
     return 0;
   }
 
-  for (final warning in config.warnings) {
-    stderrSink.writeln('[termui_cast_server] WARNING: $warning');
-  }
+  _writeStartupWarnings(stderrSink, config, env);
 
-  if (config.trustProxyClientAuth) {
-    final headerNote = config.requireClientAuthHeader == null
-        ? 'no --require-client-auth-header guard configured'
-        : 'requiring header "${config.requireClientAuthHeader}"';
-    stderrSink.writeln(
-      '[termui_cast_server] WARNING: --trust-proxy-client-auth is enabled; '
-      '/v1/client accepts tokenless connections and relies on upstream '
-      'perimeter auth ($headerNote). Ensure direct access to '
-      '${_formatHostPort(config.host, config.port)} is blocked.',
-    );
-  }
-
-  final isCloudRun = env['K_SERVICE']?.isNotEmpty ?? false;
-  if (!config.host.isLoopback && !isCloudRun) {
-    stderrSink.writeln(
-      '[termui_cast_server] WARNING: Binding non-loopback '
-      '${config.host.address} over plaintext ws://. Terminate TLS at a '
-      'reverse proxy, bastion, SSH tunnel, or Cloud Run IAP in front of the relay.',
-    );
-  }
+  final tokenReloadSignals = config.tokensFilePath != null
+      ? (reloadSignal ?? watchPosixHangupSignals())
+      : null;
 
   final CastServer server;
   try {
     server = await CastServer.bind(
       config,
       onLog: (msg) => stderrSink.writeln('[termui_cast_server] $msg'),
+      tokenReloadSignals: tokenReloadSignals,
     );
   } on SocketException catch (e) {
     stderrSink.writeln(
-      'Error: Failed to bind ${_formatHostPort(config.host, config.port)}: '
+      'Error: Failed to bind '
+      '${_formatHostPort(e.address ?? config.host, e.port ?? config.port)}: '
       '${e.message}',
     );
     return 78;
   } on FileSystemException catch (e) {
+    stderrSink.writeln('Error: ${e.message}');
+    return 78;
+  } on TlsException catch (e) {
+    stderrSink.writeln('Error: ${e.message}');
+    return 78;
+  } on FormatException catch (e) {
     stderrSink.writeln('Error: ${e.message}');
     return 78;
   }
@@ -109,6 +100,35 @@ Future<int> runServerCli(
   return 0;
 }
 
+void _writeStartupWarnings(
+  StringSink err,
+  ServerConfig config,
+  Map<String, String> env,
+) {
+  for (final warning in config.warnings) {
+    err.writeln('[termui_cast_server] WARNING: $warning');
+  }
+  if (config.trustProxyClientAuth) {
+    final headerNote = config.requireClientAuthHeader == null
+        ? 'no --require-client-auth-header guard configured'
+        : 'requiring header "${config.requireClientAuthHeader}"';
+    err.writeln(
+      '[termui_cast_server] WARNING: --trust-proxy-client-auth is enabled; '
+      '/v1/client accepts tokenless connections and relies on upstream '
+      'perimeter auth ($headerNote). Ensure direct access to '
+      '${_formatHostPort(config.host, config.port)} is blocked.',
+    );
+  }
+  final isCloudRun = env['K_SERVICE']?.isNotEmpty ?? false;
+  if (!config.host.isLoopback && !isCloudRun && !config.isTlsEnabled) {
+    err.writeln(
+      '[termui_cast_server] WARNING: Binding non-loopback '
+      '${config.host.address} over plaintext ws://. Terminate TLS at a '
+      'reverse proxy, bastion, SSH tunnel, or Cloud Run IAP in front of the relay.',
+    );
+  }
+}
+
 String _formatHostPort(InternetAddress address, int port) =>
     address.type == InternetAddressType.IPv6
     ? '[${address.address}]:$port'
@@ -119,12 +139,18 @@ void _writeListeningSummary(StringSink out, CastServer server) {
   final isWildcard =
       addr == InternetAddress.anyIPv4 || addr == InternetAddress.anyIPv6;
   final labelPrefix = isWildcard ? 'Local ' : '';
+  final isTls = server.config.isTlsEnabled;
+  final httpLabel = isTls ? 'HTTPS:' : 'HTTP:';
+  final wsLabel = isTls ? 'WSS:  ' : 'WS:  ';
   final webSuffix = server.config.webRoot == null
       ? ' (static web disabled)'
       : '';
+  final acmeUri = server.httpChallengeUri;
+  final acmeLine = acmeUri == null ? '' : '\n  ${labelPrefix}ACME: $acmeUri';
   out.writeln(
     'Listening on ${_formatHostPort(addr, server.port)}\n'
-    '  ${labelPrefix}HTTP: ${server.httpUri}$webSuffix\n'
-    '  ${labelPrefix}WS:   ${server.casterUri} and ${server.clientUri}',
+    '  $labelPrefix$httpLabel ${server.httpUri}$webSuffix\n'
+    '  $labelPrefix$wsLabel ${server.casterUri} and ${server.clientUri}'
+    '$acmeLine',
   );
 }
