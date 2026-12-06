@@ -1065,3 +1065,168 @@ final class GpuInFlightFrameGate {
     }
   }
 }
+
+/// Frame-epoch-quarantined recycle pool for evicted Kitty GPU destination
+/// textures (`devicePrivate` RGBA8 unpack targets and `hostVisible` RGBA32
+/// upload textures).
+///
+/// Retired textures wait at least [safeFrameDelay] calls to [advanceEpoch]
+/// before becoming eligible for [acquire], preventing GPU read-after-write
+/// hazards while in-flight frames may still sample an evicted texture.
+final class KittyTextureRecyclePool<T extends Object> {
+  /// Minimum number of frame epochs a retired texture must wait before reuse.
+  final int safeFrameDelay;
+
+  /// Maximum total textures retained across quarantine and ready lists.
+  final int maxEntries;
+
+  /// Maximum total estimated texture bytes retained across quarantine and ready.
+  final int maxBytes;
+
+  int _epoch = 0;
+  int _totalBytes = 0;
+
+  final ListQueue<
+    ({
+      T texture,
+      int width,
+      int height,
+      bool isDevicePrivate,
+      int bytes,
+      int retiredEpoch,
+    })
+  >
+  _quarantine =
+      ListQueue<
+        ({
+          T texture,
+          int width,
+          int height,
+          bool isDevicePrivate,
+          int bytes,
+          int retiredEpoch,
+        })
+      >();
+
+  final List<
+    ({T texture, int width, int height, bool isDevicePrivate, int bytes})
+  >
+  _ready =
+      <({T texture, int width, int height, bool isDevicePrivate, int bytes})>[];
+
+  /// Creates a bounded frame-quarantined texture recycle pool.
+  KittyTextureRecyclePool({
+    this.safeFrameDelay = 3,
+    this.maxEntries = 4,
+    this.maxBytes = 128 * 1024 * 1024,
+  }) {
+    if (safeFrameDelay < 0) {
+      throw RangeError.value(safeFrameDelay, 'safeFrameDelay', 'Must be >= 0.');
+    }
+    if (maxEntries <= 0) {
+      throw RangeError.value(maxEntries, 'maxEntries', 'Must be positive.');
+    }
+    if (maxBytes <= 0) {
+      throw RangeError.value(maxBytes, 'maxBytes', 'Must be positive.');
+    }
+  }
+
+  /// Current monotonically increasing frame epoch.
+  int get epoch => _epoch;
+
+  /// Number of textures waiting in quarantine.
+  int get quarantinedCount => _quarantine.length;
+
+  /// Number of textures ready for immediate reuse.
+  int get readyCount => _ready.length;
+
+  /// Total textures retained across quarantine and ready lists.
+  int get length => _quarantine.length + _ready.length;
+
+  /// Total estimated texture bytes retained in this pool.
+  int get totalBytes => _totalBytes;
+
+  /// Advances the frame epoch by 1 and promotes textures whose quarantine
+  /// window has elapsed into the ready list.
+  void advanceEpoch() {
+    _epoch++;
+    while (_quarantine.isNotEmpty &&
+        (_epoch - _quarantine.first.retiredEpoch) >= safeFrameDelay) {
+      final entry = _quarantine.removeFirst();
+      _ready.add((
+        texture: entry.texture,
+        width: entry.width,
+        height: entry.height,
+        isDevicePrivate: entry.isDevicePrivate,
+        bytes: entry.bytes,
+      ));
+    }
+  }
+
+  /// Retires an evicted [texture] into quarantine for reuse after
+  /// [safeFrameDelay] epochs.
+  void retire(
+    T texture, {
+    required int width,
+    required int height,
+    required bool isDevicePrivate,
+  }) {
+    if (width <= 0 || height <= 0) return;
+    final bytes = width * height * 4;
+    if (bytes <= 0 || bytes > maxBytes) return;
+    _evictUntilFits(bytes);
+    if (safeFrameDelay == 0) {
+      _ready.add((
+        texture: texture,
+        width: width,
+        height: height,
+        isDevicePrivate: isDevicePrivate,
+        bytes: bytes,
+      ));
+    } else {
+      _quarantine.addLast((
+        texture: texture,
+        width: width,
+        height: height,
+        isDevicePrivate: isDevicePrivate,
+        bytes: bytes,
+        retiredEpoch: _epoch,
+      ));
+    }
+    _totalBytes += bytes;
+  }
+
+  /// Acquires a ready recycled texture matching [width], [height], and
+  /// [isDevicePrivate], or returns `null` if none is available.
+  T? acquire(int width, int height, {required bool isDevicePrivate}) {
+    for (var i = 0; i < _ready.length; i++) {
+      final entry = _ready[i];
+      if (entry.width == width &&
+          entry.height == height &&
+          entry.isDevicePrivate == isDevicePrivate) {
+        _ready.removeAt(i);
+        _totalBytes = math.max(0, _totalBytes - entry.bytes);
+        return entry.texture;
+      }
+    }
+    return null;
+  }
+
+  /// Drops all quarantined and ready textures immediately.
+  void clear() {
+    _quarantine.clear();
+    _ready.clear();
+    _totalBytes = 0;
+  }
+
+  void _evictUntilFits(int incomingBytes) {
+    while ((_quarantine.length + _ready.length >= maxEntries ||
+            _totalBytes + incomingBytes > maxBytes) &&
+        (_ready.isNotEmpty || _quarantine.isNotEmpty)) {
+      final removedBytes = _ready.isNotEmpty
+          ? _ready.removeAt(0).bytes
+          : _quarantine.removeFirst().bytes;
+      _totalBytes = math.max(0, _totalBytes - removedBytes);
+    }
+  }
+}

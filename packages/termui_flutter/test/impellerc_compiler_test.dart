@@ -2232,5 +2232,114 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(cache.contains(img3), isTrue);
       expect(cache.cachedBytes, equals(16));
     });
+
+    test('KittyTextureRecyclePool enforces frame quarantine, storage-mode isolation, bounds, and cache onEvict reuse', () async {
+      final pool = KittyTextureRecyclePool<String>(
+        safeFrameDelay: 3,
+        maxEntries: 3,
+        maxBytes: 64,
+      );
+
+      expect(
+        () => KittyTextureRecyclePool<String>(safeFrameDelay: -1),
+        throwsRangeError,
+      );
+      expect(
+        () => KittyTextureRecyclePool<String>(maxEntries: 0),
+        throwsRangeError,
+      );
+      expect(
+        () => KittyTextureRecyclePool<String>(maxBytes: 0),
+        throwsRangeError,
+      );
+
+      pool.retire('dp-1', width: 2, height: 2, isDevicePrivate: true);
+      expect(pool.quarantinedCount, equals(1));
+      expect(pool.readyCount, equals(0));
+      expect(pool.totalBytes, equals(16));
+
+      // Still quarantined across epochs 1 and 2.
+      pool.advanceEpoch();
+      expect(pool.acquire(2, 2, isDevicePrivate: true), isNull);
+      pool.advanceEpoch();
+      expect(pool.acquire(2, 2, isDevicePrivate: true), isNull);
+
+      // Epoch 3 promotes dp-1; must only match exact dims & storage mode.
+      pool.advanceEpoch();
+      expect(pool.quarantinedCount, equals(0));
+      expect(pool.readyCount, equals(1));
+      expect(pool.acquire(2, 2, isDevicePrivate: false), isNull);
+      expect(pool.acquire(4, 2, isDevicePrivate: true), isNull);
+      expect(pool.acquire(2, 2, isDevicePrivate: true), equals('dp-1'));
+      expect(pool.length, equals(0));
+      expect(pool.totalBytes, equals(0));
+
+      // Oversized texture (> maxBytes = 64) is dropped immediately.
+      pool.retire('huge', width: 8, height: 8, isDevicePrivate: true);
+      expect(pool.length, equals(0));
+
+      // Integration with KittyTextureUploadCache.onEvict: steady-state slot
+      // replacement reuses textures after safeFrameDelay epochs.
+      Future<ui.Image> makeImg() async {
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawRect(
+          const ui.Rect.fromLTWH(0, 0, 2, 2),
+          ui.Paint()..color = const ui.Color(0xFFFFFFFF),
+        );
+        final picture = recorder.endRecording();
+        final img = await picture.toImage(2, 2);
+        picture.dispose();
+        addTearDown(img.dispose);
+        return img;
+      }
+
+      final recycle = KittyTextureRecyclePool<String>(
+        safeFrameDelay: 3,
+        maxEntries: 4,
+        maxBytes: 1024,
+      );
+      final cache = KittyTextureUploadCache<String>(
+        initialCapacity: 4,
+        maxBytes: 1024,
+        onEvict: (tex) =>
+            recycle.retire(tex, width: 2, height: 2, isDevicePrivate: false),
+      );
+      var allocated = 0;
+      final rgba = Uint8List(2 * 2 * 4)..fillRange(0, 2 * 2 * 4, 255);
+      for (var frame = 0; frame < 8; frame++) {
+        recycle.advanceEpoch();
+        final img = await makeImg();
+        final quad = GpuKittyQuad(
+          image: img,
+          rawRgbaPixels: rgba,
+          cacheSlot: 'pan-slot',
+          dstX: 0,
+          dstY: 0,
+          dstWidth: 2,
+          dstHeight: 2,
+          u0: 0,
+          v0: 0,
+          u1: 1,
+          v1: 1,
+        );
+        final resolved = cache.resolveQuads(
+          <GpuKittyQuad>[quad],
+          uploadRawRgba: (w, h, _) =>
+              recycle.acquire(w, h, isDevicePrivate: false) ??
+              'tex-${++allocated}',
+        );
+        expect(resolved, hasLength(1));
+      }
+      // Only 4 textures allocated across 8 pan frames (frames 4..7 reused).
+      expect(allocated, equals(4));
+
+      // clear() drops retained entries without firing onEvict.
+      final prevLen = recycle.length;
+      cache.clear();
+      expect(recycle.length, equals(prevLen));
+      recycle.clear();
+      expect(recycle.length, equals(0));
+      expect(recycle.totalBytes, equals(0));
+    });
   });
 }

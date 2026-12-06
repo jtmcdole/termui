@@ -32,6 +32,7 @@ export 'shader_resource_pools.dart'
         GpuPingPongSlot,
         GpuSizePool,
         GpuTextureSizeKey,
+        KittyTextureRecyclePool,
         alignUniformByteSize;
 
 /// Packs [uniformsList] into one contiguous [ByteData] where every pass begins
@@ -200,6 +201,12 @@ final class KittyTextureUploadCache<T extends Object> {
   int _initialCapacity;
   int? _maxBytes;
 
+  /// Optional callback invoked whenever a cached texture is evicted by
+  /// [cacheSlot] replacement, LRU capacity/byte pressure, or [updateLimits].
+  ///
+  /// Not invoked on [clear] (such as backend disposal).
+  final void Function(T evicted)? onEvict;
+
   /// Optional maximum estimated texture bytes retained before LRU eviction.
   int? get maxBytes => _maxBytes;
   int _capacity;
@@ -213,10 +220,13 @@ final class KittyTextureUploadCache<T extends Object> {
   ///
   /// Throws a [RangeError] if [initialCapacity] or [maxBytes] is less than or
   /// equal to zero.
-  KittyTextureUploadCache({required int initialCapacity, int? maxBytes})
-    : _initialCapacity = initialCapacity,
-      _maxBytes = maxBytes,
-      _capacity = initialCapacity {
+  KittyTextureUploadCache({
+    required int initialCapacity,
+    int? maxBytes,
+    this.onEvict,
+  }) : _initialCapacity = initialCapacity,
+       _maxBytes = maxBytes,
+       _capacity = initialCapacity {
     if (initialCapacity <= 0) {
       throw RangeError.value(
         initialCapacity,
@@ -282,14 +292,16 @@ final class KittyTextureUploadCache<T extends Object> {
     }
   }
 
-  void _removeKey(ui.Image key) {
+  void _removeKey(ui.Image key, {bool notifyEvict = true}) {
     final removed = _entries.remove(key);
-    final removedBytes = removed?.bytes ?? 0;
+    if (removed == null) return;
+    final removedBytes = removed.bytes;
     if (removedBytes > 0) {
       _cachedBytes = _cachedBytes > removedBytes
           ? _cachedBytes - removedBytes
           : 0;
     }
+    if (notifyEvict) onEvict?.call(removed.texture);
   }
 
   /// Stores [texture] for [image], evicting any superseded image in [cacheSlot]
@@ -309,7 +321,7 @@ final class KittyTextureUploadCache<T extends Object> {
     final rawBytes = byteSize ?? (image.width * image.height * 4);
     final resolvedBytes = rawBytes > 0 ? rawBytes : 0;
     _bindSlot(image, cacheSlot);
-    _removeKey(image);
+    _removeKey(image, notifyEvict: false);
     final configuredBudget = maxBytes;
     final budgetBytes = configuredBudget == null
         ? null
@@ -723,10 +735,27 @@ final class FlutterGpuShaderBackend
       LinkedHashMap<ui.Image, gpu.Texture>.identity();
   final LinkedHashMap<ui.Image, gpu.Texture> _uploadedInputTextures =
       LinkedHashMap<ui.Image, gpu.Texture>.identity();
-  final KittyTextureUploadCache<gpu.Texture> _uploadedKittyTextures =
+  static const int _kittyRecycleSafeFrameDelay = 3;
+  static const int _kittyRecycleMaxEntries = 4;
+  static const int _kittyRecycleMaxBytes = 128 * 1024 * 1024;
+
+  final KittyTextureRecyclePool<gpu.Texture> _kittyTextureRecyclePool =
+      KittyTextureRecyclePool<gpu.Texture>(
+        safeFrameDelay: _kittyRecycleSafeFrameDelay,
+        maxEntries: _kittyRecycleMaxEntries,
+        maxBytes: _kittyRecycleMaxBytes,
+      );
+  final Map<gpu.Texture, ({int width, int height, bool isDevicePrivate})>
+  _kittyTextureMeta =
+      Map<
+        gpu.Texture,
+        ({int width, int height, bool isDevicePrivate})
+      >.identity();
+  late final KittyTextureUploadCache<gpu.Texture> _uploadedKittyTextures =
       KittyTextureUploadCache<gpu.Texture>(
         initialCapacity: _maxUploadedKittyTextures,
         maxBytes: _maxUploadedKittyTextureBytes,
+        onEvict: _onKittyTextureEvicted,
       );
   final Map<ui.Image, Future<bool>> _pixelUploadsInFlight =
       Map<ui.Image, Future<bool>>.identity();
@@ -815,9 +844,26 @@ final class FlutterGpuShaderBackend
     required int maxImages,
     required int maxBytes,
   }) {
+    final prevMaxImages = _uploadedKittyTextures.capacity;
+    final prevMaxBytes = _uploadedKittyTextures.maxBytes;
     _uploadedKittyTextures.updateLimits(
       initialCapacity: maxImages,
       maxBytes: maxBytes,
+    );
+    if (maxImages < prevMaxImages ||
+        (prevMaxBytes != null && maxBytes < prevMaxBytes)) {
+      _kittyTextureRecyclePool.clear();
+    }
+  }
+
+  void _onKittyTextureEvicted(gpu.Texture evicted) {
+    final meta = _kittyTextureMeta.remove(evicted);
+    if (meta == null) return;
+    _kittyTextureRecyclePool.retire(
+      evicted,
+      width: meta.width,
+      height: meta.height,
+      isDevicePrivate: meta.isDevicePrivate,
     );
   }
 
@@ -1139,13 +1185,17 @@ final class FlutterGpuShaderBackend
         wallpaperTexture == null) {
       return null;
     }
-    final kittyTextures = _wrapAllKittyQuadTextures(batch);
-    if (kittyTextures == null) return null;
-
     final paneKey = batch.paneKey;
     final gateToken = _tryAcquireSyncFrameSlot(paneKey);
     if (gateToken == null) {
       _lastSyncFrameSkipped = true;
+      return null;
+    }
+
+    _advanceBumpAllocatorsIfNewFrame();
+    final kittyTextures = _wrapAllKittyQuadTextures(batch);
+    if (kittyTextures == null) {
+      _inFlightGate.release(paneKey, gateToken);
       return null;
     }
 
@@ -1206,6 +1256,8 @@ final class FlutterGpuShaderBackend
     _uploadedWallpaperTextures.clear();
     _uploadedInputTextures.clear();
     _uploadedKittyTextures.clear();
+    _kittyTextureRecyclePool.clear();
+    _kittyTextureMeta.clear();
     _pixelUploadsInFlight.clear();
     _cachedRegionMasks.clear();
     _viewportUboCache.clear();
@@ -1327,14 +1379,27 @@ final class FlutterGpuShaderBackend
     ByteData rgbaBytes,
   ) {
     try {
-      return _context.createTexture(
-        gpu.StorageMode.hostVisible,
-        width,
-        height,
-        format: gpu.PixelFormat.r8g8b8a8UNormInt,
-        enableRenderTargetUsage: false,
-        enableShaderReadUsage: true,
-      )..overwrite(rgbaBytes);
+      final tex =
+          _kittyTextureRecyclePool.acquire(
+            width,
+            height,
+            isDevicePrivate: false,
+          ) ??
+          _context.createTexture(
+            gpu.StorageMode.hostVisible,
+            width,
+            height,
+            format: gpu.PixelFormat.r8g8b8a8UNormInt,
+            enableRenderTargetUsage: false,
+            enableShaderReadUsage: true,
+          );
+      tex.overwrite(rgbaBytes);
+      _kittyTextureMeta[tex] = (
+        width: width,
+        height: height,
+        isDevicePrivate: false,
+      );
+      return tex;
     } on Object {
       return null;
     }
@@ -1392,6 +1457,7 @@ final class FlutterGpuShaderBackend
     _lastBumpFrameStamp = stamp;
     _uniformBumpAllocator.advanceFrame();
     _auxQuadBumpAllocator.advanceFrame();
+    _kittyTextureRecyclePool.advanceEpoch();
   }
 
   ui.Image? _executeDirectSurfaceRender({
