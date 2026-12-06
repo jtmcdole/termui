@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:termui/termui.dart' show KittyImageData;
 import 'package:termui_pty/src/kitty_medium_io.dart'
     hide shutdownKittyMediaWorker;
 import 'package:termui_pty/src/kitty_medium_posix.dart';
@@ -576,6 +577,193 @@ void main() {
         expect(syncImg, isNotNull);
         expect(syncImg!.rgbaPixels.length, equals(fullBytes));
         expect(fullSyncFile.existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'async local t=t RGB24 (f=24) upload expands in-place to RGBA32 and unlinks temp file',
+      () async {
+        const width = 5;
+        const height = 3; // 15 pixels (tests 4-pixel aligned + 3-pixel tail)
+        final rgb = Uint8List.fromList(
+          List<int>.generate(width * height * 3, (i) => (i * 29 + 7) & 0xFF),
+        );
+        final expectedRgba = Uint8List(width * height * 4);
+        for (var i = 0; i < width * height; i++) {
+          expectedRgba[i * 4] = rgb[i * 3];
+          expectedRgba[i * 4 + 1] = rgb[i * 3 + 1];
+          expectedRgba[i * 4 + 2] = rgb[i * 3 + 2];
+          expectedRgba[i * 4 + 3] = 255;
+        }
+        final rgbFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-async-rgb24-$pid.rgb',
+        )..writeAsBytesSync(rgb);
+        addTearDown(() {
+          if (rgbFile.existsSync()) rgbFile.deleteSync();
+        });
+
+        final replies = <String>[];
+        final done = Completer<void>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            replies.add(reply);
+            if (!done.isCompleted) done.complete();
+          },
+        );
+
+        vt.writeString(
+          '\x1b_Ga=T,f=24,s=$width,v=$height,i=710,p=1,c=2,r=2,t=t;'
+          '${base64Encode(utf8.encode(rgbFile.path))}\x1b\\',
+        );
+        await done.future.timeout(const Duration(seconds: 5));
+
+        expect(replies, equals(<String>['\x1b_Gi=710,p=1;OK\x1b\\']));
+        final img = vt.imageRegistry.lookupImage(710);
+        expect(img, isNotNull);
+        expect(img!.format, equals(KittyImageData.formatRgb24));
+        expect(img.rgbaPixels, equals(rgb));
+        expect(img.toRgba32Bytes(), equals(expectedRgba));
+        expect(rgbFile.existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'convertKittyRgb24ToRgba32 handles aligned, tail, and unaligned sublistView inputs',
+      () {
+        for (final pixelCount in const <int>[0, 1, 2, 3, 4, 5, 7, 8, 257]) {
+          final raw = Uint8List.fromList(
+            List<int>.generate(pixelCount * 3 + 3, (i) => (i * 41 + 19) & 0xFF),
+          );
+          final alignedView = Uint8List.sublistView(raw, 0, pixelCount * 3);
+          final unalignedView = Uint8List.sublistView(
+            raw,
+            1,
+            1 + pixelCount * 3,
+          );
+
+          final alignedOut = convertKittyRgb24ToRgba32(alignedView, pixelCount);
+          final unalignedOut = convertKittyRgb24ToRgba32(
+            unalignedView,
+            pixelCount,
+          );
+
+          expect(alignedOut.length, equals(pixelCount * 4));
+          expect(unalignedOut.length, equals(pixelCount * 4));
+          for (var i = 0; i < pixelCount; i++) {
+            expect(alignedOut[i * 4], equals(alignedView[i * 3]));
+            expect(alignedOut[i * 4 + 1], equals(alignedView[i * 3 + 1]));
+            expect(alignedOut[i * 4 + 2], equals(alignedView[i * 3 + 2]));
+            expect(alignedOut[i * 4 + 3], equals(255));
+
+            expect(unalignedOut[i * 4], equals(unalignedView[i * 3]));
+            expect(unalignedOut[i * 4 + 1], equals(unalignedView[i * 3 + 1]));
+            expect(unalignedOut[i * 4 + 2], equals(unalignedView[i * 3 + 2]));
+            expect(unalignedOut[i * 4 + 3], equals(255));
+          }
+        }
+
+        // Short sublistView backed by a larger ByteBuffer must throw RangeError
+        // on both aligned and unaligned views (never read past rgb.length).
+        final backing = Uint8List(64);
+        final shortAligned = Uint8List.sublistView(backing, 0, 11);
+        final shortUnaligned = Uint8List.sublistView(backing, 1, 12);
+        expect(
+          () => convertKittyRgb24ToRgba32(shortAligned, 4),
+          throwsRangeError,
+        );
+        expect(
+          () => convertKittyRgb24ToRgba32(shortUnaligned, 4),
+          throwsRangeError,
+        );
+        expect(() => convertKittyRgb24ToRgba32(backing, -1), throwsRangeError);
+      },
+    );
+
+    test(
+      'async local t=t RGB24 (f=24) rolls back on short (EINVAL) and oversized (EFBIG) files and preserves files',
+      () async {
+        final replies = <String>[];
+        final shortReply = Completer<String>();
+        final bigReply = Completer<String>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            replies.add(reply);
+            if (reply.contains('i=711,p=1;') && !shortReply.isCompleted) {
+              shortReply.complete(reply);
+            } else if (reply.contains('i=712;') && !bigReply.isCompleted) {
+              bigReply.complete(reply);
+            }
+          },
+        );
+
+        // Seed existing image i=711 so we can verify rollback restores it.
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=711;${base64Encode(const [9, 8, 7, 255])}\x1b\\',
+        );
+        final origBytes = Uint8List.fromList(
+          vt.imageRegistry.lookupImage(711)!.rgbaPixels,
+        );
+
+        final shortFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-rgb24-short-$pid.rgb',
+        )..writeAsBytesSync(const <int>[1, 2, 3, 4, 5]); // needs 12 bytes for 2x2
+        final tooBigFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-rgb24-big-$pid.rgb',
+        );
+        final raf = tooBigFile.openSync(mode: FileMode.write);
+        try {
+          raf.truncateSync(64 * 1024 * 1024 + 1);
+        } finally {
+          raf.closeSync();
+        }
+        addTearDown(() {
+          if (shortFile.existsSync()) shortFile.deleteSync();
+          if (tooBigFile.existsSync()) tooBigFile.deleteSync();
+        });
+
+        // 1. Short RGB24 file rolls back i=711 to origBytes and preserves file.
+        vt.writeString(
+          '\x1b_Ga=T,f=24,s=2,v=2,i=711,p=1,c=1,r=1,t=t;'
+          '${base64Encode(utf8.encode(shortFile.path))}\x1b\\',
+        );
+        expect(
+          await shortReply.future.timeout(const Duration(seconds: 5)),
+          contains('EINVAL'),
+        );
+        expect(
+          vt.imageRegistry.lookupImage(711)!.rgbaPixels,
+          equals(origBytes),
+        );
+        expect(vt.imageRegistry.lookupPlacement(711, 1), isNull);
+        expect(shortFile.existsSync(), isTrue);
+
+        // 2. Oversized RGB24 file (> 64 MiB) returns EFBIG and preserves file.
+        vt.writeString(
+          '\x1b_Ga=t,f=24,s=4096,v=4096,i=712,t=t;'
+          '${base64Encode(utf8.encode(tooBigFile.path))}\x1b\\',
+        );
+        expect(
+          await bigReply.future.timeout(const Duration(seconds: 5)),
+          equals('\x1b_Gi=712;EFBIG:payload too large\x1b\\'),
+        );
+        expect(vt.imageRegistry.lookupImage(712), isNull);
+        expect(tooBigFile.existsSync(), isTrue);
+        expect(
+          replies,
+          equals(<String>[
+            '\x1b_Gi=711;OK\x1b\\',
+            '\x1b_Gi=711,p=1;EINVAL:invalid payload\x1b\\',
+            '\x1b_Gi=712;EFBIG:payload too large\x1b\\',
+          ]),
+        );
       },
     );
   });

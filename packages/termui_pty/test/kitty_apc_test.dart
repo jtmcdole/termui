@@ -192,13 +192,17 @@ void main() {
 
         final registered = terminal.imageRegistry.lookupImage(101);
         expect(registered, isNotNull);
-        expect(registered!.format, equals(32));
+        expect(registered!.format, equals(KittyImageData.formatRgb24));
         expect(registered.pixelWidth, equals(16));
         expect(registered.pixelHeight, equals(32));
         expect(registered.gridCols, equals(2));
         expect(registered.gridRows, equals(2));
         expect(
-          registered.rgbaPixels.sublist(0, 8),
+          registered.rgbaPixels.sublist(0, 6),
+          equals([255, 0, 0, 0, 255, 0]),
+        );
+        expect(
+          registered.toRgba32Bytes()!.sublist(0, 8),
           equals([255, 0, 0, 255, 0, 255, 0, 255]),
         );
       },
@@ -1522,8 +1526,11 @@ void main() {
           '${base64Encode(utf8.encode(zFile.path))}\x1b\\',
         );
         expect(await waitReply(422), equals('\x1b_Gi=422;OK\x1b\\'));
+        final img422 = vt.imageRegistry.lookupImage(422);
+        expect(img422?.format, equals(KittyImageData.formatRgb24));
+        expect(img422?.rgbaPixels, equals(rgb24));
         expect(
-          vt.imageRegistry.lookupImage(422)?.rgbaPixels,
+          img422?.toRgba32Bytes(),
           equals(Uint8List.fromList([7, 8, 9, 255, 10, 11, 12, 255])),
         );
         expect(zFile.existsSync(), isFalse);

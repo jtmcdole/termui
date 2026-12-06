@@ -33,6 +33,7 @@ class Renderer {
       int rows,
       int pixelWidth,
       int pixelHeight,
+      int format,
       int version,
       Uint8List pixels,
     })
@@ -200,6 +201,7 @@ class Renderer {
         prev.rows == data.gridRows &&
         prev.pixelWidth == data.pixelWidth &&
         prev.pixelHeight == data.pixelHeight &&
+        prev.format == data.format &&
         prev.version == data.version &&
         identical(prev.pixels, data.rgbaPixels);
   }
@@ -210,6 +212,7 @@ class Renderer {
       rows: data.gridRows,
       pixelWidth: data.pixelWidth,
       pixelHeight: data.pixelHeight,
+      format: data.format,
       version: data.version,
       pixels: data.rgbaPixels,
     );

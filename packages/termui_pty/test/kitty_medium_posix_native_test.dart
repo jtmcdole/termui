@@ -121,6 +121,28 @@ void main() {
         expect(out3.error, isNull);
         expect(adoptPosixNativeBuffer(out3.buffer!.address, 0), isEmpty);
         expect(f3.existsSync(), isFalse);
+
+        // 7. Negative minBytes or maxBytes returns Invalid and preserves file.
+        final f4 = File('${tempDir.path}/tty-graphics-protocol-neg.rgba')
+          ..writeAsBytesSync(const <int>[1, 2, 3, 4]);
+        final negMinOut = readPosixKittyFileToNative(
+          rootDir: tempDir.path,
+          relativeSegments: const <String>[],
+          leafName: 'tty-graphics-protocol-neg.rgba',
+          maxBytes: 1024,
+          minBytes: -1,
+        );
+        expect(negMinOut.buffer, isNull);
+        expect(negMinOut.error, isA<KittyMediumReadInvalid>());
+        final negMaxOut = readPosixKittyFileToNative(
+          rootDir: tempDir.path,
+          relativeSegments: const <String>[],
+          leafName: 'tty-graphics-protocol-neg.rgba',
+          maxBytes: -1,
+        );
+        expect(negMaxOut.buffer, isNull);
+        expect(negMaxOut.error, isA<KittyMediumReadInvalid>());
+        expect(f4.existsSync(), isTrue);
       },
     );
   }, skip: Platform.isWindows ? 'POSIX-only native buffer adoption' : null);

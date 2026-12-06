@@ -1889,5 +1889,55 @@ void main() {
         check(env.port.slot.kittyRegistry.activeAltScreen).isFalse();
       },
     );
+
+    test(
+      'assembles chunked format=24 RGB24 Kitty images and animation frames cleanly',
+      () async {
+        const sessionId = SessionId('kitty-rgb24-chunk');
+        final env = await _openConnectedPort(sessionId);
+        addTearDown(() async {
+          await env.port.dispose();
+          await env.repo.dispose();
+          await env.server.close();
+        });
+
+        env.server.send(
+          BufferSnapshotFrame(
+            snapshot: _makeSnapshot(sessionId: sessionId, seq: 1),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final rgb24 = Uint8List.fromList(<int>[
+          10, 20, 30, // px 0
+          40, 50, 60, // px 1
+          70, 80, 90, // px 2
+          100, 110, 120, // px 3
+        ]);
+        env.server.send(
+          KittyImageChunkFrame(
+            sessionId: sessionId,
+            imageId: 404,
+            pixelWidth: 2,
+            pixelHeight: 2,
+            gridCols: 1,
+            gridRows: 1,
+            format: 24,
+            totalDecodedBytes: rgb24.length,
+            totalWireBytes: rgb24.length,
+            chunkIndex: 0,
+            chunkCount: 1,
+            data: rgb24,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        check(env.port.slot.state).equals(ClientSessionSyncState.synchronized);
+        final img = env.port.slot.kittyRegistry.lookupImage(404);
+        check(img).isNotNull();
+        check(img!.format).equals(24);
+        check(img.rgbaPixels).deepEquals(rgb24);
+      },
+    );
   });
 }

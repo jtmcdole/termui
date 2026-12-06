@@ -4063,9 +4063,10 @@ final class _KittyGpuImageCache {
       unawaited(_decodePngImage(registry, data));
       return;
     }
+    final bpp = data.format == KittyImageData.formatRgb24 ? 3 : 4;
     if (data.pixelWidth <= 0 ||
         data.pixelHeight <= 0 ||
-        data.rgbaPixels.length < data.pixelWidth * data.pixelHeight * 4) {
+        data.rgbaPixels.length < data.pixelWidth * data.pixelHeight * bpp) {
       return;
     }
     if (_decoding.contains(data)) return;
@@ -4097,8 +4098,18 @@ final class _KittyGpuImageCache {
     ui.ImageDescriptor? descriptor;
     ui.Codec? codec;
     ui.Image? decoded;
+    Uint8List? expandedRgba;
     try {
-      buffer = await ui.ImmutableBuffer.fromUint8List(data.rgbaPixels);
+      final rgbaBytes = data.toRgba32Bytes();
+      if (rgbaBytes == null) {
+        _decoding.remove(data);
+        _advanceRawDecodeQueue(registry, data);
+        return;
+      }
+      if (!kIsWeb && data.format == KittyImageData.formatRgb24) {
+        expandedRgba = rgbaBytes;
+      }
+      buffer = await ui.ImmutableBuffer.fromUint8List(rgbaBytes);
       descriptor = ui.ImageDescriptor.raw(
         buffer,
         width: data.pixelWidth,
@@ -4120,7 +4131,7 @@ final class _KittyGpuImageCache {
       descriptor?.dispose();
       buffer?.dispose();
     }
-    _onImageDecoded(registry, data, decoded);
+    _onImageDecoded(registry, data, decoded, decodedRgba: expandedRgba);
   }
 
   void _setRegistryFallback(
@@ -4154,11 +4165,7 @@ final class _KittyGpuImageCache {
     Uint8List? decodedRgba,
   ) {
     if (decodedRgba != null) return decodedRgba;
-    if (data.format == KittyImageData.formatRgba32 &&
-        data.rgbaPixels.length >= data.pixelWidth * data.pixelHeight * 4) {
-      return data.rgbaPixels;
-    }
-    return null;
+    return data.toRgba32Bytes();
   }
 
   static bool _isValidPngPayload(KittyImageData data) {

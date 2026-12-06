@@ -1528,7 +1528,7 @@ final class KittyApcHandler {
       rgbaPixels: Uint8List(0),
       gridCols: cols,
       gridRows: rows,
-      format: KittyImageData.formatRgba32,
+      format: pending.format,
       version: existing != null ? existing.version + 1 : 1,
     );
     final commitError = _commitUploadedImage(pending, placeholder);
@@ -1599,6 +1599,7 @@ final class KittyApcHandler {
         registry.registerImage(
           current.copyWith(
             rgbaPixels: built.rgbaPixels,
+            format: built.format,
             version: current.version + 1,
           ),
         );
@@ -1953,11 +1954,13 @@ final class KittyApcHandler {
     if (!_isValidDimensions(pending.width, pending.height)) {
       throw const _InvalidPayloadException();
     }
-    final totalPixels = pending.width * pending.height;
-    if (rawBytes.length < totalPixels * 3) {
+    final expectedBytes = pending.width * pending.height * 3;
+    if (rawBytes.length < expectedBytes) {
       throw const _InvalidPayloadException();
     }
-    final rgba = convertKittyRgb24ToRgba32(rawBytes, totalPixels);
+    final pixels = rawBytes.length == expectedBytes
+        ? rawBytes
+        : Uint8List.sublistView(rawBytes, 0, expectedBytes);
     final (cols, rows) = _resolveUploadGrid(
       pending,
       pending.width,
@@ -1967,10 +1970,10 @@ final class KittyApcHandler {
       imageId: pending.imageId,
       pixelWidth: pending.width,
       pixelHeight: pending.height,
-      rgbaPixels: rgba,
+      rgbaPixels: pixels,
       gridCols: cols,
       gridRows: rows,
-      format: KittyImageData.formatRgba32,
+      format: KittyImageData.formatRgb24,
     );
   }
 
@@ -2394,14 +2397,12 @@ final class KittyApcHandler {
   ) {
     final template = baseFrame ?? existingTarget;
     if (template != null) {
-      final data = template.imageData;
-      if (data.format != KittyImageData.formatRgba32 ||
-          data.rgbaPixels.length < root.pixelWidth * root.pixelHeight * 4) {
+      final rgba = template.imageData.toRgba32Bytes();
+      final needed = root.pixelWidth * root.pixelHeight * 4;
+      if (rgba == null || rgba.length < needed) {
         throw const _InvalidPayloadException();
       }
-      return Uint8List.fromList(
-        data.rgbaPixels.sublist(0, root.pixelWidth * root.pixelHeight * 4),
-      );
+      return Uint8List.fromList(rgba.sublist(0, needed));
     }
     final canvas = Uint8List(root.pixelWidth * root.pixelHeight * 4);
     if (bgColor != 0) {
@@ -2767,11 +2768,17 @@ final class KittyApcHandler {
     _replyOk(replyPrefix, quiet);
   }
 
-  static bool _isValidRgbaFrameData(KittyImageData data) =>
-      data.format == KittyImageData.formatRgba32 &&
-      data.pixelWidth > 0 &&
-      data.pixelHeight > 0 &&
-      data.rgbaPixels.length >= data.pixelWidth * data.pixelHeight * 4;
+  static bool _isValidRgbaFrameData(KittyImageData data) {
+    if (data.pixelWidth <= 0 || data.pixelHeight <= 0) return false;
+    final totalPixels = data.pixelWidth * data.pixelHeight;
+    if (data.format == KittyImageData.formatRgba32) {
+      return data.rgbaPixels.length >= totalPixels * 4;
+    }
+    if (data.format == KittyImageData.formatRgb24) {
+      return data.rgbaPixels.length >= totalPixels * 3;
+    }
+    return false;
+  }
 
   static ({
     int srcX,

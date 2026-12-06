@@ -1285,16 +1285,18 @@ void _validateKittyChunkFormatAndSizes({
   required int totalDecodedBytes,
   required int totalWireBytes,
 }) {
-  if (format == 32) {
-    final expected = pixelWidth * pixelHeight * 4;
+  if (format == 24 || format == 32) {
+    final bpp = format == 24 ? 3 : 4;
+    final label = format == 24 ? 'RGB24' : 'RGBA32';
+    final expected = pixelWidth * pixelHeight * bpp;
     if (expected > BufferFrameCodec.maxKittyImageBytes) {
       throw ProtocolFormatException(
-        'RGBA32 Kitty totalDecodedBytes exceeds ${BufferFrameCodec.maxKittyImageBytes}: $expected',
+        '$label Kitty totalDecodedBytes exceeds ${BufferFrameCodec.maxKittyImageBytes}: $expected',
       );
     }
     if (totalDecodedBytes != expected) {
       throw ProtocolFormatException(
-        'RGBA32 Kitty totalDecodedBytes $totalDecodedBytes != $expected',
+        '$label Kitty totalDecodedBytes $totalDecodedBytes != $expected',
       );
     }
   } else if (format == 100) {
@@ -3990,6 +3992,14 @@ bool _matchesPngIhdrMagic(Uint8List bytes, int offset) {
 void _validateKittyPayloadFormatBytes(int format, int w, int h, int byteLen) {
   if (byteLen <= 0 || byteLen > BufferFrameCodec.maxFrameBytes) {
     throw ProtocolFormatException('Invalid Kitty byte length: $byteLen');
+  }
+  if (format == 24) {
+    if (byteLen != w * h * 3) {
+      throw ProtocolFormatException(
+        'RGB24 Kitty byte length $byteLen != ${w * h * 3}',
+      );
+    }
+    return;
   }
   if (format == 32) {
     if (byteLen != w * h * 4) {

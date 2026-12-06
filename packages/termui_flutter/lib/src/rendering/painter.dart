@@ -3017,7 +3017,8 @@ final class TuiAtlasPainter extends CustomPainter {
         data.pixelHeight <= 0) {
       return;
     }
-    final rgba = data.rgbaPixels;
+    final pixels = data.rgbaPixels;
+    final bpp = data.format == KittyImageData.formatRgb24 ? 3 : 4;
     const maxSubpixelSteps = 64;
     final stepsX = math.min(
       maxSubpixelSteps,
@@ -3035,20 +3036,22 @@ final class TuiAtlasPainter extends CustomPainter {
         0,
         data.pixelHeight - 1,
       );
-      final rowBase = py * data.pixelWidth * 4;
+      final rowBase = py * data.pixelWidth * bpp;
       for (var sx = 0; sx < stepsX; sx++) {
         final normX = item.u0 + (item.u1 - item.u0) * ((sx + 0.5) / stepsX);
         final px = (normX * data.pixelWidth).floor().clamp(
           0,
           data.pixelWidth - 1,
         );
-        final pIdx = rowBase + px * 4;
-        if (pIdx + 3 >= rgba.length || rgba[pIdx + 3] == 0) continue;
+        final pIdx = rowBase + px * bpp;
+        if (pIdx + bpp - 1 >= pixels.length) continue;
+        final a = bpp == 3 ? 255 : pixels[pIdx + 3];
+        if (a == 0) continue;
         paint.color = Color.fromARGB(
-          rgba[pIdx + 3],
-          rgba[pIdx],
-          rgba[pIdx + 1],
-          rgba[pIdx + 2],
+          a,
+          pixels[pIdx],
+          pixels[pIdx + 1],
+          pixels[pIdx + 2],
         );
         canvas.drawRect(
           Rect.fromLTWH(
@@ -3200,6 +3203,7 @@ final class TuiAtlasPainter extends CustomPainter {
     final subW = cellW / stepsX;
     final subH = cellH / stepsY;
 
+    final bpp = data.format == KittyImageData.formatRgb24 ? 3 : 4;
     for (var sy = 0; sy < stepsY; sy++) {
       final normY = uv.v0 + spanV * ((sy + 0.5) / stepsY);
       final py = (normY * data.pixelHeight).floor().clamp(
@@ -3216,7 +3220,8 @@ final class TuiAtlasPainter extends CustomPainter {
         stepsX,
         subW,
         subH,
-        py * data.pixelWidth * 4,
+        py * data.pixelWidth * bpp,
+        bpp,
         cellY + sy * subH,
       );
     }
@@ -3233,14 +3238,16 @@ final class TuiAtlasPainter extends CustomPainter {
     double subW,
     double subH,
     int rowBase,
+    int bpp,
     double dstY,
   ) {
-    final rgba = data.rgbaPixels;
+    final pixels = data.rgbaPixels;
     var sx = 0;
     while (sx < stepsX) {
       final argb = _sampleKittySubpixelArgb(
-        rgba,
+        pixels,
         rowBase,
+        bpp,
         data.pixelWidth,
         u0,
         spanU,
@@ -3254,8 +3261,9 @@ final class TuiAtlasPainter extends CustomPainter {
       var runEnd = sx + 1;
       while (runEnd < stepsX &&
           _sampleKittySubpixelArgb(
-                rgba,
+                pixels,
                 rowBase,
+                bpp,
                 data.pixelWidth,
                 u0,
                 spanU,
@@ -3280,8 +3288,9 @@ final class TuiAtlasPainter extends CustomPainter {
   }
 
   int _sampleKittySubpixelArgb(
-    Uint8List rgba,
+    Uint8List pixels,
     int rowBase,
+    int bpp,
     int pixelWidth,
     double u0,
     double spanU,
@@ -3290,14 +3299,14 @@ final class TuiAtlasPainter extends CustomPainter {
   ) {
     final normX = u0 + spanU * ((sx + 0.5) / stepsX);
     final px = (normX * pixelWidth).floor().clamp(0, pixelWidth - 1);
-    final pIdx = rowBase + px * 4;
-    if (pIdx + 3 >= rgba.length) return 0;
-    final a = rgba[pIdx + 3];
+    final pIdx = rowBase + px * bpp;
+    if (pIdx + bpp - 1 >= pixels.length) return 0;
+    final a = bpp == 3 ? 255 : pixels[pIdx + 3];
     if (a == 0) return 0;
     return (a << 24) |
-        (rgba[pIdx] << 16) |
-        (rgba[pIdx + 1] << 8) |
-        rgba[pIdx + 2];
+        (pixels[pIdx] << 16) |
+        (pixels[pIdx + 1] << 8) |
+        pixels[pIdx + 2];
   }
 
   static bool _isDarkArgb(int argb) {
