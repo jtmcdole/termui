@@ -384,5 +384,24 @@ void main() {
         check(unencryptedContext).isA<SecurityContext>();
       },
     );
+
+    test(
+      'rejects non-null securityContext when URI scheme is not wss://',
+      () async {
+        final context = SecurityContext();
+        await check(
+          connectCastWebSocket(
+            Uri.parse('ws://127.0.0.1:1/v1/caster'),
+            securityContext: context,
+          ),
+        ).throws<FormatException>(
+          (e) => e
+              .has((it) => it.message, 'message')
+              .equals(
+                'Custom TLS securityContext requires a wss:// server URI.',
+              ),
+        );
+      },
+    );
   });
 }

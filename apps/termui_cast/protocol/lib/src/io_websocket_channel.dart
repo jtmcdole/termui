@@ -607,6 +607,11 @@ Future<StreamChannel<Uint8List>> connectCastWebSocket(
   Duration pingInterval = const Duration(seconds: 20),
   SecurityContext? securityContext,
 }) async {
+  if (securityContext != null && uri.scheme != 'wss') {
+    throw const FormatException(
+      'Custom TLS securityContext requires a wss:// server URI.',
+    );
+  }
   final client = HttpClient(context: securityContext)
     ..connectionTimeout = timeout;
   var canceled = false;

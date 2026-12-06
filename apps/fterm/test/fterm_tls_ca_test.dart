@@ -100,30 +100,28 @@ void main() {
       expect(legacy.tlsCaPath, isEmpty);
     });
 
-    test(
-      'CastLaunchConfig parses optional envTlsCaPath and defaults to empty',
-      () {
-        final defaultCfg = CastLaunchConfig();
-        expect(defaultCfg.tlsCaPath, isEmpty);
+    test('CastLaunchConfig defaults tlsCaPath to empty and stores explicit tlsCaPath', () {
+      final defaultCfg = CastLaunchConfig();
+      expect(defaultCfg.tlsCaPath, isEmpty);
 
-        final envWithoutServer = CastLaunchConfig.fromEnvironmentAndUri(
-          baseUri: Uri.parse('file:///Users/dev/fterm/'),
-          envTlsCaPath: '  /certs/lan-ca.pem  ',
-        );
-        expect(
-          envWithoutServer.serverUri,
-          equals(CastLaunchConfig.defaultServerUri),
-        );
-        expect(envWithoutServer.tlsCaPath, equals('/certs/lan-ca.pem'));
+      final explicitCfg = CastLaunchConfig(tlsCaPath: '/certs/lan-ca.pem');
+      expect(explicitCfg.tlsCaPath, equals('/certs/lan-ca.pem'));
 
-        final envWithServer = CastLaunchConfig.fromEnvironmentAndUri(
-          baseUri: Uri.parse('file:///Users/dev/fterm/'),
-          envServerUrl: 'wss://relay.lan/v1/client',
-          envTlsCaPath: '  /certs/lan-ca.pem  ',
-        );
-        expect(envWithServer.tlsCaPath, equals('/certs/lan-ca.pem'));
-      },
-    );
+      final envWithoutServer = CastLaunchConfig.fromEnvironmentAndUri(
+        baseUri: Uri.parse('file:///Users/dev/fterm/'),
+      );
+      expect(
+        envWithoutServer.serverUri,
+        equals(CastLaunchConfig.defaultServerUri),
+      );
+      expect(envWithoutServer.tlsCaPath, isEmpty);
+
+      final envWithServer = CastLaunchConfig.fromEnvironmentAndUri(
+        baseUri: Uri.parse('file:///Users/dev/fterm/'),
+        envServerUrl: 'wss://relay.lan/v1/client',
+      );
+      expect(envWithServer.tlsCaPath, isEmpty);
+    });
 
     test('desktop_launch_env parses --tls-ca and TERMUI_CAST_TLS_CA, canonicalizes relaunchArgs, and guards ws://', () {
       final desktopBase = Uri.parse('file:///Users/dev/fterm/');

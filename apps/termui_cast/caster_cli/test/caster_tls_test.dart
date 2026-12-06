@@ -7,6 +7,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:checks/checks.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
 import 'package:termui_caster_cli/termui_caster_cli.dart';
@@ -375,9 +376,75 @@ void main() {
 
         // Resolving factory afterward must immediately close(force: true) without issuing HEAD.
         allowFactoryResolve.complete();
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await pumpEventQueue();
         check(spyClient.openUrlCalled).isFalse();
         check(spyClient.forceClosed).isTrue();
+      },
+    );
+
+    test(
+      'times out stalled async httpClientFactory and force-closes late HttpClient',
+      () {
+        fakeAsync((async) {
+          final allowFactoryResolve = Completer<void>();
+          final spyClient = _CloseTrackingHttpClient();
+          var factoryCalls = 0;
+
+          final machine = CasterConnectionMachine(
+            random: Random(0),
+            revisionPollInterval: const Duration(seconds: 60),
+            revisionProbeUri: Uri.parse('https://127.0.0.1:1/v1/caster'),
+            httpClientFactory: () async {
+              factoryCalls++;
+              await allowFactoryResolve.future;
+              return spyClient;
+            },
+          );
+
+          unawaited(machine.dispatch(.start));
+          async.flushMicrotasks();
+          unawaited(machine.dispatch(.connected));
+          async.flushMicrotasks();
+          check(factoryCalls).equals(1);
+          check(machine.isRevisionProbeInFlight).isTrue();
+
+          // Stalled factory must time out cleanly at _httpProbeTimeout (5s).
+          async.elapse(const Duration(seconds: 5));
+          async.flushMicrotasks();
+          check(machine.isRevisionProbeInFlight).isFalse();
+          check(spyClient.openUrlCalled).isFalse();
+          check(spyClient.forceClosed).isFalse();
+
+          // Late resolution must immediately close(force: true) without issuing HEAD.
+          allowFactoryResolve.complete();
+          async.flushMicrotasks();
+          check(spyClient.openUrlCalled).isFalse();
+          check(spyClient.forceClosed).isTrue();
+
+          // Late error after timeout is swallowed without unhandled async failures.
+          final failingFactoryCompleter = Completer<HttpClient>();
+          final failingMachine = CasterConnectionMachine(
+            random: Random(0),
+            revisionPollInterval: const Duration(seconds: 60),
+            revisionProbeUri: Uri.parse('https://127.0.0.1:1/v1/caster'),
+            httpClientFactory: () => failingFactoryCompleter.future,
+          );
+          unawaited(failingMachine.dispatch(.start));
+          async.flushMicrotasks();
+          unawaited(failingMachine.dispatch(.connected));
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 5));
+          async.flushMicrotasks();
+          check(failingMachine.isRevisionProbeInFlight).isFalse();
+          failingFactoryCompleter.completeError(
+            StateError('late factory error'),
+          );
+          async.flushMicrotasks();
+
+          failingMachine.dispose();
+          machine.dispose();
+          async.flushMicrotasks();
+        });
       },
     );
   });

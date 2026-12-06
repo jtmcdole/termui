@@ -198,13 +198,16 @@ final class TokenAuthenticator {
         return null;
       case AllowDigestsRolePolicy(:final digestsByLabel):
         final actual = sha256.convert(utf8.encode(candidate)).bytes;
-        AuthMatch? matched;
+        String? matchedLabel;
+        Uint8List? matchedDigest;
         for (final MapEntry(:key, :value) in digestsByLabel.entries) {
-          if (constantTimeEquals32(value, actual)) {
-            matched ??= AuthMatch(label: key, digest: value);
+          if (constantTimeEquals32(value, actual) && matchedLabel == null) {
+            matchedLabel = key;
+            matchedDigest = value;
           }
         }
-        return matched;
+        if (matchedLabel == null || matchedDigest == null) return null;
+        return AuthMatch(label: matchedLabel, digest: matchedDigest);
     }
   }
 

@@ -123,7 +123,6 @@ final class CastLaunchConfig {
     String envServerUrl = '',
     String envToken = '',
     String envCasterToken = '',
-    String envTlsCaPath = '',
     IapTokenProvider? iapTokenProvider,
   }) {
     final hasHttpOrigin = _hasHttpOrigin(baseUri);
@@ -136,7 +135,6 @@ final class CastLaunchConfig {
         ? fragToken
         : envToken;
     final trimmedServer = envServerUrl.trim();
-    final trimmedTlsCa = envTlsCaPath.trim();
 
     if (trimmedServer.isNotEmpty) {
       return CastLaunchConfig(
@@ -145,7 +143,6 @@ final class CastLaunchConfig {
         casterToken: envCasterToken,
         promptForConnection: false,
         iapTokenProvider: iapTokenProvider,
-        tlsCaPath: trimmedTlsCa,
       );
     }
     return CastLaunchConfig(
@@ -154,7 +151,6 @@ final class CastLaunchConfig {
       casterToken: envCasterToken,
       promptForConnection: !hasHttpOrigin && resolvedToken.trim().isEmpty,
       iapTokenProvider: iapTokenProvider,
-      tlsCaPath: trimmedTlsCa,
     );
   }
 

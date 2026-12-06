@@ -821,7 +821,23 @@ final class CasterConnectionMachine {
         return null;
       }
       if (abortSignal.isCompleted) return null;
-      final activeClient = await (_httpClientFactory ?? HttpClient.new)();
+      final clientFuture = Future<HttpClient>.sync(
+        _httpClientFactory ?? HttpClient.new,
+      );
+      final activeClient = await _awaitWithAbortAndTimeout<HttpClient>(
+        clientFuture,
+        timeout: _httpProbeTimeout,
+        abortSignal: abortSignal,
+      );
+      if (activeClient == null) {
+        unawaited(
+          clientFuture.then(
+            (lateClient) => lateClient.close(force: true),
+            onError: (Object _, StackTrace _) {},
+          ),
+        );
+        return null;
+      }
       if (abortSignal.isCompleted) {
         activeClient.close(force: true);
         return null;
