@@ -624,7 +624,7 @@ final class _WindowCustomBoundsEditor extends StatelessWidget {
 }
 
 /// Builds the collapsible panels for the **Themes** section (Theme &
-/// Appearance, Typography, and Background).
+/// Appearance and Background).
 final class SettingsThemesSection extends StatefulWidget {
   /// Backing workspace controller.
   final FtermWorkspaceController workspace;
@@ -734,13 +734,6 @@ final class _SettingsThemesSectionState extends State<SettingsThemesSection> {
             capabilities: capabilities,
             filter: filter,
           ),
-        if (filter.showPanel('themes-typography'))
-          _ThemesTypographyPanel(
-            workspace: ws,
-            palette: palette,
-            capabilities: capabilities,
-            filter: filter,
-          ),
         if (filter.showPanel('themes-background'))
           _ThemesBackgroundPanel(
             workspace: ws,
@@ -834,13 +827,68 @@ final class _ThemesAppearancePanel extends StatelessWidget {
   }
 }
 
-final class _ThemesTypographyPanel extends StatelessWidget {
+/// Builds the **Typography** section (live font specimen preview, font size,
+/// and inline font family catalog picker).
+final class SettingsTypographySection extends StatelessWidget {
+  /// Backing workspace controller.
+  final FtermWorkspaceController workspace;
+
+  /// Active overlay palette.
+  final FtermOverlayPalette palette;
+
+  /// Whether running in Web mode.
+  final bool isWeb;
+
+  /// Optional platform override for hermetic testing.
+  final TargetPlatform? platformOverride;
+
+  /// Optional precomputed capability context shared from the parent overlay.
+  final FtermCapabilityContext? capabilities;
+
+  /// Panel visibility, collapse state, and search-filter configuration.
+  final SettingsPanelFilter filter;
+
+  /// Creates the Typography settings section.
+  const SettingsTypographySection({
+    super.key,
+    required this.workspace,
+    required this.palette,
+    this.isWeb = false,
+    this.platformOverride,
+    this.capabilities,
+    this.filter = const SettingsPanelFilter.showAll(),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final resolvedCapabilities =
+        capabilities ??
+        FtermCapabilityContext.fromWorkspace(
+          workspace,
+          isWeb: isWeb,
+          platform: platformOverride ?? Theme.of(context).platform,
+        );
+    return SettingsSpacedColumn(
+      children: [
+        if (filter.showPanel('typography-font'))
+          _TypographyPanel(
+            workspace: workspace,
+            palette: palette,
+            capabilities: resolvedCapabilities,
+            filter: filter,
+          ),
+      ],
+    );
+  }
+}
+
+final class _TypographyPanel extends StatelessWidget {
   final FtermWorkspaceController workspace;
   final FtermOverlayPalette palette;
   final FtermCapabilityContext capabilities;
   final SettingsPanelFilter filter;
 
-  const _ThemesTypographyPanel({
+  const _TypographyPanel({
     required this.workspace,
     required this.palette,
     required this.capabilities,
@@ -849,32 +897,33 @@ final class _ThemesTypographyPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final showFontFamily = filter.showItem('themes-font-family');
-    final showFontSize = filter.showItem('themes-font-size');
+    final showFontFamily = filter.showItem('typography-font-family');
+    final showFontSize = filter.showItem('typography-font-size');
     return BlenderSettingsPanel(
-      id: 'themes-typography',
+      id: 'typography-font',
       title: 'Typography',
       categoryBreadcrumb: filter.categoryBreadcrumb,
-      expanded: filter.panelExpanded('themes-typography'),
-      onToggleExpanded: filter.toggleFor('themes-typography'),
+      expanded: filter.panelExpanded('typography-font'),
+      onToggleExpanded: filter.toggleFor('typography-font'),
       palette: palette,
       child: SettingsSpacedColumn(
         spacing: 8,
         children: [
-          if (showFontFamily)
-            SettingsFontFamilyRow(
-              workspace: workspace,
-              palette: palette,
-              isWeb: capabilities.isWeb,
-            ),
-          if (showFontSize)
-            _FontSizePropertyRow(workspace: workspace, palette: palette),
           if (showFontFamily || showFontSize)
             SettingsFontSpecimenPreview(
               workspace: workspace,
               palette: palette,
               isWeb: capabilities.isWeb,
               platformOverride: capabilities.platform,
+            ),
+          if (showFontSize)
+            _FontSizePropertyRow(workspace: workspace, palette: palette),
+          if (showFontFamily)
+            SettingsFontFamilyRow(
+              workspace: workspace,
+              palette: palette,
+              isWeb: capabilities.isWeb,
+              initiallyExpanded: filter.onlyPanelId == null,
             ),
         ],
       ),

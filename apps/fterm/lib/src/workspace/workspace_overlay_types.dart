@@ -48,8 +48,11 @@ enum FtermSettingsSection {
   /// Tab bar placement, auto-hide, clipboard, and selection behavior.
   interface,
 
-  /// Appearance mode, color theme presets, typography, and background.
+  /// Appearance mode, color theme presets, and background.
   themes,
+
+  /// Terminal font family, font size, and live typography specimen preview.
+  typography,
 
   /// GPU fragment shader chains, parameters, frame pacing, and CLI shaders.
   shaders,

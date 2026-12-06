@@ -612,39 +612,6 @@ final FtermCustomSettingDescriptor _themesPreset = FtermCustomSettingDescriptor(
   keywords: 'color scheme palette theme $_themePresetKeywords',
 );
 
-final FtermCustomSettingDescriptor
-_themesFontFamily = FtermCustomSettingDescriptor(
-  id: 'themes-font-family',
-  section: .themes,
-  panelId: 'themes-typography',
-  panelTitle: 'Typography',
-  title: 'Font Family',
-  keywords:
-      'font family typeface monospace nerd os system google fonts typography',
-);
-
-final FtermSliderSettingDescriptor _themesFontSize =
-    FtermSliderSettingDescriptor(
-      id: 'themes-font-size',
-      paletteId: 'appearance.font_size',
-      section: .themes,
-      panelId: 'themes-typography',
-      panelTitle: 'Typography',
-      label: 'Font Size',
-      paletteCategory: 'Appearance',
-      keywords: 'font size text zoom pt points scale typography slider',
-      icon: Icons.format_size,
-      min: FtermPreferences.minFontSize,
-      max: FtermPreferences.maxFontSize,
-      step: 1.0,
-      divisions: (FtermPreferences.maxFontSize - FtermPreferences.minFontSize)
-          .round(),
-      usesCustomSettingsWidget: true,
-      formatValue: _formatFontSize,
-      read: (ws) => ws.effectiveFontSize,
-      write: (ws, value) => ws.setFontSize(value),
-    );
-
 final FtermSliderSettingDescriptor _themesBgOpacity =
     FtermSliderSettingDescriptor(
       id: 'themes-bg-opacity',
@@ -675,6 +642,43 @@ const FtermCustomSettingDescriptor _themesWallpaper =
       panelTitle: 'Background',
       title: 'Wallpaper',
       keywords: 'background image png jpeg webp picture wallpaper',
+    );
+
+// ---------------------------------------------------------------------------
+// Typography settings
+// ---------------------------------------------------------------------------
+
+final FtermCustomSettingDescriptor
+_typographyFontFamily = FtermCustomSettingDescriptor(
+  id: 'typography-font-family',
+  section: .typography,
+  panelId: 'typography-font',
+  panelTitle: 'Typography',
+  title: 'Font Family',
+  keywords:
+      'font family typeface monospace nerd os system google fonts typography',
+);
+
+final FtermSliderSettingDescriptor _typographyFontSize =
+    FtermSliderSettingDescriptor(
+      id: 'typography-font-size',
+      paletteId: 'appearance.font_size',
+      section: .typography,
+      panelId: 'typography-font',
+      panelTitle: 'Typography',
+      label: 'Font Size',
+      paletteCategory: 'Appearance',
+      keywords: 'font size text zoom pt points scale typography slider',
+      icon: Icons.format_size,
+      min: FtermPreferences.minFontSize,
+      max: FtermPreferences.maxFontSize,
+      step: 1.0,
+      divisions: (FtermPreferences.maxFontSize - FtermPreferences.minFontSize)
+          .round(),
+      usesCustomSettingsWidget: true,
+      formatValue: _formatFontSize,
+      read: (ws) => ws.effectiveFontSize,
+      write: (ws, value) => ws.setFontSize(value),
     );
 
 // ---------------------------------------------------------------------------
@@ -1427,10 +1431,11 @@ final List<FtermDescriptor> allSettingDescriptors =
       // Themes
       _themesAppearanceMode,
       _themesPreset,
-      _themesFontFamily,
-      _themesFontSize,
       _themesBgOpacity,
       _themesWallpaper,
+      // Typography
+      _typographyFontFamily,
+      _typographyFontSize,
       // Shaders
       _shadersBackend,
       _shadersActions,
@@ -1481,7 +1486,7 @@ final List<FtermDescriptor> allSettingDescriptors =
 final List<FtermDescriptor> appearanceSettingDescriptors =
     List<FtermDescriptor>.unmodifiable(<FtermDescriptor>[
       _themesBgOpacity,
-      _themesFontSize,
+      _typographyFontSize,
       _themesAppearanceMode,
     ]);
 

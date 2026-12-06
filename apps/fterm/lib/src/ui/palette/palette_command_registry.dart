@@ -336,7 +336,7 @@ List<PaletteItem> _buildFontFamilyCommands(PaletteContext ctx) {
           'font family typeface monospace nerd os system google fonts '
           'typography choose select',
       icon: Icons.font_download_outlined,
-      onExecute: () => ws.openSettingsOverlay(initialSection: .themes),
+      onExecute: () => ws.openSettingsOverlay(initialSection: .typography),
     ),
     PaletteItem(
       id: 'appearance.font_family.reset',

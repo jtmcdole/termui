@@ -183,6 +183,12 @@ abstract final class SettingsCatalog {
       cluster: 0,
     ),
     SettingsSectionMeta(
+      section: .typography,
+      label: 'Typography',
+      icon: Icons.text_fields,
+      cluster: 0,
+    ),
+    SettingsSectionMeta(
       section: .shaders,
       label: 'Shaders',
       icon: Icons.auto_awesome_outlined,

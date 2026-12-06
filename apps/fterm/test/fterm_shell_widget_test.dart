@@ -2218,7 +2218,7 @@ void main() {
         );
         await settleCastApp(tester, cycles: 3);
 
-        workspace!.openSettingsOverlay(initialSection: .themes);
+        workspace!.openSettingsOverlay(initialSection: .typography);
         await settleCastApp(tester);
         await tester.tap(find.byKey(const ValueKey('settings-font-increase')));
         await settleCastApp(tester);
@@ -2370,27 +2370,36 @@ void main() {
         );
         expect(atlas.fontFamilyByVariant, isNull);
 
-        // Opening Settings -> Themes leaves Font Family collapsed above the
-        // fold without scanning OS fonts yet.
-        workspace!.openSettingsOverlay(initialSection: .themes);
+        // Opening Settings defaults to Interface without scanning OS fonts yet.
+        workspace!.setOverlay(FtermOverlay.settings);
         await settleCastApp(tester);
         expect(sysService.listCalls, equals(0));
+        expect(
+          find.byKey(const ValueKey('settings-panel-interface-tab-bar')),
+          findsOneWidget,
+        );
+
+        // Switching to the Typography tab triggers lazy OS discovery once,
+        // with the picker already open and the specimen preview visible above
+        // the picker without scrolling.
+        await tester.tap(find.byKey(const ValueKey('settings-tab-typography')));
+        await settleCastApp(tester);
+        expect(sysService.listCalls, equals(1));
+        final specimenFinder = find.byKey(
+          const ValueKey('settings-font-specimen'),
+        );
+        final searchFinder = find.byKey(const ValueKey('settings-font-search'));
+        expect(specimenFinder, findsOneWidget);
+        expect(searchFinder, findsOneWidget);
+        expect(
+          tester.getRect(specimenFinder).bottom,
+          lessThanOrEqualTo(tester.getRect(searchFinder).top),
+        );
         expect(
           tester
               .getRect(find.byKey(const ValueKey('settings-font-increase')))
               .bottom,
           lessThan(760.0),
-        );
-
-        // Expanding Font Family triggers lazy OS discovery once.
-        await tester.tap(
-          find.byKey(const ValueKey('settings-font-family-button')),
-        );
-        await settleCastApp(tester);
-        expect(sysService.listCalls, equals(1));
-        expect(
-          find.byKey(const ValueKey('settings-font-specimen')),
-          findsOneWidget,
         );
 
         Finder pickerText(String text) => find.descendant(

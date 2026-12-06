@@ -155,6 +155,7 @@ Future<void> _pumpPickerHarness(
   Size surfaceSize = const Size(960, 760),
   Widget? trailingChild,
   bool includeSidebarConstraint = false,
+  bool initiallyExpanded = false,
 }) async {
   await tester.binding.setSurfaceSize(surfaceSize);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -164,7 +165,7 @@ Future<void> _pumpPickerHarness(
   final panelContent = SingleChildScrollView(
     padding: const EdgeInsets.all(12),
     child: BlenderSettingsPanel(
-      id: 'themes-typography',
+      id: 'typography-font',
       title: 'Typography',
       expanded: true,
       palette: palette,
@@ -175,6 +176,7 @@ Future<void> _pumpPickerHarness(
             workspace: workspace,
             palette: palette,
             isWeb: isWeb,
+            initiallyExpanded: initiallyExpanded,
           ),
           ?trailingChild,
           SettingsFontSpecimenPreview(workspace: workspace, palette: palette),
@@ -774,6 +776,39 @@ void main() {
         expect(tester.takeException(), isNull);
 
         await _disposeWorkspace(tester, webWs);
+      },
+    );
+
+    testWidgets(
+      'when initiallyExpanded is true, opens catalog drawer and triggers OS scan on mount',
+      (tester) async {
+        final sys = _FakeSystemFontService();
+        final google = _FakeGoogleFontService();
+        final ws = _buildWorkspace(
+          systemFontService: sys,
+          googleFontService: google,
+        );
+
+        await _pumpPickerHarness(tester, ws, initiallyExpanded: true);
+        await tester.pump();
+
+        expect(sys.listCalls, equals(1));
+        expect(_k('settings-font-search'), findsOneWidget);
+        expect(_k('settings-font-source-all'), findsOneWidget);
+
+        // Swapping workspace while expanded loads the new workspace's catalog.
+        final sys2 = _FakeSystemFontService();
+        final google2 = _FakeGoogleFontService();
+        final ws2 = _buildWorkspace(
+          systemFontService: sys2,
+          googleFontService: google2,
+        );
+        await _pumpPickerHarness(tester, ws2, initiallyExpanded: true);
+        await tester.pump();
+        expect(sys2.listCalls, equals(1));
+
+        await _disposeWorkspace(tester, ws2);
+        await tester.runAsync(ws.dispose);
       },
     );
   });

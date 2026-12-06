@@ -24,12 +24,16 @@ final class SettingsFontFamilyRow extends StatefulWidget {
   /// Whether `fterm` is running in a Web browser environment.
   final bool isWeb;
 
+  /// Whether the inline font catalog drawer starts expanded on mount.
+  final bool initiallyExpanded;
+
   /// Creates the terminal font family selector row.
   const SettingsFontFamilyRow({
     super.key,
     required this.workspace,
     required this.palette,
     required this.isWeb,
+    this.initiallyExpanded = false,
   });
 
   @override
@@ -40,7 +44,7 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
   late final TextEditingController _searchCtrl;
   late final TextEditingController _customCtrl;
   late Listenable _mergedListenable;
-  bool _expanded = false;
+  late bool _expanded;
   String _query = '';
   FtermFontSource? _sourceFilter;
   bool _monospaceOnly = true;
@@ -48,12 +52,16 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
   @override
   void initState() {
     super.initState();
+    _expanded = widget.initiallyExpanded;
     _searchCtrl = TextEditingController();
     _customCtrl = TextEditingController();
     _mergedListenable = Listenable.merge([
       widget.workspace,
       widget.workspace.fontCatalog,
     ]);
+    if (_expanded) {
+      unawaited(widget.workspace.fontCatalog.ensureLoaded());
+    }
   }
 
   @override
@@ -64,6 +72,9 @@ final class _SettingsFontFamilyRowState extends State<SettingsFontFamilyRow> {
         widget.workspace,
         widget.workspace.fontCatalog,
       ]);
+      if (_expanded) {
+        unawaited(widget.workspace.fontCatalog.ensureLoaded());
+      }
     }
   }
 
@@ -764,7 +775,7 @@ final class _FontCatalogListView extends StatelessWidget {
     };
 
     return Container(
-      constraints: const BoxConstraints(maxHeight: 180),
+      constraints: const BoxConstraints(maxHeight: 160),
       decoration: BoxDecoration(
         color: palette.surface,
         borderRadius: .circular(5),

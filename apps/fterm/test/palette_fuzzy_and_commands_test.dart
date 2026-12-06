@@ -1109,6 +1109,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         // Cross-platform sections remain visible on Web.
         expect(webIds, contains('settings.open.interface'));
         expect(webIds, contains('settings.open.themes'));
+        expect(webIds, contains('settings.open.typography'));
         expect(webIds, contains('settings.open.shaders'));
         expect(webIds, contains('settings.open.keyboard'));
         expect(webIds, contains('settings.open.system'));

@@ -401,7 +401,7 @@ void main() {
 
         final runtimeCoverageMatchers = <String, bool Function(Set<String>)>{
           'themes-preset': (s) => s.any((id) => id.startsWith('theme.preset.')),
-          'themes-font-family': (s) =>
+          'typography-font-family': (s) =>
               s.contains('appearance.font_family.choose') &&
               s.contains('appearance.font_family.reset') &&
               s.contains('appearance.font_family.cascadia_mono') &&
@@ -458,6 +458,7 @@ void main() {
         final expectedLabel = switch (section) {
           .interface => 'Interface',
           .themes => 'Themes',
+          .typography => 'Typography',
           .shaders => 'Shaders',
           .keyboard => 'Keyboard',
           .shell => 'Shell',
@@ -1776,7 +1777,7 @@ void main() {
       },
     );
 
-    test('themes-font-family palette commands execute and reflect active font state', () async {
+    test('typography-font-family palette commands execute and reflect active font state', () async {
       final ws = _createWorkspace(
         googleFontService: const _StubGoogleFontService(),
       );
@@ -1840,7 +1841,7 @@ void main() {
       expect(ws.activeOverlay, equals(FtermOverlay.settings));
       expect(
         ws.consumeRequestedSettingsSection(),
-        equals(FtermSettingsSection.themes),
+        equals(FtermSettingsSection.typography),
       );
     });
   });
