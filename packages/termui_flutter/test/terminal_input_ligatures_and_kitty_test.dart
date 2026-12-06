@@ -2171,7 +2171,9 @@ void main() {
 
         final batchAfterShrink = backend.lastBatch!;
         expect(
-          batchAfterShrink.kittyQuads.where((q) => q.image.debugDisposed),
+          batchAfterShrink.kittyQuads.where(
+            (q) => q.image?.debugDisposed ?? false,
+          ),
           isEmpty,
         );
         expect(batchAfterShrink.kittyQuads, hasLength(1));
@@ -2831,6 +2833,234 @@ void main() {
           equals(22),
           reason: 'Must promote live frame 2 instead of flashing backward to retired frame 1.',
         );
+      },
+    );
+
+    testWidgets(
+      'Direct GPU RGB24 holds settled frame during async placeholder and prunes both direct and U=1 slots on deletion',
+      (tester) async {
+        final atlasController = GlyphAtlasController(
+          fontFamily: 'monospace',
+          fontSize: 14.0,
+        );
+        addTearDown(atlasController.dispose);
+        final seedImage = await tester.runAsync(() async {
+          final recorder = ui.PictureRecorder();
+          ui.Canvas(recorder).drawRect(
+            const ui.Rect.fromLTWH(0, 0, 4, 4),
+            ui.Paint()..color = const ui.Color(0xFF336699),
+          );
+          final picture = recorder.endRecording();
+          final image = await picture.toImage(4, 4);
+          picture.dispose();
+          return image;
+        });
+        addTearDown(() => seedImage?.dispose());
+
+        final backend = _ConfigurableFakeDirectShaderBackend(
+          outputFactory: () => seedImage!.clone(),
+        );
+        final controller = TerminalShaderController(
+          backendFactory: (_) => backend,
+        );
+        addTearDown(controller.dispose);
+
+        final registry = KittyImageRegistry();
+        var buf = Buffer(8, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 8, 4), registry);
+        final list = ValueNotifier<int>(0);
+        addTearDown(list.dispose);
+
+        await tester.pumpWidget(
+          _testApp(
+            home: SizedBox(
+              width: 300,
+              height: 200,
+              child: TerminalSurface(
+                atlasController: atlasController,
+                bufferProvider: () => buf,
+                bufferListenable: list,
+                shaderController: controller,
+                shaderConfig: const TerminalShaderConfig(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final surfaceState = tester.state<TerminalSurfaceState>(
+          find.byType(TerminalSurface),
+        );
+
+        // 1. Direct-placement RGB24 frame 1 settles on FlutterGpu without ui.Image decode.
+        final rgb1 = Uint8List(4 * 4 * 3)..fillRange(0, 4 * 4 * 3, 17);
+        final frame1 = KittyImageData(
+          imageId: 1,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: rgb1,
+          gridCols: 2,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        registry
+          ..registerImage(frame1)
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 1,
+              placementId: 1,
+              gridCol: 0,
+              gridRow: 0,
+              cols: 2,
+              rows: 1,
+              zIndex: 1,
+            ),
+          );
+        list.value++;
+        await tester.pump();
+
+        expect(backend.lastBatch?.kittyQuads, hasLength(1));
+        final q1 = backend.lastBatch!.kittyQuads.single;
+        expect(q1.image, isNull);
+        expect(q1.rawPixelFormat, equals(KittyImageData.formatRgb24));
+        expect(identical(q1.rawRgbaPixels, rgb1), isTrue);
+        expect(identical(q1.textureCacheKey, frame1), isFalse);
+        expect(surfaceState.debugKittyRawRgb24Count, equals(1));
+        expect(surfaceState.debugKittyFallbackRawRgb24Count, equals(0));
+
+        // 2. Rotating-id replacement: delete frame 1 and register frame 2 pending
+        //    async placeholder. Previous settled RGB24 frame 1 must be held (no blanking).
+        final frame2Placeholder = KittyImageData(
+          imageId: 2,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: Uint8List(0),
+          gridCols: 2,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        registry
+          ..unregisterImage(1)
+          ..registerImage(frame2Placeholder)
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 2,
+              placementId: 1,
+              gridCol: 0,
+              gridRow: 0,
+              cols: 2,
+              rows: 1,
+              zIndex: 1,
+            ),
+          );
+        list.value++;
+        await tester.pump();
+
+        expect(backend.lastBatch?.kittyQuads, hasLength(1));
+        expect(
+          identical(backend.lastBatch!.kittyQuads.single.rawRgbaPixels, rgb1),
+          isTrue,
+          reason: 'Settled RGB24 frame must be promoted to fallback during pending async load.',
+        );
+        expect(surfaceState.debugKittyFallbackRawRgb24Count, equals(1));
+
+        // 3. Frame 2 payload arrives: switches to rgb2 and clears fallback.
+        final rgb2 = Uint8List(4 * 4 * 3)..fillRange(0, 4 * 4 * 3, 42);
+        registry.registerImage(
+          KittyImageData(
+            imageId: 2,
+            pixelWidth: 4,
+            pixelHeight: 4,
+            rgbaPixels: rgb2,
+            gridCols: 2,
+            gridRows: 1,
+            format: KittyImageData.formatRgb24,
+          ),
+        );
+        list.value++;
+        await tester.pump();
+
+        expect(backend.lastBatch?.kittyQuads, hasLength(1));
+        expect(
+          identical(backend.lastBatch!.kittyQuads.single.rawRgbaPixels, rgb2),
+          isTrue,
+        );
+        expect(surfaceState.debugKittyRawRgb24Count, equals(1));
+        expect(surfaceState.debugKittyFallbackRawRgb24Count, equals(0));
+
+        // 4. Deleting all images (a=d) prunes rawRgb24ById and fallback immediately.
+        registry.clearImages();
+        list.value++;
+        await tester.pump();
+
+        expect(backend.lastBatch?.kittyQuads, isEmpty);
+        expect(surfaceState.debugKittyRawRgb24Count, equals(0));
+        expect(surfaceState.debugKittyFallbackRawRgb24Count, equals(0));
+
+        // 5. U=1 virtual placeholder RGB24 (no direct placements): renders, holds
+        //    previous frame during in-place async placeholder, and prunes on unregister.
+        final u1Rgb = Uint8List(4 * 4 * 3)..fillRange(0, 4 * 4 * 3, 99);
+        registry.registerImage(
+          KittyImageData(
+            imageId: 7,
+            pixelWidth: 4,
+            pixelHeight: 4,
+            rgbaPixels: u1Rgb,
+            gridCols: 1,
+            gridRows: 1,
+            format: KittyImageData.formatRgb24,
+          ),
+        );
+        buf = Buffer(8, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 8, 4), registry)
+          ..setAttributes(
+            0,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000007,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+        list.value++;
+        await tester.pump();
+
+        expect(backend.lastBatch?.kittyQuads, hasLength(1));
+        expect(
+          identical(backend.lastBatch!.kittyQuads.single.rawRgbaPixels, u1Rgb),
+          isTrue,
+        );
+        expect(surfaceState.debugKittyRawRgb24Count, equals(1));
+
+        // Replace U=1 image id=7 with pending async placeholder -> holds u1Rgb.
+        registry.registerImage(
+          KittyImageData(
+            imageId: 7,
+            pixelWidth: 4,
+            pixelHeight: 4,
+            rgbaPixels: Uint8List(0),
+            gridCols: 1,
+            gridRows: 1,
+            format: KittyImageData.formatRgb24,
+          ),
+        );
+        list.value++;
+        await tester.pump();
+
+        expect(backend.lastBatch?.kittyQuads, hasLength(1));
+        expect(
+          identical(backend.lastBatch!.kittyQuads.single.rawRgbaPixels, u1Rgb),
+          isTrue,
+        );
+
+        // Unregister U=1 image -> prunes rawRgb24ById cleanly (no native leak).
+        registry.unregisterImage(7);
+        buf = Buffer(8, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 8, 4), registry);
+        list.value++;
+        await tester.pump();
+
+        expect(backend.lastBatch?.kittyQuads, isEmpty);
+        expect(surfaceState.debugKittyRawRgb24Count, equals(0));
+        expect(surfaceState.debugKittyFallbackRawRgb24Count, equals(0));
       },
     );
   });

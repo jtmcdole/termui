@@ -1583,7 +1583,8 @@ final class WebGl2ShaderBackend
 
   bool _areKittyQuadsPrimed(List<GpuKittyQuad> quads) {
     for (final quad in quads) {
-      if (!_kittyTextures.containsKey(quad.image)) return false;
+      final image = quad.image;
+      if (image == null || !_kittyTextures.containsKey(image)) return false;
     }
     return true;
   }
@@ -2450,9 +2451,11 @@ final class WebGl2ShaderBackend
 
   void _drawKittyQuads(List<GpuKittyQuad> quads) {
     for (final quad in quads) {
-      final cached = _kittyTextures.remove(quad.image);
+      final image = quad.image;
+      if (image == null) continue;
+      final cached = _kittyTextures.remove(image);
       if (cached == null) continue;
-      _kittyTextures[quad.image] = cached;
+      _kittyTextures[image] = cached;
       GpuAtlasShaders.writeTexturedQuadInstance(
         _singleQuadScratch,
         dstX: quad.dstX,

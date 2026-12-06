@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -8,6 +9,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_gpu/gpu.dart' as gpu;
 import 'package:termui/ui/shader_region.dart';
+import 'package:termui/ui/widgets/display/kitty_image.dart' show KittyImageData;
 
 import 'gpu_atlas_batch.dart';
 import 'gpu_atlas_shaders.dart';
@@ -213,9 +215,9 @@ final class KittyTextureUploadCache<T extends Object> {
   int? get maxBytes => _maxBytes;
   int _capacity;
   int _cachedBytes = 0;
-  final LinkedHashMap<ui.Image, ({T texture, int bytes})> _entries =
-      LinkedHashMap<ui.Image, ({T texture, int bytes})>.identity();
-  final Map<Object, ui.Image> _keyBySlot = <Object, ui.Image>{};
+  final LinkedHashMap<Object, ({T texture, int bytes})> _entries =
+      LinkedHashMap<Object, ({T texture, int bytes})>.identity();
+  final Map<Object, Object> _keyBySlot = <Object, Object>{};
 
   /// Creates an empty cache with a positive initial LRU [initialCapacity] and
   /// optional positive [maxBytes] texture byte budget.
@@ -283,8 +285,8 @@ final class KittyTextureUploadCache<T extends Object> {
   /// Total estimated texture bytes currently retained.
   int get cachedBytes => _cachedBytes;
 
-  /// Whether [image] currently has a cached texture.
-  bool contains(ui.Image image) => _entries.containsKey(image);
+  /// Whether [key] currently has a cached texture.
+  bool contains(Object key) => _entries.containsKey(key);
 
   /// Raises [capacity] to at least [minCapacity] monotonically until [clear]
   /// is called.
@@ -294,7 +296,7 @@ final class KittyTextureUploadCache<T extends Object> {
     }
   }
 
-  void _removeKey(ui.Image key, {bool notifyEvict = true}) {
+  void _removeKey(Object key, {bool notifyEvict = true}) {
     final removed = _entries.remove(key);
     if (removed == null) return;
     final removedBytes = removed.bytes;
@@ -306,26 +308,27 @@ final class KittyTextureUploadCache<T extends Object> {
     if (notifyEvict) onEvict?.call(removed.texture);
   }
 
-  /// Stores [texture] for [image], evicting any superseded image in [cacheSlot]
+  /// Stores [texture] for [key], evicting any superseded key in [cacheSlot]
   /// and enforcing the LRU [capacity] and optional byte budget bounds.
   ///
-  /// When [byteSize] is omitted, defaults to `image.width * image.height * 4`
-  /// so primed uploads participate in [maxBytes] eviction. Pass
-  /// [minBudgetBytes] to temporarily protect an active frame whose distinct
-  /// textures exceed [maxBytes] from self-evicting mid-frame.
+  /// When [byteSize] is omitted and [key] is a [ui.Image], defaults to
+  /// `key.width * key.height * 4` so primed uploads participate in [maxBytes]
+  /// eviction. Pass [minBudgetBytes] to temporarily protect an active frame
+  /// whose distinct textures exceed [maxBytes] from self-evicting mid-frame.
   void store(
-    ui.Image image,
+    Object key,
     T texture, {
     Object? cacheSlot,
     int? byteSize,
     int? minBudgetBytes,
   }) {
-    final rawBytes = byteSize ?? (image.width * image.height * 4);
+    final rawBytes =
+        byteSize ?? (key is ui.Image ? key.width * key.height * 4 : 0);
     final resolvedBytes = rawBytes > 0 ? rawBytes : 0;
-    _bindSlot(image, cacheSlot);
-    final existing = _entries[image];
+    _bindSlot(key, cacheSlot);
+    final existing = _entries[key];
     _removeKey(
-      image,
+      key,
       notifyEvict: existing != null && !identical(existing.texture, texture),
     );
     final configuredBudget = maxBytes;
@@ -343,25 +346,27 @@ final class KittyTextureUploadCache<T extends Object> {
       _removeKey(evicted);
       _keyBySlot.removeWhere((_, tracked) => identical(tracked, evicted));
     }
-    _entries[image] = (texture: texture, bytes: resolvedBytes);
+    _entries[key] = (texture: texture, bytes: resolvedBytes);
     _cachedBytes += resolvedBytes;
   }
 
   /// Resolves textures for all [quads], synchronously uploading cache misses
-  /// via [uploadRawRgba] when [GpuKittyQuad.rawRgbaPixels] is available.
+  /// via [uploadRawRgb24] (for `formatRgb24`) or [uploadRawRgba] (for
+  /// `formatRgba32`) when [GpuKittyQuad.rawRgbaPixels] is available.
   ///
   /// Straight RGBA8888 buffers containing translucent pixels (`alpha < 255`)
   /// are converted to premultiplied RGBA8888 before calling [uploadRawRgba] so
   /// uploaded textures match `ui.ImageByteFormat.rawRgba` under premultiplied
   /// source-over blending. Cache hits also bind [GpuKittyQuad.cacheSlot] so
   /// primed non-RGBA textures (such as PNGs) participate in slot-based
-  /// eviction. Returns `null` if any quad is uncached and lacks valid raw RGBA
-  /// pixels or if [uploadRawRgba] returns `null`; textures uploaded for
+  /// eviction. Returns `null` if any quad is uncached and lacks valid raw
+  /// pixels or if the upload callback returns `null`; textures uploaded for
   /// earlier quads in [quads] remain cached on partial failure.
   List<T>? resolveQuads(
     List<GpuKittyQuad> quads, {
     required T? Function(int width, int height, ByteData rgbaBytes)
     uploadRawRgba,
+    T? Function(int width, int height, Uint8List rgbBytes)? uploadRawRgb24,
   }) {
     if (quads.isEmpty) return <T>[];
     final resolved = <T>[];
@@ -369,15 +374,15 @@ final class KittyTextureUploadCache<T extends Object> {
     int? frameBudgetBytes;
     for (var i = 0; i < quads.length; i++) {
       final quad = quads[i];
-      final key = quad.image;
+      final key = quad.textureCacheKey;
       var tex = _touch(key);
       if (tex != null) {
         _bindSlot(key, quad.cacheSlot);
         resolved.add(tex);
         continue;
       }
-      final validBytes = _validatedRawRgbaBytes(quad);
-      if (validBytes == null) return null;
+      final validated = _validateQuadUploadPayload(quad);
+      if (validated == null) return null;
       if (!ensuredCapacity) {
         final stats = _distinctFrameStats(quads);
         ensureCapacity(stats.count);
@@ -385,15 +390,17 @@ final class KittyTextureUploadCache<T extends Object> {
         _touchRemainingQuads(quads, i + 1);
         ensuredCapacity = true;
       }
-      final width = key.width;
-      final height = key.height;
-      tex = uploadRawRgba(width, height, validBytes);
+      tex = _uploadValidatedPayload(
+        validated,
+        uploadRawRgba: uploadRawRgba,
+        uploadRawRgb24: uploadRawRgb24,
+      );
       if (tex == null) return null;
       store(
         key,
         tex,
         cacheSlot: quad.cacheSlot,
-        byteSize: width * height * 4,
+        byteSize: validated.width * validated.height * 4,
         minBudgetBytes: frameBudgetBytes,
       );
       resolved.add(tex);
@@ -401,20 +408,66 @@ final class KittyTextureUploadCache<T extends Object> {
     return resolved;
   }
 
+  static ({int width, int height, ByteData? rgbaBytes, Uint8List? rgbBytes})?
+  _validateQuadUploadPayload(GpuKittyQuad quad) {
+    final width = quad.effectivePixelWidth;
+    final height = quad.effectivePixelHeight;
+    if (width <= 0 || height <= 0) return null;
+    if (quad.rawPixelFormat == KittyImageData.formatRgb24) {
+      final raw = quad.rawRgbaPixels;
+      if (raw == null || raw.length < width * height * 3) return null;
+      return (width: width, height: height, rgbaBytes: null, rgbBytes: raw);
+    }
+    final validBytes = _validatedRawRgbaBytes(quad);
+    if (validBytes == null) return null;
+    return (
+      width: width,
+      height: height,
+      rgbaBytes: validBytes,
+      rgbBytes: null,
+    );
+  }
+
+  T? _uploadValidatedPayload(
+    ({int width, int height, ByteData? rgbaBytes, Uint8List? rgbBytes})
+    payload, {
+    required T? Function(int width, int height, ByteData rgbaBytes)
+    uploadRawRgba,
+    required T? Function(int width, int height, Uint8List rgbBytes)?
+    uploadRawRgb24,
+  }) {
+    final rgb = payload.rgbBytes;
+    if (rgb != null) {
+      if (uploadRawRgb24 != null) {
+        return uploadRawRgb24(payload.width, payload.height, rgb);
+      }
+      final expanded = KittyImageData.expandRgb24ToRgba32(
+        rgb,
+        payload.width * payload.height,
+      );
+      return uploadRawRgba(
+        payload.width,
+        payload.height,
+        ByteData.sublistView(expanded),
+      );
+    }
+    return uploadRawRgba(payload.width, payload.height, payload.rgbaBytes!);
+  }
+
   void _touchRemainingQuads(List<GpuKittyQuad> quads, int startIndex) {
     for (var j = startIndex; j < quads.length; j++) {
-      _touch(quads[j].image);
+      _touch(quads[j].textureCacheKey);
     }
   }
 
-  T? _touch(ui.Image key) {
+  T? _touch(Object key) {
     final existing = _entries.remove(key);
     if (existing == null) return null;
     _entries[key] = existing;
     return existing.texture;
   }
 
-  void _bindSlot(ui.Image key, Object? cacheSlot) {
+  void _bindSlot(Object key, Object? cacheSlot) {
     if (cacheSlot == null) return;
     final previous = _keyBySlot[cacheSlot];
     if (previous != null && !identical(previous, key)) {
@@ -429,12 +482,12 @@ final class KittyTextureUploadCache<T extends Object> {
   static ({int count, int bytes}) _distinctFrameStats(
     List<GpuKittyQuad> quads,
   ) {
-    final distinct = LinkedHashSet<ui.Image>.identity();
+    final distinct = LinkedHashSet<Object>.identity();
     var totalBytes = 0;
     for (final quad in quads) {
-      final image = quad.image;
-      if (distinct.add(image)) {
-        final bytes = image.width * image.height * 4;
+      final key = quad.textureCacheKey;
+      if (distinct.add(key)) {
+        final bytes = quad.effectivePixelWidth * quad.effectivePixelHeight * 4;
         if (bytes > 0) totalBytes += bytes;
       }
     }
@@ -444,8 +497,8 @@ final class KittyTextureUploadCache<T extends Object> {
   static ByteData? _validatedRawRgbaBytes(GpuKittyQuad quad) {
     final raw = quad.rawRgbaPixels;
     if (raw == null) return null;
-    final width = quad.image.width;
-    final height = quad.image.height;
+    final width = quad.effectivePixelWidth;
+    final height = quad.effectivePixelHeight;
     if (width <= 0 || height <= 0) return null;
     final expectedBytes = width * height * 4;
     if (raw.length < expectedBytes) return null;
@@ -602,6 +655,22 @@ final class FlutterGpuShaderBackend
   static final gpu.ColorBlendEquation _premultipliedSrcOver =
       gpu.ColorBlendEquation();
 
+  static const gpu.VertexLayout _rgb24UnpackVertexLayout = gpu.VertexLayout(
+    buffers: <gpu.VertexBuffer>[
+      gpu.VertexBuffer(
+        strideInBytes: 8,
+        stepMode: gpu.VertexStepMode.vertex,
+        attributes: <gpu.VertexAttribute>[
+          gpu.VertexAttribute(
+            name: GpuAtlasShaders.attrCorner,
+            format: gpu.VertexFormat.float32x2,
+            offsetInBytes: 0,
+          ),
+        ],
+      ),
+    ],
+  );
+
   static const gpu.VertexLayout _directAtlasVertexLayout = gpu.VertexLayout(
     buffers: <gpu.VertexBuffer>[
       gpu.VertexBuffer(
@@ -732,19 +801,24 @@ final class FlutterGpuShaderBackend
   gpu.Shader? _directAtlasVertexShader;
   gpu.Shader? _directAtlasFragmentShader;
   gpu.UniformSlot? _directAtlasUniformSlot;
-  gpu.UniformSlot? _directAtlasSamplerSlot;
-  gpu.RenderPipeline? _directAtlasPipeline;
-  gpu.DeviceBuffer? _directUnitQuadBuffer;
-  final LinkedHashMap<ui.Image, gpu.Texture> _uploadedAtlasTextures =
-      LinkedHashMap<ui.Image, gpu.Texture>.identity();
-  final LinkedHashMap<ui.Image, gpu.Texture> _uploadedWallpaperTextures =
-      LinkedHashMap<ui.Image, gpu.Texture>.identity();
-  final LinkedHashMap<ui.Image, gpu.Texture> _uploadedInputTextures =
-      LinkedHashMap<ui.Image, gpu.Texture>.identity();
+  static const int _minGpuRgb24UnpackPixels = 4096;
+  static const int _rgb24StagingRingLength = 4;
   static const int _kittyRecycleSafeFrameDelay = 3;
   static const int _kittyRecycleMaxEntries = 4;
   static const int _kittyRecycleMaxBytes = 128 * 1024 * 1024;
 
+  gpu.UniformSlot? _directAtlasSamplerSlot;
+  gpu.RenderPipeline? _directAtlasPipeline;
+  gpu.ShaderLibrary? _rgb24UnpackLibrary;
+  gpu.RenderPipeline? _rgb24UnpackPipeline;
+  gpu.UniformSlot? _rgb24UnpackUniformSlot;
+  gpu.UniformSlot? _rgb24UnpackSamplerSlot;
+  final Float32List _rgb24DimsScratch = Float32List(4);
+  final GpuKeyedPool<(int, int, int), gpu.Texture> _rgb24StagingPool =
+      GpuKeyedPool<(int, int, int), gpu.Texture>(
+        maxEntries: _rgb24StagingRingLength,
+      );
+  int _rgb24StagingSlot = 0;
   final KittyTextureRecyclePool<gpu.Texture> _kittyTextureRecyclePool =
       KittyTextureRecyclePool<gpu.Texture>(
         safeFrameDelay: _kittyRecycleSafeFrameDelay,
@@ -757,6 +831,13 @@ final class FlutterGpuShaderBackend
         gpu.Texture,
         ({int width, int height, bool isDevicePrivate})
       >.identity();
+  gpu.DeviceBuffer? _directUnitQuadBuffer;
+  final LinkedHashMap<ui.Image, gpu.Texture> _uploadedAtlasTextures =
+      LinkedHashMap<ui.Image, gpu.Texture>.identity();
+  final LinkedHashMap<ui.Image, gpu.Texture> _uploadedWallpaperTextures =
+      LinkedHashMap<ui.Image, gpu.Texture>.identity();
+  final LinkedHashMap<ui.Image, gpu.Texture> _uploadedInputTextures =
+      LinkedHashMap<ui.Image, gpu.Texture>.identity();
   late final KittyTextureUploadCache<gpu.Texture> _uploadedKittyTextures =
       KittyTextureUploadCache<gpu.Texture>(
         initialCapacity: _maxUploadedKittyTextures,
@@ -1256,14 +1337,20 @@ final class FlutterGpuShaderBackend
     _directAtlasUniformSlot = null;
     _directAtlasSamplerSlot = null;
     _directAtlasLibrary = null;
+    _rgb24UnpackPipeline = null;
+    _rgb24UnpackUniformSlot = null;
+    _rgb24UnpackSamplerSlot = null;
+    _rgb24UnpackLibrary = null;
+    _rgb24StagingPool.clear();
+    _rgb24StagingSlot = 0;
+    _kittyTextureRecyclePool.clear();
+    _kittyTextureMeta.clear();
     _directUnitQuadBuffer = null;
     _paneUploadCaches.clear();
     _uploadedAtlasTextures.clear();
     _uploadedWallpaperTextures.clear();
     _uploadedInputTextures.clear();
     _uploadedKittyTextures.clear();
-    _kittyTextureRecyclePool.clear();
-    _kittyTextureMeta.clear();
     _pixelUploadsInFlight.clear();
     _cachedRegionMasks.clear();
     _viewportUboCache.clear();
@@ -1313,12 +1400,48 @@ final class FlutterGpuShaderBackend
         GpuAtlasShaders.atlasSamplerName,
       );
       _directAtlasPipeline = pipeline;
-      return true;
+      await _compileRgb24UnpackPipeline();
+      return !_disposed;
     } on Object {
       _directPipelineFailed = true;
       return false;
     } finally {
       _directPrepareFuture = null;
+    }
+  }
+
+  Future<void> _compileRgb24UnpackPipeline() async {
+    try {
+      final bytes = await _compiler.compileRawBundle(
+        vertexGlsl: GpuAtlasShaders.impellerRgb24UnpackVertexSource,
+        fragmentGlsl: GpuAtlasShaders.impellerRgb24UnpackFragmentSource,
+        vertexEntryName: GpuAtlasShaders.impellerRgb24UnpackVertexName,
+        fragmentEntryName: GpuAtlasShaders.impellerRgb24UnpackFragmentName,
+        shaderId: 'direct_gpu_rgb24_unpack',
+      );
+      if (_disposed) return;
+      final library = await _loadShaderLibrary(
+        'direct_gpu_rgb24_unpack',
+        bytes,
+      );
+      if (_disposed) return;
+      final vert = library[GpuAtlasShaders.impellerRgb24UnpackVertexName];
+      final frag = library[GpuAtlasShaders.impellerRgb24UnpackFragmentName];
+      if (vert == null || frag == null) return;
+      _rgb24UnpackLibrary = library;
+      _rgb24UnpackUniformSlot = frag.getUniformSlot(
+        GpuAtlasShaders.rgb24UnpackUniformBlockName,
+      );
+      _rgb24UnpackSamplerSlot = frag.getUniformSlot(
+        GpuAtlasShaders.rgb24UnpackSamplerName,
+      );
+      _rgb24UnpackPipeline = _context.createRenderPipeline(
+        vert,
+        frag,
+        vertexLayout: _rgb24UnpackVertexLayout,
+      );
+    } on Object {
+      // Best-effort: fall back to CPU RGB24 -> RGBA32 expansion if unavailable.
     }
   }
 
@@ -1362,21 +1485,215 @@ final class FlutterGpuShaderBackend
       return _uploadedKittyTextures.resolveQuads(
         quads,
         uploadRawRgba: _createHostVisibleRgbaTexture,
+        uploadRawRgb24: _uploadRgb24Texture,
       );
     }
-    final cache = Map<ui.Image, gpu.Texture>.identity();
+    return _wrapNonPixelUploadKittyQuads(quads);
+  }
+
+  List<gpu.Texture>? _wrapNonPixelUploadKittyQuads(List<GpuKittyQuad> quads) {
+    final rgb24Quads = <GpuKittyQuad>[
+      for (final quad in quads)
+        if (_isRawRgb24Quad(quad)) quad,
+    ];
+    final rgb24Textures = rgb24Quads.isEmpty
+        ? null
+        : _uploadedKittyTextures.resolveQuads(
+            rgb24Quads,
+            uploadRawRgba: _createHostVisibleRgbaTexture,
+            uploadRawRgb24: _uploadRgb24Texture,
+          );
+    if (rgb24Quads.isNotEmpty && rgb24Textures == null) return null;
+
+    final imageCache = Map<ui.Image, gpu.Texture>.identity();
     final wrapped = <gpu.Texture>[];
+    var rgb24Index = 0;
     for (final quad in quads) {
+      if (_isRawRgb24Quad(quad)) {
+        wrapped.add(rgb24Textures![rgb24Index++]);
+        continue;
+      }
       final image = quad.image;
-      var tex = cache[image];
+      if (image == null) return null;
+      var tex = imageCache[image];
       if (tex == null) {
         tex = _tryWrapImage(image);
         if (tex == null) return null;
-        cache[image] = tex;
+        imageCache[image] = tex;
       }
       wrapped.add(tex);
     }
     return wrapped;
+  }
+
+  static bool _isRawRgb24Quad(GpuKittyQuad quad) =>
+      quad.rawPixelFormat == KittyImageData.formatRgb24 &&
+      quad.rawRgbaPixels != null;
+
+  /// Computes packed `r8g8b8a8UNormInt` staging texture dimensions, shift, and
+  /// bytes for a tightly packed [width] x [height] RGB24 buffer.
+  ///
+  /// When [width] is a multiple of 4 (`width * 3` is a multiple of 4), returns
+  /// a zero-copy [ByteData.sublistView] with `packedShift = 0` and exact
+  /// dimensions `(width * 3) ~/ 4` x `height`. Otherwise scales `packedWidth`
+  /// as a power of 2 (`2048` / `4096` / `8192`, `packedShift = 11..13`) so
+  /// `packedHeight` stays within `8192` even at `8191 x 8191`.
+  @visibleForTesting
+  static ({int packedWidth, int packedHeight, int packedShift, ByteData bytes})
+  packRgb24ForGpuStaging(int width, int height, Uint8List rgbBytes) {
+    final totalBytes = width * height * 3;
+    if ((width & 3) == 0) {
+      return (
+        packedWidth: (width * 3) >> 2,
+        packedHeight: height,
+        packedShift: 0,
+        bytes: ByteData.sublistView(rgbBytes, 0, totalBytes),
+      );
+    }
+    final totalTexels = (totalBytes + 3) >> 2;
+    final int shift;
+    final int maxPackedW;
+    if (totalTexels <= 2048 * 2048) {
+      shift = 11;
+      maxPackedW = 2048;
+    } else if (totalTexels <= 4096 * 4096) {
+      shift = 12;
+      maxPackedW = 4096;
+    } else {
+      shift = 13;
+      maxPackedW = 8192;
+    }
+    final packedWidth = math.min(maxPackedW, totalTexels);
+    final packedHeight = (totalTexels + packedWidth - 1) ~/ packedWidth;
+    final requiredBytes = packedWidth * packedHeight * 4;
+    if (rgbBytes.length >= requiredBytes) {
+      return (
+        packedWidth: packedWidth,
+        packedHeight: packedHeight,
+        packedShift: shift,
+        bytes: ByteData.sublistView(rgbBytes, 0, requiredBytes),
+      );
+    }
+    final padded = Uint8List(requiredBytes)..setRange(0, totalBytes, rgbBytes);
+    return (
+      packedWidth: packedWidth,
+      packedHeight: packedHeight,
+      packedShift: shift,
+      bytes: ByteData.sublistView(padded),
+    );
+  }
+
+  gpu.Texture? _uploadRgb24Texture(int width, int height, Uint8List rgbBytes) {
+    final pipeline = _rgb24UnpackPipeline;
+    final uniformSlot = _rgb24UnpackUniformSlot;
+    final samplerSlot = _rgb24UnpackSamplerSlot;
+    if (width * height >= _minGpuRgb24UnpackPixels &&
+        _rgb24UnpackLibrary != null &&
+        pipeline != null &&
+        uniformSlot != null &&
+        samplerSlot != null) {
+      final unpacked = _unpackRgb24OnGpu(
+        width: width,
+        height: height,
+        rgbBytes: rgbBytes,
+        pipeline: pipeline,
+        uniformSlot: uniformSlot,
+        samplerSlot: samplerSlot,
+      );
+      if (unpacked != null) return unpacked;
+    }
+    final expanded = KittyImageData.expandRgb24ToRgba32(
+      rgbBytes,
+      width * height,
+    );
+    return _createHostVisibleRgbaTexture(
+      width,
+      height,
+      ByteData.sublistView(expanded),
+    );
+  }
+
+  gpu.Texture? _unpackRgb24OnGpu({
+    required int width,
+    required int height,
+    required Uint8List rgbBytes,
+    required gpu.RenderPipeline pipeline,
+    required gpu.UniformSlot uniformSlot,
+    required gpu.UniformSlot samplerSlot,
+  }) {
+    final tracing = ShaderPerfTrace.isEnabled;
+    final spanStart = tracing
+        ? ShaderPerfTrace.beginSpan('FlutterGpu.unpackRgb24')
+        : 0;
+    try {
+      final packed = packRgb24ForGpuStaging(width, height, rgbBytes);
+      final slot = _rgb24StagingSlot;
+      _rgb24StagingSlot = (slot + 1) % _rgb24StagingRingLength;
+      final stagingTex = _rgb24StagingPool.obtain(
+        (slot, packed.packedWidth, packed.packedHeight),
+        () => _context.createTexture(
+          gpu.StorageMode.hostVisible,
+          packed.packedWidth,
+          packed.packedHeight,
+          format: gpu.PixelFormat.r8g8b8a8UNormInt,
+          enableRenderTargetUsage: false,
+          enableShaderReadUsage: true,
+        ),
+      )..overwrite(packed.bytes);
+      final dstTex =
+          _kittyTextureRecyclePool.acquire(
+            width,
+            height,
+            isDevicePrivate: true,
+          ) ??
+          _context.createTexture(
+            gpu.StorageMode.devicePrivate,
+            width,
+            height,
+            format: gpu.PixelFormat.r8g8b8a8UNormInt,
+            enableRenderTargetUsage: true,
+            enableShaderReadUsage: true,
+          );
+      _rgb24DimsScratch[0] = width.toDouble();
+      _rgb24DimsScratch[1] = height.toDouble();
+      _rgb24DimsScratch[2] = packed.packedWidth.toDouble();
+      _rgb24DimsScratch[3] = packed.packedShift.toDouble();
+      final uboView = _stageUniformSlice(
+        ByteData.sublistView(_rgb24DimsScratch),
+      );
+      final cmd = _context.createCommandBuffer();
+      final pass = cmd.createRenderPass(
+        gpu.RenderTarget.singleColor(
+          gpu.ColorAttachment(
+            texture: dstTex,
+            loadAction: gpu.LoadAction.dontCare,
+            storeAction: gpu.StoreAction.store,
+          ),
+        ),
+      );
+      pass.bindPipeline(pipeline);
+      pass.setCullMode(gpu.CullMode.none);
+      pass.setPrimitiveType(gpu.PrimitiveType.triangle);
+      pass.setViewport(gpu.Viewport(width: width, height: height));
+      pass.setColorBlendEnable(false);
+      pass.bindVertexBuffer(_ensureDirectUnitQuadView(), slot: 0);
+      pass.bindUniform(uniformSlot, uboView);
+      pass.bindTexture(samplerSlot, stagingTex, sampler: _nearestClampSampler);
+      pass.draw(6);
+      cmd.submit();
+      _kittyTextureMeta[dstTex] = (
+        width: width,
+        height: height,
+        isDevicePrivate: true,
+      );
+      return dstTex;
+    } on Object {
+      return null;
+    } finally {
+      if (tracing) {
+        ShaderPerfTrace.endSpan('FlutterGpu.unpackRgb24', spanStart);
+      }
+    }
   }
 
   gpu.Texture? _createHostVisibleRgbaTexture(
