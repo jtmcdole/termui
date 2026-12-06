@@ -138,6 +138,9 @@ final class CasterConfig {
   /// Pre-parsed service account RSA key when [iapKeyFilePath] is configured.
   final IapServiceAccountKey? iapServiceAccountKey;
 
+  /// Optional custom PEM CA trust configuration for `wss://` and `https://`.
+  final TlsClientConfig? tlsConfig;
+
   /// Whether to download `Microsoft.Windows.Console.ConPTY` (`conpty.dll` +
   /// `OpenConsole.exe`) on Windows if not already present locally.
   final bool downloadConPty;
@@ -188,6 +191,7 @@ final class CasterConfig {
     String? iapServiceAccount,
     String? iapKeyFilePath,
     IapServiceAccountKey? iapServiceAccountKey,
+    this.tlsConfig,
     this.downloadConPty = false,
     this.uploadEnabled = true,
     String? uploadDirPath,
@@ -449,6 +453,9 @@ final class CasterConfig {
         '--iap-key-file requires a wss:// server URI.',
       );
     }
+    if (tlsConfig != null && serverUri.scheme != 'wss') {
+      throw const FormatException('--tls-ca requires a wss:// server URI.');
+    }
   }
 
   /// Builds the CLI `ArgParser` for `termui_cast`.
@@ -496,6 +503,11 @@ final class CasterConfig {
         'iap-key-file',
         help:
             'Path to a GCP service account JSON key file for local RS256 IAP signing without gcloud (or \$TERMUI_CAST_IAP_KEY_FILE).',
+      )
+      ..addOption(
+        'tls-ca',
+        help:
+            'Path to a PEM CA certificate bundle for verifying wss:// relay servers (or \$TERMUI_CAST_TLS_CA).',
       )
       ..addFlag(
         'download-conpty',
@@ -627,6 +639,7 @@ final class CasterConfig {
       parsedUri,
       environment,
     );
+    final tlsConfig = _resolveTlsConfig(results, parsedUri, environment);
     final sessionId = _resolveSessionId(
       results['session-id'] as String?,
       defaultSessionId,
@@ -706,6 +719,7 @@ final class CasterConfig {
       colorScheme: colorScheme,
       iapServiceAccount: iapAccount,
       iapKeyFilePath: iapKeyFile,
+      tlsConfig: tlsConfig,
       downloadConPty: downloadConPty,
       daemon: daemon,
       keepAliveOnHup: keepAliveOnHup,
@@ -835,6 +849,26 @@ final class CasterConfig {
       cliIapKeyFile ??
           (useEnvIap ? environment['TERMUI_CAST_IAP_KEY_FILE'] : null),
     );
+  }
+
+  static TlsClientConfig? _resolveTlsConfig(
+    ArgResults results,
+    Uri parsedUri,
+    Map<String, String> environment,
+  ) {
+    final cliTlsCa = _normalizeOptionalString(results['tls-ca'] as String?);
+    final useEnvTlsCa =
+        parsedUri.scheme == 'wss' && !results.wasParsed('tls-ca');
+    final rawTlsCa =
+        cliTlsCa ??
+        (useEnvTlsCa
+            ? _normalizeOptionalString(environment['TERMUI_CAST_TLS_CA'])
+            : null);
+    if (rawTlsCa == null) return null;
+    if (parsedUri.scheme != 'wss') {
+      throw const FormatException('--tls-ca requires a wss:// server URI.');
+    }
+    return TlsClientConfig(caCertPath: rawTlsCa);
   }
 
   static SessionId _resolveSessionId(
@@ -1151,6 +1185,9 @@ final class CasterService {
       revisionBearerTokenProvider: useDefaultHttpProbe
           ? resolvedTokenProvider
           : null,
+      httpClientFactory: useDefaultHttpProbe
+          ? _buildRevisionHttpClientFactory(config.tlsConfig)
+          : null,
       hasActiveUploadsProvider: _hasActiveUploads,
       onConnectAttempt: _onConnectAttempt,
       onAuthTimeout: _onAuthTimeout,
@@ -1235,8 +1272,24 @@ final class CasterService {
         );
         headers = <String, Object>{'Authorization': 'Bearer $bearer'};
       }
-      return connectCastWebSocket(config.serverUri, headers: headers);
+      final tlsConfig = config.tlsConfig;
+      final securityContext = tlsConfig == null
+          ? null
+          : await tlsConfig.buildSecurityContext();
+      return connectCastWebSocket(
+        config.serverUri,
+        headers: headers,
+        securityContext: securityContext,
+      );
     };
+  }
+
+  static FutureOr<HttpClient> Function()? _buildRevisionHttpClientFactory(
+    TlsClientConfig? tlsConfig,
+  ) {
+    if (tlsConfig == null) return null;
+    return () async =>
+        HttpClient(context: await tlsConfig.buildSecurityContext());
   }
 
   static Uri _buildRevisionProbeUri(CasterConfig config) {

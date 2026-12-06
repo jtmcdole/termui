@@ -259,6 +259,7 @@ final class CasterSupervisor {
       iapServiceAccount: primaryConfig.iapServiceAccount,
       iapKeyFilePath: primaryConfig.iapKeyFilePath,
       iapServiceAccountKey: primaryConfig.iapServiceAccountKey,
+      tlsConfig: primaryConfig.tlsConfig,
       downloadConPty: primaryConfig.downloadConPty,
       uploadEnabled: primaryConfig.uploadEnabled,
       uploadDirPath: primaryConfig.uploadDirPath,

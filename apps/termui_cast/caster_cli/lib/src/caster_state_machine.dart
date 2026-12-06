@@ -126,7 +126,7 @@ final class CasterConnectionMachine {
   final RevisionProber? _revisionProber;
   final Uri? _revisionProbeUri;
   final Future<String?> Function()? _revisionBearerTokenProvider;
-  final HttpClient Function()? _httpClientFactory;
+  final FutureOr<HttpClient> Function()? _httpClientFactory;
   final bool Function()? _hasActiveUploadsProvider;
   final void Function(int epoch)? _onConnectAttempt;
   final void Function(int epoch)? _onAuthTimeout;
@@ -178,7 +178,7 @@ final class CasterConnectionMachine {
     RevisionProber? revisionProber,
     Uri? revisionProbeUri,
     Future<String?> Function()? revisionBearerTokenProvider,
-    HttpClient Function()? httpClientFactory,
+    FutureOr<HttpClient> Function()? httpClientFactory,
     bool Function()? hasActiveUploadsProvider,
     void Function(int epoch)? onConnectAttempt,
     void Function(int epoch)? onAuthTimeout,
@@ -821,7 +821,11 @@ final class CasterConnectionMachine {
         return null;
       }
       if (abortSignal.isCompleted) return null;
-      final activeClient = (_httpClientFactory ?? HttpClient.new)();
+      final activeClient = await (_httpClientFactory ?? HttpClient.new)();
+      if (abortSignal.isCompleted) {
+        activeClient.close(force: true);
+        return null;
+      }
       client = activeClient;
       _activeRevisionProbeClient = activeClient;
       activeClient.connectionTimeout = _httpProbeTimeout;
