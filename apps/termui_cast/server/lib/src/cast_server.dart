@@ -28,6 +28,7 @@ final class CastServer {
   final StaticWebHandler? _staticHandler;
   final TokensFileWatcher? _tokensWatcher;
   late final StreamSubscription<HttpRequest> _requestSub;
+  Future<void>? _closeFuture;
   bool _closed = false;
 
   CastServer._({
@@ -106,32 +107,39 @@ final class CastServer {
       config,
       securityContext: securityContext,
     );
-    final registry = SessionRegistry(
-      clock: clock,
-      scrollbackRequestTimeout: scrollbackRequestTimeout,
-    );
-    final handler = WsRelayHandler(
-      registry: registry,
-      authenticator: authenticator,
-      authTimeout: config.authTimeout,
-      maxPendingAuth: maxPendingAuth,
-      maxTotalPeers: maxTotalPeers,
-      onLog: onLog,
-    );
-    final tokensWatcher = _startTokensWatcher(
-      config,
-      handler: handler,
-      onLog: onLog,
-      reloadSignals: tokenReloadSignals,
-    );
-    return CastServer._(
-      config: config,
-      registry: registry,
-      handler: handler,
-      httpServer: httpServer,
-      staticHandler: staticHandler,
-      tokensWatcher: tokensWatcher,
-    );
+    TokensFileWatcher? tokensWatcher;
+    try {
+      final registry = SessionRegistry(
+        clock: clock,
+        scrollbackRequestTimeout: scrollbackRequestTimeout,
+      );
+      final handler = WsRelayHandler(
+        registry: registry,
+        authenticator: authenticator,
+        authTimeout: config.authTimeout,
+        maxPendingAuth: maxPendingAuth,
+        maxTotalPeers: maxTotalPeers,
+        onLog: onLog,
+      );
+      tokensWatcher = _startTokensWatcher(
+        config,
+        handler: handler,
+        onLog: onLog,
+        reloadSignals: tokenReloadSignals,
+      );
+      return CastServer._(
+        config: config,
+        registry: registry,
+        handler: handler,
+        httpServer: httpServer,
+        staticHandler: staticHandler,
+        tokensWatcher: tokensWatcher,
+      );
+    } on Object {
+      await tokensWatcher?.close();
+      await httpServer.close(force: true);
+      rethrow;
+    }
   }
 
   static Future<TokenAuthenticator> _loadInitialAuthenticator(
@@ -194,12 +202,17 @@ final class CastServer {
   }
 
   /// Gracefully closes the HTTP listener, tokens watcher, and active peers.
-  Future<void> close() async {
+  Future<void> close() => _closeFuture ??= _closeInternal();
+
+  Future<void> _closeInternal() async {
     _closed = true;
-    await _requestSub.cancel();
-    await _tokensWatcher?.close();
-    await [handler.close(), registry.close()].wait;
-    await _httpServer.close(force: true);
+    try {
+      await _requestSub.cancel();
+    } finally {
+      await _tokensWatcher?.close();
+      await [handler.close(), registry.close()].wait;
+      await _httpServer.close(force: true);
+    }
   }
 
   Uri _endpointUri(String scheme, String path) {

@@ -123,6 +123,8 @@ clients: {}
           'casters:\n  alice: "sha256:not-hex"\n',
           'casters:\n  alice: tok1\n  alice: tok2\n',
           'casters:\n  alice: tok1\n  " alice ": tok2\n',
+          'casters:\n  a: tok1\n" casters ": {}\n',
+          'clients:\n  a: tok1\n" clients ": {}\n',
           'casters: [unclosed',
         ];
         for (final raw in badInputs) {
@@ -131,6 +133,68 @@ clients: {}
             () => TokensFileParser.parse(raw, trustProxyClientAuth: false),
           ).throws<FormatException>();
         }
+      },
+    );
+
+    test(
+      'scrubs raw secrets and !tag names from YamlException parse errors',
+      () {
+        const syntaxWithSecret = '''
+casters:
+  a: plaintext-secret-do-not-leak
+  b: [unclosed
+''';
+        check(
+            () => TokensFileParser.parse(
+              syntaxWithSecret,
+              trustProxyClientAuth: false,
+            ),
+          ).throws<FormatException>().has((e) => e.toString(), 'toString')
+          ..contains('Invalid YAML syntax in tokens file at line 4')
+          ..not((m) => m.contains('plaintext-secret-do-not-leak'))
+          ..not((m) => m.contains('[unclosed'));
+
+        const tagWithSecret = '''
+casters:
+  a: !!unquoted-secret-tag
+''';
+        check(
+            () => TokensFileParser.parse(
+              tagWithSecret,
+              trustProxyClientAuth: false,
+            ),
+          ).throws<FormatException>().has((e) => e.toString(), 'toString')
+          ..contains('Invalid YAML syntax in tokens file')
+          ..not((m) => m.contains('unquoted-secret-tag'));
+
+        const singleBangTag = '''
+casters:
+  a: !single-bang-secret
+''';
+        check(
+              () => TokensFileParser.parse(
+                singleBangTag,
+                trustProxyClientAuth: false,
+              ),
+            )
+            .throws<FormatException>()
+            .has((e) => e.toString(), 'toString')
+            .not((m) => m.contains('single-bang-secret'));
+
+        const duplicateYamlKey = '''
+casters:
+  a: secret-one
+  a: secret-two
+''';
+        check(
+            () => TokensFileParser.parse(
+              duplicateYamlKey,
+              trustProxyClientAuth: false,
+            ),
+          ).throws<FormatException>().has((e) => e.toString(), 'toString')
+          ..contains('Invalid YAML syntax in tokens file')
+          ..not((m) => m.contains('secret-one'))
+          ..not((m) => m.contains('secret-two'));
       },
     );
 
@@ -151,6 +215,15 @@ clients: {}
         final warning = checkTokensFilePermissions(file.path);
         check(warning).isNotNull().contains('644');
         check(warning!).contains('chmod 600');
+
+        final chmod610 = await Process.run('chmod', ['610', file.path]);
+        check(chmod610.exitCode).equals(0);
+        final warning610 = checkTokensFilePermissions(file.path);
+        check(warning610).isNotNull().contains('610');
+
+        final chmod700 = await Process.run('chmod', ['700', file.path]);
+        check(chmod700.exitCode).equals(0);
+        check(checkTokensFilePermissions(file.path)).isNull();
 
         final chmod600 = await Process.run('chmod', ['600', file.path]);
         check(chmod600.exitCode).equals(0);
@@ -194,11 +267,14 @@ clients: {}
 
         final first = watcher.reloadNow();
         await firstReadStarted.future;
+        await File(tokensPath).writeAsString('casters:\n  b: tok-b\n');
         final second = watcher.reloadNow();
         releaseFirstRead.complete();
         check(await first).isTrue();
         check(await second).isTrue();
         check(reloaded.length).equals(2);
+        check(reloaded.last.verify(.caster, 'tok-b')).isTrue();
+        check(reloaded.last.verify(.caster, 'tok-a')).isFalse();
 
         signals.addError(StateError('signal failure'));
         await pumpEventQueue();
@@ -223,6 +299,147 @@ clients: {}
         releaseThird.complete();
         await closing;
         check(await watcher2.reloadNow()).isFalse();
+      },
+    );
+
+    test(
+      'TokensFileWatcher does not drop reloadNow() queued on the microtask boundary',
+      () async {
+        for (var hops = 0; hops <= 5; hops++) {
+          final dir = await Directory.systemTemp.createTemp(
+            'tokens_microtask_',
+          );
+          addTearDown(() => dir.delete(recursive: true));
+          final tokensPath = p.join(dir.path, 'tokens.yaml');
+          await File(tokensPath).writeAsString('casters:\n  a: tok-a\n');
+
+          var readCount = 0;
+          final reloaded = <TokenAuthenticator>[];
+          Future<bool>? queuedReload;
+          late final TokensFileWatcher watcher;
+          void scheduleHops(int remaining) {
+            if (remaining == 0) {
+              queuedReload = watcher.reloadNow();
+              return;
+            }
+            scheduleMicrotask(() => scheduleHops(remaining - 1));
+          }
+
+          watcher = TokensFileWatcher(
+            path: tokensPath,
+            trustProxyClientAuth: false,
+            readFile: (path) {
+              readCount++;
+              return File(path).readAsString();
+            },
+            onReload: (next) async {
+              reloaded.add(next);
+              if (reloaded.length == 1) {
+                await File(tokensPath).writeAsString('casters:\n  b: tok-b\n');
+                scheduleHops(hops);
+              }
+            },
+          )..start();
+          addTearDown(watcher.close);
+
+          check(await watcher.reloadNow()).isTrue();
+          await pumpEventQueue();
+          check(because: 'hops=$hops', queuedReload).isNotNull();
+          check(because: 'hops=$hops', await queuedReload!).isTrue();
+          check(because: 'hops=$hops', readCount).equals(2);
+          check(because: 'hops=$hops', reloaded.length).equals(2);
+          check(
+            because: 'hops=$hops',
+            reloaded.last.verify(.caster, 'tok-b'),
+          ).isTrue();
+          check(
+            because: 'hops=$hops',
+            reloaded.last.verify(.caster, 'tok-a'),
+          ).isFalse();
+        }
+      },
+    );
+
+    test(
+      'TokensFileWatcher.start cancels directory watch and resets started state when reloadSignals.listen throws',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('tokens_start_err_');
+        addTearDown(() => dir.delete(recursive: true));
+        final tokensPath = p.join(dir.path, 'tokens.yaml');
+        await File(tokensPath).writeAsString('casters:\n  a: tok-a\n');
+
+        final signalController = StreamController<void>.broadcast();
+        addTearDown(signalController.close);
+        final flakySignals = _ThrowOnceStream(signalController.stream);
+
+        final reloaded = <TokenAuthenticator>[];
+        final secondReloaded = Completer<void>();
+        final watcher = TokensFileWatcher(
+          path: tokensPath,
+          trustProxyClientAuth: false,
+          debounce: const Duration(milliseconds: 20),
+          reloadSignals: flakySignals,
+          onReload: (next) {
+            reloaded.add(next);
+            if (!secondReloaded.isCompleted) {
+              secondReloaded.complete();
+            }
+          },
+        );
+        addTearDown(watcher.close);
+
+        check(() => watcher.start()).throws<StateError>();
+        await pumpEventQueue();
+
+        // Directory watch must have been cancelled on failed start().
+        await _atomicWrite(tokensPath, 'casters:\n  b: tok-b\n');
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        check(reloaded).isEmpty();
+
+        // _started must have been reset so a retry succeeds.
+        watcher.start();
+        signalController.add(null);
+        await secondReloaded.future.timeout(const Duration(seconds: 3));
+        check(reloaded.length).equals(1);
+        check(reloaded.single.verify(.caster, 'tok-b')).isTrue();
+      },
+    );
+
+    test(
+      'concurrent TokensFileWatcher.close() callers all wait for in-flight onReload',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('tokens_conc_close_');
+        addTearDown(() => dir.delete(recursive: true));
+        final tokensPath = p.join(dir.path, 'tokens.yaml');
+        await File(tokensPath).writeAsString('casters:\n  a: tok-a\n');
+
+        final onReloadStarted = Completer<void>();
+        final releaseOnReload = Completer<void>();
+        final watcher = TokensFileWatcher(
+          path: tokensPath,
+          trustProxyClientAuth: false,
+          onReload: (_) async {
+            onReloadStarted.complete();
+            await releaseOnReload.future;
+          },
+        )..start();
+
+        unawaited(watcher.reloadNow());
+        await onReloadStarted.future;
+
+        var firstDone = false;
+        var secondDone = false;
+        final close1 = watcher.close().whenComplete(() => firstDone = true);
+        final close2 = watcher.close().whenComplete(() => secondDone = true);
+
+        await pumpEventQueue();
+        check(firstDone).isFalse();
+        check(secondDone).isFalse();
+
+        releaseOnReload.complete();
+        await Future.wait([close1, close2]);
+        check(firstDone).isTrue();
+        check(secondDone).isTrue();
       },
     );
   });
@@ -786,6 +1003,7 @@ clients:
         final errBuf = StringBuffer();
         final outReady = Completer<void>();
         final reloaded = Completer<void>();
+        final reloadFailed = Completer<void>();
 
         final cliFuture = runServerCli(
           ['--port=0', '--tokens-file=$tokensPath', '--no-web'],
@@ -804,6 +1022,12 @@ clients:
               if (!reloaded.isCompleted &&
                   errBuf.toString().contains('Reloaded tokens file')) {
                 reloaded.complete();
+              }
+              if (!reloadFailed.isCompleted &&
+                  errBuf.toString().contains(
+                    'keeping previous active tokens',
+                  )) {
+                reloadFailed.complete();
               }
             },
           ),
@@ -831,8 +1055,7 @@ clients:
         // Delete file -> reload fails safely with warning and keeps server running.
         await File(tokensPath).delete();
         reloadSignal.add(null);
-        await pumpEventQueue();
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await reloadFailed.future.timeout(const Duration(seconds: 3));
         check(errBuf.toString()).contains('keeping previous active tokens');
 
         shutdown.add(null);
@@ -914,7 +1137,169 @@ casters:
         check(clientDone.isCompleted).isFalse();
       },
     );
+
+    test(
+      'never leaks raw YAML secrets or !tags in startup errors or reload logs',
+      () async {
+        final tokensPath = p.join(tempDir.path, 'secret-leak.yaml');
+
+        // 1. Startup syntax error with plaintext secret + unquoted !tag.
+        await File(tokensPath).writeAsString('''
+casters:
+  a: startup-secret-plaintext
+  b: [unclosed
+''');
+        final startupErr1 = StringBuffer();
+        final exit1 = await runServerCli(
+          ['--port=0', '--tokens-file=$tokensPath', '--no-web'],
+          err: startupErr1,
+          environment: const {},
+          currentDirectory: tempDir,
+        );
+        check(exit1).equals(78);
+        check(startupErr1.toString()).contains('Invalid YAML syntax');
+        check(
+          startupErr1.toString(),
+        ).not((s) => s.contains('startup-secret-plaintext'));
+
+        await File(tokensPath).writeAsString('''
+casters:
+  a: !!startup-secret-tag
+''');
+        final startupErr2 = StringBuffer();
+        final exit2 = await runServerCli(
+          ['--port=0', '--tokens-file=$tokensPath', '--no-web'],
+          err: startupErr2,
+          environment: const {},
+          currentDirectory: tempDir,
+        );
+        check(exit2).equals(78);
+        check(startupErr2.toString()).contains('Invalid YAML syntax');
+        check(
+          startupErr2.toString(),
+        ).not((s) => s.contains('startup-secret-tag'));
+
+        // 2. Live reload syntax error and !tag never appear in CastServer logs.
+        await File(tokensPath).writeAsString('casters:\n  a: initial-secret\n');
+        final logs = <String>[];
+        final server = await CastServer.bind(
+          ServerConfig(
+            host: InternetAddress.loopbackIPv4,
+            port: 0,
+            tokensFilePath: tokensPath,
+          ),
+          onLog: logs.add,
+        );
+        addTearDown(server.close);
+
+        await File(tokensPath).writeAsString('''
+casters:
+  a: reload-secret-plaintext
+  b: [unclosed
+''');
+        check(await server.reloadTokensFile()).isFalse();
+
+        await File(tokensPath).writeAsString('''
+casters:
+  a: !!reload-secret-tag
+''');
+        check(await server.reloadTokensFile()).isFalse();
+
+        await File(tokensPath).writeAsString('''
+casters:
+  a: !reload-single-bang-secret
+''');
+        check(await server.reloadTokensFile()).isFalse();
+
+        check(logs).any((l) => l.contains('Failed to reload tokens file'));
+        for (final line in logs) {
+          check(line).not((l) => l.contains('reload-secret-plaintext'));
+          check(line).not((l) => l.contains('reload-secret-tag'));
+          check(line).not((l) => l.contains('reload-single-bang-secret'));
+          check(line).not((l) => l.contains('[unclosed'));
+        }
+      },
+    );
+
+    test(
+      'CastServer.bind closes bound HttpServer if watcher startup fails and CastServer.close() memoizes concurrent calls',
+      () async {
+        final tokensPath = p.join(tempDir.path, 'tokens.yaml');
+        await File(tokensPath).writeAsString('casters:\n  a: tok-a\n');
+
+        final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final freePort = probe.port;
+        await probe.close();
+
+        // Already-listened single-subscription stream forces reloadSignals.listen to throw.
+        final singleSub = StreamController<void>();
+        addTearDown(singleSub.close);
+        final existingSub = singleSub.stream.listen((_) {});
+        addTearDown(existingSub.cancel);
+
+        await check(
+          CastServer.bind(
+            ServerConfig(
+              host: InternetAddress.loopbackIPv4,
+              port: freePort,
+              tokensFilePath: tokensPath,
+            ),
+            tokenReloadSignals: singleSub.stream,
+          ),
+        ).throws<StateError>();
+
+        // Bound port must be immediately re-bindable (not leaked).
+        final rebind = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          freePort,
+        );
+        await rebind.close();
+
+        // Concurrent CastServer.close() calls share the same shutdown future.
+        final server = await CastServer.bind(
+          ServerConfig(
+            host: InternetAddress.loopbackIPv4,
+            port: freePort,
+            tokensFilePath: tokensPath,
+          ),
+        );
+        final closeFuture1 = server.close();
+        final closeFuture2 = server.close();
+        await Future.wait([closeFuture1, closeFuture2]);
+        final rebindAfterClose = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          freePort,
+        );
+        await rebindAfterClose.close();
+      },
+    );
   });
+}
+
+final class _ThrowOnceStream extends Stream<void> {
+  final Stream<void> _delegate;
+  var _thrown = false;
+
+  _ThrowOnceStream(this._delegate);
+
+  @override
+  StreamSubscription<void> listen(
+    void Function(void event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    if (!_thrown) {
+      _thrown = true;
+      throw StateError('signal listen failed');
+    }
+    return _delegate.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
 }
 
 final class _WatchingSink implements StringSink {

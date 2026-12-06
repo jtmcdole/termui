@@ -605,7 +605,7 @@ termui_cast_server \
   --tokens-file ~/.config/termui_cast/tokens.yaml
 ```
 
-`termui_cast_server` reads and validates the certificate, private key, and initial `tokens.yaml` before binding the port. If startup files are missing or invalid, the CLI exits with status `78`. With TLS enabled, WebSocket upgrades reject `http://` `Origin` headers.
+`termui_cast_server` reads and validates the certificate, private key, and initial `tokens.yaml` before binding the port. If startup files are missing or invalid, the CLI exits with status `78`. With TLS enabled, WebSocket upgrades reject `http://` `Origin` headers. TLS certificates and keys are loaded only at startup, so renewing `server.pem` or `server.key` requires restarting `termui_cast_server` (`SIGHUP` reloads `tokens.yaml` only).
 
 ### 4. Rotate or Revoke Tokens Live
 

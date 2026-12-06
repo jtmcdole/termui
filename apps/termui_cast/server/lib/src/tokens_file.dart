@@ -27,45 +27,57 @@ abstract final class TokensFileParser {
     String yamlContent, {
     required bool trustProxyClientAuth,
   }) {
-    final YamlNode root = loadYamlNode(yamlContent);
-    if (root is! YamlMap) {
-      throw const FormatException(
-        'Tokens file must contain a YAML mapping with casters and/or clients sections.',
-      );
-    }
-
-    YamlNode? castersNode;
-    YamlNode? clientsNode;
+    final root = _loadYamlRootMap(yamlContent);
+    final sections = <String, YamlNode>{};
     for (final entry in root.nodes.entries) {
       final key = _extractStringKey(entry.key, context: 'top-level');
-      switch (key) {
-        case 'casters':
-          castersNode = entry.value;
-        case 'clients':
-          if (trustProxyClientAuth) {
-            throw const FormatException(
-              'Tokens file cannot define a clients: section when '
-              '--trust-proxy-client-auth is enabled.',
-            );
-          }
-          clientsNode = entry.value;
-        default:
-          throw FormatException(
-            'Unknown top-level key "$key" in tokens file; '
-            'expected "casters" and/or "clients".',
-          );
+      if (key != 'casters' && key != 'clients') {
+        throw FormatException(
+          'Unknown top-level key "$key" in tokens file; '
+          'expected "casters" and/or "clients".',
+        );
       }
+      if (key == 'clients' && trustProxyClientAuth) {
+        throw const FormatException(
+          'Tokens file cannot define a clients: section when '
+          '--trust-proxy-client-auth is enabled.',
+        );
+      }
+      if (sections.containsKey(key)) {
+        throw FormatException('Duplicate top-level key "$key" in tokens file.');
+      }
+      sections[key] = entry.value;
     }
 
-    final casterPolicy = _parseRoleSection(castersNode, sectionName: 'casters');
+    final casterPolicy = _parseRoleSection(
+      sections['casters'],
+      sectionName: 'casters',
+    );
     final clientPolicy = trustProxyClientAuth
         ? const UnrestrictedRolePolicy()
-        : _parseRoleSection(clientsNode, sectionName: 'clients');
+        : _parseRoleSection(sections['clients'], sectionName: 'clients');
 
     return TokenAuthenticator.fromPolicies(
       casterPolicy: casterPolicy,
       clientPolicy: clientPolicy,
     );
+  }
+
+  static YamlMap _loadYamlRootMap(String yamlContent) {
+    final YamlNode root;
+    try {
+      root = loadYamlNode(yamlContent);
+    } on YamlException catch (e) {
+      final line = e.span?.start.line;
+      final location = line == null ? '' : ' at line ${line + 1}';
+      throw FormatException('Invalid YAML syntax in tokens file$location.');
+    }
+    if (root is! YamlMap) {
+      throw const FormatException(
+        'Tokens file must contain a YAML mapping with casters and/or clients sections.',
+      );
+    }
+    return root;
   }
 
   /// Reads [path] asynchronously (expanding leading `~/`) and parses it.
@@ -159,7 +171,8 @@ abstract final class TokensFileParser {
 }
 
 /// Checks POSIX permissions on [path] and returns a warning string if group or
-/// other permission bits (`mode & 0x077 != 0`) are set, or `null` otherwise.
+/// other permission bits (`mode & 0x3F != 0`, i.e. octal `0077`) are set, or
+/// `null` otherwise.
 String? checkTokensFilePermissions(
   String path, {
   Map<String, String>? environment,
@@ -174,7 +187,7 @@ String? checkTokensFilePermissions(
   );
   final stat = File(resolvedPath).statSync();
   if (stat.type == FileSystemEntityType.notFound) return null;
-  if ((stat.mode & 0x077) == 0) return null;
+  if ((stat.mode & 0x3F) == 0) return null;
   final octalMode = (stat.mode & 0x1FF).toRadixString(8).padLeft(3, '0');
   return 'Tokens file "$resolvedPath" has permissive POSIX mode $octalMode '
       '(group/other accessible); recommend running chmod 600 "$resolvedPath".';

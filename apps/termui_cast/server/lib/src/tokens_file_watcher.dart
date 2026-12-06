@@ -52,6 +52,7 @@ final class TokensFileWatcher {
   StreamSubscription<void>? _signalSub;
   Timer? _debounceTimer;
   Future<bool>? _inFlightReload;
+  Future<void>? _closeFuture;
   bool _reloadQueued = false;
   bool _started = false;
   bool _closed = false;
@@ -86,7 +87,7 @@ final class TokensFileWatcher {
     if (_closed || _started) return;
     _started = true;
     final parentDir = File(_resolvedPath).parent;
-    _dirSub = parentDir
+    final dirSub = parentDir
         .watch(
           events:
               FileSystemEvent.create |
@@ -99,18 +100,25 @@ final class TokensFileWatcher {
             if (!_closed) onError?.call(error, stackTrace);
           },
         );
-    final signals = reloadSignals;
-    if (signals != null) {
-      _signalSub = signals.listen(
-        (_) {
-          _debounceTimer?.cancel();
-          _debounceTimer = null;
-          unawaited(reloadNow());
-        },
-        onError: (Object error, StackTrace stackTrace) {
-          if (!_closed) onError?.call(error, stackTrace);
-        },
-      );
+    try {
+      final signals = reloadSignals;
+      if (signals != null) {
+        _signalSub = signals.listen(
+          (_) {
+            _debounceTimer?.cancel();
+            _debounceTimer = null;
+            unawaited(reloadNow());
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!_closed) onError?.call(error, stackTrace);
+          },
+        );
+      }
+      _dirSub = dirSub;
+    } on Object {
+      _started = false;
+      unawaited(dirSub.cancel());
+      rethrow;
     }
   }
 
@@ -130,23 +138,33 @@ final class TokensFileWatcher {
   }
 
   Future<bool> _startSerializedReload() {
-    final future = _executeReloadLoop();
-    _inFlightReload = future;
-    return future.whenComplete(() {
-      if (identical(_inFlightReload, future)) {
-        _inFlightReload = null;
-      }
-    });
+    final completer = Completer<bool>();
+    _inFlightReload = completer.future;
+    unawaited(_runReloadLoop(completer));
+    return completer.future;
   }
 
-  Future<bool> _executeReloadLoop() async {
+  Future<void> _runReloadLoop(Completer<bool> completer) async {
     var lastSucceeded = false;
-    do {
-      _reloadQueued = false;
-      if (_closed) return false;
-      lastSucceeded = await _performSingleReload();
-    } while (_reloadQueued && !_closed);
-    return lastSucceeded;
+    try {
+      do {
+        _reloadQueued = false;
+        if (_closed) {
+          lastSucceeded = false;
+          break;
+        }
+        lastSucceeded = await _performSingleReload();
+      } while (_reloadQueued && !_closed);
+      if (identical(_inFlightReload, completer.future)) {
+        _inFlightReload = null;
+      }
+      completer.complete(lastSucceeded);
+    } on Object catch (error, stackTrace) {
+      if (identical(_inFlightReload, completer.future)) {
+        _inFlightReload = null;
+      }
+      completer.completeError(error, stackTrace);
+    }
   }
 
   Future<bool> _performSingleReload() async {
@@ -190,21 +208,25 @@ final class TokensFileWatcher {
   }
 
   /// Cancels directory/signal subscriptions and waits for any active reload.
-  Future<void> close() async {
-    if (_closed) return;
+  Future<void> close() => _closeFuture ??= _closeInternal();
+
+  Future<void> _closeInternal() async {
     _closed = true;
     _reloadQueued = false;
     _debounceTimer?.cancel();
     _debounceTimer = null;
-    await [
-      if (_dirSub != null) _dirSub!.cancel(),
-      if (_signalSub != null) _signalSub!.cancel(),
-    ].wait;
-    _dirSub = null;
-    _signalSub = null;
-    final inFlight = _inFlightReload;
-    if (inFlight != null) {
-      await inFlight.catchError((Object _) => false);
+    try {
+      await [
+        if (_dirSub != null) _dirSub!.cancel(),
+        if (_signalSub != null) _signalSub!.cancel(),
+      ].wait;
+    } finally {
+      _dirSub = null;
+      _signalSub = null;
+      final inFlight = _inFlightReload;
+      if (inFlight != null) {
+        await inFlight.catchError((Object _) => false);
+      }
     }
   }
 }
