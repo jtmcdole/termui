@@ -891,13 +891,13 @@ bool FlutterWindow::OnCreate() {
           return;
         }
         if (call.method_name() == "listSystemFonts") {
-          const auto fonts = QuerySystemFonts();
+          auto fonts = QuerySystemFonts();
           if (!fonts.has_value()) {
             result->Error("FONT_QUERY_FAILED",
                           "DirectWrite system font collection unavailable.");
             return;
           }
-          result->Success(flutter::EncodableValue(*fonts));
+          result->Success(flutter::EncodableValue(std::move(*fonts)));
           return;
         }
         result->NotImplemented();

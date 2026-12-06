@@ -8,9 +8,6 @@ enum GoogleFontLoadErrorKind {
 
   /// Network fetch, disk cache write, or font registration failed.
   networkOrCache,
-
-  /// Google Fonts service is not configured in this build.
-  unsupported,
 }
 
 /// Typed exception raised when [GoogleFontService.loadFamily] fails.
@@ -50,25 +47,6 @@ abstract interface class GoogleFontService {
 
   /// Downloads or hydrates [family] and returns its [ResolvedTerminalFont].
   Future<ResolvedTerminalFont> loadFamily(String family);
-}
-
-/// Default [GoogleFontService] used before `package:google_fonts` wiring.
-final class UnsupportedGoogleFontService implements GoogleFontService {
-  /// Creates a stateless [UnsupportedGoogleFontService].
-  const UnsupportedGoogleFontService();
-
-  @override
-  List<FontCatalogEntry> listAvailableFonts() => const <FontCatalogEntry>[];
-
-  @override
-  Future<ResolvedTerminalFont> loadFamily(String family) =>
-      Future<ResolvedTerminalFont>.error(
-        GoogleFontLoadException(
-          family: family,
-          kind: .unsupported,
-          message: 'Google Fonts service is not configured.',
-        ),
-      );
 }
 
 /// Creates the default [GoogleFontService].

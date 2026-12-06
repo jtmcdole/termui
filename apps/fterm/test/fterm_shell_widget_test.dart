@@ -4,15 +4,20 @@ import 'dart:io' show zlib;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/font_loader.dart';
+import 'package:fterm/src/fonts/google_font_service.dart';
+import 'package:fterm/src/fonts/system_font_models.dart';
+import 'package:fterm/src/fonts/system_font_service.dart';
 import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
+import 'package:fterm/src/ui/settings/settings_font_picker.dart';
 import 'package:fterm/src/workspace/fterm_pane_controller.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
@@ -2316,6 +2321,162 @@ void main() {
     );
 
     testWidgets(
+      'Settings Typography switches bundled, system, Google Font, and Reset with lazy OS scan and live GlyphAtlasController updates',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 760));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final harness = AppThreeWayWsHarness();
+        await tester.runAsync(
+          () => harness.startCaster(id: 'font-e2e', title: 'font-e2e'),
+        );
+        final sysService = _WidgetFakeSystemFontService();
+        final googleService = _WidgetFakeGoogleFontService();
+        FtermWorkspaceController? workspace;
+
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(
+              token: harness.token,
+              promptForConnection: false,
+            ),
+            channelFactory: harness.openClientChannel,
+            settingsStorage: _MemSettings(),
+            resizeDebounce: Duration.zero,
+            systemFontService: sysService,
+            googleFontService: googleService,
+            onWorkspaceCreated: (ws) => workspace = ws,
+          ),
+        );
+        await settleCastApp(tester, cycles: 3);
+
+        // Startup must not trigger OS font enumeration.
+        expect(sysService.listCalls, equals(0));
+
+        final initialSurface = tester.widget<TerminalSurface>(
+          find.byType(TerminalSurface).first,
+        );
+        final atlas = initialSurface.atlasController!;
+        expect(atlas.fontFamily, equals(castPrimaryFontFamily));
+        expect(
+          atlas.fontFamilyFallback,
+          equals(
+            resolveCastFontFallbackChain(
+              castPrimaryFontFamily,
+              platform: defaultTargetPlatform,
+              isWeb: false,
+            ),
+          ),
+        );
+        expect(atlas.fontFamilyByVariant, isNull);
+
+        // Opening Settings -> Themes leaves Font Family collapsed above the
+        // fold without scanning OS fonts yet.
+        workspace!.openSettingsOverlay(initialSection: .themes);
+        await settleCastApp(tester);
+        expect(sysService.listCalls, equals(0));
+        expect(
+          tester
+              .getRect(find.byKey(const ValueKey('settings-font-increase')))
+              .bottom,
+          lessThan(760.0),
+        );
+
+        // Expanding Font Family triggers lazy OS discovery once.
+        await tester.tap(
+          find.byKey(const ValueKey('settings-font-family-button')),
+        );
+        await settleCastApp(tester);
+        expect(sysService.listCalls, equals(1));
+        expect(
+          find.byKey(const ValueKey('settings-font-specimen')),
+          findsOneWidget,
+        );
+
+        Finder pickerText(String text) => find.descendant(
+          of: find.byType(SettingsFontFamilyRow),
+          matching: find.text(text),
+        );
+
+        // 1. Switch to bundled MesloLGS NF.
+        await tester.tap(pickerText('MesloLGS NF').last);
+        await settleCastApp(tester);
+        expect(workspace!.effectiveFontFamily, equals('MesloLGS NF'));
+        expect(workspace!.activeFontSource, equals(FtermFontSource.bundled));
+        expect(atlas.fontFamily, equals('MesloLGS NF'));
+        expect(atlas.fontFamilyFallback?.first, equals(castPrimaryFontFamily));
+        expect(atlas.fontFamilyFallback, isNot(contains('MesloLGS NF')));
+        expect(atlas.fontFamilyByVariant, isNull);
+
+        // 2. Switch to system Consolas.
+        await tester.tap(
+          find.byKey(const ValueKey('settings-font-source-system')),
+        );
+        await settleCastApp(tester);
+        await tester.tap(pickerText('Consolas').last);
+        await settleCastApp(tester);
+        expect(workspace!.effectiveFontFamily, equals('Consolas'));
+        expect(workspace!.activeFontSource, equals(FtermFontSource.system));
+        expect(atlas.fontFamily, equals('Consolas'));
+        expect(atlas.fontFamilyFallback?.first, equals(castPrimaryFontFamily));
+        expect(atlas.fontFamilyByVariant, isNull);
+
+        // 3. Switch to Google Font Fira Code (populates fontFamilyByVariant).
+        await tester.tap(
+          find.byKey(const ValueKey('settings-font-source-google')),
+        );
+        await settleCastApp(tester);
+        await tester.tap(pickerText('Fira Code').last);
+        await settleCastApp(tester);
+        expect(workspace!.effectiveFontFamily, equals('Fira Code'));
+        expect(workspace!.activeFontSource, equals(FtermFontSource.google));
+        expect(atlas.fontFamily, equals('Fira Code_regular'));
+        expect(atlas.fontFamilyFallback?.first, equals(castPrimaryFontFamily));
+        expect(
+          atlas.fontFamilyByVariant,
+          equals(const <GlyphStyleVariant, String>{
+            GlyphStyleVariant.regular: 'Fira Code_regular',
+            GlyphStyleVariant.bold: 'Fira Code_700',
+            GlyphStyleVariant.italic: 'Fira Code_italic',
+            GlyphStyleVariant.boldItalic: 'Fira Code_700italic',
+          }),
+        );
+
+        // Narrow 520x480 check inside the full Settings overlay.
+        await tester.binding.setSurfaceSize(const Size(520, 480));
+        await settleCastApp(tester);
+        expect(tester.takeException(), isNull);
+
+        // 4. Reset back to bundled Cascadia Mono (clears variant map).
+        await tester.binding.setSurfaceSize(const Size(960, 760));
+        await settleCastApp(tester);
+        await tester.tap(
+          find.byKey(const ValueKey('settings-font-family-reset')),
+        );
+        await settleCastApp(tester);
+        expect(workspace!.preferences.fontFamily, isNull);
+        expect(workspace!.effectiveFontFamily, equals(castPrimaryFontFamily));
+        expect(workspace!.activeFontSource, equals(FtermFontSource.bundled));
+        expect(atlas.fontFamily, equals(castPrimaryFontFamily));
+        expect(
+          atlas.fontFamilyFallback,
+          equals(
+            resolveCastFontFallbackChain(
+              castPrimaryFontFamily,
+              platform: defaultTargetPlatform,
+              isWeb: false,
+            ),
+          ),
+        );
+        expect(atlas.fontFamilyByVariant, isNull);
+
+        await tester.runAsync(() => workspace!.dispose());
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(harness.dispose);
+      },
+    );
+
+    testWidgets(
       'roots selection in scrollback so highlight moves on scroll and multi-screenful scrollback selections copy all lines',
       (tester) async {
         tester.view.devicePixelRatio = 1.0;
@@ -3550,4 +3711,59 @@ final class _WidgetFakeAudioBus implements AudioBus {
 
   @override
   void setVolume(double volume) {}
+}
+
+final class _WidgetFakeSystemFontService implements SystemFontService {
+  int listCalls = 0;
+
+  @override
+  Future<({List<FontCatalogEntry> fonts, bool osDiscoverySupported})>
+  listFonts() async {
+    listCalls += 1;
+    return (
+      fonts: const <FontCatalogEntry>[
+        FontCatalogEntry(
+          family: 'Cascadia Mono',
+          source: FtermFontSource.bundled,
+          isMonospace: true,
+        ),
+        FontCatalogEntry(
+          family: 'MesloLGS NF',
+          source: FtermFontSource.bundled,
+          isMonospace: true,
+        ),
+        FontCatalogEntry(
+          family: 'Consolas',
+          source: FtermFontSource.system,
+          isMonospace: true,
+        ),
+      ],
+      osDiscoverySupported: true,
+    );
+  }
+}
+
+final class _WidgetFakeGoogleFontService implements GoogleFontService {
+  @override
+  List<FontCatalogEntry> listAvailableFonts() => const <FontCatalogEntry>[
+    FontCatalogEntry(
+      family: 'Fira Code',
+      source: FtermFontSource.google,
+      isMonospace: true,
+    ),
+  ];
+
+  @override
+  Future<ResolvedTerminalFont> loadFamily(String family) async =>
+      ResolvedTerminalFont(
+        displayFamily: family,
+        source: FtermFontSource.google,
+        primaryFontFamily: '${family}_regular',
+        fontFamilyByVariant: <GlyphStyleVariant, String>{
+          GlyphStyleVariant.regular: '${family}_regular',
+          GlyphStyleVariant.bold: '${family}_700',
+          GlyphStyleVariant.italic: '${family}_italic',
+          GlyphStyleVariant.boldItalic: '${family}_700italic',
+        },
+      );
 }

@@ -612,6 +612,17 @@ final FtermCustomSettingDescriptor _themesPreset = FtermCustomSettingDescriptor(
   keywords: 'color scheme palette theme $_themePresetKeywords',
 );
 
+final FtermCustomSettingDescriptor
+_themesFontFamily = FtermCustomSettingDescriptor(
+  id: 'themes-font-family',
+  section: .themes,
+  panelId: 'themes-typography',
+  panelTitle: 'Typography',
+  title: 'Font Family',
+  keywords:
+      'font family typeface monospace nerd os system google fonts typography',
+);
+
 final FtermSliderSettingDescriptor _themesFontSize =
     FtermSliderSettingDescriptor(
       id: 'themes-font-size',
@@ -1416,6 +1427,7 @@ final List<FtermDescriptor> allSettingDescriptors =
       // Themes
       _themesAppearanceMode,
       _themesPreset,
+      _themesFontFamily,
       _themesFontSize,
       _themesBgOpacity,
       _themesWallpaper,

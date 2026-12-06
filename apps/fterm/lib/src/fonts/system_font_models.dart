@@ -11,18 +11,21 @@ final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1F\x7F]');
 /// Origin of a selectable terminal font family in `fterm`.
 enum FtermFontSource {
   /// Font asset bundled inside the `fterm` application binary.
-  bundled('bundled'),
+  bundled('bundled', 'Bundled'),
 
   /// Font installed in the host operating system's font collection.
-  system('system'),
+  system('system', 'System'),
 
   /// Downloadable font provided via `package:google_fonts`.
-  google('google');
+  google('google', 'Google');
 
   /// Canonical JSON and Automation API wire identifier.
   final String wireName;
 
-  const FtermFontSource(this.wireName);
+  /// Human-readable UI badge/subtitle label.
+  final String displayLabel;
+
+  const FtermFontSource(this.wireName, this.displayLabel);
 
   /// Parses [raw] from its [wireName], falling back to [bundled].
   static FtermFontSource fromWireName(Object? raw) =>
@@ -246,16 +249,16 @@ List<FontCatalogEntry> mergeFontCatalog({
   required List<FontCatalogEntry> system,
   required List<FontCatalogEntry> google,
 }) {
-  final bundledList = _dedupeSourceEntries(bundled, source: .bundled);
+  final bundledList = normalizeFontCatalogEntries(bundled, source: .bundled);
   final bundledNames = <String>{
     for (final entry in bundledList) entry.family.toLowerCase(),
   };
-  final systemList = _dedupeSourceEntries(
+  final systemList = normalizeFontCatalogEntries(
     system,
     source: .system,
     excludedLower: bundledNames,
   );
-  final googleList = _dedupeSourceEntries(google, source: .google);
+  final googleList = normalizeFontCatalogEntries(google, source: .google);
   return List<FontCatalogEntry>.unmodifiable([
     ...bundledList,
     ...systemList,
@@ -263,7 +266,9 @@ List<FontCatalogEntry> mergeFontCatalog({
   ]);
 }
 
-List<FontCatalogEntry> _dedupeSourceEntries(
+/// Sanitizes, deduplicates (preferring `isMonospace: true`), and sorts
+/// [entries] for a single [source].
+List<FontCatalogEntry> normalizeFontCatalogEntries(
   List<FontCatalogEntry> entries, {
   required FtermFontSource source,
   Set<String> excludedLower = const <String>{},
@@ -285,10 +290,12 @@ List<FontCatalogEntry> _dedupeSourceEntries(
     }
   }
   if (source == .bundled) {
-    return [...byLower.values];
+    return List<FontCatalogEntry>.unmodifiable([...byLower.values]);
   }
   final sorted = [...byLower.entries]..sort((a, b) => a.key.compareTo(b.key));
-  return [for (final item in sorted) item.value];
+  return List<FontCatalogEntry>.unmodifiable([
+    for (final item in sorted) item.value,
+  ]);
 }
 
 /// Filters [entries] by search [query], optional [sourceFilter], and

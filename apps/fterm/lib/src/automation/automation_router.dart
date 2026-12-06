@@ -230,7 +230,7 @@ final class AutomationRouter {
       } on GoogleFontLoadException catch (error) {
         return switch (error.kind) {
           .notFound => _badRequest(error.message),
-          .networkOrCache || .unsupported => AutomationHttpResponse.error(
+          .networkOrCache => AutomationHttpResponse.error(
             statusCode: 502,
             code: 'bad_gateway',
             message: error.message,

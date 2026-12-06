@@ -228,7 +228,7 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
         '502':
-          description: Google Fonts download/hydration failed upstream or the Google Fonts service is not configured (`bad_gateway`).
+          description: Google Fonts download/hydration failed upstream (`bad_gateway`).
           content:
             application/json:
               schema:

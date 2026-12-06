@@ -369,22 +369,5 @@ void main() {
         ),
       );
     });
-
-    test('UnsupportedGoogleFontService returns empty catalog and throws unsupported', () async {
-      const unsupported = UnsupportedGoogleFontService();
-      expect(unsupported.listAvailableFonts(), isEmpty);
-      await expectLater(
-        () => unsupported.loadFamily('JetBrains Mono'),
-        throwsA(
-          isA<GoogleFontLoadException>()
-              .having(
-                (e) => e.kind,
-                'kind',
-                GoogleFontLoadErrorKind.unsupported,
-              )
-              .having((e) => e.isRetryable, 'isRetryable', isFalse),
-        ),
-      );
-    });
   });
 }

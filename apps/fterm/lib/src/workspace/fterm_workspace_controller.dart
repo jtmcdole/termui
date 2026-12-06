@@ -3976,9 +3976,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     final opGen = ++_fontSelectionSeq;
     final resolved = await fontCatalog.selectFont(clean, source: source);
     if (_disposed || resolved == null || opGen != _fontSelectionSeq) return;
+    final isDefaultBundled =
+        resolved.source == .bundled &&
+        resolved.displayFamily == castPrimaryFontFamily;
     updatePreferences(
       _preferences.copyWith(
-        fontFamily: resolved.displayFamily,
+        fontFamily: isDefaultBundled ? null : resolved.displayFamily,
+        clearFontFamily: isDefaultBundled,
         fontSource: resolved.source,
       ),
     );

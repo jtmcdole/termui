@@ -1,6 +1,5 @@
 import 'system_font_models.dart';
 import 'system_font_service_stub.dart'
-    if (dart.library.js_interop) 'system_font_service_web.dart'
     if (dart.library.io) 'system_font_service_io.dart'
     as impl;
 

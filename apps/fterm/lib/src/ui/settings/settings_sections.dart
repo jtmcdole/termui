@@ -13,6 +13,7 @@ import '../../update/update_view_model.dart';
 import '../../workspace/fterm_workspace_controller.dart';
 import '../fterm_overlays.dart';
 import 'settings_descriptor_renderer.dart';
+import 'settings_font_picker.dart';
 import 'settings_primitives.dart';
 
 Widget _renderSettingRow(
@@ -737,6 +738,7 @@ final class _SettingsThemesSectionState extends State<SettingsThemesSection> {
           _ThemesTypographyPanel(
             workspace: ws,
             palette: palette,
+            capabilities: capabilities,
             filter: filter,
           ),
         if (filter.showPanel('themes-background'))
@@ -835,24 +837,49 @@ final class _ThemesAppearancePanel extends StatelessWidget {
 final class _ThemesTypographyPanel extends StatelessWidget {
   final FtermWorkspaceController workspace;
   final FtermOverlayPalette palette;
+  final FtermCapabilityContext capabilities;
   final SettingsPanelFilter filter;
 
   const _ThemesTypographyPanel({
     required this.workspace,
     required this.palette,
+    required this.capabilities,
     required this.filter,
   });
 
   @override
-  Widget build(BuildContext context) => BlenderSettingsPanel(
-    id: 'themes-typography',
-    title: 'Typography',
-    categoryBreadcrumb: filter.categoryBreadcrumb,
-    expanded: filter.panelExpanded('themes-typography'),
-    onToggleExpanded: filter.toggleFor('themes-typography'),
-    palette: palette,
-    child: _FontSizePropertyRow(workspace: workspace, palette: palette),
-  );
+  Widget build(BuildContext context) {
+    final showFontFamily = filter.showItem('themes-font-family');
+    final showFontSize = filter.showItem('themes-font-size');
+    return BlenderSettingsPanel(
+      id: 'themes-typography',
+      title: 'Typography',
+      categoryBreadcrumb: filter.categoryBreadcrumb,
+      expanded: filter.panelExpanded('themes-typography'),
+      onToggleExpanded: filter.toggleFor('themes-typography'),
+      palette: palette,
+      child: SettingsSpacedColumn(
+        spacing: 8,
+        children: [
+          if (showFontFamily)
+            SettingsFontFamilyRow(
+              workspace: workspace,
+              palette: palette,
+              isWeb: capabilities.isWeb,
+            ),
+          if (showFontSize)
+            _FontSizePropertyRow(workspace: workspace, palette: palette),
+          if (showFontFamily || showFontSize)
+            SettingsFontSpecimenPreview(
+              workspace: workspace,
+              palette: palette,
+              isWeb: capabilities.isWeb,
+              platformOverride: capabilities.platform,
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 final class _ThemesBackgroundPanel extends StatelessWidget {

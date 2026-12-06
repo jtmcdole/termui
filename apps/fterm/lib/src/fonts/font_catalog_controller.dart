@@ -16,6 +16,8 @@ final class FontCatalogController extends ChangeNotifier {
   final SystemFontService _systemFontService;
   final GoogleFontService _googleFontService;
   final Listenable? _systemFontsListenable;
+  final List<FontCatalogEntry> _bundledEntries;
+  final Set<String> _bundledFamiliesLower;
   final List<FontCatalogEntry> _googleEntries;
   final Map<String, Future<ResolvedTerminalFont>> _inFlightGoogleLoads =
       <String, Future<ResolvedTerminalFont>>{};
@@ -25,6 +27,7 @@ final class FontCatalogController extends ChangeNotifier {
   bool _isDiscoveringSystemFonts = false;
   bool _hasLoadedSystemFonts = false;
   bool _osDiscoverySupported = false;
+  bool _needsTrailingRefresh = false;
   bool _disposed = false;
   int _selectionGeneration = 0;
   int _discoveryGeneration = 0;
@@ -41,13 +44,20 @@ final class FontCatalogController extends ChangeNotifier {
     Listenable? systemFontsListenable,
   }) : _systemFontsListenable =
            systemFontsListenable ?? _defaultSystemFontsListenable(),
-       _googleEntries = _googleFontService.listAvailableFonts(),
+       _bundledEntries = bundledFontCatalogEntries(),
+       _bundledFamiliesLower = Set<String>.unmodifiable(<String>{
+         for (final family in bundledSelectableFontFamilies)
+           family.toLowerCase(),
+       }),
+       _googleEntries = normalizeFontCatalogEntries(
+         _googleFontService.listAvailableFonts(),
+         source: .google,
+       ),
        _entries = const <FontCatalogEntry>[] {
-    _entries = mergeFontCatalog(
-      bundled: bundledFontCatalogEntries(),
-      system: const <FontCatalogEntry>[],
-      google: _googleEntries,
-    );
+    _entries = List<FontCatalogEntry>.unmodifiable([
+      ..._bundledEntries,
+      ..._googleEntries,
+    ]);
     _systemFontsListenable?.addListener(_handleSystemFontsChanged);
   }
 
@@ -78,13 +88,16 @@ final class FontCatalogController extends ChangeNotifier {
   ResolvedTerminalFont get resolvedTerminalFont => _resolvedTerminalFont;
 
   /// Returns `true` when [source] is `.system`, OS discovery succeeded, and
-  /// [family] is absent from the enumerated OS font list.
+  /// [family] is absent from the enumerated OS font list and bundled fonts.
   bool isPersistedSystemFontMissing(String? family, FtermFontSource source) {
     if (source != .system || !_hasLoadedSystemFonts || !_osDiscoverySupported) {
       return false;
     }
     final clean = sanitizeFontFamily(family);
-    return clean != null && !_systemFamiliesLower.contains(clean.toLowerCase());
+    if (clean == null) return false;
+    final lower = clean.toLowerCase();
+    return !_systemFamiliesLower.contains(lower) &&
+        !_bundledFamiliesLower.contains(lower);
   }
 
   /// Lazily enumerates OS fonts on first call, deduplicating concurrent calls.
@@ -113,22 +126,24 @@ final class FontCatalogController extends ChangeNotifier {
     try {
       final result = await _systemFontService.listFonts();
       if (_disposed || gen != _discoveryGeneration) return;
-      final systemOnly = <FontCatalogEntry>[
-        for (final entry in result.fonts)
-          if (entry.source == .system) entry,
-      ];
+      final normalizedSystem = normalizeFontCatalogEntries(
+        <FontCatalogEntry>[
+          for (final entry in result.fonts)
+            if (entry.source == .system) entry,
+        ],
+        source: .system,
+        excludedLower: _bundledFamiliesLower,
+      );
       _systemFamiliesLower = Set<String>.unmodifiable(<String>{
-        for (final entry in systemOnly)
-          if (sanitizeFontFamily(entry.family) case final clean?)
-            clean.toLowerCase(),
+        for (final entry in normalizedSystem) entry.family.toLowerCase(),
       });
       _osDiscoverySupported = result.osDiscoverySupported;
       _hasLoadedSystemFonts = true;
-      _entries = mergeFontCatalog(
-        bundled: bundledFontCatalogEntries(),
-        system: systemOnly,
-        google: _googleEntries,
-      );
+      _entries = List<FontCatalogEntry>.unmodifiable([
+        ..._bundledEntries,
+        ...normalizedSystem,
+        ..._googleEntries,
+      ]);
     } on Object catch (error) {
       debugPrint('FontCatalogController: OS font discovery failed: $error');
     } finally {
@@ -136,17 +151,29 @@ final class FontCatalogController extends ChangeNotifier {
         _inFlightDiscovery = null;
         _isDiscoveringSystemFonts = false;
         if (!_disposed) {
-          notifyListeners();
+          if (_needsTrailingRefresh) {
+            _needsTrailingRefresh = false;
+            unawaited(refreshSystemFonts());
+          } else {
+            notifyListeners();
+          }
         }
       }
     }
   }
 
   void _handleSystemFontsChanged() {
-    if (_disposed) return;
-    if (_hasLoadedSystemFonts || _inFlightDiscovery != null) {
+    if (_disposed ||
+        _inFlightGoogleLoads.isNotEmpty ||
+        (_hasLoadedSystemFonts && !_osDiscoverySupported)) {
+      return;
+    }
+    if (_inFlightDiscovery != null) {
+      _needsTrailingRefresh = true;
+      return;
+    }
+    if (_hasLoadedSystemFonts) {
       _hasLoadedSystemFonts = false;
-      _inFlightDiscovery = null;
       unawaited(refreshSystemFonts());
     }
   }
@@ -288,6 +315,7 @@ final class FontCatalogController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _needsTrailingRefresh = false;
     _selectionGeneration++;
     _discoveryGeneration++;
     _systemFontsListenable?.removeListener(_handleSystemFontsChanged);

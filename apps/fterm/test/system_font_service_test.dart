@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/fonts/system_font_models.dart';
 import 'package:fterm/src/fonts/system_font_service.dart';
 import 'package:fterm/src/fonts/system_font_service_io.dart';
-import 'package:fterm/src/fonts/system_font_service_web.dart' as web_impl;
+import 'package:fterm/src/fonts/system_font_service_stub.dart' as stub_impl;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -172,9 +172,9 @@ void main() {
     expect(result.fonts, bundledFontCatalogEntries());
   });
 
-  test('WebSystemFontService returns bundled fonts with osDiscoverySupported false', () async {
-    final service = web_impl.createPlatformSystemFontService();
-    expect(service, isA<web_impl.WebSystemFontService>());
+  test('StubSystemFontService returns bundled fonts with osDiscoverySupported false', () async {
+    final service = stub_impl.createPlatformSystemFontService();
+    expect(service, isA<stub_impl.StubSystemFontService>());
 
     final result = await service.listFonts();
     expect(result.osDiscoverySupported, isFalse);

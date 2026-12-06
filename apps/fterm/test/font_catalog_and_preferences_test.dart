@@ -462,6 +462,40 @@ void main() {
       await pumpEventQueue();
       expect(sys.listCalls, equals(2));
       expect(catalog.isPersistedSystemFontMissing('Menlo', .system), isFalse);
+      // Bundled fonts saved with .system source never falsely report missing.
+      expect(
+        catalog.isPersistedSystemFontMissing('MesloLGS NF', .system),
+        isFalse,
+      );
+      expect(
+        catalog.isPersistedSystemFontMissing('cascadia mono', .system),
+        isFalse,
+      );
+
+      // Mid-discovery systemFonts notifications coalesce into one trailing refresh.
+      final midGate1 =
+          Completer<
+            ({List<FontCatalogEntry> fonts, bool osDiscoverySupported})
+          >();
+      final midGate2 =
+          Completer<
+            ({List<FontCatalogEntry> fonts, bool osDiscoverySupported})
+          >();
+      sys.pendingGate = midGate1;
+      final refreshFuture = catalog.refreshSystemFonts();
+      expect(sys.listCalls, equals(3));
+      sysNotifier.triggerChange();
+      sysNotifier.triggerChange();
+      expect(sys.listCalls, equals(3));
+
+      sys.pendingGate = midGate2;
+      midGate1.complete((fonts: sys.fonts, osDiscoverySupported: true));
+      await refreshFuture;
+      await pumpEventQueue();
+      expect(sys.listCalls, equals(4));
+      midGate2.complete((fonts: sys.fonts, osDiscoverySupported: true));
+      await pumpEventQueue();
+      sys.pendingGate = null;
 
       // OS discovery failure preserves catalog and clears discovering flag.
       sys.nextError = StateError('DirectWrite unavailable');
@@ -469,7 +503,62 @@ void main() {
       expect(catalog.isDiscoveringSystemFonts, isFalse);
       expect([for (final e in catalog.entries) e.family], contains('Menlo'));
       sys.nextError = null;
+
+      // systemFonts notifications are ignored when osDiscoverySupported is false.
+      final unsupportedCalls = sys.listCalls;
+      final unsupportedGate =
+          Completer<
+            ({List<FontCatalogEntry> fonts, bool osDiscoverySupported})
+          >();
+      sys.pendingGate = unsupportedGate;
+      final unsupportedFuture = catalog.refreshSystemFonts();
+      unsupportedGate.complete((
+        fonts: bundledFontCatalogEntries(),
+        osDiscoverySupported: false,
+      ));
+      await unsupportedFuture;
+      sys.pendingGate = null;
+      expect(sys.listCalls, equals(unsupportedCalls + 1));
+      sysNotifier.triggerChange();
+      await pumpEventQueue();
+      expect(sys.listCalls, equals(unsupportedCalls + 1));
     });
+
+    test(
+      'ignores systemFonts notifications while a Google Font load is in flight',
+      () async {
+        final sys = _FakeSystemFontService();
+        final google = _FakeGoogleFontService();
+        final sysNotifier = _FakeSystemFontsNotifier();
+        addTearDown(sysNotifier.dispose);
+
+        final catalog = FontCatalogController(
+          systemFontService: sys,
+          googleFontService: google,
+          systemFontsListenable: sysNotifier,
+        );
+        addTearDown(catalog.dispose);
+
+        await catalog.ensureLoaded();
+        expect(sys.listCalls, equals(1));
+
+        final googleGate = Completer<ResolvedTerminalFont>();
+        google.pendingByFamily['Fira Code'] = googleGate;
+        final selectFuture = catalog.selectFont('Fira Code', source: .google);
+        sysNotifier.triggerChange();
+        await pumpEventQueue();
+        expect(sys.listCalls, equals(1));
+
+        googleGate.complete(
+          const ResolvedTerminalFont(
+            displayFamily: 'Fira Code',
+            source: .google,
+            primaryFontFamily: 'FiraCode_regular',
+          ),
+        );
+        await selectFuture;
+      },
+    );
 
     test('deduplicates concurrent Google Font loads, discards stale generations, and preserves previous font on offline error', () async {
       final sys = _FakeSystemFontService();
@@ -766,6 +855,11 @@ void main() {
       expect(decodeResult(inferBundled)['fontFamily'], equals('MesloLGS NF'));
       expect(decodeResult(inferBundled)['fontSource'], equals('bundled'));
 
+      // Selecting default bundled Cascadia Mono normalizes preferences.fontFamily to null.
+      await ws.selectFont(castPrimaryFontFamily, source: .bundled);
+      expect(ws.preferences.fontFamily, isNull);
+      expect(ws.activeFontSource, equals(FtermFontSource.bundled));
+
       final inferSystem = await router.handleRequest(
         const AutomationHttpRequest(
           method: 'POST',
@@ -935,19 +1029,6 @@ void main() {
         expect(
           sysResult.fonts.map((e) => e.family),
           equals(bundledSelectableFontFamilies),
-        );
-
-        const unsupportedGoogle = UnsupportedGoogleFontService();
-        expect(unsupportedGoogle.listAvailableFonts(), isEmpty);
-        await expectLater(
-          unsupportedGoogle.loadFamily('JetBrains Mono'),
-          throwsA(
-            isA<GoogleFontLoadException>().having(
-              (e) => e.kind,
-              'kind',
-              GoogleFontLoadErrorKind.unsupported,
-            ),
-          ),
         );
 
         final originalAllowFetching =
