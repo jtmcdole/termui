@@ -461,6 +461,55 @@ void main() {
         expect(registry.totalAnimationBytes, equals(0));
         expect(registry.lookupAnimation(43), isNull);
 
+        // RGB24 toRgba32Bytes + composeAnimationFrame expands lazily without corruption.
+        final rgbRoot = KittyImageData(
+          imageId: 45,
+          pixelWidth: 2,
+          pixelHeight: 1,
+          rgbaPixels: Uint8List.fromList(const <int>[10, 20, 30, 40, 50, 60]),
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        expect(
+          rgbRoot.toRgba32Bytes(),
+          equals(const <int>[10, 20, 30, 255, 40, 50, 60, 255]),
+        );
+        final rgbSrc = KittyImageData(
+          imageId: 45,
+          pixelWidth: 2,
+          pixelHeight: 1,
+          rgbaPixels: Uint8List.fromList(const <int>[1, 2, 3, 4, 5, 6]),
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        registry
+          ..registerImage(rgbRoot)
+          ..registerAnimationFrame(
+            45,
+            KittyAnimationFrame(frameNumber: 2, imageData: rgbSrc),
+          );
+        expect(
+          registry.composeAnimationFrame(
+            45,
+            sourceFrameNumber: 2,
+            destFrameNumber: 1,
+            width: 1,
+            height: 1,
+            replace: true,
+          ),
+          isTrue,
+        );
+        final composed = registry.lookupAnimation(45)!.frames[0].imageData;
+        expect(composed.format, equals(KittyImageData.formatRgba32));
+        expect(
+          composed.rgbaPixels,
+          equals(const <int>[1, 2, 3, 255, 40, 50, 60, 255]),
+        );
+        registry.clearAnimations();
+        registry.unregisterImage(45);
+
         // Failed registerAnimationFrame / composeAnimationFrame leave no phantom state.
         final huge = KittyImageData(
           imageId: 44,

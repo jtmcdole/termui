@@ -397,6 +397,12 @@ typedef _MediaWorkerResponse = ({
   int nativeLength,
 });
 
+int? _checkedRgbaPixelCount(int width, int height, int maxBytes) {
+  if (width <= 0 || height <= 0) return 0;
+  if (maxBytes < 0 || width > (maxBytes ~/ 4) ~/ height) return null;
+  return width * height;
+}
+
 Uint8List? _normalizeWorkerPixels({
   required Uint8List rawBytes,
   required bool compressed,
@@ -417,13 +423,14 @@ Uint8List? _normalizeWorkerPixels({
   if (expectedWidth <= 0 || expectedHeight <= 0) {
     return format == 32 ? bytes : null;
   }
-  final pixelCount = expectedWidth * expectedHeight;
-  if (format == 24) {
-    return bytes.length < pixelCount * 3
-        ? null
-        : convertKittyRgb24ToRgba32(bytes, pixelCount);
-  }
-  final needed = pixelCount * 4;
+  final pixelCount = _checkedRgbaPixelCount(
+    expectedWidth,
+    expectedHeight,
+    maxBytes,
+  );
+  if (pixelCount == null) throw const KittyPayloadTooLargeException();
+  final bpp = format == 24 ? 3 : 4;
+  final needed = pixelCount * bpp;
   if (bytes.length < needed) return null;
   return bytes.length == needed
       ? bytes
@@ -486,7 +493,10 @@ _MediaWorkerResponse _statusResponse(int id, _WorkerStatus status) =>
 bool _supportsPosixNativeFastPath(_MediaWorkerRequest message) =>
     !Platform.isWindows &&
     !message.compressed &&
-    message.format == 32 &&
+    (message.format == 32 ||
+        (message.format == 24 &&
+            message.expectedWidth > 0 &&
+            message.expectedHeight > 0)) &&
     (message.medium == 't' || (message.medium == 's' && Platform.isLinux));
 
 _MediaWorkerResponse _nativeReadErrorResponse(
@@ -502,6 +512,16 @@ _MediaWorkerResponse _nativeReadErrorResponse(
   _ => _statusResponse(id, _WorkerStatus.invalid),
 };
 
+String? _decodePosixMediumPath(Uint8List encodedPathBytes) {
+  try {
+    final decoded = utf8.decode(encodedPathBytes);
+    if (decoded.isEmpty || decoded.contains('\x00')) return null;
+    return decoded;
+  } on FormatException {
+    return null;
+  }
+}
+
 _MediaWorkerResponse? _tryExecutePosixNativeRequest(
   _MediaWorkerRequest message,
 ) {
@@ -509,13 +529,8 @@ _MediaWorkerResponse? _tryExecutePosixNativeRequest(
   if (message.offset < 0 || (message.size != null && message.size! < 0)) {
     return _statusResponse(message.id, _WorkerStatus.invalid);
   }
-  final String decoded;
-  try {
-    decoded = utf8.decode(message.encodedPathBytes);
-  } on FormatException {
-    return _statusResponse(message.id, _WorkerStatus.invalid);
-  }
-  if (decoded.isEmpty || decoded.contains('\x00')) {
+  final decoded = _decodePosixMediumPath(message.encodedPathBytes);
+  if (decoded == null) {
     return _statusResponse(message.id, _WorkerStatus.invalid);
   }
   final resolved = _resolveTarget(message.medium, decoded);
@@ -525,9 +540,15 @@ _MediaWorkerResponse? _tryExecutePosixNativeRequest(
   if (resolved.fullPath == null) {
     return _statusResponse(message.id, _WorkerStatus.invalid);
   }
-  final minBytes = (message.expectedWidth > 0 && message.expectedHeight > 0)
-      ? message.expectedWidth * message.expectedHeight * 4
-      : 0;
+  final pixelCount = _checkedRgbaPixelCount(
+    message.expectedWidth,
+    message.expectedHeight,
+    message.maxBytes,
+  );
+  if (pixelCount == null) {
+    return _statusResponse(message.id, _WorkerStatus.tooLarge);
+  }
+  final bpp = message.format == 24 ? 3 : 4;
   final outcome = readPosixKittyFileToNative(
     rootDir: resolved.rootDir!,
     relativeSegments: resolved.relativeSegments,
@@ -535,20 +556,18 @@ _MediaWorkerResponse? _tryExecutePosixNativeRequest(
     maxBytes: message.maxBytes,
     offset: message.offset,
     size: message.size,
-    minBytes: minBytes,
+    minBytes: pixelCount * bpp,
     unlink: message.unlink,
   );
   final buf = outcome.buffer;
-  if (buf != null) {
-    return (
-      id: message.id,
-      status: _WorkerStatus.okNative,
-      data: null,
-      nativeAddress: buf.address,
-      nativeLength: buf.length,
-    );
-  }
-  return _nativeReadErrorResponse(message.id, outcome.error);
+  if (buf == null) return _nativeReadErrorResponse(message.id, outcome.error);
+  return (
+    id: message.id,
+    status: _WorkerStatus.okNative,
+    data: null,
+    nativeAddress: buf.address,
+    nativeLength: buf.length,
+  );
 }
 
 _MediaWorkerResponse _executeWorkerRequest(_MediaWorkerRequest message) {

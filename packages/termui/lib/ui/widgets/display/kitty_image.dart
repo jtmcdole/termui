@@ -403,7 +403,8 @@ final class KittyImageData {
   /// Source image height in pixels.
   final int pixelHeight;
 
-  /// Raw RGBA8888 or PNG pixel bytes.
+  /// Raw RGB24 (`formatRgb24`), RGBA8888 (`formatRgba32`), or PNG (`formatPng`)
+  /// pixel bytes.
   final Uint8List rgbaPixels;
 
   /// Target placement width in terminal columns.
@@ -415,8 +416,8 @@ final class KittyImageData {
   /// Optional version counter incremented when pixel contents change for the same [imageId].
   final int version;
 
-  /// Format flag (`f=`): [formatRgba32] for 32-bit RGBA or [formatPng] for PNG
-  /// in stored [rgbaPixels] buffers; [formatRgb24] is used for 24-bit wire queries/APC.
+  /// Format flag (`f=`): [formatRgb24] for 24-bit raw RGB, [formatRgba32] for
+  /// 32-bit raw RGBA, or [formatPng] for PNG-encoded bytes in [rgbaPixels].
   final int format;
 
   /// Creates a [KittyImageData] descriptor.
@@ -450,6 +451,76 @@ final class KittyImageData {
     version: version,
     format: formatPng,
   );
+
+  /// Expands [totalPixels] packed RGB24 pixels into RGBA32 with opaque alpha.
+  static Uint8List expandRgb24ToRgba32(Uint8List rgb, int totalPixels) {
+    RangeError.checkNotNegative(totalPixels, 'totalPixels');
+    if (totalPixels > rgb.length ~/ 3) {
+      throw RangeError.range(totalPixels, 0, rgb.length ~/ 3, 'totalPixels');
+    }
+    final rgba = Uint8List(totalPixels * 4);
+    if (Endian.host == Endian.little && (rgb.offsetInBytes & 3) == 0) {
+      final dstWords = Uint32List.view(rgba.buffer, 0, totalPixels);
+      final alignedPixels = totalPixels & ~3;
+      if (alignedPixels > 0) {
+        final srcWords = Uint32List.view(
+          rgb.buffer,
+          rgb.offsetInBytes,
+          (alignedPixels >> 2) * 3,
+        );
+        var srcWord = 0;
+        var dstWord = 0;
+        while (dstWord < alignedPixels) {
+          final w0 = srcWords[srcWord];
+          final w1 = srcWords[srcWord + 1];
+          final w2 = srcWords[srcWord + 2];
+          dstWords[dstWord] = (w0 & 0x00FFFFFF) | 0xFF000000;
+          dstWords[dstWord + 1] =
+              (w0 >>> 24) | ((w1 & 0xFFFF) << 8) | 0xFF000000;
+          dstWords[dstWord + 2] =
+              (w1 >>> 16) | ((w2 & 0xFF) << 16) | 0xFF000000;
+          dstWords[dstWord + 3] = (w2 >>> 8) | 0xFF000000;
+          srcWord += 3;
+          dstWord += 4;
+        }
+      }
+      for (var i = alignedPixels; i < totalPixels; i++) {
+        final src = i * 3;
+        dstWords[i] =
+            rgb[src] | (rgb[src + 1] << 8) | (rgb[src + 2] << 16) | 0xFF000000;
+      }
+      return rgba;
+    }
+
+    var src = 0;
+    var dst = 0;
+    for (var i = 0; i < totalPixels; i++) {
+      rgba[dst++] = rgb[src++];
+      rgba[dst++] = rgb[src++];
+      rgba[dst++] = rgb[src++];
+      rgba[dst++] = 255;
+    }
+    return rgba;
+  }
+
+  /// Returns unpacked RGBA32 pixel bytes (`pixelWidth * pixelHeight * 4`) for
+  /// raw [formatRgba32] or [formatRgb24] images, or `null` for PNG or invalid
+  /// / pending-placeholder buffers.
+  ///
+  /// For [formatRgba32], returns [rgbaPixels] directly without copying.
+  Uint8List? toRgba32Bytes() {
+    if (pixelWidth <= 0 || pixelHeight <= 0 || rgbaPixels.isEmpty) return null;
+    final totalPixels = pixelWidth * pixelHeight;
+    if (format == formatRgba32) {
+      return rgbaPixels.length >= totalPixels * 4 ? rgbaPixels : null;
+    }
+    if (format == formatRgb24) {
+      return rgbaPixels.length >= totalPixels * 3
+          ? expandRgb24ToRgba32(rgbaPixels, totalPixels)
+          : null;
+    }
+    return null;
+  }
 
   /// Builds a Kitty Graphics capability query sequence (`a=q`).
   static String buildCapabilityQuery({int queryId = 31}) =>
@@ -492,8 +563,9 @@ final class KittyImageData {
   /// Encodes the Kitty Graphics `APC` upload (`a=t,f=...`) and virtual placement
   /// (`a=p,U=1`) sequences for CLI terminals.
   ///
-  /// When [compress] is `true` (and [format] is [formatRgba32]), the RGBA payload
-  /// is compressed with zlib (`o=z`). [chunkSize] must be a positive multiple of 4.
+  /// When [compress] is `true` (and [format] is [formatRgba32] or [formatRgb24]),
+  /// the raw pixel payload is compressed with zlib (`o=z`). [chunkSize] must be
+  /// a positive multiple of 4.
   String toApcSequence({int chunkSize = 4096, bool compress = false}) {
     if (chunkSize <= 0 || chunkSize % 4 != 0) {
       throw ArgumentError.value(
@@ -502,7 +574,8 @@ final class KittyImageData {
         'must be a positive multiple of 4',
       );
     }
-    final useZlib = compress && format == formatRgba32;
+    final useZlib =
+        compress && (format == formatRgba32 || format == formatRgb24);
     final bytesToSend = useZlib
         ? Uint8List.fromList(zlib.encode(rgbaPixels))
         : rgbaPixels;
@@ -1318,14 +1391,20 @@ class KittyImageRegistry {
     );
     if (copyW <= 0 || copyH <= 0) return false;
 
+    final srcRgba = srcData.toRgba32Bytes();
+    final dstRgba = dstData.toRgba32Bytes();
+    if (srcRgba == null || dstRgba == null) return false;
+
     final oldCharged = existing?._chargedBytesFor(destFrameNumber) ?? 0;
-    final newCharged = dstData.rgbaPixels.length;
+    final newCharged = dstRgba.length;
     final byteDelta = newCharged - oldCharged;
     if (_totalAnimationBytes + byteDelta > maxAnimationBytes) return false;
 
-    final outPixels = Uint8List.fromList(dstData.rgbaPixels);
+    final outPixels = dstData.format == KittyImageData.formatRgb24
+        ? dstRgba
+        : Uint8List.fromList(dstRgba);
     _blitRgbaRect(
-      src: srcData.rgbaPixels,
+      src: srcRgba,
       srcStride: srcData.pixelWidth,
       dst: outPixels,
       dstStride: dstData.pixelWidth,
@@ -1339,6 +1418,7 @@ class KittyImageRegistry {
     );
     final updatedData = dstData.copyWith(
       rgbaPixels: outPixels,
+      format: KittyImageData.formatRgba32,
       version: dstData.version + 1,
     );
     final state = existing ?? _createAnimationState(key, seedRoot: true);
@@ -1368,11 +1448,17 @@ class KittyImageRegistry {
     return null;
   }
 
-  static bool _isValidRgbaBuffer(KittyImageData data) =>
-      data.format == KittyImageData.formatRgba32 &&
-      data.pixelWidth > 0 &&
-      data.pixelHeight > 0 &&
-      data.rgbaPixels.length >= data.pixelWidth * data.pixelHeight * 4;
+  static bool _isValidRgbaBuffer(KittyImageData data) {
+    if (data.pixelWidth <= 0 || data.pixelHeight <= 0) return false;
+    final totalPixels = data.pixelWidth * data.pixelHeight;
+    if (data.format == KittyImageData.formatRgba32) {
+      return data.rgbaPixels.length >= totalPixels * 4;
+    }
+    if (data.format == KittyImageData.formatRgb24) {
+      return data.rgbaPixels.length >= totalPixels * 3;
+    }
+    return false;
+  }
 
   static void _blitRgbaRect({
     required Uint8List src,

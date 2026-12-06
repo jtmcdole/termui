@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:termui/termui.dart' show KittyImageData;
+
 /// Thrown when an inflated Kitty payload exceeds the configured byte limit.
 final class KittyPayloadTooLargeException implements Exception {
   /// Creates a [KittyPayloadTooLargeException].
@@ -57,18 +59,8 @@ Uint8List? inflateKittyZlibBounded(
 }
 
 /// Expands [totalPixels] packed RGB24 pixels into RGBA32 with opaque alpha.
-Uint8List convertKittyRgb24ToRgba32(Uint8List rgb, int totalPixels) {
-  final rgba = Uint8List(totalPixels * 4);
-  var src = 0;
-  var dst = 0;
-  for (var i = 0; i < totalPixels; i++) {
-    rgba[dst++] = rgb[src++];
-    rgba[dst++] = rgb[src++];
-    rgba[dst++] = rgb[src++];
-    rgba[dst++] = 255;
-  }
-  return rgba;
-}
+Uint8List convertKittyRgb24ToRgba32(Uint8List rgb, int totalPixels) =>
+    KittyImageData.expandRgb24ToRgba32(rgb, totalPixels);
 
 /// Returns whether a Kitty `t=t`/`t=s` slice of [fileSize] with [offset] and
 /// optional [size] falls within `[minBytes, maxBytes]`.

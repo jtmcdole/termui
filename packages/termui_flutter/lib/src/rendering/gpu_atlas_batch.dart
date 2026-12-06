@@ -1336,6 +1336,7 @@ final class GpuAtlasBatchBuilder {
     }
     final raw = switch (data.format) {
       KittyImageData.formatRgba32 => data.rgbaPixels,
+      KittyImageData.formatRgb24 ||
       KittyImageData.formatPng => kittyDecodedRgba[data],
       _ => null,
     };

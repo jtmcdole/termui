@@ -701,7 +701,11 @@ PosixNativeReadOutcome readPosixKittyFileToNative({
   required int minBytes,
   required int maxBytes,
 }) {
-  if (stat.size < 0 || offset < 0 || offset > stat.size) {
+  if (stat.size < 0 ||
+      offset < 0 ||
+      offset > stat.size ||
+      minBytes < 0 ||
+      maxBytes < 0) {
     return (targetLen: 0, error: const KittyMediumReadInvalid());
   }
   if (size != null && size < 0) {
@@ -755,21 +759,25 @@ PosixNativeReadOutcome _readValidatedPosixFdToNative(
   if (ptr == nullptr) {
     return (buffer: null, error: const KittyMediumReadTooLarge());
   }
-  final totalRead = _preadIntoPointer(lib, fileFd, ptr, targetLen, offset);
-  if (totalRead < 0 || totalRead < minBytes) {
-    lib.free(ptr);
-    return (buffer: null, error: const KittyMediumReadInvalid());
+  var transferred = false;
+  try {
+    final totalRead = _preadIntoPointer(lib, fileFd, ptr, targetLen, offset);
+    if (totalRead < 0 || totalRead < minBytes) {
+      return (buffer: null, error: const KittyMediumReadInvalid());
+    }
+    if (unlink) {
+      _unlinkIfSameInode(lib, dirFd, leafPtr, stat);
+    }
+    if (totalRead == 0) {
+      return (buffer: (address: 0, length: 0), error: null);
+    }
+    transferred = true;
+    return (buffer: (address: ptr.address, length: totalRead), error: null);
+  } finally {
+    if (!transferred) {
+      lib.free(ptr);
+    }
   }
-  if (totalRead == 0) {
-    lib.free(ptr);
-  }
-  if (unlink) {
-    _unlinkIfSameInode(lib, dirFd, leafPtr, stat);
-  }
-  return (
-    buffer: (address: totalRead == 0 ? 0 : ptr.address, length: totalRead),
-    error: null,
-  );
 }
 
 /// Safely opens and reads a local regular file (`t=f`) on Linux/macOS without

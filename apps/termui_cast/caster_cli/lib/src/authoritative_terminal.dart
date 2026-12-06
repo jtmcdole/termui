@@ -1172,7 +1172,7 @@ final class AuthoritativeTerminal {
     final raw = data.rgbaPixels;
     var encoding = KittyChunkEncoding.raw;
     var wireBytes = raw;
-    if (data.format == 32) {
+    if (data.format == 32 || data.format == 24) {
       final compressed = BufferFrameCodec.compressKittyBytes(raw);
       if (compressed.length < raw.length) {
         encoding = KittyChunkEncoding.deflateRaw;
@@ -1482,6 +1482,7 @@ final class AuthoritativeTerminal {
       return false;
     }
     return switch (data.format) {
+      24 => byteLen == w * h * 3,
       32 => byteLen == w * h * 4,
       100 => _hasValidPngHeader(data.rgbaPixels, w, h),
       _ => false,
@@ -2498,7 +2499,7 @@ final class _KittyStateSync {
     final raw = data.rgbaPixels;
     var encoding = KittyChunkEncoding.raw;
     var wireBytes = raw;
-    if (data.format == 32) {
+    if (data.format == 32 || data.format == 24) {
       final compressed = BufferFrameCodec.compressKittyBytes(raw);
       if (compressed.length < raw.length) {
         encoding = KittyChunkEncoding.deflateRaw;
