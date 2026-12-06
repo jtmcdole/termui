@@ -645,7 +645,7 @@ casters:
           environment: {'HOME': tempDir.path},
           currentDirectory: tempDir,
         )!;
-        check(fromCli.tokensFilePath).equals(tokensFile.path);
+        check(p.equals(fromCli.tokensFilePath!, tokensFile.path)).isTrue();
 
         final fromEnv = ServerConfig.fromArgs(
           const [],
@@ -655,7 +655,7 @@ casters:
           },
           currentDirectory: tempDir,
         )!;
-        check(fromEnv.tokensFilePath).equals(tokensFile.path);
+        check(p.equals(fromEnv.tokensFilePath!, tokensFile.path)).isTrue();
 
         final noHome = ServerConfig.fromArgs(
           const ['--tokens-file=~/cfg/tokens.yaml'],

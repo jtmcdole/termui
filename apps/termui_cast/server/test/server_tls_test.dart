@@ -190,13 +190,11 @@ void main() {
           environment: {'HOME': tempDir.path},
           currentDirectory: tempDir,
         )!;
-        check(fromCli.tlsConfig).equals(
-          TlsServerConfig(
-            certPath: certFile.path,
-            keyPath: keyFile.path,
-            keyPasswordFilePath: passFile.path,
-          ),
-        );
+        check(p.equals(fromCli.tlsConfig!.certPath, certFile.path)).isTrue();
+        check(p.equals(fromCli.tlsConfig!.keyPath, keyFile.path)).isTrue();
+        check(
+          p.equals(fromCli.tlsConfig!.keyPasswordFilePath!, passFile.path),
+        ).isTrue();
 
         final fromEnv = ServerConfig.fromArgs(
           const [],
@@ -208,13 +206,11 @@ void main() {
           },
           currentDirectory: tempDir,
         )!;
-        check(fromEnv.tlsConfig).equals(
-          TlsServerConfig(
-            certPath: certFile.path,
-            keyPath: keyFile.path,
-            keyPasswordFilePath: passFile.path,
-          ),
-        );
+        check(p.equals(fromEnv.tlsConfig!.certPath, certFile.path)).isTrue();
+        check(p.equals(fromEnv.tlsConfig!.keyPath, keyFile.path)).isTrue();
+        check(
+          p.equals(fromEnv.tlsConfig!.keyPasswordFilePath!, passFile.path),
+        ).isTrue();
 
         final noHome = ServerConfig.fromArgs(
           const [
