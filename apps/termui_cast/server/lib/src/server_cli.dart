@@ -62,7 +62,8 @@ Future<int> runServerCli(
     );
   } on SocketException catch (e) {
     stderrSink.writeln(
-      'Error: Failed to bind ${_formatHostPort(config.host, config.port)}: '
+      'Error: Failed to bind '
+      '${_formatHostPort(e.address ?? config.host, e.port ?? config.port)}: '
       '${e.message}',
     );
     return 78;
@@ -144,9 +145,12 @@ void _writeListeningSummary(StringSink out, CastServer server) {
   final webSuffix = server.config.webRoot == null
       ? ' (static web disabled)'
       : '';
+  final acmeUri = server.httpChallengeUri;
+  final acmeLine = acmeUri == null ? '' : '\n  ${labelPrefix}ACME: $acmeUri';
   out.writeln(
     'Listening on ${_formatHostPort(addr, server.port)}\n'
     '  $labelPrefix$httpLabel ${server.httpUri}$webSuffix\n'
-    '  $labelPrefix$wsLabel ${server.casterUri} and ${server.clientUri}',
+    '  $labelPrefix$wsLabel ${server.casterUri} and ${server.clientUri}'
+    '$acmeLine',
   );
 }

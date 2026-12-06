@@ -57,6 +57,12 @@ final class ServerConfig {
   /// Optional path to a live-reloaded YAML tokens file (`--tokens-file`).
   final String? tokensFilePath;
 
+  /// Optional ACME HTTP-01 challenge webroot directory (`--acme-webroot`).
+  final String? acmeWebroot;
+
+  /// Optional dedicated plain-HTTP port serving only `/.well-known/acme-challenge/`.
+  final int? httpChallengePort;
+
   /// Whether in-app TLS (`https://` / `wss://`) is enabled.
   bool get isTlsEnabled => tlsConfig != null;
 
@@ -82,6 +88,8 @@ final class ServerConfig {
     Iterable<String> allowedOrigins = const [],
     this.tlsConfig,
     this.tokensFilePath,
+    String? acmeWebroot,
+    this.httpChallengePort,
     List<String> warnings = const [],
   }) : host = host ?? InternetAddress.loopbackIPv4,
        requireClientAuthHeader = _normalizeRequiredClientAuthHeader(
@@ -89,6 +97,7 @@ final class ServerConfig {
        ),
        basePath = _normalizeBasePath(basePath),
        revision = _normalizeRevision(revision),
+       acmeWebroot = acmeWebroot == null ? null : expandHomePath(acmeWebroot),
        allowedOrigins = Set<String>.unmodifiable({
          for (final raw in allowedOrigins) _parseRequiredHttpOrigin(raw).origin,
        }),
@@ -104,6 +113,7 @@ final class ServerConfig {
     if (port < 0 || port > 65535) {
       throw FormatException('Port must be in 0..65535, got $port');
     }
+    _validateAcmeConfig();
     if (webRoot != null && !_hasValidIndexHtml(webRoot!)) {
       throw FormatException(
         'Static web directory not found or missing index.html (or index.html.gz): "$webRoot"',
@@ -113,6 +123,32 @@ final class ServerConfig {
       throw const FormatException('--tokens-file must not be empty');
     }
     _validateAuthConfig();
+  }
+
+  void _validateAcmeConfig() {
+    final challengePort = httpChallengePort;
+    if (challengePort != null) {
+      if (challengePort < 0 || challengePort > 65535) {
+        throw FormatException(
+          'HTTP challenge port must be in 0..65535, got $challengePort',
+        );
+      }
+      if (acmeWebroot == null) {
+        throw const FormatException(
+          '--http-challenge-port requires --acme-webroot',
+        );
+      }
+      if (challengePort != 0 && port != 0 && challengePort == port) {
+        throw const FormatException(
+          '--http-challenge-port cannot match --port',
+        );
+      }
+    }
+    final webroot = acmeWebroot;
+    if (webroot != null &&
+        (webroot.trim().isEmpty || !Directory(webroot).existsSync())) {
+      throw FormatException('ACME webroot directory not found: "$webroot"');
+    }
   }
 
   void _validateAuthConfig() {
@@ -314,6 +350,16 @@ final class ServerConfig {
         'tokens-file',
         help:
             'Path to live-reloaded YAML tokens file defining casters and clients (or \$TERMUI_CAST_TOKENS_FILE).',
+      )
+      ..addOption(
+        'acme-webroot',
+        help:
+            'Webroot directory serving /.well-known/acme-challenge/ for HTTP-01 validation (or \$TERMUI_CAST_ACME_WEBROOT).',
+      )
+      ..addOption(
+        'http-challenge-port',
+        help:
+            'Dedicated plain-HTTP port serving only /.well-known/acme-challenge/ (or \$TERMUI_CAST_HTTP_CHALLENGE_PORT).',
       );
   }
 
@@ -407,6 +453,8 @@ final class ServerConfig {
       allowedOrigins: _resolveAllowedOrigins(results, env),
       tlsConfig: tlsConfig,
       tokensFilePath: tokensFilePath,
+      acmeWebroot: _resolveAcmeWebroot(results, env),
+      httpChallengePort: _resolveHttpChallengePort(results, env),
       warnings: warnings,
     );
   }
@@ -484,6 +532,37 @@ final class ServerConfig {
     env,
     'TERMUI_CAST_TOKENS_FILE',
   );
+
+  static String? _resolveAcmeWebroot(
+    ArgResults results,
+    Map<String, String> env,
+  ) {
+    final raw = _resolveOptionalNonEmptyOption(
+      results,
+      'acme-webroot',
+      env,
+      'TERMUI_CAST_ACME_WEBROOT',
+    );
+    return raw == null ? null : expandHomePath(raw, environment: env);
+  }
+
+  static int? _resolveHttpChallengePort(
+    ArgResults results,
+    Map<String, String> env,
+  ) {
+    final raw = _resolveOptionalNonEmptyOption(
+      results,
+      'http-challenge-port',
+      env,
+      'TERMUI_CAST_HTTP_CHALLENGE_PORT',
+    );
+    if (raw == null) return null;
+    final parsed = int.tryParse(raw);
+    if (parsed == null) {
+      throw FormatException('Invalid --http-challenge-port integer: "$raw"');
+    }
+    return parsed;
+  }
 
   static TlsServerConfig? _resolveTlsConfig(
     ArgResults results,

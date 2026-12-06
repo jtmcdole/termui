@@ -6,6 +6,7 @@ import 'package:clock/clock.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
 
+import 'acme_challenge_handler.dart';
 import 'server_config.dart';
 import 'session_registry.dart';
 import 'static_web_handler.dart';
@@ -25,9 +26,12 @@ final class CastServer {
   final WsRelayHandler handler;
 
   final HttpServer _httpServer;
+  final HttpServer? _httpChallengeServer;
   final StaticWebHandler? _staticHandler;
+  final AcmeChallengeHandler? _acmeHandler;
   final TokensFileWatcher? _tokensWatcher;
   late final StreamSubscription<HttpRequest> _requestSub;
+  late final StreamSubscription<HttpRequest>? _challengeSub;
   Future<void>? _closeFuture;
   bool _closed = false;
 
@@ -36,14 +40,22 @@ final class CastServer {
     required this.registry,
     required this.handler,
     required HttpServer httpServer,
+    HttpServer? httpChallengeServer,
     StaticWebHandler? staticHandler,
+    AcmeChallengeHandler? acmeHandler,
     TokensFileWatcher? tokensWatcher,
   }) : _httpServer = httpServer,
+       _httpChallengeServer = httpChallengeServer,
        _staticHandler = staticHandler,
+       _acmeHandler = acmeHandler,
        _tokensWatcher = tokensWatcher {
     _requestSub = _httpServer.listen(
       _handleHttpRequest,
       onError: (Object error) => handler.onLog?.call('HTTP error: $error'),
+    );
+    _challengeSub = _httpChallengeServer?.listen(
+      _handleChallengeHttpRequest,
+      onError: (Object error) => handler.onLog?.call('ACME HTTP error: $error'),
     );
   }
 
@@ -52,6 +64,21 @@ final class CastServer {
 
   /// Bound TCP port.
   int get port => _httpServer.port;
+
+  /// Bound TCP port for the dedicated plain-HTTP ACME HTTP-01 listener, or `null`.
+  int? get httpChallengePort => _httpChallengeServer?.port;
+
+  /// Local-connectable plain-HTTP URI for the dedicated ACME HTTP-01 listener,
+  /// or `null` when `--http-challenge-port` is not configured.
+  Uri? get httpChallengeUri {
+    final challengeServer = _httpChallengeServer;
+    if (challengeServer == null) return null;
+    return _endpointUriFor(
+      challengeServer,
+      'http',
+      AcmeChallengeHandler.challengePrefix,
+    );
+  }
 
   /// Local-connectable HTTP / HTTPS base URI for the server (`<basePath>/`).
   ///
@@ -98,6 +125,9 @@ final class CastServer {
     final staticHandler = config.webRoot == null
         ? null
         : StaticWebHandler(config.webRoot!, basePath: config.basePath);
+    final acmeHandler = config.acmeWebroot == null
+        ? null
+        : AcmeChallengeHandler(config.acmeWebroot!);
     final tlsConfig = config.tlsConfig;
     final securityContext = tlsConfig == null
         ? null
@@ -107,8 +137,15 @@ final class CastServer {
       config,
       securityContext: securityContext,
     );
+    HttpServer? httpChallengeServer;
     TokensFileWatcher? tokensWatcher;
     try {
+      if (config.httpChallengePort != null) {
+        httpChallengeServer = await HttpServer.bind(
+          config.host,
+          config.httpChallengePort!,
+        );
+      }
       final registry = SessionRegistry(
         clock: clock,
         scrollbackRequestTimeout: scrollbackRequestTimeout,
@@ -132,11 +169,14 @@ final class CastServer {
         registry: registry,
         handler: handler,
         httpServer: httpServer,
+        httpChallengeServer: httpChallengeServer,
         staticHandler: staticHandler,
+        acmeHandler: acmeHandler,
         tokensWatcher: tokensWatcher,
       );
     } on Object {
       await tokensWatcher?.close();
+      await httpChallengeServer?.close(force: true);
       await httpServer.close(force: true);
       rethrow;
     }
@@ -207,16 +247,26 @@ final class CastServer {
   Future<void> _closeInternal() async {
     _closed = true;
     try {
-      await _requestSub.cancel();
+      await [
+        _requestSub.cancel(),
+        if (_challengeSub case final challengeSub?) challengeSub.cancel(),
+      ].wait;
     } finally {
       await _tokensWatcher?.close();
       await [handler.close(), registry.close()].wait;
-      await _httpServer.close(force: true);
+      await [
+        _httpServer.close(force: true),
+        if (_httpChallengeServer case final challengeServer?)
+          challengeServer.close(force: true),
+      ].wait;
     }
   }
 
-  Uri _endpointUri(String scheme, String path) {
-    final bound = _httpServer.address;
+  Uri _endpointUri(String scheme, String path) =>
+      _endpointUriFor(_httpServer, scheme, path);
+
+  Uri _endpointUriFor(HttpServer server, String scheme, String path) {
+    final bound = server.address;
     final String connectHost;
     if (bound == InternetAddress.anyIPv4) {
       connectHost = InternetAddress.loopbackIPv4.address;
@@ -225,12 +275,30 @@ final class CastServer {
     } else {
       connectHost = bound.address;
     }
-    return Uri(scheme: scheme, host: connectHost, port: port, path: path);
+    return Uri(
+      scheme: scheme,
+      host: connectHost,
+      port: server.port,
+      path: path,
+    );
+  }
+
+  Future<void> _handleChallengeHttpRequest(HttpRequest request) async {
+    try {
+      await _acmeHandler!.handle(request);
+    } on Object catch (error) {
+      handler.onLog?.call('ACME HTTP error: $error');
+    }
   }
 
   Future<void> _handleHttpRequest(HttpRequest request) async {
     try {
       final rawPath = request.uri.path;
+      final acmeHandler = _acmeHandler;
+      if (acmeHandler != null && acmeHandler.isChallengePath(rawPath)) {
+        await acmeHandler.handle(request);
+        return;
+      }
       final basePath = config.basePath;
       if (basePath.isNotEmpty) {
         if (await _handleBasePathRedirect(request, rawPath, basePath)) return;

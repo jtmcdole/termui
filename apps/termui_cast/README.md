@@ -234,6 +234,8 @@ All runtime environment variables use the `TERMUI_CAST_*` prefix.
 | `TERMUI_CAST_TLS_KEY` | Server | Path to the PEM private key file for in-app TLS (must pair with `TERMUI_CAST_TLS_CERT`; supports `~/`) |
 | `TERMUI_CAST_TLS_KEY_PASSWORD_FILE` | Server | Optional UTF-8 passphrase file for an encrypted TLS private key (supports `~/`) |
 | `TERMUI_CAST_TOKENS_FILE` | Server | Path to a live-reloaded YAML tokens file defining `casters:` and `clients:` secrets or `sha256:<64-hex>` digests (supports `~/`) |
+| `TERMUI_CAST_ACME_WEBROOT` | Server | Webroot directory serving `/.well-known/acme-challenge/` files for Let's Encrypt HTTP-01 validation (supports `~/`) |
+| `TERMUI_CAST_HTTP_CHALLENGE_PORT` | Server | Optional dedicated plain-HTTP port (such as `80`) serving only `/.well-known/acme-challenge/` (requires `TERMUI_CAST_ACME_WEBROOT`) |
 | `TERMUI_CAST_TLS_CA` | Caster CLI & `fterm` Desktop | Path to a custom PEM CA certificate bundle for verifying `wss://` relay servers (supports `~/`; ignored on `ws://`; `fterm` Web uses the OS trust store) |
 | `TERMUI_CAST_ALLOW_SPAWN` | Caster CLI | Set to `true`/`1` or `false`/`0` to control remote shell spawning (auto-enabled for interactive shells, off for non-shell commands) |
 | `TERMUI_CAST_KEEP_ALIVE_ON_HUP` | Caster CLI | Set to `true`/`1` or `false`/`0` to control whether `SIGHUP` reconnects and checks in instead of shutting down cleanly (defaults on with `--daemon`) |
@@ -268,6 +270,8 @@ All runtime environment variables use the `TERMUI_CAST_*` prefix.
 | `--tls-key` | `$TERMUI_CAST_TLS_KEY` | Path to PEM private key file for in-app TLS (must pair with `--tls-cert`) |
 | `--tls-key-password-file` | `$TERMUI_CAST_TLS_KEY_PASSWORD_FILE` | Optional UTF-8 passphrase file for an encrypted TLS private key |
 | `--tokens-file` | `$TERMUI_CAST_TOKENS_FILE` | Live-reloaded YAML file defining `casters:` and `clients:` tokens or `sha256:<64-hex>` digests (cannot combine with `--caster-token*`, `--client-token*`, or `--insecure-no-auth`) |
+| `--acme-webroot` | `$TERMUI_CAST_ACME_WEBROOT` | Webroot directory serving `/.well-known/acme-challenge/` tokens for ACME HTTP-01 validation |
+| `--http-challenge-port` | `$TERMUI_CAST_HTTP_CHALLENGE_PORT` | Dedicated plain-HTTP port serving only `/.well-known/acme-challenge/` (requires `--acme-webroot`) |
 
 ### Caster CLI Flags (`termui_cast`)
 

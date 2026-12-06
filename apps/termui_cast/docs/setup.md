@@ -644,3 +644,57 @@ TERMUI_CAST_TLS_CA="$HOME/.config/termui_cast/tls/ca.pem" \
 You can also enter these settings in the desktop `fterm` Connect dialog. Set the server URL to `wss://192.168.1.50:8420/v1/client`, fill in your tokens, and set **Custom TLS CA Certificate Path (optional, wss://)** to `~/.config/termui_cast/tls/ca.pem`. Desktop `fterm` saves this path in `settings.json` and forwards it automatically when you press `Ctrl+\ b` to share a local pane over `wss://`.
 
 For `fterm` Web in Chrome or another browser, browser WASM cannot read a local `.pem` file path. Trust `ca.pem` in your operating system certificate store (for example with `mkcert -install`) before visiting `https://192.168.1.50:8420/`.
+
+### Let's Encrypt Certificates (HTTP-01 and DNS-01)
+
+If your relay has a public DNS name, use Let's Encrypt instead of a private CA. Browsers, `termui_cast`, and desktop `fterm` then trust the certificate without `--tls-ca`.
+
+#### Public Hosts with Port 80 (`HTTP-01`)
+
+`termui_cast_server` serves ACME HTTP-01 tokens from `--acme-webroot` (`$TERMUI_CAST_ACME_WEBROOT`). Pass `--http-challenge-port 80` (`$TERMUI_CAST_HTTP_CHALLENGE_PORT`) to open a plain-HTTP listener for `/.well-known/acme-challenge/<token>` requests while your main port serves HTTPS and WSS traffic.
+
+On Linux, grant the server binary `CAP_NET_BIND_SERVICE` so it can bind port 80 without root privileges:
+
+```bash
+sudo setcap 'cap_net_bind_service=+ep' /path/to/termui_cast_server
+```
+
+Create the webroot directory, start `termui_cast_server` with `--acme-webroot` and `--http-challenge-port 80`, and request the certificate with `certbot certonly --webroot`:
+
+```bash
+mkdir -p ~/.config/termui_cast/acme-webroot
+
+termui_cast_server \
+  --host 0.0.0.0 \
+  --port 8420 \
+  --acme-webroot ~/.config/termui_cast/acme-webroot \
+  --http-challenge-port 80 \
+  --tokens-file ~/.config/termui_cast/tokens.yaml
+
+sudo certbot certonly --webroot \
+  -w ~/.config/termui_cast/acme-webroot \
+  -d term.example.com
+```
+
+After Certbot writes the certificate, restart `termui_cast_server` with `--tls-cert` and `--tls-key` (keeping `--acme-webroot` and `--http-challenge-port 80` enabled for renewals):
+
+```bash
+termui_cast_server \
+  --host 0.0.0.0 \
+  --port 8420 \
+  --acme-webroot ~/.config/termui_cast/acme-webroot \
+  --http-challenge-port 80 \
+  --tls-cert /etc/letsencrypt/live/term.example.com/fullchain.pem \
+  --tls-key /etc/letsencrypt/live/term.example.com/privkey.pem \
+  --tokens-file ~/.config/termui_cast/tokens.yaml
+```
+
+Verify that the user running `termui_cast_server` can read `fullchain.pem` and `privkey.pem`. Because `termui_cast_server` loads TLS keys only at startup, configure a Certbot `--deploy-hook` to restart the service on renewal:
+
+```bash
+sudo certbot renew --deploy-hook "systemctl restart termui-cast-server"
+```
+
+#### LAN-Only Hosts without Port 80 (`DNS-01`)
+
+For hosts on a private LAN or Tailnet without public port 80, issue a certificate using `DNS-01` instead of `--acme-webroot`. Certbot DNS plugins (such as `certbot-dns-cloudflare` or `certbot-dns-route53`) prove domain ownership with TXT records. Point `--tls-cert` and `--tls-key` at the resulting `fullchain.pem` and `privkey.pem` files, and use the same `--deploy-hook` to restart `termui_cast_server` after each renewal.
