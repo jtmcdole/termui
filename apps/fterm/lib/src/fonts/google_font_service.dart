@@ -1,3 +1,4 @@
+import 'package_google_font_service.dart';
 import 'system_font_models.dart';
 
 /// Classification for failures thrown by [GoogleFontService.loadFamily].
@@ -72,4 +73,4 @@ final class UnsupportedGoogleFontService implements GoogleFontService {
 
 /// Creates the default [GoogleFontService].
 GoogleFontService createDefaultGoogleFontService() =>
-    const UnsupportedGoogleFontService();
+    const PackageGoogleFontService();

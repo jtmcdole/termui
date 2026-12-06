@@ -9,12 +9,14 @@ import 'package:fterm/src/automation/automation_router.dart';
 import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/fonts/font_catalog_controller.dart';
 import 'package:fterm/src/fonts/google_font_service.dart';
+import 'package:fterm/src/fonts/package_google_font_service.dart';
 import 'package:fterm/src/fonts/system_font_models.dart';
 import 'package:fterm/src/fonts/system_font_service.dart';
 import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver_stub.dart' as stub_host;
+import 'package:google_fonts/google_fonts_lite.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
@@ -935,10 +937,10 @@ void main() {
           equals(bundledSelectableFontFamilies),
         );
 
-        final google = createDefaultGoogleFontService();
-        expect(google.listAvailableFonts(), isEmpty);
+        const unsupportedGoogle = UnsupportedGoogleFontService();
+        expect(unsupportedGoogle.listAvailableFonts(), isEmpty);
         await expectLater(
-          google.loadFamily('JetBrains Mono'),
+          unsupportedGoogle.loadFamily('JetBrains Mono'),
           throwsA(
             isA<GoogleFontLoadException>().having(
               (e) => e.kind,
@@ -947,6 +949,19 @@ void main() {
             ),
           ),
         );
+
+        final originalAllowFetching =
+            GoogleFontsLite.config.allowRuntimeFetching;
+        GoogleFontsLite.config.allowRuntimeFetching = false;
+        addTearDown(
+          () => GoogleFontsLite.config.allowRuntimeFetching =
+              originalAllowFetching,
+        );
+
+        final google = createDefaultGoogleFontService();
+        expect(google, isA<PackageGoogleFontService>());
+        expect(google.listAvailableFonts(), isNotEmpty);
+        expect(await GoogleFontsLite.pendingFonts(), isEmpty);
       },
     );
   });
