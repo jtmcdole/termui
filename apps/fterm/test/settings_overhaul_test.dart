@@ -6,11 +6,15 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/font_loader.dart';
+import 'package:fterm/src/fonts/system_font_models.dart';
+import 'package:fterm/src/fonts/system_font_service.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
+import 'package:fterm/src/ui/settings/fterm_settings_overlay.dart';
 import 'package:fterm/src/ui/settings/settings_catalog.dart';
+import 'package:fterm/src/ui/settings/settings_sections.dart';
 import 'package:fterm/src/update/update_service.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
@@ -35,6 +39,17 @@ final class _NoopHostDriver implements LocalHostDriver {
       throw UnimplementedError();
   @override
   Future<void> dispose() async {}
+}
+
+final class _FakeSystemFontService implements SystemFontService {
+  int listCalls = 0;
+
+  @override
+  Future<({List<FontCatalogEntry> fonts, bool osDiscoverySupported})>
+  listFonts() async {
+    listCalls++;
+    return (fonts: const <FontCatalogEntry>[], osDiscoverySupported: true);
+  }
 }
 
 final class _FakeShaderProfileStore implements ShaderProfileStore {
@@ -183,6 +198,7 @@ FtermWorkspaceController _buildWorkspace({
   _MemStorage? storage,
   UpdateService? updateService,
   ShaderProfileStore? shaderProfileStore,
+  SystemFontService? systemFontService,
 }) {
   final transport = WsClientTransport(
     serverUri: CastLaunchConfig.defaultServerUri,
@@ -200,6 +216,7 @@ FtermWorkspaceController _buildWorkspace({
     updateService: updateService,
     resizeDebounce: Duration.zero,
     shaderProfileStore: shaderProfileStore,
+    systemFontService: systemFontService,
     shaderController: TerminalShaderController(
       backendFactory: (_) => const DisabledShaderBackend(),
     ),
@@ -244,7 +261,7 @@ void main() {
 
   group('Blender-style Settings Overhaul', () {
     testWidgets(
-      'renders 8 desktop sidebar tabs (5 on Web) and shows update badge dot',
+      'renders 9 desktop sidebar tabs (6 on Web) and shows update badge dot',
       (tester) async {
         final ws = _buildWorkspace(updateService: _AvailableUpdateService());
         ws.setOverlay(FtermOverlay.settings);
@@ -269,6 +286,7 @@ void main() {
         for (final visible in const [
           FtermSettingsSection.interface,
           FtermSettingsSection.themes,
+          FtermSettingsSection.typography,
           FtermSettingsSection.shaders,
           FtermSettingsSection.keyboard,
           FtermSettingsSection.system,
@@ -311,6 +329,70 @@ void main() {
         ws.openSettingsOverlay(initialSection: .shaders);
         await tester.pump();
         expect(_k('settings-shaders-section'), findsOneWidget);
+
+        await _disposeWs(tester, ws);
+      },
+    );
+
+    testWidgets(
+      'Typography tab fits specimen preview and expanded font picker inside 820x620 modal with zero vertical scroll',
+      (tester) async {
+        final ws = _buildWorkspace();
+        ws.setOverlay(FtermOverlay.settings);
+        await _pumpSettings(tester, ws, surfaceSize: const Size(900, 700));
+
+        await tester.tap(_k('settings-tab-typography'));
+        await tester.pump();
+        await tester.pump();
+
+        final specimenFinder = _k('settings-font-specimen');
+        final searchFinder = _k('settings-font-search');
+        expect(specimenFinder, findsOneWidget);
+        expect(searchFinder, findsOneWidget);
+
+        final specimenRect = tester.getRect(specimenFinder);
+        final searchRect = tester.getRect(searchFinder);
+        expect(specimenRect.bottom, lessThanOrEqualTo(searchRect.top));
+
+        final modalRect = tester.getRect(find.byType(FtermSettingsOverlay));
+        final sectionRect = tester.getRect(
+          find.byType(SettingsTypographySection),
+        );
+        expect(modalRect.width, lessThanOrEqualTo(820.0));
+        expect(modalRect.height, lessThanOrEqualTo(620.0));
+        expect(specimenRect.top, greaterThanOrEqualTo(modalRect.top));
+        expect(searchRect.bottom, lessThanOrEqualTo(modalRect.bottom));
+        expect(sectionRect.top, greaterThanOrEqualTo(modalRect.top));
+        expect(sectionRect.bottom, lessThanOrEqualTo(modalRect.bottom));
+
+        final scrollable = tester.state<ScrollableState>(
+          find.ancestor(
+            of: find.byType(SettingsTypographySection),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        expect(scrollable.position.maxScrollExtent, equals(0.0));
+        expect(tester.takeException(), isNull);
+
+        await _disposeWs(tester, ws);
+      },
+    );
+
+    testWidgets(
+      'cross-category Settings search keeps font picker collapsed and skips OS font scan',
+      (tester) async {
+        final sys = _FakeSystemFontService();
+        final ws = _buildWorkspace(systemFontService: sys);
+        ws.setOverlay(FtermOverlay.settings);
+        await _pumpSettings(tester, ws);
+
+        await tester.enterText(_k('settings-search-field'), 'font');
+        await tester.pump();
+
+        expect(_k('settings-panel-typography-font'), findsOneWidget);
+        expect(_k('settings-font-family-button'), findsOneWidget);
+        expect(_k('settings-font-search'), findsNothing);
+        expect(sys.listCalls, equals(0));
 
         await _disposeWs(tester, ws);
       },

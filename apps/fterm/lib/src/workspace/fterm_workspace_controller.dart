@@ -47,6 +47,11 @@ import '../automation/automation_router.dart';
 import '../desktop_launch_env.dart';
 import '../feedback/diagnostic_log.dart';
 import '../feedback/feedback_models.dart';
+import '../font_loader.dart';
+import '../fonts/font_catalog_controller.dart';
+import '../fonts/google_font_service.dart';
+import '../fonts/system_font_models.dart';
+import '../fonts/system_font_service.dart';
 import '../launch_config.dart';
 import '../perf/fterm_trace_recorder.dart';
 import '../perf/trace_exporter.dart';
@@ -290,6 +295,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Loopback HTTP automation driver lifecycle and configuration controller.
   late final AutomationDriverController _automationDriver;
   late final AutomationRouter _automationRouter;
+
+  /// Catalog controller managing bundled, system, and Google Fonts.
+  late final FontCatalogController fontCatalog;
+  int _fontSelectionSeq = 0;
   final AutomationWindowBridge _windowBridge;
   WindowGeometry? _lastRestoredWindowGeometry;
   AutomationPointerDispatcher? _automationPointerDispatcher;
@@ -391,6 +400,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
     AutomationPointerDispatcher? automationPointerDispatcher,
     Future<void> Function()? automationFrameSettle,
     Future<String?> Function()? clipboardReader,
+    SystemFontService? systemFontService,
+    GoogleFontService? googleFontService,
     Set<String> enabledFeatures = const <String>{},
   }) => FtermWorkspaceController._(
     launchConfig: launchConfig,
@@ -431,6 +442,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
     automationPointerDispatcher: automationPointerDispatcher,
     automationFrameSettle: automationFrameSettle,
     clipboardReader: clipboardReader,
+    systemFontService: systemFontService,
+    googleFontService: googleFontService,
   );
 
   FtermWorkspaceController._({
@@ -467,6 +480,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
     required AutomationPointerDispatcher? automationPointerDispatcher,
     required Future<void> Function()? automationFrameSettle,
     required Future<String?> Function()? clipboardReader,
+    required SystemFontService? systemFontService,
+    required GoogleFontService? googleFontService,
   }) : enabledFeatures = enabledFeatures.isEmpty
            ? const <String>{}
            : Set<String>.unmodifiable(enabledFeatures),
@@ -574,6 +589,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
         service: aboutService ?? createDefaultAboutService(),
       ),
     );
+    fontCatalog = FontCatalogController(
+      systemFontService: systemFontService ?? createDefaultSystemFontService(),
+      googleFontService: googleFontService ?? createDefaultGoogleFontService(),
+    )..syncFromPreferences(_preferences);
     _automationPointerDispatcher = automationPointerDispatcher;
     _automationRouter = AutomationRouter(
       workspace: this,
@@ -960,6 +979,17 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// [defaultFontSize] (before display `TextScaler` scaling).
   double get effectiveFontSize =>
       _preferences.effectiveFontSize(defaultFontSize);
+
+  /// Effective terminal font family resolved from [preferences] (defaults to
+  /// [castPrimaryFontFamily]).
+  String get effectiveFontFamily => _preferences.effectiveFontFamily;
+
+  /// Active terminal font origin (`bundled`, `system`, or `google`).
+  FtermFontSource get activeFontSource => _preferences.fontSource;
+
+  /// Active resolved terminal font including any per-variant Google Font map.
+  ResolvedTerminalFont get resolvedTerminalFont =>
+      fontCatalog.resolvedTerminalFont;
 
   /// Persisted/active relay credentials snapshot.
   RelayCredentials get relayCredentials => RelayCredentials(
@@ -3929,6 +3959,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// preferences).
   void updatePreferences(FtermPreferences next) {
     if (_disposed || _preferences == next) return;
+    final fontChanged =
+        _preferences.fontFamily != next.fontFamily ||
+        _preferences.fontSource != next.fontSource;
     _preferences = next;
     audioController
       ..setMuted(next.audioMuted)
@@ -3936,6 +3969,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _syncClipboardPolicies();
     _syncKittyLocalMediaPolicies();
     _syncKittyGpuCacheLimits();
+    if (fontChanged &&
+        (fontCatalog.resolvedTerminalFont.displayFamily !=
+                next.effectiveFontFamily ||
+            fontCatalog.resolvedTerminalFont.source != next.fontSource)) {
+      _fontSelectionSeq++;
+      fontCatalog.syncFromPreferences(next);
+    }
     _settingsSaver.savePreferences(next);
     updateViewModel.onPreferencesChanged();
     _notifyChromeChanged();
@@ -3972,6 +4012,45 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// falls back to [defaultFontSize].
   void resetFontSize() {
     updatePreferences(_preferences.copyWith(clearFontSize: true));
+  }
+
+  /// Selects terminal font [family] from [source], downloading via
+  /// [GoogleFontService] when needed, and persists the preference once resolved.
+  Future<void> selectFont(
+    String family, {
+    required FtermFontSource source,
+  }) async {
+    if (_disposed) return;
+    final clean = sanitizeFontFamily(family);
+    if (clean == null) {
+      resetFontFamily();
+      return;
+    }
+    final opGen = ++_fontSelectionSeq;
+    final resolved = await fontCatalog.selectFont(clean, source: source);
+    if (_disposed || resolved == null || opGen != _fontSelectionSeq) return;
+    final isDefaultBundled =
+        resolved.source == .bundled &&
+        resolved.displayFamily == castPrimaryFontFamily;
+    updatePreferences(
+      _preferences.copyWith(
+        fontFamily: isDefaultBundled ? null : resolved.displayFamily,
+        clearFontFamily: isDefaultBundled,
+        fontSource: resolved.source,
+      ),
+    );
+  }
+
+  /// Resets the terminal font family back to bundled [castPrimaryFontFamily].
+  void resetFontFamily() {
+    if (_disposed) return;
+    _fontSelectionSeq++;
+    final next = _preferences.copyWith(
+      clearFontFamily: true,
+      fontSource: .bundled,
+    );
+    fontCatalog.syncFromPreferences(next);
+    updatePreferences(next);
   }
 
   /// Active desktop window startup restoration policy.
@@ -4223,6 +4302,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _syncKittyLocalMediaPolicies();
     _syncKittyGpuCacheLimits();
     _syncPaneCliShaderPolicies();
+    _fontSelectionSeq++;
+    fontCatalog.syncFromPreferences(_preferences);
     updateViewModel.onPreferencesChanged();
     _notifyChromeChanged();
   }
@@ -5105,6 +5186,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     );
     updateViewModel.dispose();
     aboutViewModel.dispose();
+    fontCatalog.dispose();
     _automationPointerDispatcher = null;
     _automationDriver.removeListener(_onAutomationDriverChanged);
     await _automationDriver.setEnabled(false);

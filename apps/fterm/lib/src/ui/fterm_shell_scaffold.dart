@@ -29,6 +29,7 @@ import 'package:termui_flutter/termui_flutter.dart';
 import '../automation/automation_models.dart';
 import '../file_drop_bridge.dart';
 import '../font_loader.dart';
+import '../fonts/system_font_models.dart';
 import '../settings_storage.dart';
 import '../shader_editor/shader_editor_controller.dart';
 import '../shader_editor/shader_editor_pane.dart';
@@ -143,8 +144,15 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   TargetPlatform get _platform =>
       widget.platformOverride ?? defaultTargetPlatform;
   bool get _isWeb => widget.isWebOverride ?? kIsWeb;
-  List<String> get _fallbackFontFamilies =>
-      resolveCastFallbackFontFamilies(platform: _platform, isWeb: _isWeb);
+  ResolvedTerminalFont get _resolvedTerminalFont =>
+      widget.workspace.resolvedTerminalFont;
+
+  List<String> _fallbackChainFor(ResolvedTerminalFont font) =>
+      resolveCastFontFallbackChain(
+        font.primaryFontFamily,
+        platform: _platform,
+        isWeb: _isWeb,
+      );
 
   double _resolvedFontSize(BuildContext context) {
     final baseFontSize = widget.workspace.preferences.effectiveFontSize(
@@ -168,9 +176,15 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   void _syncAtlasConfig() {
     final ctrl = _atlasController;
     if (!mounted || ctrl == null) return;
+    final font = _resolvedTerminalFont;
     unawaited(
       ctrl.updateConfig(
         fontSize: _resolvedFontSize(context),
+        fontFamily: font.primaryFontFamily,
+        fontFamilyFallback: _fallbackChainFor(font),
+        updateFallbackList: true,
+        fontFamilyByVariant: font.fontFamilyByVariant,
+        updateVariantFamilies: true,
         devicePixelRatio: _resolveDevicePixelRatio(),
       ),
     );
@@ -197,6 +211,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       _automationPointerDispatcher,
     );
     widget.workspace.chromeNotifier.addListener(_onWorkspaceChromeChanged);
+    widget.workspace.fontCatalog.addListener(_onFontCatalogChanged);
     _lastLayoutSignature = _computeLayoutSignature(
       resolvedFontSize: initialFontSize,
     );
@@ -265,11 +280,13 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     super.didChangeDependencies();
     if (!_atlasInitRequested) {
       _atlasInitRequested = true;
+      final font = _resolvedTerminalFont;
       final ctrl = GlyphAtlasController(
         fontSize: _resolvedFontSize(context),
         devicePixelRatio: _resolveDevicePixelRatio() ?? 1.0,
-        fontFamily: castPrimaryFontFamily,
-        fontFamilyFallback: _fallbackFontFamilies,
+        fontFamily: font.primaryFontFamily,
+        fontFamilyFallback: _fallbackChainFor(font),
+        fontFamilyByVariant: font.fontFamilyByVariant,
       )..addListener(_onAtlasChanged);
       _atlasController = ctrl;
       unawaited(ctrl.ensureInitialized());
@@ -329,10 +346,12 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       oldWidget.workspace.chromeNotifier.removeListener(
         _onWorkspaceChromeChanged,
       );
+      oldWidget.workspace.fontCatalog.removeListener(_onFontCatalogChanged);
       widget.workspace.attachAutomationPointerDispatcher(
         _automationPointerDispatcher,
       );
       widget.workspace.chromeNotifier.addListener(_onWorkspaceChromeChanged);
+      widget.workspace.fontCatalog.addListener(_onFontCatalogChanged);
       _lastRequestedFocusedPaneId = null;
       _syncAtlasConfig();
       _lastLayoutSignature = _computeLayoutSignature();
@@ -364,6 +383,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ws.preferences.metaKeyMode,
       Object.hashAll(ws.preferences.passthroughShortcuts),
       ws.preferences.fontSize,
+      ws.resolvedTerminalFont,
       ws.preferences.effectiveKittyGpuCacheImages,
       ws.preferences.effectiveKittyGpuCacheBytes,
       ws.updateViewModel.status,
@@ -388,6 +408,16 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       setState(() {});
     }
     _syncKeyboardFocus();
+  }
+
+  void _onFontCatalogChanged() {
+    if (!mounted) return;
+    _syncAtlasConfig();
+    final nextSignature = _computeLayoutSignature();
+    if (nextSignature != _lastLayoutSignature) {
+      _lastLayoutSignature = nextSignature;
+      setState(() {});
+    }
   }
 
   void _pruneDisposedFocusNodes() {
@@ -615,6 +645,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     _atlasController?.removeListener(_onAtlasChanged);
     widget.workspace.attachAutomationPointerDispatcher(null);
     widget.workspace.chromeNotifier.removeListener(_onWorkspaceChromeChanged);
+    widget.workspace.fontCatalog.removeListener(_onFontCatalogChanged);
     for (final node in _paneFocusNodes.values) {
       node.dispose();
     }
@@ -833,8 +864,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                       widget.workspace.preferences.macosOptionAsAlt,
                   metaKeyPolicy: _shortcutDispatcher.resolveMetaKeyPolicy(),
                   fontSize: fontSize,
-                  fontFamily: castPrimaryFontFamily,
-                  fontFamilyFallback: _fallbackFontFamilies,
+                  fontFamily: _resolvedTerminalFont.primaryFontFamily,
+                  fontFamilyFallback: _fallbackChainFor(_resolvedTerminalFont),
+                  fontFamilyByVariant:
+                      _resolvedTerminalFont.fontFamilyByVariant,
                   backgroundColor: surfaceBg,
                   foregroundColor: fgColor,
                   backgroundOpacity: editorPane.previewBackgroundOpacity,
@@ -1110,8 +1143,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               macosOptionAsAlt: widget.workspace.preferences.macosOptionAsAlt,
               metaKeyPolicy: _shortcutDispatcher.resolveMetaKeyPolicy(),
               fontSize: fontSize,
-              fontFamily: castPrimaryFontFamily,
-              fontFamilyFallback: _fallbackFontFamilies,
+              fontFamily: _resolvedTerminalFont.primaryFontFamily,
+              fontFamilyFallback: _fallbackChainFor(_resolvedTerminalFont),
+              fontFamilyByVariant: _resolvedTerminalFont.fontFamilyByVariant,
               backgroundColor: bgColor,
               foregroundColor: fgColor,
               backgroundOpacity: widget.workspace.backgroundOpacity,

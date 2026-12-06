@@ -1,6 +1,7 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <pango/pangocairo.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -424,6 +425,37 @@ void ApplyBundledWindowIcon(GtkWindow* window) {
   gtk_window_set_icon_name(window, APPLICATION_ID);
 }
 
+FlValue* QuerySystemFonts() {
+  PangoFontMap* font_map = pango_cairo_font_map_get_default();
+  if (font_map == nullptr) {
+    return nullptr;
+  }
+  FlValue* list = fl_value_new_list();
+  PangoFontFamily** families = nullptr;
+  int n_families = 0;
+  pango_font_map_list_families(font_map, &families, &n_families);
+  if (families != nullptr) {
+    for (int i = 0; i < n_families; ++i) {
+      PangoFontFamily* family = families[i];
+      if (family == nullptr) {
+        continue;
+      }
+      const char* name = pango_font_family_get_name(family);
+      if (name == nullptr || name[0] == '\0') {
+        continue;
+      }
+      FlValue* entry = fl_value_new_map();
+      fl_value_set_string_take(entry, "family", fl_value_new_string(name));
+      fl_value_set_string_take(
+          entry, "monospace",
+          fl_value_new_bool(pango_font_family_is_monospace(family) != FALSE));
+      fl_value_append_take(list, entry);
+    }
+    g_free(families);
+  }
+  return list;
+}
+
 void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
                         gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
@@ -459,6 +491,14 @@ void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
     }
     g_autoptr(FlValue) result = fl_value_new_bool(copied ? TRUE : FALSE);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+  } else if (g_strcmp0(method, "listSystemFonts") == 0) {
+    g_autoptr(FlValue) fonts = QuerySystemFonts();
+    if (fonts == nullptr) {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "FONT_QUERY_FAILED", "PangoCairo font map unavailable.", nullptr));
+    } else {
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(fonts));
+    }
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   }

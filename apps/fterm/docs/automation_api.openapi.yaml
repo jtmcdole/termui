@@ -188,10 +188,11 @@ paths:
       operationId: updateUi
       tags:
         - UI
-      summary: Update font size, theme, Perf HUD, or modal overlay
+      summary: Update font settings, theme, Perf HUD, or modal overlay
       description: |
-        Applies any subset of `fontSize`, `theme`, `perfHud`, and `overlay`, then awaits one frame settle.
+        Applies any subset of `fontSize`, `fontFamily`, `fontSource`, `theme`, `perfHud`, and `overlay`, then awaits one frame settle.
         Selecting a `theme` matches `TerminalColorTheme.presets` by ID or case-insensitive name and switches `appearanceMode` polarity (`light` or `dark`) to match the preset.
+        When `fontFamily` is omitted and `fontSource` is supplied, `400 Bad Request` is returned. When only `fontFamily` is supplied, `fontSource` is inferred as `bundled` for bundled fonts (`Cascadia Mono`, `MesloLGS NF`) or `system` otherwise. An empty `fontFamily` resets to bundled `Cascadia Mono`. For `fontSource: google`, the request awaits download/hydration and returns `400` if unknown or `502` on upstream failure.
       requestBody:
         required: true
         content:
@@ -226,6 +227,12 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalError'
+        '502':
+          description: Google Fonts download/hydration failed upstream (`bad_gateway`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 
   /v1/shader:
     get:
@@ -1111,6 +1118,8 @@ components:
         - theme
         - appearanceMode
         - fontSize
+        - fontFamily
+        - fontSource
         - perfHud
         - backgroundShaderChain
         - foregroundShaderChain
@@ -1136,6 +1145,14 @@ components:
             - light
         fontSize:
           type: number
+        fontFamily:
+          type: string
+        fontSource:
+          type: string
+          enum:
+            - bundled
+            - system
+            - google
         perfHud:
           type: boolean
         backgroundShaderChain:
@@ -1261,6 +1278,8 @@ components:
       type: object
       required:
         - fontSize
+        - fontFamily
+        - fontSource
         - theme
         - appearanceMode
         - availableThemes
@@ -1269,6 +1288,14 @@ components:
       properties:
         fontSize:
           type: number
+        fontFamily:
+          type: string
+        fontSource:
+          type: string
+          enum:
+            - bundled
+            - system
+            - google
         theme:
           type: string
         appearanceMode:
@@ -1304,6 +1331,16 @@ components:
           type: number
           exclusiveMinimum: 0
           description: Clamped internally to `[6.0, maxFontSize]`.
+        fontFamily:
+          type: string
+          description: Target terminal font family name (empty string resets to bundled default).
+        fontSource:
+          type: string
+          enum:
+            - bundled
+            - system
+            - google
+          description: Explicit font origin (`bundled`, `system`, or `google`).
         theme:
           type: string
           description: Preset ID or case-insensitive preset name from `availableThemes`.

@@ -16,6 +16,8 @@ import '../../commands/descriptor_adapters.dart';
 import '../../commands/fterm_capability_context.dart';
 import '../../commands/settings_descriptors.dart';
 import '../../commands/shortcut_catalog.dart';
+import '../../font_loader.dart'
+    show bundledSelectableFontFamilies, castPrimaryFontFamily;
 import '../../workspace/fterm_workspace_controller.dart';
 import '../settings/settings_catalog.dart';
 import 'fuzzy_matcher.dart';
@@ -122,6 +124,7 @@ List<PaletteItem> buildPaletteCommands(PaletteContext context) {
     ..._buildThemeCommands(context),
     ...projectDescriptorsToPaletteItems(appearanceSettingDescriptors, ws, caps),
     ...projectDescriptorsToPaletteItems(appearanceActionDescriptors, ws, caps),
+    ..._buildFontFamilyCommands(context),
     if (wallpaperPath != null)
       PaletteItem(
         id: 'appearance.wallpaper_clear',
@@ -312,6 +315,54 @@ void _applyThemePreset(
       ? current.copyWith(appearanceMode: .light, lightThemeId: preset.id)
       : current.copyWith(appearanceMode: .dark, darkThemeId: preset.id);
   ws.setThemeSettings(next);
+}
+
+String _bundledFontIdSuffix(String family) =>
+    family.trim().toLowerCase().replaceAll(' ', '_');
+
+List<PaletteItem> _buildFontFamilyCommands(PaletteContext ctx) {
+  final ws = ctx.workspace;
+  final activeFamily = ws.effectiveFontFamily;
+  final activeSource = ws.activeFontSource;
+  final isDefault =
+      activeSource == .bundled && activeFamily == castPrimaryFontFamily;
+  return <PaletteItem>[
+    PaletteItem(
+      id: 'appearance.font_family.choose',
+      category: 'Appearance',
+      title: 'Choose Terminal Font...',
+      subtitle: '$activeFamily (${activeSource.displayLabel})',
+      keywords:
+          'font family typeface monospace nerd os system google fonts '
+          'typography choose select',
+      icon: Icons.font_download_outlined,
+      onExecute: () => ws.openSettingsOverlay(initialSection: .typography),
+    ),
+    PaletteItem(
+      id: 'appearance.font_family.reset',
+      category: 'Appearance',
+      title: 'Reset Terminal Font',
+      subtitle: isDefault
+          ? 'Using default ($castPrimaryFontFamily)'
+          : 'Current: $activeFamily',
+      keywords: 'font family reset default cascadia mono typography',
+      icon: Icons.restart_alt,
+      onExecute: ws.resetFontFamily,
+    ),
+    for (final family in bundledSelectableFontFamilies)
+      PaletteItem(
+        id: 'appearance.font_family.${_bundledFontIdSuffix(family)}',
+        category: 'Appearance',
+        title: 'Terminal Font: $family',
+        subtitle: 'Bundled monospace font',
+        activeBadge: activeSource == .bundled && activeFamily == family
+            ? 'Active'
+            : null,
+        keywords: 'font family bundled monospace ${family.toLowerCase()}',
+        icon: Icons.font_download_outlined,
+        onExecute: () => ws.selectFont(family, source: .bundled),
+      ),
+  ];
 }
 
 List<PaletteItem> _buildShaderPresetCommands(PaletteContext ctx) {

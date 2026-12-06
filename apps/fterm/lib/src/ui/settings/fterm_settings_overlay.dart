@@ -406,6 +406,14 @@ final class _SettingsSectionContent extends StatelessWidget {
       capabilities: capabilities,
       filter: filter,
     ),
+    .typography => SettingsTypographySection(
+      workspace: workspace,
+      palette: palette,
+      isWeb: capabilities.isWeb,
+      platformOverride: capabilities.platform,
+      capabilities: capabilities,
+      filter: filter,
+    ),
     .shaders => SettingsShadersSection(
       workspace: workspace,
       palette: palette,

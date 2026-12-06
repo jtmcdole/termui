@@ -755,20 +755,43 @@ const List<ui.FontFeature> _atlasLigatureFontFeatures = [
 bool _isAsciiLigature(String char) =>
     char.length > 1 && char.codeUnits.every((c) => c >= 0x21 && c <= 0x7E);
 
+/// Resolves the typeface family for [bold] and [italic] using
+/// [fontFamilyByVariant] when provided, falling back to `.regular` and then
+/// [fontFamily].
+String resolveAtlasFontFamilyForVariant(
+  String fontFamily,
+  Map<GlyphStyleVariant, String>? fontFamilyByVariant, {
+  bool bold = false,
+  bool italic = false,
+}) {
+  if (fontFamilyByVariant == null) return fontFamily;
+  final variant = GlyphStyleVariant.fromFlags(isBold: bold, isItalic: italic);
+  return fontFamilyByVariant[variant] ??
+      fontFamilyByVariant[GlyphStyleVariant.regular] ??
+      fontFamily;
+}
+
 TextPainter _createAtlasTextPainter({
   required String char,
   required double fontSize,
   required String fontFamily,
   List<String>? fontFamilyFallback,
+  Map<GlyphStyleVariant, String>? fontFamilyByVariant,
   bool bold = false,
   bool italic = false,
 }) {
+  final effectiveFontFamily = resolveAtlasFontFamilyForVariant(
+    fontFamily,
+    fontFamilyByVariant,
+    bold: bold,
+    italic: italic,
+  );
   return TextPainter(
     text: TextSpan(
       text: char,
       style: TextStyle(
         fontSize: fontSize,
-        fontFamily: fontFamily,
+        fontFamily: effectiveFontFamily,
         fontFamilyFallback: fontFamilyFallback,
         fontFeatures: _isAsciiLigature(char)
             ? _atlasLigatureFontFeatures
@@ -1234,6 +1257,9 @@ final class GlyphAtlas {
   /// Fallback typeface names used for font lookup.
   final List<String>? fontFamilyFallback;
 
+  /// Optional per-variant typeface family overrides (e.g. for `google_fonts`).
+  final Map<GlyphStyleVariant, String>? fontFamilyByVariant;
+
   /// The device pixel ratio used for rendering the atlas.
   final double devicePixelRatio;
 
@@ -1305,10 +1331,14 @@ final class GlyphAtlas {
     required this.fontSize,
     required this.fontFamily,
     this.fontFamilyFallback,
+    Map<GlyphStyleVariant, String>? fontFamilyByVariant,
     this.devicePixelRatio = 1.0,
     required this.nextGridIndex,
     this.numCols = 64,
-  }) : standardBaseline = standardBaseline ?? cellHeight * 0.8,
+  }) : fontFamilyByVariant = fontFamilyByVariant == null
+           ? null
+           : Map<GlyphStyleVariant, String>.unmodifiable(fontFamilyByVariant),
+       standardBaseline = standardBaseline ?? cellHeight * 0.8,
        styleRects = styleRects ?? const {},
        styledCharRects =
            styledCharRects ??
@@ -1421,6 +1451,17 @@ final class GlyphAtlas {
   Rect? lookup(String char, {bool bold = false, bool italic = false}) =>
       rectFor(char, isBold: bold, isItalic: italic);
 
+  /// Resolves the typeface family for the style matching [bold] and [italic].
+  String resolveFontFamilyForVariant({
+    bool bold = false,
+    bool italic = false,
+  }) => resolveAtlasFontFamilyForVariant(
+    fontFamily,
+    fontFamilyByVariant,
+    bold: bold,
+    italic: italic,
+  );
+
   /// Dynamically rasterizes and appends all style variants of [newGlyphs] to this atlas.
   Future<GlyphAtlas> addGlyphs(List<String> newGlyphs) {
     final styled = <(String, GlyphStyleVariant)>[];
@@ -1507,6 +1548,7 @@ final class GlyphAtlas {
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
+      fontFamilyByVariant: fontFamilyByVariant,
       devicePixelRatio: devicePixelRatio,
       nextGridIndex: totalGlyphs,
       numCols: numCols,
@@ -1532,6 +1574,7 @@ final class GlyphAtlas {
         fontSize: fontSize,
         fontFamily: fontFamily,
         fontFamilyFallback: fontFamilyFallback,
+        fontFamilyByVariant: fontFamilyByVariant,
         bold: variant.isBold,
         italic: variant.isItalic,
       );
@@ -1711,6 +1754,7 @@ abstract final class GlyphAtlasGenerator {
     required double fontSize,
     required String fontFamily,
     List<String>? fontFamilyFallback,
+    Map<GlyphStyleVariant, String>? fontFamilyByVariant,
     required double devicePixelRatio,
   }) {
     final testPainter = _createAtlasTextPainter(
@@ -1718,6 +1762,7 @@ abstract final class GlyphAtlasGenerator {
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
+      fontFamilyByVariant: fontFamilyByVariant,
     );
     final cellWidth =
         (testPainter.width * devicePixelRatio).ceilToDouble() /
@@ -1753,6 +1798,7 @@ abstract final class GlyphAtlasGenerator {
     required double fontSize,
     required String fontFamily,
     List<String>? fontFamilyFallback,
+    Map<GlyphStyleVariant, String>? fontFamilyByVariant,
     double devicePixelRatio = 1.0,
   }) async {
     await Future.microtask(() {});
@@ -1760,6 +1806,7 @@ abstract final class GlyphAtlasGenerator {
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
+      fontFamilyByVariant: fontFamilyByVariant,
       devicePixelRatio: devicePixelRatio,
     );
 
@@ -1804,6 +1851,7 @@ abstract final class GlyphAtlasGenerator {
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
+      fontFamilyByVariant: fontFamilyByVariant,
       devicePixelRatio: devicePixelRatio,
       nextGridIndex: 1,
       numCols: 64,
@@ -1814,6 +1862,7 @@ abstract final class GlyphAtlasGenerator {
     required double fontSize,
     required String fontFamily,
     List<String>? fontFamilyFallback,
+    Map<GlyphStyleVariant, String>? fontFamilyByVariant,
   }) {
     final measures = <_GlyphMeasure>[];
     for (final code in _initialCodePoints) {
@@ -1826,6 +1875,7 @@ abstract final class GlyphAtlasGenerator {
         fontSize: fontSize,
         fontFamily: fontFamily,
         fontFamilyFallback: fontFamilyFallback,
+        fontFamilyByVariant: fontFamilyByVariant,
       );
     }
     _appendRangeRegularMeasures(
@@ -1835,6 +1885,7 @@ abstract final class GlyphAtlasGenerator {
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
+      fontFamilyByVariant: fontFamilyByVariant,
     );
     _appendRangeRegularMeasures(
       measures,
@@ -1843,6 +1894,7 @@ abstract final class GlyphAtlasGenerator {
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
+      fontFamilyByVariant: fontFamilyByVariant,
     );
     for (final ligature in _prebakedLigatures) {
       _appendAllStyleMeasures(
@@ -1852,6 +1904,7 @@ abstract final class GlyphAtlasGenerator {
         fontSize: fontSize,
         fontFamily: fontFamily,
         fontFamilyFallback: fontFamilyFallback,
+        fontFamilyByVariant: fontFamilyByVariant,
       );
     }
     return measures;
@@ -1864,6 +1917,7 @@ abstract final class GlyphAtlasGenerator {
     required double fontSize,
     required String fontFamily,
     List<String>? fontFamilyFallback,
+    Map<GlyphStyleVariant, String>? fontFamilyByVariant,
   }) {
     for (final variant in GlyphStyleVariant.values) {
       final tp = _createAtlasTextPainter(
@@ -1871,6 +1925,7 @@ abstract final class GlyphAtlasGenerator {
         fontSize: fontSize,
         fontFamily: fontFamily,
         fontFamilyFallback: fontFamilyFallback,
+        fontFamilyByVariant: fontFamilyByVariant,
         bold: variant.isBold,
         italic: variant.isItalic,
       );
@@ -1885,6 +1940,7 @@ abstract final class GlyphAtlasGenerator {
     required double fontSize,
     required String fontFamily,
     List<String>? fontFamilyFallback,
+    Map<GlyphStyleVariant, String>? fontFamilyByVariant,
   }) {
     for (var code = start; code <= end; code++) {
       final char = String.fromCharCode(code);
@@ -1893,6 +1949,7 @@ abstract final class GlyphAtlasGenerator {
         fontSize: fontSize,
         fontFamily: fontFamily,
         fontFamilyFallback: fontFamilyFallback,
+        fontFamilyByVariant: fontFamilyByVariant,
       );
       out.add(_GlyphMeasure(char, tp, isWideGrapheme(char) ? 2 : 1));
     }
@@ -1903,6 +1960,7 @@ abstract final class GlyphAtlasGenerator {
     required double fontSize,
     required String fontFamily,
     List<String>? fontFamilyFallback,
+    Map<GlyphStyleVariant, String>? fontFamilyByVariant,
     double devicePixelRatio = 1.0,
   }) async {
     await Future.microtask(() {});
@@ -1910,6 +1968,7 @@ abstract final class GlyphAtlasGenerator {
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
+      fontFamilyByVariant: fontFamilyByVariant,
       devicePixelRatio: devicePixelRatio,
     );
 
@@ -1918,6 +1977,7 @@ abstract final class GlyphAtlasGenerator {
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
+      fontFamilyByVariant: fontFamilyByVariant,
     );
     final (placedGlyphs, whiteIdx) = _placeMeasuredGlyphs(
       measures,
@@ -2008,6 +2068,7 @@ abstract final class GlyphAtlasGenerator {
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
+      fontFamilyByVariant: fontFamilyByVariant,
       devicePixelRatio: devicePixelRatio,
       nextGridIndex: totalGlyphs,
       numCols: numCols,

@@ -13,6 +13,23 @@ import 'package:termui_flutter/termui_flutter.dart';
 const String castPrimaryFontFamily = 'Cascadia Mono';
 
 const String _mesloFontFamily = 'MesloLGS NF';
+
+/// Bundled monospace font families selectable as primary terminal fonts.
+const List<String> bundledSelectableFontFamilies = <String>[
+  castPrimaryFontFamily,
+  _mesloFontFamily,
+];
+
+/// Returns the canonical bundled font family name matching [family]
+/// case-insensitively, or `null` when [family] is not a bundled selectable font.
+String? matchBundledFontFamily(String family) {
+  final lower = family.toLowerCase();
+  for (final bundled in bundledSelectableFontFamilies) {
+    if (bundled.toLowerCase() == lower) return bundled;
+  }
+  return null;
+}
+
 const String _symbolsNerdFontFamily = 'Symbols Nerd Font Mono';
 const String _notoColorEmojiFontFamily = 'Noto Color Emoji';
 const String _segoeUiEmojiFontFamily = 'Segoe UI Emoji';
@@ -129,6 +146,29 @@ List<({String family, String assetPath})> resolveRuntimeOnlyBundledFontsToLoad({
 /// Fallback monospace, symbol, and color emoji font families for the active
 /// platform.
 List<String> get castFallbackFontFamilies => resolveCastFallbackFontFamilies();
+
+/// Resolves the fallback font chain for a terminal pane using [primaryFamily],
+/// placing [castPrimaryFontFamily] ahead of Nerd Font and emoji fallbacks when
+/// [primaryFamily] differs from [castPrimaryFontFamily] and deduplicating
+/// [primaryFamily].
+List<String> resolveCastFontFallbackChain(
+  String primaryFamily, {
+  TargetPlatform? platform,
+  bool? isWeb,
+}) {
+  final baseFallback = resolveCastFallbackFontFamilies(
+    platform: platform,
+    isWeb: isWeb,
+  );
+  final normalizedPrimary = primaryFamily.trim();
+  return List<String>.unmodifiable(<String>[
+    if (normalizedPrimary.isNotEmpty &&
+        normalizedPrimary != castPrimaryFontFamily)
+      castPrimaryFontFamily,
+    for (final family in baseFallback)
+      if (family != normalizedPrimary) family,
+  ]);
+}
 
 Future<void>? _loadFontsFuture;
 Future<void>? _loadRuntimeFontsFuture;

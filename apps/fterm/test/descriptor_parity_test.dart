@@ -11,6 +11,9 @@ import 'package:fterm/src/commands/fterm_descriptor_models.dart';
 import 'package:fterm/src/commands/fterm_shortcut_spec.dart';
 import 'package:fterm/src/commands/settings_descriptors.dart';
 import 'package:fterm/src/commands/shortcut_catalog.dart';
+import 'package:fterm/src/font_loader.dart' show castPrimaryFontFamily;
+import 'package:fterm/src/fonts/google_font_service.dart';
+import 'package:fterm/src/fonts/system_font_models.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/perf/fterm_trace_recorder.dart';
 import 'package:fterm/src/perf/trace_exporter.dart';
@@ -19,6 +22,7 @@ import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/fterm_shortcut_dispatcher.dart';
 import 'package:fterm/src/ui/palette/palette_command_registry.dart';
+import 'package:fterm/src/ui/palette/palette_models.dart' show PaletteItem;
 import 'package:fterm/src/ui/settings/fterm_keyboard_settings_tab.dart';
 import 'package:fterm/src/ui/settings/fterm_settings_overlay.dart';
 import 'package:fterm/src/ui/settings/settings_catalog.dart';
@@ -164,6 +168,7 @@ FtermWorkspaceController _createWorkspace({
   bool supportsUpdates = true,
   FtermTraceRecorder? traceRecorder,
   Set<String> enabledFeatures = const <String>{},
+  GoogleFontService? googleFontService,
 }) {
   final transport = WsClientTransport(
     serverUri: CastLaunchConfig.defaultServerUri,
@@ -186,7 +191,29 @@ FtermWorkspaceController _createWorkspace({
     traceRecorder: traceRecorder,
     updateService: _StubUpdateService(isSupportedDesktop: supportsUpdates),
     enabledFeatures: enabledFeatures,
+    googleFontService: googleFontService,
   );
+}
+
+final class _StubGoogleFontService implements GoogleFontService {
+  const _StubGoogleFontService();
+
+  @override
+  List<FontCatalogEntry> listAvailableFonts() => const <FontCatalogEntry>[
+    FontCatalogEntry(
+      family: 'Fira Code',
+      source: FtermFontSource.google,
+      isMonospace: true,
+    ),
+  ];
+
+  @override
+  Future<ResolvedTerminalFont> loadFamily(String family) async =>
+      ResolvedTerminalFont(
+        displayFamily: family,
+        source: FtermFontSource.google,
+        primaryFontFamily: '${family}_regular',
+      );
 }
 
 KeyDownEvent _keyDown(LogicalKeyboardKey key, {String? character}) =>
@@ -374,6 +401,11 @@ void main() {
 
         final runtimeCoverageMatchers = <String, bool Function(Set<String>)>{
           'themes-preset': (s) => s.any((id) => id.startsWith('theme.preset.')),
+          'typography-font-family': (s) =>
+              s.contains('appearance.font_family.choose') &&
+              s.contains('appearance.font_family.reset') &&
+              s.contains('appearance.font_family.cascadia_mono') &&
+              s.contains('appearance.font_family.meslolgs_nf'),
           'themes-wallpaper': (s) => s.contains('appearance.wallpaper_set'),
           'shaders-actions': (s) => s.contains('shader.new_editor_tab'),
           'shaders-bg-chain': (s) => s.contains('shader.preset.wallpaper_wave'),
@@ -426,6 +458,7 @@ void main() {
         final expectedLabel = switch (section) {
           .interface => 'Interface',
           .themes => 'Themes',
+          .typography => 'Typography',
           .shaders => 'Shaders',
           .keyboard => 'Keyboard',
           .shell => 'Shell',
@@ -1743,5 +1776,73 @@ void main() {
         expect(fired, equals(1));
       },
     );
+
+    test('typography-font-family palette commands execute and reflect active font state', () async {
+      final ws = _createWorkspace(
+        googleFontService: const _StubGoogleFontService(),
+      );
+      addTearDown(ws.dispose);
+      final ctx = PaletteContext(
+        workspace: ws,
+        isWeb: false,
+        platform: .linux,
+        isDesktopHost: true,
+        supportsUpdates: true,
+      );
+
+      PaletteItem findCommand(String id) =>
+          buildPaletteCommands(ctx).firstWhere((item) => item.id == id);
+
+      final initialChoose = findCommand('appearance.font_family.choose');
+      expect(initialChoose.subtitle, equals('Cascadia Mono (Bundled)'));
+      expect(
+        findCommand('appearance.font_family.cascadia_mono').activeBadge,
+        equals('Active'),
+      );
+      expect(
+        findCommand('appearance.font_family.meslolgs_nf').activeBadge,
+        isNull,
+      );
+      expect(
+        findCommand('appearance.font_family.reset').subtitle,
+        equals('Using default ($castPrimaryFontFamily)'),
+      );
+
+      await findCommand('appearance.font_family.meslolgs_nf').onExecute!();
+      expect(ws.effectiveFontFamily, equals('MesloLGS NF'));
+      expect(ws.activeFontSource, equals(FtermFontSource.bundled));
+      expect(
+        findCommand('appearance.font_family.meslolgs_nf').activeBadge,
+        equals('Active'),
+      );
+      expect(
+        findCommand('appearance.font_family.reset').subtitle,
+        equals('Current: MesloLGS NF'),
+      );
+
+      await ws.selectFont('Consolas', source: .system);
+      expect(
+        findCommand('appearance.font_family.choose').subtitle,
+        equals('Consolas (System)'),
+      );
+
+      await ws.selectFont('Fira Code', source: .google);
+      expect(
+        findCommand('appearance.font_family.choose').subtitle,
+        equals('Fira Code (Google)'),
+      );
+
+      await findCommand('appearance.font_family.reset').onExecute!();
+      expect(ws.preferences.fontFamily, isNull);
+      expect(ws.effectiveFontFamily, equals(castPrimaryFontFamily));
+      expect(ws.activeFontSource, equals(FtermFontSource.bundled));
+
+      await findCommand('appearance.font_family.choose').onExecute!();
+      expect(ws.activeOverlay, equals(FtermOverlay.settings));
+      expect(
+        ws.consumeRequestedSettingsSection(),
+        equals(FtermSettingsSection.typography),
+      );
+    });
   });
 }

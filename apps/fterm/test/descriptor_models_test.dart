@@ -988,8 +988,8 @@ void main() {
         FtermSliderSettingDescriptor(
           id: 'slider.custom_widget',
           paletteId: 'appearance.font_size',
-          section: .themes,
-          panelId: 'themes-typography',
+          section: .typography,
+          panelId: 'typography-font',
           panelTitle: 'Typography',
           label: 'Font Size',
           paletteCategory: 'Appearance',

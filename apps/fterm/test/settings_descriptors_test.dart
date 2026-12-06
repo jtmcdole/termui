@@ -353,7 +353,7 @@ void main() {
       );
 
       final fontSize =
-          settingDescriptorById('themes-font-size')!
+          settingDescriptorById('typography-font-size')!
               as FtermSliderSettingDescriptor;
       expect(fontSize.usesCustomSettingsWidget, isTrue);
       expect(fontSize.sliderKey, isNull);

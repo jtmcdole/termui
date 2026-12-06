@@ -159,9 +159,40 @@ class MainFlutterWindow: NSWindow {
       let pasteboard = NSPasteboard.general
       pasteboard.clearContents()
       result(pasteboard.writeObjects([item]))
+    case "listSystemFonts":
+      result(querySystemFonts())
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  private func isFontFamilyMonospace(_ family: String) -> Bool {
+    guard let members = NSFontManager.shared.availableMembers(ofFontFamily: family) else {
+      return false
+    }
+    for member in members {
+      guard member.count >= 4, let rawTraits = (member[3] as? NSNumber)?.uintValue else {
+        continue
+      }
+      if NSFontTraitMask(rawValue: rawTraits).contains(.fixedPitchFontMask) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func querySystemFonts() -> [[String: Any]] {
+    var results: [[String: Any]] = []
+    for family in NSFontManager.shared.availableFontFamilies {
+      guard !family.isEmpty, !family.hasPrefix(".") else {
+        continue
+      }
+      results.append([
+        "family": family,
+        "monospace": isFontFamilyMonospace(family),
+      ])
+    }
+    return results
   }
 
   private func registerWindowGeometryObservers() {
