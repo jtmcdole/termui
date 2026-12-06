@@ -396,19 +396,22 @@ void main() {
         expect(env.workspace.activeOverlay, equals(FtermOverlay.whatsNew));
         expect(find.text("What's New in v0.3.0"), findsOneWidget);
         expect(
+          find.text('Custom Bundled, System & Google Fonts'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('In-App TLS, Custom CA Trust & Live Tokens'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Linux Desktop Integration, Remote Shells & 16 MP Kitty'),
+          findsOneWidget,
+        );
+        expect(
           find.text('Companion Binary Upgrades & Downloads'),
           findsOneWidget,
         );
-        expect(
-          find.text('Remote Kitty Graphics & Animations (v10)'),
-          findsOneWidget,
-        );
-        expect(find.text('Expanded Kitty Protocol Support'), findsOneWidget);
         expect(find.text('VS Code-Style Command Palette'), findsOneWidget);
-        expect(
-          find.text('Blender-Style Settings Overhaul & Live Search'),
-          findsOneWidget,
-        );
         expect(env.workspace.shouldShowWhatsNewPill, isFalse);
         expect(
           find.byKey(const ValueKey('fterm-whats-new-pill')),
