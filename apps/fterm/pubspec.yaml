@@ -13,6 +13,7 @@ dependencies:
   clock: ^1.1.2
   crypto: ^3.0.8
   ffi: ^2.2.0
+  file_selector: ^1.0.0
   flutter:
     sdk: flutter
   hierarchical_state_machine: ^2.4.0

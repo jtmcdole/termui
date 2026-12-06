@@ -644,7 +644,7 @@ TERMUI_CAST_TLS_CA="$HOME/.config/termui_cast/tls/ca.pem" \
   fterm --server wss://192.168.1.50:8420/v1/client
 ```
 
-You can also enter these settings in the desktop `fterm` Connect dialog. Set the server URL to `wss://192.168.1.50:8420/v1/client`, fill in your tokens, and set **Custom TLS CA Certificate Path (optional, wss://)** to `~/.config/termui_cast/tls/ca.pem`. Desktop `fterm` saves this path in `settings.json` and forwards it automatically when you press `Ctrl+\ b` to share a local pane over `wss://`.
+You can also enter these settings in the desktop `fterm` Connect dialog. Set the server URL to `wss://192.168.1.50:8420/v1/client`, fill in your tokens, and click **Browse** next to **Custom TLS CA Certificate (optional, wss://)** to pick `ca.pem` (or enter `~/.config/termui_cast/tls/ca.pem`). Desktop `fterm` saves this path in `settings.json` and forwards it automatically when you press `Ctrl+\ b` to share a local pane over `wss://`.
 
 For `fterm` Web in Chrome or another browser, browser WASM cannot read a local `.pem` file path. Trust `ca.pem` in your operating system certificate store (for example with `mkcert -install`) before visiting `https://192.168.1.50:8420/`.
 

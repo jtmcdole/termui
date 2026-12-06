@@ -134,7 +134,7 @@ TERMUI_CAST_TLS_CA="$HOME/.config/termui_cast/tls/ca.pem" \
 flutter run -d macos
 ```
 
-You can also open **Connect to Relay** and fill in **Custom TLS CA Certificate Path**. `fterm` saves the path in `settings.json` and forwards it when you share a local pane with `Ctrl+\ b` over `wss://`. On Web, browsers rely on the OS certificate store instead of a local `.pem` path.
+You can also open **Connect to Relay**, click **Browse** next to **Custom TLS CA Certificate** to select `ca.pem` (or type the path directly), and connect. `fterm` saves the path in `settings.json` and forwards it when you share a local pane with `Ctrl+\ b` over `wss://`. On Web, browsers rely on the OS certificate store instead of a local `.pem` path.
 
 ## Build and Test
 

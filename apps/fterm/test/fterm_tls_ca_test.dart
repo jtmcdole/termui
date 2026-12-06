@@ -618,6 +618,10 @@ void main() {
           find.byKey(const ValueKey('connect-tls-ca-field')),
           findsNothing,
         );
+        expect(
+          find.byKey(const ValueKey('connect-tls-ca-browse')),
+          findsNothing,
+        );
 
         await tester.enterText(
           find.byKey(const ValueKey('connect-url-field')),
@@ -633,6 +637,161 @@ void main() {
 
         await tester.pumpWidget(const SizedBox.shrink());
         await settleCastApp(tester);
+      },
+    );
+
+    testWidgets(
+      'Browse file picker populates, cancels cleanly, clears, guards re-entry, and surfaces errors',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(760, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final storage = _InMemorySettingsStorage();
+        final harness = AppThreeWayWsHarness();
+        addTearDown(harness.dispose);
+        final desktopDriver = _FakeDesktopHostDriver();
+
+        final initialDirs = <String?>[];
+        Future<String?> Function({String? initialDirectory}) nextPickHandler =
+            ({String? initialDirectory}) async =>
+                r'C:\Users\john\certs\lan-ca.pem';
+
+        late FtermWorkspaceController ws;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(
+              serverUri: Uri.parse('wss://relay.lan:8420/v1/client'),
+              token: 'viewer-tok',
+              promptForConnection: true,
+            ),
+            channelFactory: harness.openClientChannel,
+            localHostDriver: desktopDriver,
+            audioControllerFactory: () =>
+                FtermAudioController(requireUserGesture: false),
+            settingsStorage: storage,
+            onPickTlsCaFile: ({String? initialDirectory}) {
+              initialDirs.add(initialDirectory);
+              return nextPickHandler(initialDirectory: initialDirectory);
+            },
+            onWorkspaceCreated: (controller) => ws = controller,
+            deferStartupForWindowBoundsOverride: false,
+          ),
+        );
+        await settleCastApp(tester);
+
+        ws.setOverlay(FtermOverlay.connect);
+        await tester.pump();
+
+        final caFieldFinder = find.byKey(
+          const ValueKey('connect-tls-ca-field'),
+        );
+        final browseFinder = find.byKey(
+          const ValueKey('connect-tls-ca-browse'),
+        );
+        final clearFinder = find.byKey(const ValueKey('connect-tls-ca-clear'));
+
+        expect(browseFinder, findsOneWidget);
+        expect(clearFinder, findsNothing);
+
+        // 1. Pick Windows CA file path from empty field (initialDirectory == null).
+        await tester.tap(browseFinder);
+        await tester.pumpAndSettle();
+        expect(initialDirs, equals(<String?>[null]));
+        expect(
+          tester.widget<TextField>(caFieldFinder).controller?.text,
+          equals(r'C:\Users\john\certs\lan-ca.pem'),
+        );
+        expect(clearFinder, findsOneWidget);
+
+        // 2. Second browse passes parent directory; canceling (null) preserves existing path.
+        nextPickHandler = ({String? initialDirectory}) async => null;
+        await tester.tap(browseFinder);
+        await tester.pumpAndSettle();
+        expect(initialDirs.last, equals(r'C:\Users\john\certs'));
+        expect(
+          tester.widget<TextField>(caFieldFinder).controller?.text,
+          equals(r'C:\Users\john\certs\lan-ca.pem'),
+        );
+
+        // 3. Picker errors surface in overlay banner without crashing.
+        nextPickHandler = ({String? initialDirectory}) async =>
+            throw StateError('dialog failed');
+        await tester.tap(browseFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Failed to select CA file:'),
+          findsOneWidget,
+        );
+
+        // 4. Tilde paths omit initialDirectory; POSIX paths extract POSIX dirname.
+        await tester.enterText(caFieldFinder, '~/tls/ca.pem');
+        await tester.pump();
+        nextPickHandler = ({String? initialDirectory}) async =>
+            '/etc/ssl/custom-ca.pem';
+        await tester.tap(browseFinder);
+        await tester.pumpAndSettle();
+        expect(initialDirs.last, isNull);
+        expect(
+          tester.widget<TextField>(caFieldFinder).controller?.text,
+          equals('/etc/ssl/custom-ca.pem'),
+        );
+
+        // 5. Re-entry guard ignores double taps while picker is pending and handles unmount.
+        final pendingPick = Completer<String?>();
+        nextPickHandler = ({String? initialDirectory}) => pendingPick.future;
+        final callsBefore = initialDirs.length;
+        await tester.tap(browseFinder);
+        await tester.pump();
+        await tester.tap(browseFinder);
+        await tester.pump();
+        expect(initialDirs.length, equals(callsBefore + 1));
+        expect(initialDirs.last, equals('/etc/ssl'));
+        pendingPick.complete('/picked/final-ca.pem');
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(caFieldFinder).controller?.text,
+          equals('/picked/final-ca.pem'),
+        );
+
+        // 6. Clear button clears the CA field and hides itself.
+        await tester.tap(clearFinder);
+        await tester.pump();
+        expect(
+          tester.widget<TextField>(caFieldFinder).controller?.text,
+          isEmpty,
+        );
+        expect(clearFinder, findsNothing);
+
+        // 7. Pick again and Connect persists the selected CA path.
+        nextPickHandler = ({String? initialDirectory}) async =>
+            '/picked/persisted-ca.pem';
+        await tester.tap(browseFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await settleCastApp(tester);
+
+        expect(ws.activeOverlay, equals(FtermOverlay.none));
+        expect(ws.activeTlsCaPath, equals('/picked/persisted-ca.pem'));
+        expect(
+          ws.repository.transport.tlsCaPath,
+          equals('/picked/persisted-ca.pem'),
+        );
+        expect(
+          loadStoredRelayCredentials(storage).tlsCaPath,
+          equals('/picked/persisted-ca.pem'),
+        );
+
+        // 8. Unmounting while a picker future is in flight does not throw on late completion.
+        ws.setOverlay(FtermOverlay.connect);
+        await tester.pump();
+        final latePick = Completer<String?>();
+        nextPickHandler = ({String? initialDirectory}) => latePick.future;
+        await tester.tap(browseFinder);
+        await tester.pump();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settleCastApp(tester);
+        latePick.complete('/ignored/late-ca.pem');
+        await tester.pump();
       },
     );
   });
