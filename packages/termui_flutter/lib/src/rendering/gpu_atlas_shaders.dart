@@ -224,7 +224,22 @@ void main() {
 }
 ''';
 
-  /// Impeller (`flutter_gpu`) GLSL 460 instanced atlas fragment shader.
+  /// Impeller shader bundle vertex shader entry name for RGB24 -> RGBA32 GPU unpack.
+  static const String impellerRgb24UnpackVertexName = 'Rgb24UnpackVertex';
+
+  /// Impeller shader bundle fragment shader entry name for RGB24 -> RGBA32 GPU unpack.
+  static const String impellerRgb24UnpackFragmentName = 'Rgb24UnpackFragment';
+
+  /// Reflected uniform block name for the RGB24 GPU unpack shader (`vec4 u_dims`).
+  static const String rgb24UnpackUniformBlockName = 'Rgb24UnpackUniforms';
+
+  /// Sampler uniform name for the packed RGB24 staging texture.
+  static const String rgb24UnpackSamplerName = 'u_packed_rgb';
+
+  /// Byte size of the Impeller `std140` `Rgb24UnpackUniforms` UBO (`vec4`).
+  static const int rgb24UnpackUniformByteLength = 16;
+
+  /// Impeller (`flutter_gpu`) GLSL 460 fragment shader.
   static const String impellerFragmentSource =
       '''
 #version 460 core
@@ -243,6 +258,90 @@ void main() {
     return;
   }
   out_frag_color = texture($atlasSamplerName, v_uv) * v_color;
+}
+''';
+
+  /// Impeller (`flutter_gpu`) GLSL 460 vertex shader for fullscreen RGB24 -> RGBA32
+  /// GPU texture unpacking using the shared `[0, 1]^2` unit quad.
+  static const String impellerRgb24UnpackVertexSource =
+      '''
+#version 460 core
+
+layout(location = 0) in vec2 $attrCorner;
+
+layout(location = 0) out vec2 v_uv;
+
+void main() {
+  vec2 ndc = vec2($attrCorner.x * 2.0 - 1.0, 1.0 - $attrCorner.y * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+  v_uv = $attrCorner;
+}
+''';
+
+  /// Impeller (`flutter_gpu`) GLSL 460 fragment shader that unpacks tightly
+  /// packed 24-bit RGB bytes stored in an `r8g8b8a8UNormInt` staging texture
+  /// (`u_packed_rgb`) into opaque RGBA32 (`alpha = 1.0`).
+  ///
+  /// `u_dims` encodes `(dstWidth, dstHeight, packedWidth, packedShift)`:
+  /// - `packedShift == 0`: row-aligned fast path (`(dstWidth & 3) == 0`),
+  ///   zero integer division/modulo.
+  /// - `packedShift > 0`: power-of-2 linear packing (`packedWidth = 1 << shift`,
+  ///   `shift` in `11..13`), replacing div/mod with single-cycle bitops.
+  ///
+  /// Both `w0` and clamped `w1` `texelFetch`es are hoisted concurrently and
+  /// selected branchlessly to avoid wavefront/warp divergence across 4-pixel
+  /// RGB24 lane cycles.
+  static const String impellerRgb24UnpackFragmentSource =
+      '''
+#version 460 core
+
+layout(set = 0, binding = 0, std140) uniform $rgb24UnpackUniformBlockName {
+  vec4 u_dims;
+};
+
+layout(set = 0, binding = 1) uniform sampler2D $rgb24UnpackSamplerName;
+
+layout(location = 0) in vec2 v_uv;
+
+layout(location = 0) out vec4 out_frag_color;
+
+void main() {
+  uint dstW = uint(u_dims.x);
+  uint dstH = uint(u_dims.y);
+  uint packedW = uint(u_dims.z);
+  uint shift = uint(u_dims.w);
+  uint px = clamp(uint(floor(v_uv.x * u_dims.x)), 0u, dstW - 1u);
+  uint py = clamp(uint(floor(v_uv.y * u_dims.y)), 0u, dstH - 1u);
+
+  ivec2 c0;
+  ivec2 c1;
+  uint lane;
+  if (shift == 0u) {
+    uint rowByte = px * 3u;
+    uint tx0 = rowByte >> 2u;
+    uint tx1 = min(tx0 + 1u, packedW - 1u);
+    lane = rowByte & 3u;
+    c0 = ivec2(int(tx0), int(py));
+    c1 = ivec2(int(tx1), int(py));
+  } else {
+    uint byteIdx = (py * dstW + px) * 3u;
+    uint t0 = byteIdx >> 2u;
+    uint lastTexel = ((dstW * dstH * 3u + 3u) >> 2u) - 1u;
+    uint t1 = min(t0 + 1u, lastTexel);
+    uint mask = (1u << shift) - 1u;
+    lane = byteIdx & 3u;
+    c0 = ivec2(int(t0 & mask), int(t0 >> shift));
+    c1 = ivec2(int(t1 & mask), int(t1 >> shift));
+  }
+
+  vec4 w0 = texelFetch($rgb24UnpackSamplerName, c0, 0);
+  vec4 w1 = texelFetch($rgb24UnpackSamplerName, c1, 0);
+
+  bool odd = (lane & 1u) != 0u;
+  vec3 lo = odd ? w0.gba : w0.rgb;
+  vec3 hi = odd ? vec3(w0.a, w1.r, w1.g) : vec3(w0.b, w0.a, w1.r);
+  vec3 rgb = ((lane & 2u) == 0u) ? lo : hi;
+  out_frag_color = vec4(rgb, 1.0);
 }
 ''';
 }

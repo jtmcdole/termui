@@ -2233,7 +2233,172 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(cache.cachedBytes, equals(16));
     });
 
-    test('KittyTextureRecyclePool enforces frame quarantine, storage-mode isolation, bounds, and cache onEvict reuse', () async {
+    test('FlutterGpuShaderBackend.packRgb24ForGpuStaging handles aligned zero-copy and odd widths', () {
+      // Width divisible by 4 -> exact zero-copy (width * 3 ~/ 4) x height.
+      final alignedRgb = Uint8List.fromList(
+        List<int>.generate(4 * 2 * 3, (i) => i + 1),
+      );
+      final aligned = FlutterGpuShaderBackend.packRgb24ForGpuStaging(
+        4,
+        2,
+        alignedRgb,
+      );
+      expect(aligned.packedWidth, equals(3));
+      expect(aligned.packedHeight, equals(2));
+      expect(aligned.packedShift, equals(0));
+      expect(aligned.bytes.lengthInBytes, equals(24));
+      // Mutating source proves zero-copy view over alignedRgb.
+      alignedRgb[0] = 0xAB;
+      expect(aligned.bytes.getUint8(0), equals(0xAB));
+
+      // Odd width (5 x 3 = 45 bytes -> 12 texels = 48 bytes) pads tail safely.
+      final oddRgb = Uint8List.fromList(
+        List<int>.generate(5 * 3 * 3, (i) => (i * 7 + 3) & 0xFF),
+      );
+      final odd = FlutterGpuShaderBackend.packRgb24ForGpuStaging(5, 3, oddRgb);
+      expect(odd.packedWidth, equals(12));
+      expect(odd.packedHeight, equals(1));
+      expect(odd.packedShift, equals(11));
+      expect(odd.bytes.lengthInBytes, equals(48));
+      final oddView = odd.bytes.buffer.asUint8List(
+        odd.bytes.offsetInBytes,
+        odd.bytes.lengthInBytes,
+      );
+      expect(oddView.sublist(0, 45), equals(oddRgb));
+      expect(oddView.sublist(45), equals(const <int>[0, 0, 0]));
+
+      // Large odd dimensions (e.g. 5001 x 5001) must scale packedWidth as a
+      // power of 2 up to 8192 so packedHeight stays <= 8192 (maxTextureDimension2D).
+      final largeOddRgb = Uint8List(5001 * 5001 * 3);
+      final largeOdd = FlutterGpuShaderBackend.packRgb24ForGpuStaging(
+        5001,
+        5001,
+        largeOddRgb,
+      );
+      expect(largeOdd.packedWidth, equals(8192));
+      expect(largeOdd.packedShift, equals(13));
+      expect(largeOdd.packedHeight, lessThanOrEqualTo(8192));
+    });
+
+    test('KittyTextureUploadCache resolves image-less formatRgb24 quads via uploadRawRgb24 and slot eviction', () {
+      final cache = KittyTextureUploadCache<String>(
+        initialCapacity: 4,
+        maxBytes: 1024,
+      );
+      final key1 = Object();
+      final key2 = Object();
+      final rgb1 = Uint8List.fromList(
+        List<int>.generate(4 * 2 * 3, (i) => i & 0xFF),
+      );
+      final rgb2 = Uint8List.fromList(
+        List<int>.generate(4 * 2 * 3, (i) => (i + 50) & 0xFF),
+      );
+      var rgbUploads = 0;
+      var rgbaUploads = 0;
+
+      GpuKittyQuad makeRgbQuad(Object key, Uint8List rgb) => GpuKittyQuad(
+        rawRgbaPixels: rgb,
+        rawPixelFormat: 24,
+        pixelWidth: 4,
+        pixelHeight: 2,
+        rawPixelCacheKey: key,
+        cacheSlot: 'slot-1',
+        dstX: 0,
+        dstY: 0,
+        dstWidth: 4,
+        dstHeight: 2,
+        u0: 0,
+        v0: 0,
+        u1: 1,
+        v1: 1,
+      );
+
+      final q1 = makeRgbQuad(key1, rgb1);
+      final res1 = cache.resolveQuads(
+        <GpuKittyQuad>[q1],
+        uploadRawRgba: (w, h, bytes) {
+          rgbaUploads++;
+          return 'rgba';
+        },
+        uploadRawRgb24: (w, h, rgb) {
+          rgbUploads++;
+          expect(w, equals(4));
+          expect(h, equals(2));
+          expect(identical(rgb, rgb1), isTrue);
+          return 'tex-$rgbUploads';
+        },
+      );
+      expect(res1, equals(const <String>['tex-1']));
+      expect(rgbUploads, equals(1));
+      expect(rgbaUploads, equals(0));
+      expect(cache.contains(key1), isTrue);
+      expect(cache.cachedBytes, equals(4 * 2 * 4));
+
+      // Second frame with same key hits cache without re-uploading.
+      final res1Hit = cache.resolveQuads(
+        <GpuKittyQuad>[q1],
+        uploadRawRgba: (_, _, _) => 'unexpected',
+        uploadRawRgb24: (_, _, _) {
+          rgbUploads++;
+          return 'unexpected';
+        },
+      );
+      expect(res1Hit, equals(const <String>['tex-1']));
+      expect(rgbUploads, equals(1));
+
+      // Replacing same cacheSlot evicts key1 and uploads key2.
+      final q2 = makeRgbQuad(key2, rgb2);
+      final res2 = cache.resolveQuads(
+        <GpuKittyQuad>[q2],
+        uploadRawRgba: (_, _, _) => 'unexpected',
+        uploadRawRgb24: (_, _, _) {
+          rgbUploads++;
+          return 'tex-$rgbUploads';
+        },
+      );
+      expect(res2, equals(const <String>['tex-2']));
+      expect(cache.contains(key1), isFalse);
+      expect(cache.contains(key2), isTrue);
+      expect(cache.length, equals(1));
+
+      // When uploadRawRgb24 is omitted, resolves via CPU expand + uploadRawRgba.
+      final cpuCache = KittyTextureUploadCache<String>(
+        initialCapacity: 2,
+        maxBytes: 1024,
+      );
+      final cpuRes = cpuCache.resolveQuads(
+        <GpuKittyQuad>[q1],
+        uploadRawRgba: (w, h, bytes) {
+          expect(w, equals(4));
+          expect(h, equals(2));
+          expect(bytes.lengthInBytes, equals(4 * 2 * 4));
+          expect(bytes.getUint8(3), equals(255));
+          return 'cpu-expanded';
+        },
+      );
+      expect(cpuRes, equals(const <String>['cpu-expanded']));
+    });
+
+    test('impellerc compiles GpuAtlasShaders RGB24 unpack vertex and fragment bundle', () async {
+      final compiler = ImpellercCompiler();
+      if (!compiler.isAvailable) return;
+      final bundle = await compiler.compileRawBundle(
+        vertexGlsl: GpuAtlasShaders.impellerRgb24UnpackVertexSource,
+        fragmentGlsl: GpuAtlasShaders.impellerRgb24UnpackFragmentSource,
+        vertexEntryName: GpuAtlasShaders.impellerRgb24UnpackVertexName,
+        fragmentEntryName: GpuAtlasShaders.impellerRgb24UnpackFragmentName,
+        shaderId: 'direct_gpu_rgb24_unpack_test',
+        useCache: false,
+      );
+      expect(
+        ImpellercCompiler.isValidShaderBundleBytes(
+          bundle.buffer.asUint8List(bundle.offsetInBytes, bundle.lengthInBytes),
+        ),
+        isTrue,
+      );
+    });
+
+    test('KittyTextureRecyclePool enforces frame quarantine, storage-mode isolation, bounds, and cache onEvict reuse', () {
       final pool = KittyTextureRecyclePool<String>(
         safeFrameDelay: 3,
         maxEntries: 3,
@@ -2253,6 +2418,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         throwsRangeError,
       );
 
+      // Retire a 2x2 devicePrivate texture (16 bytes) at epoch 0.
       pool.retire('dp-1', width: 2, height: 2, isDevicePrivate: true);
       expect(pool.quarantinedCount, equals(1));
       expect(pool.readyCount, equals(0));
@@ -2264,7 +2430,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       pool.advanceEpoch();
       expect(pool.acquire(2, 2, isDevicePrivate: true), isNull);
 
-      // Epoch 3 promotes dp-1; must only match exact dims & storage mode.
+      // Epoch 3 promotes dp-1 to ready; must only match exact dims & storage mode.
       pool.advanceEpoch();
       expect(pool.quarantinedCount, equals(0));
       expect(pool.readyCount, equals(1));
@@ -2278,21 +2444,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       pool.retire('huge', width: 8, height: 8, isDevicePrivate: true);
       expect(pool.length, equals(0));
 
-      // Integration with KittyTextureUploadCache.onEvict: steady-state slot
-      // replacement reuses textures after safeFrameDelay epochs.
-      Future<ui.Image> makeImg() async {
-        final recorder = ui.PictureRecorder();
-        ui.Canvas(recorder).drawRect(
-          const ui.Rect.fromLTWH(0, 0, 2, 2),
-          ui.Paint()..color = const ui.Color(0xFFFFFFFF),
-        );
-        final picture = recorder.endRecording();
-        final img = await picture.toImage(2, 2);
-        picture.dispose();
-        addTearDown(img.dispose);
-        return img;
-      }
-
+      // End-to-end integration with KittyTextureUploadCache.onEvict:
+      // steady-state slot replacement reuses textures after safeFrameDelay frames.
       final recycle = KittyTextureRecyclePool<String>(
         safeFrameDelay: 3,
         maxEntries: 4,
@@ -2302,16 +2455,18 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         initialCapacity: 4,
         maxBytes: 1024,
         onEvict: (tex) =>
-            recycle.retire(tex, width: 2, height: 2, isDevicePrivate: false),
+            recycle.retire(tex, width: 2, height: 2, isDevicePrivate: true),
       );
       var allocated = 0;
-      final rgba = Uint8List(2 * 2 * 4)..fillRange(0, 2 * 2 * 4, 255);
+      final rgb = Uint8List(2 * 2 * 3);
       for (var frame = 0; frame < 8; frame++) {
         recycle.advanceEpoch();
-        final img = await makeImg();
         final quad = GpuKittyQuad(
-          image: img,
-          rawRgbaPixels: rgba,
+          rawRgbaPixels: rgb,
+          rawPixelFormat: 24,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          rawPixelCacheKey: Object(),
           cacheSlot: 'pan-slot',
           dstX: 0,
           dstY: 0,
@@ -2324,8 +2479,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         );
         final resolved = cache.resolveQuads(
           <GpuKittyQuad>[quad],
-          uploadRawRgba: (w, h, _) =>
-              recycle.acquire(w, h, isDevicePrivate: false) ??
+          uploadRawRgba: (_, _, _) => 'unexpected',
+          uploadRawRgb24: (w, h, _) =>
+              recycle.acquire(w, h, isDevicePrivate: true) ??
               'tex-${++allocated}',
         );
         expect(resolved, hasLength(1));
@@ -2333,7 +2489,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       // Only 4 textures allocated across 8 pan frames (frames 4..7 reused).
       expect(allocated, equals(4));
 
-      // clear() drops retained entries without firing onEvict.
+      // clear() drops all retained textures without invoking onEvict.
       final prevLen = recycle.length;
       cache.clear();
       expect(recycle.length, equals(prevLen));

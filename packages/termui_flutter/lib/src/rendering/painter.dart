@@ -669,8 +669,13 @@ final class TuiAtlasPainter extends CustomPainter {
   GpuAtlasQuadBatch stageForGpu(
     Size size,
     double devicePixelRatio,
-    GpuAtlasBatchBuilder builder,
-  ) {
+    GpuAtlasBatchBuilder builder, {
+    bool allowDirectRawRgb24 = false,
+    Map<(KittyImageRegistry, int), KittyImageData> kittyRawRgb24ById =
+        const <(KittyImageRegistry, int), KittyImageData>{},
+    Map<KittyImageRegistry, KittyImageData> kittyFallbackRawRgb24 =
+        const <KittyImageRegistry, KittyImageData>{},
+  }) {
     onBeforePaint?.call();
     try {
       final prepared = _prepareStagedFrame(buffer.width, buffer.height);
@@ -695,6 +700,9 @@ final class TuiAtlasPainter extends CustomPainter {
         kittyDecodingImages: kittyDecodingImages,
         kittyFallbackImages: kittyFallbackImages,
         kittyFallbackRgba: kittyFallbackRgba,
+        allowDirectRawRgb24: allowDirectRawRgb24,
+        kittyRawRgb24ById: kittyRawRgb24ById,
+        kittyFallbackRawRgb24: kittyFallbackRawRgb24,
         activePtyCols: activePtyCols,
         activePtyRows: activePtyRows,
         outOfBoundsDimArgb: outOfBoundsDimColor?.toARGB32(),

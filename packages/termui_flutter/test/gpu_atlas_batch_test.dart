@@ -971,6 +971,49 @@ void main() {
         isTrue,
       );
 
+      // Direct RGB24 pending async placeholder holds previous ready raw RGB24
+      // frame without blanking (no ui.Image required).
+      final prevRgb24 = KittyImageData(
+        imageId: 42,
+        pixelWidth: 8,
+        pixelHeight: 8,
+        rgbaPixels: Uint8List(8 * 8 * 3)..fillRange(0, 8 * 8 * 3, 0x7F),
+        gridCols: 2,
+        gridRows: 1,
+        format: KittyImageData.formatRgb24,
+      );
+      final rgb24AsyncFallbackBatch = builder.build(
+        staged: emptyStaged,
+        buffer: asyncBuffer,
+        logicalSize: const ui.Size(80.0, 64.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 8.0,
+        cellHeight: 16.0,
+        atlasPhysWidth: 256.0,
+        atlasPhysHeight: 256.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0xFF000000,
+        stagingGeneration: 17,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        allowDirectRawRgb24: true,
+        kittyFallbackRawRgb24: <KittyImageRegistry, KittyImageData>{
+          asyncRegistry: prevRgb24,
+        },
+      );
+      expect(rgb24AsyncFallbackBatch.hasPendingKittyDecode, isFalse);
+      expect(rgb24AsyncFallbackBatch.kittyQuads, hasLength(1));
+      expect(rgb24AsyncFallbackBatch.kittyQuads.single.image, isNull);
+      expect(
+        identical(
+          rgb24AsyncFallbackBatch.kittyQuads.single.rawRgbaPixels,
+          prevRgb24.rgbaPixels,
+        ),
+        isTrue,
+      );
+
       final uAsyncRegistry = KittyImageRegistry()
         ..registerImage(asyncPlaceholder);
       final uAsyncBuffer = Buffer(10, 4)
@@ -1550,7 +1593,7 @@ void main() {
       // 5. RGB24 format (f=24) resolves rawRgbaPixels from kittyDecodedRgba.
       final rgb24 = Uint8List.fromList(List<int>.filled(8 * 4 * 3, 120));
       final expandedRgba = KittyImageData.expandRgb24ToRgba32(rgb24, 8 * 4);
-      final rgbData = KittyImageData(
+      final decodedRgbData = KittyImageData(
         imageId: 10,
         pixelWidth: 8,
         pixelHeight: 4,
@@ -1559,7 +1602,7 @@ void main() {
         gridRows: 1,
         format: KittyImageData.formatRgb24,
       );
-      registry.registerImage(rgbData);
+      registry.registerImage(decodedRgbData);
       final rgbStaged = StagingBufferSet()
         ..ensureGridCapacity(2, 2)
         ..addFallbackCell(
@@ -1591,15 +1634,63 @@ void main() {
         overhangFgLogical: 0.0,
         defaultBackgroundArgb: 0x00000000,
         stagingGeneration: 2,
-        kittyImages: <KittyImageData, ui.Image>{rgbData: pngImg},
+        kittyImages: <KittyImageData, ui.Image>{decodedRgbData: pngImg},
         kittyImagesById: <(KittyImageRegistry, int), ui.Image>{
           (registry, 10): pngImg,
         },
-        kittyDecodedRgba: <KittyImageData, Uint8List>{rgbData: expandedRgba},
+        kittyDecodedRgba: <KittyImageData, Uint8List>{
+          decodedRgbData: expandedRgba,
+        },
       );
       expect(rgbBatch.kittyQuads, hasLength(1));
       expect(
         identical(rgbBatch.kittyQuads.single.rawRgbaPixels, expandedRgba),
+        isTrue,
+      );
+
+      // 6. allowDirectRawRgb24 emits image-less formatRgb24 quads with a
+      // lightweight Expando cache token (never pinning KittyImageData itself).
+      final rgbBytes = Uint8List.fromList(
+        List<int>.generate(8 * 4 * 3, (i) => i & 0xFF),
+      );
+      final rgbData = KittyImageData(
+        imageId: 11,
+        pixelWidth: 8,
+        pixelHeight: 4,
+        rgbaPixels: rgbBytes,
+        gridCols: 2,
+        gridRows: 1,
+        format: KittyImageData.formatRgb24,
+      );
+      registry.registerImage(rgbData);
+      GpuAtlasQuadBatch buildDirectRgb24() => GpuAtlasBatchBuilder().build(
+        staged: stagePlaceholder(11),
+        buffer: buffer,
+        logicalSize: const ui.Size(40.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 256.0,
+        atlasPhysHeight: 256.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0x00000000,
+        stagingGeneration: 2,
+        kittyImages: const <KittyImageData, ui.Image>{},
+        kittyImagesById: const <(KittyImageRegistry, int), ui.Image>{},
+        allowDirectRawRgb24: true,
+      );
+      final rgbQuad1 = buildDirectRgb24().kittyQuads.single;
+      final rgbQuad2 = buildDirectRgb24().kittyQuads.single;
+      expect(rgbQuad1.image, isNull);
+      expect(rgbQuad1.rawPixelFormat, equals(KittyImageData.formatRgb24));
+      expect(rgbQuad1.effectivePixelWidth, equals(8));
+      expect(rgbQuad1.effectivePixelHeight, equals(4));
+      expect(identical(rgbQuad1.rawRgbaPixels, rgbBytes), isTrue);
+      expect(identical(rgbQuad1.textureCacheKey, rgbData), isFalse);
+      expect(
+        identical(rgbQuad1.textureCacheKey, rgbQuad2.textureCacheKey),
         isTrue,
       );
     });

@@ -45,17 +45,32 @@ final class GpuRegionMaskSlice {
 
 /// A single coalesced Kitty graphics textured quad in physical viewport pixels.
 final class GpuKittyQuad {
-  /// Decoded Kitty GPU image to sample.
-  final ui.Image image;
+  /// Decoded Kitty GPU image to sample, or `null` when uploading raw pixels
+  /// directly (e.g. [KittyImageData.formatRgb24] unpacked on GPU).
+  final ui.Image? image;
 
-  /// Optional CPU-side straight (unpremultiplied) RGBA8888 pixel buffer
-  /// matching [image]'s dimensions (at least `image.width * image.height * 4`
-  /// bytes).
+  /// Optional CPU-side raw pixel buffer matching [effectivePixelWidth] x
+  /// [effectivePixelHeight] in [rawPixelFormat] (`formatRgba32` straight
+  /// RGBA8888 or `formatRgb24` packed RGB888).
   ///
   /// When provided, direct GPU backends may upload pixels synchronously without
   /// reading back [image]. Callers must not mutate the buffer after creating
   /// this quad.
   final Uint8List? rawRgbaPixels;
+
+  /// Kitty pixel format for [rawRgbaPixels] ([KittyImageData.formatRgba32] or
+  /// [KittyImageData.formatRgb24]).
+  final int rawPixelFormat;
+
+  /// Explicit source pixel width when [image] is `null`.
+  final int? pixelWidth;
+
+  /// Explicit source pixel height when [image] is `null`.
+  final int? pixelHeight;
+
+  /// Optional identity key for GPU texture caches when [image] is `null`
+  /// (typically the backing [KittyImageData] instance).
+  final Object? rawPixelCacheKey;
 
   /// Optional immutable key with stable value equality (`==` and `hashCode`)
   /// identifying the logical Kitty image slot (for example, a `(registry,
@@ -89,10 +104,23 @@ final class GpuKittyQuad {
   /// Normalized bottom texture coordinate in `[0, 1]`.
   final double v1;
 
+  /// Source pixel width resolved from [pixelWidth] or [image].
+  int get effectivePixelWidth => pixelWidth ?? image?.width ?? 0;
+
+  /// Source pixel height resolved from [pixelHeight] or [image].
+  int get effectivePixelHeight => pixelHeight ?? image?.height ?? 0;
+
+  /// Stable identity cache key for GPU texture upload caches.
+  Object get textureCacheKey => image ?? rawPixelCacheKey ?? rawRgbaPixels!;
+
   /// Creates an immutable Kitty textured quad descriptor.
   const GpuKittyQuad({
-    required this.image,
+    this.image,
     this.rawRgbaPixels,
+    this.rawPixelFormat = KittyImageData.formatRgba32,
+    this.pixelWidth,
+    this.pixelHeight,
+    this.rawPixelCacheKey,
     this.cacheSlot,
     required this.dstX,
     required this.dstY,
@@ -102,7 +130,14 @@ final class GpuKittyQuad {
     required this.v0,
     required this.u1,
     required this.v1,
-  });
+  }) : assert(
+         image != null ||
+             (rawRgbaPixels != null &&
+                 pixelWidth != null &&
+                 pixelWidth > 0 &&
+                 pixelHeight != null &&
+                 pixelHeight > 0),
+       );
 }
 
 /// Platform-agnostic packed GPU sprite instance batch built from a staged
@@ -417,6 +452,11 @@ final class GpuAtlasBatchBuilder {
         const <KittyImageRegistry, ui.Image>{},
     Map<KittyImageRegistry, Uint8List> kittyFallbackRgba =
         const <KittyImageRegistry, Uint8List>{},
+    bool allowDirectRawRgb24 = false,
+    Map<(KittyImageRegistry, int), KittyImageData> kittyRawRgb24ById =
+        const <(KittyImageRegistry, int), KittyImageData>{},
+    Map<KittyImageRegistry, KittyImageData> kittyFallbackRawRgb24 =
+        const <KittyImageRegistry, KittyImageData>{},
     int? activePtyCols,
     int? activePtyRows,
     int? outOfBoundsDimArgb,
@@ -438,11 +478,14 @@ final class GpuAtlasBatchBuilder {
       activePtyRows,
       outOfBoundsDimArgb,
       composingText.isNotEmpty,
-      kittyImages.length,
-      kittyImagesById.length,
-      kittyDecodingImages.length,
-      kittyFallbackImages.length,
-      kittyRevisionHash,
+      Object.hash(
+        allowDirectRawRgb24,
+        kittyImages.length,
+        kittyImagesById.length,
+        kittyDecodingImages.length,
+        kittyFallbackImages.length,
+        kittyRevisionHash,
+      ),
       buffer.hasTextSizing,
       gridOffset,
     );
@@ -552,6 +595,9 @@ final class GpuAtlasBatchBuilder {
       kittyDecodingImages: kittyDecodingImages,
       kittyFallbackImages: kittyFallbackImages,
       kittyFallbackRgba: kittyFallbackRgba,
+      allowDirectRawRgb24: allowDirectRawRgb24,
+      kittyRawRgb24ById: kittyRawRgb24ById,
+      kittyFallbackRawRgb24: kittyFallbackRawRgb24,
     );
     final directLayers = _collectDirectLayeredKittyQuads(
       buffer: buffer,
@@ -566,6 +612,9 @@ final class GpuAtlasBatchBuilder {
       kittyDecodingImages: kittyDecodingImages,
       kittyFallbackImages: kittyFallbackImages,
       kittyFallbackRgba: kittyFallbackRgba,
+      allowDirectRawRgb24: allowDirectRawRgb24,
+      kittyRawRgb24ById: kittyRawRgb24ById,
+      kittyFallbackRawRgb24: kittyFallbackRawRgb24,
     );
     final fgKittyQuads = directLayers.fgQuads.isEmpty
         ? fallbackResult.kittyQuads
@@ -892,6 +941,9 @@ final class GpuAtlasBatchBuilder {
     required Set<KittyImageData> kittyDecodingImages,
     required Map<KittyImageRegistry, ui.Image> kittyFallbackImages,
     required Map<KittyImageRegistry, Uint8List> kittyFallbackRgba,
+    required bool allowDirectRawRgb24,
+    required Map<(KittyImageRegistry, int), KittyImageData> kittyRawRgb24ById,
+    required Map<KittyImageRegistry, KittyImageData> kittyFallbackRawRgb24,
   }) {
     final count = staged.fallbackCount;
     if (count <= 0) {
@@ -938,6 +990,9 @@ final class GpuAtlasBatchBuilder {
         kittyDecodingImages: kittyDecodingImages,
         kittyFallbackImages: kittyFallbackImages,
         kittyFallbackRgba: kittyFallbackRgba,
+        allowDirectRawRgb24: allowDirectRawRgb24,
+        kittyRawRgb24ById: kittyRawRgb24ById,
+        kittyFallbackRawRgb24: kittyFallbackRawRgb24,
       );
       if (step.quad != null) {
         (quads ??= <GpuKittyQuad>[]).add(step.quad!);
@@ -974,6 +1029,9 @@ final class GpuAtlasBatchBuilder {
     required Set<KittyImageData> kittyDecodingImages,
     required Map<KittyImageRegistry, ui.Image> kittyFallbackImages,
     required Map<KittyImageRegistry, Uint8List> kittyFallbackRgba,
+    required bool allowDirectRawRgb24,
+    required Map<(KittyImageRegistry, int), KittyImageData> kittyRawRgb24ById,
+    required Map<KittyImageRegistry, KittyImageData> kittyFallbackRawRgb24,
   }) {
     final layered = collectLayeredDirectKittyPlacements(
       buffer,
@@ -1002,6 +1060,9 @@ final class GpuAtlasBatchBuilder {
       kittyDecodingImages: kittyDecodingImages,
       kittyFallbackImages: kittyFallbackImages,
       kittyFallbackRgba: kittyFallbackRgba,
+      allowDirectRawRgb24: allowDirectRawRgb24,
+      kittyRawRgb24ById: kittyRawRgb24ById,
+      kittyFallbackRawRgb24: kittyFallbackRawRgb24,
     );
     final bg = _buildDirectLayerQuads(
       layered.bgPlacements,
@@ -1014,6 +1075,9 @@ final class GpuAtlasBatchBuilder {
       kittyDecodingImages: kittyDecodingImages,
       kittyFallbackImages: kittyFallbackImages,
       kittyFallbackRgba: kittyFallbackRgba,
+      allowDirectRawRgb24: allowDirectRawRgb24,
+      kittyRawRgb24ById: kittyRawRgb24ById,
+      kittyFallbackRawRgb24: kittyFallbackRawRgb24,
     );
     final fg = _buildDirectLayerQuads(
       layered.fgPlacements,
@@ -1026,6 +1090,9 @@ final class GpuAtlasBatchBuilder {
       kittyDecodingImages: kittyDecodingImages,
       kittyFallbackImages: kittyFallbackImages,
       kittyFallbackRgba: kittyFallbackRgba,
+      allowDirectRawRgb24: allowDirectRawRgb24,
+      kittyRawRgb24ById: kittyRawRgb24ById,
+      kittyFallbackRawRgb24: kittyFallbackRawRgb24,
     );
     return (
       underBgQuads: underBg.quads,
@@ -1077,6 +1144,50 @@ final class GpuAtlasBatchBuilder {
     return null;
   }
 
+  static KittyImageData? _resolveDirectRawRgb24Data({
+    required KittyImageData data,
+    required KittyImageRegistry registry,
+    required int imageId,
+    required bool allowDirectRawRgb24,
+    required Map<(KittyImageRegistry, int), KittyImageData> kittyRawRgb24ById,
+    required Map<KittyImageRegistry, KittyImageData> kittyFallbackRawRgb24,
+  }) {
+    if (!allowDirectRawRgb24) return null;
+    if (_isDirectRawRgb24Ready(data, true)) return data;
+    if (!isPendingAsyncKittyPlaceholder(data)) return null;
+    final byId = kittyRawRgb24ById[(registry, imageId)];
+    if (byId != null && _isDirectRawRgb24Ready(byId, true)) return byId;
+    final fallback = kittyFallbackRawRgb24[registry];
+    if (fallback != null &&
+        _isDirectRawRgb24Ready(fallback, true) &&
+        fallback.pixelWidth == data.pixelWidth &&
+        fallback.pixelHeight == data.pixelHeight &&
+        isSingleReplacementKittyRegistry(registry)) {
+      return fallback;
+    }
+    return null;
+  }
+
+  static final Expando<Object> _rawRgb24CacheTokens = Expando<Object>(
+    'kittyRawRgb24CacheToken',
+  );
+
+  /// Returns a lightweight identity token weakly associated with [data] so
+  /// downstream GPU texture caches do not pin [KittyImageData.rgbaPixels]
+  /// after [KittyImageRegistry] evicts or deletes the image.
+  static Object _rawRgb24CacheToken(KittyImageData data) =>
+      _rawRgb24CacheTokens[data] ??= Object();
+
+  static bool _isDirectRawRgb24Ready(
+    KittyImageData data,
+    bool allowDirectRawRgb24,
+  ) =>
+      allowDirectRawRgb24 &&
+      data.format == KittyImageData.formatRgb24 &&
+      data.pixelWidth > 0 &&
+      data.pixelHeight > 0 &&
+      data.rgbaPixels.length >= data.pixelWidth * data.pixelHeight * 3;
+
   ({List<GpuKittyQuad> quads, bool hasPendingKittyDecode})
   _buildDirectLayerQuads(
     List<ResolvedKittyDirectPlacement> placements, {
@@ -1089,6 +1200,9 @@ final class GpuAtlasBatchBuilder {
     required Set<KittyImageData> kittyDecodingImages,
     required Map<KittyImageRegistry, ui.Image> kittyFallbackImages,
     required Map<KittyImageRegistry, Uint8List> kittyFallbackRgba,
+    required bool allowDirectRawRgb24,
+    required Map<(KittyImageRegistry, int), KittyImageData> kittyRawRgb24ById,
+    required Map<KittyImageRegistry, KittyImageData> kittyFallbackRawRgb24,
   }) {
     if (placements.isEmpty) {
       return (quads: const <GpuKittyQuad>[], hasPendingKittyDecode: false);
@@ -1098,6 +1212,38 @@ final class GpuAtlasBatchBuilder {
     for (final item in placements) {
       final data = item.imageData;
       final exactImage = kittyImages[data];
+      final directRgb24 = _resolveDirectRawRgb24Data(
+        data: data,
+        registry: item.registry,
+        imageId: item.placement.imageId,
+        allowDirectRawRgb24: allowDirectRawRgb24,
+        kittyRawRgb24ById: kittyRawRgb24ById,
+        kittyFallbackRawRgb24: kittyFallbackRawRgb24,
+      );
+      if (directRgb24 != null) {
+        (quads ??= <GpuKittyQuad>[]).add(
+          GpuKittyQuad(
+            image: identical(directRgb24, data) ? exactImage : null,
+            rawRgbaPixels: directRgb24.rgbaPixels,
+            rawPixelFormat: KittyImageData.formatRgb24,
+            pixelWidth: directRgb24.pixelWidth,
+            pixelHeight: directRgb24.pixelHeight,
+            rawPixelCacheKey: _rawRgb24CacheToken(directRgb24),
+            cacheSlot: identical(directRgb24, data)
+                ? _resolveKittySlotKey(item.registry, item.placement.imageId)
+                : null,
+            dstX: item.dstX * dpr + offsetPhysX,
+            dstY: item.dstY * dpr + offsetPhysY,
+            dstWidth: item.dstWidth * dpr,
+            dstHeight: item.dstHeight * dpr,
+            u0: item.u0,
+            v0: item.v0,
+            u1: item.u1,
+            v1: item.v1,
+          ),
+        );
+        continue;
+      }
       final isDecoding =
           exactImage == null &&
           (isPendingAsyncKittyPlaceholder(data) ||
@@ -1172,7 +1318,7 @@ final class GpuAtlasBatchBuilder {
     for (final q in quads) {
       h = Object.hash(
         h,
-        identityHashCode(q.image),
+        identityHashCode(q.textureCacheKey),
         q.dstX,
         q.dstY,
         q.dstWidth,
@@ -1199,6 +1345,9 @@ final class GpuAtlasBatchBuilder {
     required Set<KittyImageData> kittyDecodingImages,
     required Map<KittyImageRegistry, ui.Image> kittyFallbackImages,
     required Map<KittyImageRegistry, Uint8List> kittyFallbackRgba,
+    required bool allowDirectRawRgb24,
+    required Map<(KittyImageRegistry, int), KittyImageData> kittyRawRgb24ById,
+    required Map<KittyImageRegistry, KittyImageData> kittyFallbackRawRgb24,
   }) {
     final char = staged.fallbackChars[index];
     final coords = parseKittyPlaceholderCell(char);
@@ -1252,6 +1401,54 @@ final class GpuAtlasBatchBuilder {
     final runCols = endIdx - index;
 
     final exactImage = kittyImages[data];
+    final directRgb24 = _resolveDirectRawRgb24Data(
+      data: data,
+      registry: registry,
+      imageId: imageId,
+      allowDirectRawRgb24: allowDirectRawRgb24,
+      kittyRawRgb24ById: kittyRawRgb24ById,
+      kittyFallbackRawRgb24: kittyFallbackRawRgb24,
+    );
+    if (directRgb24 != null) {
+      final uv = resolveKittySourceUv(
+        imageWidth: directRgb24.pixelWidth,
+        imageHeight: directRgb24.pixelHeight,
+        placement: placement,
+        subU0: coords.col / gridCols,
+        subV0: coords.row / gridRows,
+        subU1: (coords.col + runCols) / gridCols,
+        subV1: (coords.row + 1) / gridRows,
+      );
+      final offset = resolveKittyCellOffset(
+        placement: placement,
+        cellWidth: w,
+        cellHeight: h,
+        devicePixelRatio: dpr,
+      );
+      return (
+        nextIndex: endIdx,
+        quad: GpuKittyQuad(
+          image: identical(directRgb24, data) ? exactImage : null,
+          rawRgbaPixels: directRgb24.rgbaPixels,
+          rawPixelFormat: KittyImageData.formatRgb24,
+          pixelWidth: directRgb24.pixelWidth,
+          pixelHeight: directRgb24.pixelHeight,
+          rawPixelCacheKey: _rawRgb24CacheToken(directRgb24),
+          cacheSlot: identical(directRgb24, data)
+              ? _resolveKittySlotKey(registry, imageId)
+              : null,
+          dstX: (x + offset.dx) * dpr + offsetPhysX,
+          dstY: (y + offset.dy) * dpr + offsetPhysY,
+          dstWidth: (runCols * w + kittyTileOverlapLogical) * dpr,
+          dstHeight: (h + kittyTileOverlapLogical) * dpr,
+          u0: uv.u0,
+          v0: uv.v0,
+          u1: uv.u1,
+          v1: uv.v1,
+        ),
+        pendingDecode: false,
+      );
+    }
     final isDecoding =
         exactImage == null &&
         (isPendingAsyncKittyPlaceholder(data) ||
@@ -1311,18 +1508,19 @@ final class GpuAtlasBatchBuilder {
     );
   }
 
-  static Object? _resolveKittyCacheSlot(
-    ui.Image? exactImage,
-    KittyImageRegistry registry,
-    int imageId,
-  ) {
-    if (exactImage == null) return null;
+  static Object _resolveKittySlotKey(KittyImageRegistry registry, int imageId) {
     final anim = registry.lookupAnimation(imageId);
     if (anim != null) {
       return (registry, imageId, anim.currentFrameNumber);
     }
     return (registry, imageId);
   }
+
+  static Object? _resolveKittyCacheSlot(
+    ui.Image? exactImage,
+    KittyImageRegistry registry,
+    int imageId,
+  ) => exactImage == null ? null : _resolveKittySlotKey(registry, imageId);
 
   static Uint8List? _resolveRawRgbaPixels(
     ui.Image? exactImage,

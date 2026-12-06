@@ -712,6 +712,15 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   @visibleForTesting
   TextPainter? get debugComposingPainter => _composingPainter;
 
+  /// Number of tracked direct-GPU raw RGB24 slots (for diagnostics and tests).
+  @visibleForTesting
+  int get debugKittyRawRgb24Count => _kittyCache.rawRgb24ById.length;
+
+  /// Number of tracked direct-GPU raw RGB24 transient fallbacks (for tests).
+  @visibleForTesting
+  int get debugKittyFallbackRawRgb24Count =>
+      _kittyCache.fallbackRawRgb24ByRegistry.length;
+
   MouseCursor get _effectiveCursor =>
       (_builtinLinkOpenEnabled &&
           _hoveredLink != null &&
@@ -819,6 +828,11 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     _cliShaderRegistry.attachBackend(ctrl?.backend);
     _syncWatchdogFrameTimings();
     _ensureRegionShadersCompiled(_activeBuffer);
+    final buf = _activeBuffer;
+    if (buf != null && buf.hasKittyImages) {
+      _kittyCache.ensureForBuffer(buf, skipRawRgb24Decode: _usesDirectGpuRgb24);
+      _paintNotifier.notify();
+    }
   }
 
   void _onWatchdogShaderQuarantined(String shaderId, String reason) {
@@ -1248,6 +1262,18 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     if (!identical(oldWidget.shaderController, widget.shaderController)) {
       oldWidget.shaderController?.removeListener(_onShaderControllerChanged);
       widget.shaderController?.addListener(_onShaderControllerChanged);
+      _bufferResourcesDirty = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final buf = _activeBuffer;
+        if (buf != null && buf.hasKittyImages) {
+          _kittyCache.ensureForBuffer(
+            buf,
+            skipRawRgb24Decode: _usesDirectGpuRgb24,
+          );
+          _paintNotifier.notify();
+        }
+      });
     }
     if (!identical(oldWidget.gpuFrameWatchdog, widget.gpuFrameWatchdog)) {
       if (_attachedFrameTimingsToWatchdog) {
@@ -1651,7 +1677,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       // Kick off Kitty image decoding immediately instead of waiting for the
       // next vsync BeginFrame/paint pass, saving a full 16.6 ms frame of
       // pipeline latency during rapid image panning and animations.
-      _kittyCache.ensureForBuffer(buf);
+      _kittyCache.ensureForBuffer(buf, skipRawRgb24Decode: _usesDirectGpuRgb24);
     }
     _syncCellTransformsAndRegions(buf, force: true);
     if (cursorMoved) {
@@ -1873,7 +1899,10 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     if (identical(buffer, _activeBuffer)) {
       _bufferResourcesDirty = false;
     }
-    _kittyCache.ensureForBuffer(buffer);
+    _kittyCache.ensureForBuffer(
+      buffer,
+      skipRawRgb24Decode: _usesDirectGpuRgb24,
+    );
     _lastAnimatedKittyRevisionHash = computeScopedKittyRevisionHash(buffer);
     _syncKittyAnimationTimer(buffer);
     _atlasController.ensureFallbackPaintersForBuffer(
@@ -1927,7 +1956,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       anyChanged = true;
     }
     if (anyChanged) {
-      _kittyCache.ensureForBuffer(buf);
+      _kittyCache.ensureForBuffer(buf, skipRawRgb24Decode: _usesDirectGpuRgb24);
       _notifyDirectSurfaceVisualChange();
     }
     if (!_hasVisibleRunningKittyAnimations(buf)) {
@@ -3207,6 +3236,10 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     gridOffset: gridOffset,
   );
 
+  bool get _usesDirectGpuRgb24 =>
+      !kIsWeb &&
+      widget.shaderController?.backendKind == ShaderBackendKind.flutterGpu;
+
   bool _canReuseStaticBatchCache({
     required Buffer buf,
     required GlyphAtlas atlas,
@@ -3393,6 +3426,9 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         logicalSize,
         devicePixelRatio,
         _gpuBatchBuilder,
+        allowDirectRawRgb24: _usesDirectGpuRgb24,
+        kittyRawRgb24ById: _kittyCache.rawRgb24ById,
+        kittyFallbackRawRgb24: _kittyCache.fallbackRawRgb24ByRegistry,
       );
     }
 
@@ -3854,6 +3890,9 @@ final class _KittyGpuImageCache {
   final Map<KittyImageData, ui.Image> images = {};
   final Map<KittyImageData, Uint8List> decodedRgbaPixels = {};
   final Map<(KittyImageRegistry, int), ui.Image> imagesById = {};
+  final Map<(KittyImageRegistry, int), KittyImageData> rawRgb24ById = {};
+  final Map<KittyImageRegistry, KittyImageData> fallbackRawRgb24ByRegistry =
+      Map<KittyImageRegistry, KittyImageData>.identity();
   final Map<(KittyImageRegistry, int), KittyImageData> _dataBySlot = {};
   final Map<KittyImageData, KittyImageRegistry> _registryByData =
       Map<KittyImageData, KittyImageRegistry>.identity();
@@ -3902,7 +3941,14 @@ final class _KittyGpuImageCache {
 
   static int _imageByteSize(ui.Image image) => image.width * image.height * 4;
 
-  void ensureForBuffer(Buffer buffer) {
+  bool _skipRawRgb24Decode = false;
+
+  void ensureForBuffer(Buffer buffer, {bool skipRawRgb24Decode = false}) {
+    if (_skipRawRgb24Decode && !skipRawRgb24Decode) {
+      rawRgb24ById.clear();
+      fallbackRawRgb24ByRegistry.clear();
+    }
+    _skipRawRgb24Decode = skipRawRgb24Decode;
     _pruneUnregisteredImages();
     _ensureRegistriesPlacementsAndAnimations(buffer);
     if (!buffer.hasKittyImages) return;
@@ -3973,11 +4019,33 @@ final class _KittyGpuImageCache {
       _clearRegistryFallback(registry);
     } else if (hasPendingAsyncPlaceholder &&
         !kIsWeb &&
-        !_inFlightRawByRegistry.containsKey(registry) &&
-        !fallbackImagesByRegistry.containsKey(registry) &&
         isSingleReplacementKittyRegistry(registry)) {
-      _promoteLiveCachedFallback(registry);
+      if (!_inFlightRawByRegistry.containsKey(registry) &&
+          !fallbackImagesByRegistry.containsKey(registry)) {
+        _promoteLiveCachedFallback(registry);
+      }
+      if (_skipRawRgb24Decode &&
+          !fallbackRawRgb24ByRegistry.containsKey(registry)) {
+        _promoteLiveRawRgb24Fallback(registry);
+      }
     }
+  }
+
+  void _promoteLiveRawRgb24Fallback(KittyImageRegistry registry) {
+    final activeAlt = registry.activeAltScreen;
+    KittyImageData? candidate;
+    for (final placement in registry.allPlacements) {
+      if (placement.isAltScreen != activeAlt) continue;
+      final data = registry.activeImageData(placement.imageId);
+      if (data == null || isPendingAsyncKittyPlaceholder(data)) continue;
+      final tracked = rawRgb24ById[(registry, placement.imageId)];
+      if (tracked != null && identical(tracked, data)) {
+        candidate = tracked;
+      }
+    }
+    if (candidate == null) return;
+    fallbackRawRgb24ByRegistry[registry] = candidate;
+    _lastPrunedRevision[registry] = registry.revision;
   }
 
   void _promoteLiveCachedFallback(KittyImageRegistry registry) {
@@ -4061,6 +4129,15 @@ final class _KittyGpuImageCache {
     if (data.format == KittyImageData.formatPng) {
       if (!_decoding.add(data)) return;
       unawaited(_decodePngImage(registry, data));
+      return;
+    }
+    if (data.format == KittyImageData.formatRgb24 && _skipRawRgb24Decode) {
+      if (data.pixelWidth > 0 &&
+          data.pixelHeight > 0 &&
+          data.rgbaPixels.length >= data.pixelWidth * data.pixelHeight * 3) {
+        rawRgb24ById[(registry, data.imageId)] = data;
+        _lastPrunedRevision[registry] = registry.revision;
+      }
       return;
     }
     final bpp = data.format == KittyImageData.formatRgb24 ? 3 : 4;
@@ -4155,9 +4232,10 @@ final class _KittyGpuImageCache {
   }
 
   bool _clearRegistryFallback(KittyImageRegistry registry) {
+    final clearedRaw = fallbackRawRgb24ByRegistry.remove(registry) != null;
     final prev = fallbackImagesByRegistry.remove(registry);
     fallbackRgbaByRegistry.remove(registry);
-    if (prev == null) return false;
+    if (prev == null) return clearedRaw;
     _scheduleImageDisposal(prev);
     return true;
   }
@@ -4283,6 +4361,8 @@ final class _KittyGpuImageCache {
     final owner = _registryByData.remove(key);
     if (owner != null &&
         !fallbackImagesByRegistry.containsKey(owner) &&
+        !fallbackRawRgb24ByRegistry.containsKey(owner) &&
+        !_hasRawRgb24ForRegistry(owner) &&
         !_registryByData.values.any((reg) => identical(reg, owner))) {
       _lastPrunedRevision.remove(owner);
     }
@@ -4312,6 +4392,37 @@ final class _KittyGpuImageCache {
     }
   }
 
+  bool _hasRawRgb24ForRegistry(KittyImageRegistry registry) =>
+      rawRgb24ById.keys.any((slot) => identical(slot.$1, registry));
+
+  int _pruneRawRgb24ForRegistry(KittyImageRegistry registry) {
+    final staleSlots = <(KittyImageRegistry, int)>[];
+    KittyImageData? promotedFallback;
+    var remaining = 0;
+    for (final MapEntry(key: slot, value: data) in rawRgb24ById.entries) {
+      if (!identical(slot.$1, registry)) continue;
+      final current = registry.lookupImage(slot.$2);
+      if (_isLiveImageData(registry, data) ||
+          (current != null && isPendingAsyncKittyPlaceholder(current))) {
+        remaining++;
+        continue;
+      }
+      staleSlots.add(slot);
+      promotedFallback = data;
+    }
+    if (remaining == 0 &&
+        promotedFallback != null &&
+        !kIsWeb &&
+        isSingleReplacementKittyRegistry(registry) &&
+        _registryHasPendingAsyncImage(registry)) {
+      fallbackRawRgb24ByRegistry[registry] = promotedFallback;
+    }
+    for (final slot in staleSlots) {
+      rawRgb24ById.remove(slot);
+    }
+    return remaining;
+  }
+
   void _pruneRegistry(KittyImageRegistry registry) {
     final staleKeys = <KittyImageData>[];
     var remainingForRegistry = 0;
@@ -4333,6 +4444,7 @@ final class _KittyGpuImageCache {
     for (final data in staleKeys) {
       _removeCachedImage(data);
     }
+    final remainingRawRgb24 = _pruneRawRgb24ForRegistry(registry);
     if (!registry.hasImages) {
       _clearRegistryFallback(registry);
       _clearQueuedRawDecodes(registry);
@@ -4340,7 +4452,9 @@ final class _KittyGpuImageCache {
       _clearRegistryFallback(registry);
     }
     if (remainingForRegistry == 0 &&
-        !fallbackImagesByRegistry.containsKey(registry)) {
+        remainingRawRgb24 == 0 &&
+        !fallbackImagesByRegistry.containsKey(registry) &&
+        !fallbackRawRgb24ByRegistry.containsKey(registry)) {
       _lastPrunedRevision.remove(registry);
     } else {
       _lastPrunedRevision[registry] = registry.revision;
@@ -4523,6 +4637,8 @@ final class _KittyGpuImageCache {
   void dispose() {
     _disposed = true;
     imagesById.clear();
+    rawRgb24ById.clear();
+    fallbackRawRgb24ByRegistry.clear();
     decodedRgbaPixels.clear();
     _dataBySlot.clear();
     _registryByData.clear();
