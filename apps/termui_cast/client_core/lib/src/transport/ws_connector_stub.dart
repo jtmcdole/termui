@@ -10,10 +10,17 @@ import 'ws_channel_adapter.dart';
 Future<StreamChannel<Uint8List>> openPlatformClientWebSocket(
   Uri uri, {
   IapTokenProvider? iapTokenProvider,
+  String? tlsCaPath,
 }) async {
   if (iapTokenProvider != null) {
     throw UnsupportedError(
       'Cloud Run IAP bearer headers are unsupported in Web browsers.',
+    );
+  }
+  final trimmedCaPath = tlsCaPath?.trim();
+  if (trimmedCaPath != null && trimmedCaPath.isNotEmpty) {
+    throw UnsupportedError(
+      'Custom TLS CA certificates are unsupported in Web browsers.',
     );
   }
   final channel = WebSocketChannel.connect(uri);
