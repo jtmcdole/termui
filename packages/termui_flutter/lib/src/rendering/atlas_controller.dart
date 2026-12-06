@@ -39,6 +39,7 @@ final class GlyphAtlasController extends ChangeNotifier {
   double _fontSize;
   String _fontFamily;
   List<String>? _fontFamilyFallback;
+  Map<GlyphStyleVariant, String>? _fontFamilyByVariant;
   double _devicePixelRatio;
 
   GlyphAtlas? _atlas;
@@ -68,14 +69,21 @@ final class GlyphAtlasController extends ChangeNotifier {
     double fontSize = 13.0,
     this._fontFamily = 'Cascadia Mono',
     List<String>? fontFamilyFallback,
+    Map<GlyphStyleVariant, String>? fontFamilyByVariant,
     double devicePixelRatio = 1.0,
   }) : _fontSize = _sanitizePositive(fontSize, 13.0),
-       _fontFamilyFallback = fontFamilyFallback == null
-           ? null
-           : List<String>.unmodifiable(fontFamilyFallback),
+       _fontFamilyFallback = _freezeFallback(fontFamilyFallback),
+       _fontFamilyByVariant = _freezeVariants(fontFamilyByVariant),
        _devicePixelRatio = _sanitizePositive(devicePixelRatio, 1.0) {
     PaintingBinding.instance.systemFonts.addListener(_handleSystemFontsChange);
   }
+
+  static List<String>? _freezeFallback(List<String>? list) =>
+      list == null ? null : List<String>.unmodifiable(list);
+
+  static Map<GlyphStyleVariant, String>? _freezeVariants(
+    Map<GlyphStyleVariant, String>? map,
+  ) => map == null ? null : Map<GlyphStyleVariant, String>.unmodifiable(map);
 
   static double _sanitizePositive(double value, double fallback) =>
       (value.isFinite && value > 0.0) ? value : fallback;
@@ -91,6 +99,10 @@ final class GlyphAtlasController extends ChangeNotifier {
 
   /// Unmodifiable fallback font families, if configured.
   List<String>? get fontFamilyFallback => _fontFamilyFallback;
+
+  /// Unmodifiable per-variant font families, if configured.
+  Map<GlyphStyleVariant, String>? get fontFamilyByVariant =>
+      _fontFamilyByVariant;
 
   /// Device pixel ratio used when rasterizing the current atlas.
   double get devicePixelRatio => _devicePixelRatio;
@@ -175,40 +187,42 @@ final class GlyphAtlasController extends ChangeNotifier {
     String? fontFamily,
     List<String>? fontFamilyFallback,
     bool updateFallbackList = false,
+    Map<GlyphStyleVariant, String>? fontFamilyByVariant,
+    bool updateVariantFamilies = false,
     double? devicePixelRatio,
   }) async {
     if (_isDisposed) return;
-    var changed = false;
+    final nextSize = fontSize == null
+        ? _fontSize
+        : _sanitizePositive(fontSize, _fontSize);
+    final nextFamily = fontFamily ?? _fontFamily;
+    final nextDpr = devicePixelRatio == null
+        ? _devicePixelRatio
+        : _sanitizePositive(devicePixelRatio, _devicePixelRatio);
+    final fallbackChanged =
+        updateFallbackList &&
+        !listEquals(_fontFamilyFallback, fontFamilyFallback);
+    final variantsChanged =
+        updateVariantFamilies &&
+        !mapEquals(_fontFamilyByVariant, fontFamilyByVariant);
+    final changed =
+        _fontSize != nextSize ||
+        _fontFamily != nextFamily ||
+        fallbackChanged ||
+        variantsChanged ||
+        _devicePixelRatio != nextDpr;
+    if (!changed) return;
 
-    if (fontSize != null) {
-      final safeSize = _sanitizePositive(fontSize, _fontSize);
-      if (_fontSize != safeSize) {
-        _fontSize = safeSize;
-        changed = true;
-      }
+    _fontSize = nextSize;
+    _fontFamily = nextFamily;
+    if (fallbackChanged) {
+      _fontFamilyFallback = _freezeFallback(fontFamilyFallback);
     }
-    if (fontFamily != null && _fontFamily != fontFamily) {
-      _fontFamily = fontFamily;
-      changed = true;
+    if (variantsChanged) {
+      _fontFamilyByVariant = _freezeVariants(fontFamilyByVariant);
     }
-    if (updateFallbackList &&
-        !listEquals(_fontFamilyFallback, fontFamilyFallback)) {
-      _fontFamilyFallback = fontFamilyFallback == null
-          ? null
-          : List<String>.unmodifiable(fontFamilyFallback);
-      changed = true;
-    }
-    if (devicePixelRatio != null) {
-      final safeDpr = _sanitizePositive(devicePixelRatio, _devicePixelRatio);
-      if (_devicePixelRatio != safeDpr) {
-        _devicePixelRatio = safeDpr;
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      await recreateAtlas();
-    }
+    _devicePixelRatio = nextDpr;
+    await recreateAtlas();
   }
 
   /// Updates [fontSize] and recreates the shared atlas if changed.
@@ -234,6 +248,7 @@ final class GlyphAtlasController extends ChangeNotifier {
       fontSize: _fontSize,
       fontFamily: _fontFamily,
       fontFamilyFallback: _fontFamilyFallback,
+      fontFamilyByVariant: _fontFamilyByVariant,
       devicePixelRatio: _devicePixelRatio,
     );
 
@@ -557,7 +572,12 @@ final class GlyphAtlasController extends ChangeNotifier {
       text: TextSpan(
         text: char,
         style: TextStyle(
-          fontFamily: _fontFamily,
+          fontFamily: resolveAtlasFontFamilyForVariant(
+            _fontFamily,
+            _fontFamilyByVariant,
+            bold: isBold,
+            italic: isItalic,
+          ),
           fontFamilyFallback: _fontFamilyFallback,
           fontSize: _fontSize,
           color: color,

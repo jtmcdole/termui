@@ -189,6 +189,10 @@ final class TerminalSurface extends StatefulWidget {
   /// Fallback monospaced font families used when [atlasController] is omitted.
   final List<String>? fontFamilyFallback;
 
+  /// Optional per-variant typeface family overrides when [atlasController] is
+  /// omitted.
+  final Map<GlyphStyleVariant, String>? fontFamilyByVariant;
+
   /// Background color filling the terminal canvas.
   final Color backgroundColor;
 
@@ -373,6 +377,7 @@ final class TerminalSurface extends StatefulWidget {
     this.fontSize = 13.0,
     this.fontFamily = 'Cascadia Mono',
     this.fontFamilyFallback,
+    this.fontFamilyByVariant,
     this.backgroundColor = const ui.Color(0xFF000000),
     this.foregroundColor = const ui.Color(0xFFFFFFFF),
     this.faintOpacity = 140 / 255,
@@ -966,6 +971,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
           fontSize: widget.fontSize,
           fontFamily: widget.fontFamily,
           fontFamilyFallback: widget.fontFamilyFallback,
+          fontFamilyByVariant: widget.fontFamilyByVariant,
         );
     _atlasController.addListener(_onAtlasChanged);
   }
@@ -1124,6 +1130,10 @@ final class TerminalSurfaceState extends State<TerminalSurface>
             _atlasController.fontFamilyFallback,
             widget.fontFamilyFallback,
           ) ||
+          !mapEquals(
+            _atlasController.fontFamilyByVariant,
+            widget.fontFamilyByVariant,
+          ) ||
           dprChanged;
       if (_atlasController.atlas == null || configChanged) {
         unawaited(
@@ -1132,6 +1142,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
             fontFamily: widget.fontFamily,
             fontFamilyFallback: widget.fontFamilyFallback,
             updateFallbackList: true,
+            fontFamilyByVariant: widget.fontFamilyByVariant,
+            updateVariantFamilies: true,
             devicePixelRatio: dpr,
           ),
         );
@@ -1221,6 +1233,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       oldWidget.fontSize != widget.fontSize ||
       oldWidget.fontFamily != widget.fontFamily ||
       !listEquals(oldWidget.fontFamilyFallback, widget.fontFamilyFallback) ||
+      !mapEquals(oldWidget.fontFamilyByVariant, widget.fontFamilyByVariant) ||
       oldWidget.backgroundColor != widget.backgroundColor ||
       oldWidget.foregroundColor != widget.foregroundColor ||
       oldWidget.backgroundOpacity != widget.backgroundOpacity ||
@@ -1305,6 +1318,10 @@ final class TerminalSurfaceState extends State<TerminalSurface>
             !listEquals(
               oldWidget.fontFamilyFallback,
               widget.fontFamilyFallback,
+            ) ||
+            !mapEquals(
+              oldWidget.fontFamilyByVariant,
+              widget.fontFamilyByVariant,
             ))) {
       unawaited(
         _atlasController.updateConfig(
@@ -1312,6 +1329,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
           fontFamily: widget.fontFamily,
           fontFamilyFallback: widget.fontFamilyFallback,
           updateFallbackList: true,
+          fontFamilyByVariant: widget.fontFamilyByVariant,
+          updateVariantFamilies: true,
         ),
       );
     }
@@ -1538,7 +1557,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       if (_composingPainter != null) _disposeComposingPainter();
       return;
     }
-    final fontFamily = _atlasController.fontFamily;
+    final fontFamily = atlas.resolveFontFamilyForVariant();
     final fontFallback = _atlasController.fontFamilyFallback;
     final fontSize = atlas.fontSize;
     final colorArgb = widget.foregroundColor.toARGB32();
@@ -3155,6 +3174,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
     composingPainter: _composingPainter,
     fontFamily: _atlasController.fontFamily,
     fontFamilyFallback: _atlasController.fontFamilyFallback,
+    fontFamilyByVariant: _atlasController.fontFamilyByVariant,
     fallbackPainters: _atlasController.fallbackPainters,
     onMissingGlyphs: null,
     onMissingStyledGlyphs: _atlasController.requestMissingStyledGlyphs,
@@ -3746,7 +3766,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
           cursorRow: cursor?.row ?? 0,
           composingText: activeComposingText,
           composingPainter: _composingPainter,
-          fontFamily: _atlasController.fontFamily,
+          fontFamily: atlas.resolveFontFamilyForVariant(),
           fontFamilyFallback: _atlasController.fontFamilyFallback,
           fontSize: atlas.fontSize,
           defaultForegroundArgb: widget.foregroundColor.toARGB32(),

@@ -15,6 +15,8 @@ import 'automation/window_channel_bridge.dart';
 import 'desktop_launch_env.dart';
 import 'file_drop_bridge.dart';
 import 'font_loader.dart';
+import 'fonts/google_font_service.dart';
+import 'fonts/system_font_service.dart';
 import 'launch_config.dart';
 import 'settings_storage.dart';
 import 'ui/fterm_shell_scaffold.dart';
@@ -101,6 +103,12 @@ final class FtermApp extends StatefulWidget {
   /// on real desktop runs and skips blocking under `FLUTTER_TEST` and Web).
   final bool? deferStartupForWindowBoundsOverride;
 
+  /// Optional OS font discovery service seam for tests.
+  final SystemFontService? systemFontService;
+
+  /// Optional Google Fonts discovery and download service seam for tests.
+  final GoogleFontService? googleFontService;
+
   /// Creates the root `fterm` Flutter application.
   const FtermApp({
     super.key,
@@ -128,6 +136,8 @@ final class FtermApp extends StatefulWidget {
     this.automationServerBackend,
     this.automationFrameSettle,
     this.deferStartupForWindowBoundsOverride,
+    this.systemFontService,
+    this.googleFontService,
   });
 
   @override
@@ -266,6 +276,8 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       automationWindowBridge: windowBridge,
       automationServerBackend: serverBackend,
       automationFrameSettle: widget.automationFrameSettle,
+      systemFontService: widget.systemFontService,
+      googleFontService: widget.googleFontService,
     );
     _appThemeMode = _resolveMaterialThemeMode();
     _workspace.chromeNotifier.addListener(_onWorkspaceThemeChanged);

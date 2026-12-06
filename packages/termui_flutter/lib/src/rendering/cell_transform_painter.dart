@@ -1219,7 +1219,12 @@ final class CellTransformPainter {
           text: TextSpan(
             text: char,
             style: TextStyle(
-              fontFamily: fontFamily,
+              fontFamily: resolveAtlasFontFamilyForVariant(
+                fontFamily,
+                atlas.fontFamilyByVariant,
+                bold: isBold,
+                italic: isItalic,
+              ),
               fontFamilyFallback: fontFamilyFallback,
               fontSize: atlas.fontSize,
               color: color,

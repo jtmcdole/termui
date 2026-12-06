@@ -1,0 +1,297 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart'
+    show ChangeNotifier, Listenable, debugPrint;
+import 'package:flutter/painting.dart' show PaintingBinding;
+
+import '../font_loader.dart';
+import '../settings_storage.dart';
+import 'google_font_service.dart';
+import 'system_font_models.dart';
+import 'system_font_service.dart';
+
+/// Coordinates lazy OS font discovery, Google Fonts catalog indexing,
+/// in-flight download deduplication, and generation-guarded active font state.
+final class FontCatalogController extends ChangeNotifier {
+  final SystemFontService _systemFontService;
+  final GoogleFontService _googleFontService;
+  final Listenable? _systemFontsListenable;
+  final List<FontCatalogEntry> _googleEntries;
+  final Map<String, Future<ResolvedTerminalFont>> _inFlightGoogleLoads =
+      <String, Future<ResolvedTerminalFont>>{};
+
+  List<FontCatalogEntry> _entries;
+  Set<String> _systemFamiliesLower = const <String>{};
+  bool _isDiscoveringSystemFonts = false;
+  bool _hasLoadedSystemFonts = false;
+  bool _osDiscoverySupported = false;
+  bool _disposed = false;
+  int _selectionGeneration = 0;
+  int _discoveryGeneration = 0;
+  Future<void>? _inFlightDiscovery;
+
+  FontLoadState _loadState = const .idle();
+  ResolvedTerminalFont _resolvedTerminalFont = .defaultBundled;
+
+  /// Creates a [FontCatalogController] backed by [_systemFontService] and
+  /// [_googleFontService].
+  FontCatalogController({
+    required this._systemFontService,
+    required this._googleFontService,
+    Listenable? systemFontsListenable,
+  }) : _systemFontsListenable =
+           systemFontsListenable ?? _defaultSystemFontsListenable(),
+       _googleEntries = _googleFontService.listAvailableFonts(),
+       _entries = const <FontCatalogEntry>[] {
+    _entries = mergeFontCatalog(
+      bundled: bundledFontCatalogEntries(),
+      system: const <FontCatalogEntry>[],
+      google: _googleEntries,
+    );
+    _systemFontsListenable?.addListener(_handleSystemFontsChanged);
+  }
+
+  static Listenable? _defaultSystemFontsListenable() {
+    try {
+      return PaintingBinding.instance.systemFonts;
+    } on Object {
+      return null;
+    }
+  }
+
+  /// Merged, deduplicated, and sorted font catalog entries.
+  List<FontCatalogEntry> get entries => _entries;
+
+  /// Whether OS font enumeration is currently running.
+  bool get isDiscoveringSystemFonts => _isDiscoveringSystemFonts;
+
+  /// Whether OS font enumeration has completed at least once since last reset.
+  bool get hasLoadedSystemFonts => _hasLoadedSystemFonts;
+
+  /// Whether the active host supports native OS font enumeration.
+  bool get osDiscoverySupported => _osDiscoverySupported;
+
+  /// Current asynchronous font download/hydration status.
+  FontLoadState get loadState => _loadState;
+
+  /// Active terminal font resolved for `GlyphAtlasController`.
+  ResolvedTerminalFont get resolvedTerminalFont => _resolvedTerminalFont;
+
+  /// Returns `true` when [source] is `.system`, OS discovery succeeded, and
+  /// [family] is absent from the enumerated OS font list.
+  bool isPersistedSystemFontMissing(String? family, FtermFontSource source) {
+    if (source != .system || !_hasLoadedSystemFonts || !_osDiscoverySupported) {
+      return false;
+    }
+    final clean = sanitizeFontFamily(family);
+    return clean != null && !_systemFamiliesLower.contains(clean.toLowerCase());
+  }
+
+  /// Lazily enumerates OS fonts on first call, deduplicating concurrent calls.
+  Future<void> ensureLoaded() {
+    if (_disposed || _hasLoadedSystemFonts) {
+      return Future<void>.value();
+    }
+    return _inFlightDiscovery ?? refreshSystemFonts();
+  }
+
+  /// Forces an OS font enumeration pass, coalescing concurrent refreshes.
+  Future<void> refreshSystemFonts() {
+    if (_disposed) return Future<void>.value();
+    if (_inFlightDiscovery case final existing?) {
+      return existing;
+    }
+    final gen = ++_discoveryGeneration;
+    _isDiscoveringSystemFonts = true;
+    notifyListeners();
+    final future = _runSystemDiscovery(gen);
+    _inFlightDiscovery = future;
+    return future;
+  }
+
+  Future<void> _runSystemDiscovery(int gen) async {
+    try {
+      final result = await _systemFontService.listFonts();
+      if (_disposed || gen != _discoveryGeneration) return;
+      final systemOnly = <FontCatalogEntry>[
+        for (final entry in result.fonts)
+          if (entry.source == .system) entry,
+      ];
+      _systemFamiliesLower = Set<String>.unmodifiable(<String>{
+        for (final entry in systemOnly)
+          if (sanitizeFontFamily(entry.family) case final clean?)
+            clean.toLowerCase(),
+      });
+      _osDiscoverySupported = result.osDiscoverySupported;
+      _hasLoadedSystemFonts = true;
+      _entries = mergeFontCatalog(
+        bundled: bundledFontCatalogEntries(),
+        system: systemOnly,
+        google: _googleEntries,
+      );
+    } on Object catch (error) {
+      debugPrint('FontCatalogController: OS font discovery failed: $error');
+    } finally {
+      if (gen == _discoveryGeneration) {
+        _inFlightDiscovery = null;
+        _isDiscoveringSystemFonts = false;
+        if (!_disposed) {
+          notifyListeners();
+        }
+      }
+    }
+  }
+
+  void _handleSystemFontsChanged() {
+    if (_disposed) return;
+    if (_hasLoadedSystemFonts || _inFlightDiscovery != null) {
+      _hasLoadedSystemFonts = false;
+      _inFlightDiscovery = null;
+      unawaited(refreshSystemFonts());
+    }
+  }
+
+  /// Resolves [family] from [source], downloading via [GoogleFontService] when
+  /// [source] is [FtermFontSource.google].
+  ///
+  /// Returns `null` if superseded by a newer selection or disposed before
+  /// completion. Rethrows download errors after recording [FontLoadError] and
+  /// preserving the previous [resolvedTerminalFont].
+  Future<ResolvedTerminalFont?> selectFont(
+    String family, {
+    required FtermFontSource source,
+  }) async {
+    if (_disposed) return null;
+    final clean = sanitizeFontFamily(family);
+    if (clean == null) {
+      _selectionGeneration++;
+      _loadState = const .idle();
+      _resolvedTerminalFont = .defaultBundled;
+      notifyListeners();
+      return _resolvedTerminalFont;
+    }
+    final gen = ++_selectionGeneration;
+    if (source != .google) {
+      _loadState = const .idle();
+      _resolvedTerminalFont = ResolvedTerminalFont(
+        displayFamily: clean,
+        source: source,
+        primaryFontFamily: clean,
+      );
+      notifyListeners();
+      return _resolvedTerminalFont;
+    }
+
+    _loadState = FontLoadState.loading(family: clean);
+    notifyListeners();
+    try {
+      final resolved = await _loadGoogleFontDeduplicated(clean);
+      if (_disposed || gen != _selectionGeneration) return null;
+      _resolvedTerminalFont = resolved;
+      _loadState = const .idle();
+      notifyListeners();
+      return resolved;
+    } on Object catch (error) {
+      if (!_disposed && gen == _selectionGeneration) {
+        _loadState = _errorStateFor(clean, error);
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  /// Reconciles active font state against persisted [preferences], cancelling
+  /// any in-flight Google Font download and starting non-blocking hydration
+  /// when `preferences.fontSource` is [FtermFontSource.google].
+  void syncFromPreferences(FtermPreferences preferences) {
+    if (_disposed) return;
+    final family = preferences.effectiveFontFamily;
+    final source = preferences.fontSource;
+    final gen = ++_selectionGeneration;
+
+    if (source != .google) {
+      final prevFont = _resolvedTerminalFont;
+      final prevLoadState = _loadState;
+      _loadState = const .idle();
+      final next = ResolvedTerminalFont(
+        displayFamily: family,
+        source: source,
+        primaryFontFamily: family,
+      );
+      if (_resolvedTerminalFont != next) {
+        _resolvedTerminalFont = next;
+      }
+      if (prevFont != _resolvedTerminalFont || prevLoadState != _loadState) {
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (_resolvedTerminalFont.source == .google &&
+        _resolvedTerminalFont.displayFamily == family &&
+        _resolvedTerminalFont.fontFamilyByVariant != null) {
+      if (_loadState != const FontLoadState.idle()) {
+        _loadState = const .idle();
+        notifyListeners();
+      }
+      return;
+    }
+
+    _resolvedTerminalFont = ResolvedTerminalFont(
+      displayFamily: family,
+      source: .google,
+      primaryFontFamily: castPrimaryFontFamily,
+    );
+    _loadState = FontLoadState.loading(family: family);
+    notifyListeners();
+    unawaited(_hydrateGoogleFont(family, gen));
+  }
+
+  Future<void> _hydrateGoogleFont(String family, int gen) async {
+    try {
+      final resolved = await _loadGoogleFontDeduplicated(family);
+      if (_disposed || gen != _selectionGeneration) return;
+      _resolvedTerminalFont = resolved;
+      _loadState = const .idle();
+      notifyListeners();
+    } on Object catch (error) {
+      if (_disposed || gen != _selectionGeneration) return;
+      _loadState = _errorStateFor(family, error);
+      notifyListeners();
+    }
+  }
+
+  Future<ResolvedTerminalFont> _loadGoogleFontDeduplicated(String family) {
+    final key = family.toLowerCase();
+    if (_inFlightGoogleLoads[key] case final existing?) {
+      return existing;
+    }
+    final future = _googleFontService.loadFamily(family).whenComplete(() {
+      _inFlightGoogleLoads.remove(key);
+    });
+    _inFlightGoogleLoads[key] = future;
+    return future;
+  }
+
+  static FontLoadError _errorStateFor(String family, Object error) {
+    if (error case final GoogleFontLoadException loadError) {
+      return FontLoadError(
+        family: family,
+        message: loadError.message,
+        isRetryable: loadError.isRetryable,
+      );
+    }
+    return FontLoadError(family: family, message: '$error', isRetryable: true);
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _selectionGeneration++;
+    _discoveryGeneration++;
+    _systemFontsListenable?.removeListener(_handleSystemFontsChanged);
+    _inFlightGoogleLoads.clear();
+    super.dispose();
+  }
+}

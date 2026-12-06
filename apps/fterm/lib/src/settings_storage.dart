@@ -13,6 +13,8 @@ import 'package:termui_flutter/termui_flutter.dart'
         kittyGpuCacheMaxImages;
 
 import 'automation/automation_models.dart';
+import 'font_loader.dart';
+import 'fonts/system_font_models.dart';
 import 'input/key_chord.dart';
 import 'settings_storage_stub.dart'
     if (dart.library.js_interop) 'settings_storage_web.dart'
@@ -478,6 +480,13 @@ final class FtermPreferences {
   /// `[minFontSize, maxFontSize]`, or `null` to use widget/default sizing.
   final double? fontSize;
 
+  /// Optional user-selected terminal font family (trimmed, control-char free,
+  /// max 128 chars; `null` uses bundled [castPrimaryFontFamily]).
+  final String? fontFamily;
+
+  /// Origin of [fontFamily] (`bundled`, `system`, or `google`).
+  final FtermFontSource fontSource;
+
   /// Optional explicit local shell executable override (trimmed; empty/blank
   /// normalizes to `null` to use `$SHELL` / platform default).
   final String? shellExecutable;
@@ -606,6 +615,8 @@ final class FtermPreferences {
     this.autoHideSingleTab = false,
     this.macosOptionAsAlt = false,
     this.fontSize,
+    this.fontFamily,
+    this.fontSource = .bundled,
     this.shellExecutable,
     this.shellArguments = const [],
     this.loginShell = true,
@@ -648,6 +659,9 @@ final class FtermPreferences {
   double effectiveFontSize([double fallback = defaultFontSize]) =>
       (fontSize ?? fallback).clamp(minFontSize, maxFontSize).toDouble();
 
+  /// Effective terminal font family (`fontFamily` or [castPrimaryFontFamily]).
+  String get effectiveFontFamily => fontFamily ?? castPrimaryFontFamily;
+
   /// Effective Kitty GPU cache image count clamped to
   /// `[minKittyGpuCacheImages, maxKittyGpuCacheImages]`.
   int get effectiveKittyGpuCacheImages =>
@@ -677,6 +691,9 @@ final class FtermPreferences {
     bool? macosOptionAsAlt,
     double? fontSize,
     bool clearFontSize = false,
+    String? fontFamily,
+    bool clearFontFamily = false,
+    FtermFontSource? fontSource,
     String? shellExecutable,
     bool clearShellExecutable = false,
     List<String>? shellArguments,
@@ -723,111 +740,124 @@ final class FtermPreferences {
     bool clearLastWindowGeometry = false,
     WindowGeometry? customWindowGeometry,
     bool clearCustomWindowGeometry = false,
-  }) => FtermPreferences(
-    audioMuted: audioMuted ?? this.audioMuted,
-    audioVolume: (audioVolume ?? this.audioVolume).clamp(0.0, 1.0).toDouble(),
-    autoHideSingleTab: autoHideSingleTab ?? this.autoHideSingleTab,
-    macosOptionAsAlt: macosOptionAsAlt ?? this.macosOptionAsAlt,
-    fontSize: _resolveOptionalField<double>(
-      clear: clearFontSize,
-      next: fontSize ?? this.fontSize,
-      normalize: _normalizeFontSize,
-    ),
-    shellExecutable: _resolveOptionalField<String>(
-      clear: clearShellExecutable,
-      next: shellExecutable ?? this.shellExecutable,
-      normalize: _normalizeOptionalText,
-    ),
-    shellArguments: _normalizeNonEmptyStrings(
-      shellArguments ?? this.shellArguments,
-    ),
-    loginShell: loginShell ?? this.loginShell,
-    updateCheckMode: updateCheckMode ?? this.updateCheckMode,
-    includePrereleases: includePrereleases ?? this.includePrereleases,
-    lastUpdateCheckUtc: _resolveOptionalField<DateTime>(
-      clear: clearLastUpdateCheckUtc,
-      next: lastUpdateCheckUtc ?? this.lastUpdateCheckUtc,
-      normalize: (dt) => dt?.toUtc(),
-    ),
-    skippedUpdateVersion: _resolveOptionalField<String>(
-      clear: clearSkippedUpdateVersion,
-      next: skippedUpdateVersion ?? this.skippedUpdateVersion,
-      normalize: _normalizeOptionalText,
-    ),
-    lastSeenWhatsNewVersion: _resolveOptionalField<String>(
-      clear: clearLastSeenWhatsNewVersion,
-      next: lastSeenWhatsNewVersion ?? this.lastSeenWhatsNewVersion,
-      normalize: _normalizeOptionalText,
-    ),
-    lastReleaseTagEtag: _resolveOptionalField<String>(
-      clear: clearLastReleaseTagEtag,
-      next: lastReleaseTagEtag ?? this.lastReleaseTagEtag,
-      normalize: _normalizeOptionalText,
-    ),
-    cachedReleaseTags: _normalizeTrimmedStrings(
-      cachedReleaseTags ?? this.cachedReleaseTags,
-    ),
-    backgroundImagePath: _resolveOptionalField<String>(
-      clear: clearBackgroundImagePath,
-      next: backgroundImagePath ?? this.backgroundImagePath,
-      normalize: _normalizeOptionalText,
-    ),
-    backgroundShaderPaths: _normalizeTrimmedStrings(
-      backgroundShaderPaths ?? this.backgroundShaderPaths,
-    ),
-    foregroundShaderPaths: _normalizeTrimmedStrings(
-      foregroundShaderPaths ?? this.foregroundShaderPaths,
-    ),
-    shaderAnimationMode: shaderAnimationMode ?? this.shaderAnimationMode,
-    shaderBackendOverride: clearShaderBackendOverride
-        ? null
-        : (shaderBackendOverride ?? this.shaderBackendOverride),
-    customShaderProfileJson: _resolveOptionalField<String>(
-      clear: clearCustomShaderProfileJson,
-      next: customShaderProfileJson ?? this.customShaderProfileJson,
-      normalize: _normalizeOptionalText,
-    ),
-    showPerfHud: showPerfHud ?? this.showPerfHud,
-    gpuDriverPreference: gpuDriverPreference ?? this.gpuDriverPreference,
-    maxShaderFps: _resolveOptionalField<int>(
-      clear: clearMaxShaderFps,
-      next: maxShaderFps ?? this.maxShaderFps,
-      normalize: _normalizeMaxShaderFps,
-    ),
-    localCliShaderPolicy: localCliShaderPolicy ?? this.localCliShaderPolicy,
-    remoteCliShaderPolicy: remoteCliShaderPolicy ?? this.remoteCliShaderPolicy,
-    cliFullPaneShaderMode: cliFullPaneShaderMode ?? this.cliFullPaneShaderMode,
-    trustedCliShaderHashes: _normalizeHashes(
-      trustedCliShaderHashes ?? this.trustedCliShaderHashes,
-    ),
-    metaKeyMode: metaKeyMode ?? this.metaKeyMode,
-    passthroughShortcuts: _normalizePassthroughShortcuts(
-      passthroughShortcuts ?? this.passthroughShortcuts,
-    ),
-    kittyTempFileMedium: kittyTempFileMedium ?? this.kittyTempFileMedium,
-    kittyFileMedium: kittyFileMedium ?? this.kittyFileMedium,
-    kittySharedMemoryMedium:
-        kittySharedMemoryMedium ?? this.kittySharedMemoryMedium,
-    kittyGpuCacheImages: (kittyGpuCacheImages ?? this.kittyGpuCacheImages)
-        .clamp(minKittyGpuCacheImages, maxKittyGpuCacheImages),
-    kittyGpuCacheMiB: (kittyGpuCacheMiB ?? this.kittyGpuCacheMiB).clamp(
-      minKittyGpuCacheMiB,
-      maxKittyGpuCacheMiB,
-    ),
-    localClipboardWrite: localClipboardWrite ?? this.localClipboardWrite,
-    localClipboardRead: localClipboardRead ?? this.localClipboardRead,
-    windowStartupPolicy: windowStartupPolicy ?? this.windowStartupPolicy,
-    lastWindowGeometry: _resolveOptionalField<WindowGeometry>(
-      clear: clearLastWindowGeometry,
-      next: lastWindowGeometry ?? this.lastWindowGeometry,
-      normalize: _normalizeWindowGeometry,
-    ),
-    customWindowGeometry: _resolveOptionalField<WindowGeometry>(
-      clear: clearCustomWindowGeometry,
-      next: customWindowGeometry ?? this.customWindowGeometry,
-      normalize: _normalizeWindowGeometry,
-    ),
-  );
+  }) {
+    final nextFontFamily = _resolveOptionalField<String>(
+      clear: clearFontFamily,
+      next: fontFamily ?? this.fontFamily,
+      normalize: sanitizeFontFamily,
+    );
+    return FtermPreferences(
+      audioMuted: audioMuted ?? this.audioMuted,
+      audioVolume: (audioVolume ?? this.audioVolume).clamp(0.0, 1.0).toDouble(),
+      autoHideSingleTab: autoHideSingleTab ?? this.autoHideSingleTab,
+      macosOptionAsAlt: macosOptionAsAlt ?? this.macosOptionAsAlt,
+      fontSize: _resolveOptionalField<double>(
+        clear: clearFontSize,
+        next: fontSize ?? this.fontSize,
+        normalize: _normalizeFontSize,
+      ),
+      fontFamily: nextFontFamily,
+      fontSource: nextFontFamily == null
+          ? .bundled
+          : (fontSource ?? this.fontSource),
+      shellExecutable: _resolveOptionalField<String>(
+        clear: clearShellExecutable,
+        next: shellExecutable ?? this.shellExecutable,
+        normalize: _normalizeOptionalText,
+      ),
+      shellArguments: _normalizeNonEmptyStrings(
+        shellArguments ?? this.shellArguments,
+      ),
+      loginShell: loginShell ?? this.loginShell,
+      updateCheckMode: updateCheckMode ?? this.updateCheckMode,
+      includePrereleases: includePrereleases ?? this.includePrereleases,
+      lastUpdateCheckUtc: _resolveOptionalField<DateTime>(
+        clear: clearLastUpdateCheckUtc,
+        next: lastUpdateCheckUtc ?? this.lastUpdateCheckUtc,
+        normalize: (dt) => dt?.toUtc(),
+      ),
+      skippedUpdateVersion: _resolveOptionalField<String>(
+        clear: clearSkippedUpdateVersion,
+        next: skippedUpdateVersion ?? this.skippedUpdateVersion,
+        normalize: _normalizeOptionalText,
+      ),
+      lastSeenWhatsNewVersion: _resolveOptionalField<String>(
+        clear: clearLastSeenWhatsNewVersion,
+        next: lastSeenWhatsNewVersion ?? this.lastSeenWhatsNewVersion,
+        normalize: _normalizeOptionalText,
+      ),
+      lastReleaseTagEtag: _resolveOptionalField<String>(
+        clear: clearLastReleaseTagEtag,
+        next: lastReleaseTagEtag ?? this.lastReleaseTagEtag,
+        normalize: _normalizeOptionalText,
+      ),
+      cachedReleaseTags: _normalizeTrimmedStrings(
+        cachedReleaseTags ?? this.cachedReleaseTags,
+      ),
+      backgroundImagePath: _resolveOptionalField<String>(
+        clear: clearBackgroundImagePath,
+        next: backgroundImagePath ?? this.backgroundImagePath,
+        normalize: _normalizeOptionalText,
+      ),
+      backgroundShaderPaths: _normalizeTrimmedStrings(
+        backgroundShaderPaths ?? this.backgroundShaderPaths,
+      ),
+      foregroundShaderPaths: _normalizeTrimmedStrings(
+        foregroundShaderPaths ?? this.foregroundShaderPaths,
+      ),
+      shaderAnimationMode: shaderAnimationMode ?? this.shaderAnimationMode,
+      shaderBackendOverride: clearShaderBackendOverride
+          ? null
+          : (shaderBackendOverride ?? this.shaderBackendOverride),
+      customShaderProfileJson: _resolveOptionalField<String>(
+        clear: clearCustomShaderProfileJson,
+        next: customShaderProfileJson ?? this.customShaderProfileJson,
+        normalize: _normalizeOptionalText,
+      ),
+      showPerfHud: showPerfHud ?? this.showPerfHud,
+      gpuDriverPreference: gpuDriverPreference ?? this.gpuDriverPreference,
+      maxShaderFps: _resolveOptionalField<int>(
+        clear: clearMaxShaderFps,
+        next: maxShaderFps ?? this.maxShaderFps,
+        normalize: _normalizeMaxShaderFps,
+      ),
+      localCliShaderPolicy: localCliShaderPolicy ?? this.localCliShaderPolicy,
+      remoteCliShaderPolicy:
+          remoteCliShaderPolicy ?? this.remoteCliShaderPolicy,
+      cliFullPaneShaderMode:
+          cliFullPaneShaderMode ?? this.cliFullPaneShaderMode,
+      trustedCliShaderHashes: _normalizeHashes(
+        trustedCliShaderHashes ?? this.trustedCliShaderHashes,
+      ),
+      metaKeyMode: metaKeyMode ?? this.metaKeyMode,
+      passthroughShortcuts: _normalizePassthroughShortcuts(
+        passthroughShortcuts ?? this.passthroughShortcuts,
+      ),
+      kittyTempFileMedium: kittyTempFileMedium ?? this.kittyTempFileMedium,
+      kittyFileMedium: kittyFileMedium ?? this.kittyFileMedium,
+      kittySharedMemoryMedium:
+          kittySharedMemoryMedium ?? this.kittySharedMemoryMedium,
+      kittyGpuCacheImages: (kittyGpuCacheImages ?? this.kittyGpuCacheImages)
+          .clamp(minKittyGpuCacheImages, maxKittyGpuCacheImages),
+      kittyGpuCacheMiB: (kittyGpuCacheMiB ?? this.kittyGpuCacheMiB).clamp(
+        minKittyGpuCacheMiB,
+        maxKittyGpuCacheMiB,
+      ),
+      localClipboardWrite: localClipboardWrite ?? this.localClipboardWrite,
+      localClipboardRead: localClipboardRead ?? this.localClipboardRead,
+      windowStartupPolicy: windowStartupPolicy ?? this.windowStartupPolicy,
+      lastWindowGeometry: _resolveOptionalField<WindowGeometry>(
+        clear: clearLastWindowGeometry,
+        next: lastWindowGeometry ?? this.lastWindowGeometry,
+        normalize: _normalizeWindowGeometry,
+      ),
+      customWindowGeometry: _resolveOptionalField<WindowGeometry>(
+        clear: clearCustomWindowGeometry,
+        next: customWindowGeometry ?? this.customWindowGeometry,
+        normalize: _normalizeWindowGeometry,
+      ),
+    );
+  }
 
   static T? _resolveOptionalField<T>({
     required bool clear,
@@ -848,108 +878,117 @@ final class FtermPreferences {
     }
   }
 
-  static FtermPreferences _decodePreferencesMap(
-    Map<Object?, Object?> decoded,
-  ) => FtermPreferences(
-    audioMuted: decoded['audioMuted'] == true,
-    audioVolume: _parseAudioVolume(decoded['audioVolume']),
-    autoHideSingleTab: decoded['autoHideSingleTab'] == true,
-    macosOptionAsAlt: decoded['macosOptionAsAlt'] == true,
-    fontSize: _parseFontSize(decoded['fontSize']),
-    shellExecutable: _parseOptionalText(decoded['shellExecutable']),
-    shellArguments: _parseStringList(decoded['shellArguments'], trim: false),
-    loginShell: _parseBool(decoded['loginShell'], fallback: true),
-    updateCheckMode: _parseUpdateCheckMode(decoded['updateCheckMode']),
-    includePrereleases: decoded['includePrereleases'] == true,
-    lastUpdateCheckUtc: _parseUtcDateTime(decoded['lastUpdateCheckUtc']),
-    skippedUpdateVersion: _parseOptionalText(decoded['skippedUpdateVersion']),
-    lastSeenWhatsNewVersion: _parseOptionalText(
-      decoded['lastSeenWhatsNewVersion'],
-    ),
-    lastReleaseTagEtag: _parseOptionalText(decoded['lastReleaseTagEtag']),
-    cachedReleaseTags: _parseStringList(
-      decoded['cachedReleaseTags'],
-      trim: true,
-    ),
-    backgroundImagePath: _parseOptionalText(decoded['backgroundImagePath']),
-    backgroundShaderPaths: _parseStringList(
-      decoded['backgroundShaderPaths'],
-      trim: true,
-    ),
-    foregroundShaderPaths: _parseStringList(
-      decoded['foregroundShaderPaths'],
-      trim: true,
-    ),
-    shaderAnimationMode: ShaderAnimationMode.fromWireName(
-      decoded['shaderAnimationMode'],
-    ),
-    shaderBackendOverride: ShaderBackendKind.tryFromWireName(
-      decoded['shaderBackendOverride'],
-    ),
-    customShaderProfileJson: _parseOptionalText(
-      decoded['customShaderProfileJson'],
-    ),
-    showPerfHud: decoded['showPerfHud'] == true,
-    gpuDriverPreference: GpuDriverPreference.fromWireName(
-      decoded['gpuDriverPreference'],
-    ),
-    maxShaderFps: _parseMaxShaderFps(decoded['maxShaderFps']),
-    localCliShaderPolicy: CliShaderPolicy.fromWireName(
-      decoded['localCliShaderPolicy'],
-      fallback: CliShaderPolicy.promptCustomGlsl,
-    ),
-    remoteCliShaderPolicy: CliShaderPolicy.fromWireName(
-      decoded['remoteCliShaderPolicy'],
-      fallback: CliShaderPolicy.disabled,
-    ),
-    cliFullPaneShaderMode: CliFullPaneShaderMode.fromWireName(
-      decoded['cliFullPaneShaderMode'],
-      fallback: CliFullPaneShaderMode.cliBeforeUser,
-    ),
-    trustedCliShaderHashes: _parseHashSet(decoded['trustedCliShaderHashes']),
-    metaKeyMode: FtermMetaKeyMode.fromWireName(decoded['metaKeyMode']),
-    passthroughShortcuts: _parsePassthroughShortcuts(
-      decoded['passthroughShortcuts'],
-    ),
-    kittyTempFileMedium: _parseBool(
-      decoded['kittyTempFileMedium'],
-      fallback: true,
-    ),
-    kittyFileMedium: _parseBool(decoded['kittyFileMedium'], fallback: true),
-    kittySharedMemoryMedium: _parseBool(
-      decoded['kittySharedMemoryMedium'],
-      fallback: true,
-    ),
-    kittyGpuCacheImages: _parseClampedInt(
-      decoded['kittyGpuCacheImages'],
-      fallback: defaultKittyGpuCacheImages,
-      min: minKittyGpuCacheImages,
-      max: maxKittyGpuCacheImages,
-    ),
-    kittyGpuCacheMiB: _parseClampedInt(
-      decoded['kittyGpuCacheMiB'],
-      fallback: defaultKittyGpuCacheMiB,
-      min: minKittyGpuCacheMiB,
-      max: maxKittyGpuCacheMiB,
-    ),
-    localClipboardWrite: _parseBool(
-      decoded['localClipboardWrite'],
-      fallback: true,
-    ),
-    localClipboardRead: _parseBool(
-      decoded['localClipboardRead'],
-      fallback: false,
-    ),
-    windowStartupPolicy: WindowStartupPolicy.fromWireName(
-      decoded['windowStartupPolicy'],
-    ),
-    lastWindowGeometry: WindowGeometry.tryFromJson(
-      decoded['lastWindowGeometry'],
-    ),
-    customWindowGeometry: WindowGeometry.tryFromJson(
-      decoded['customWindowGeometry'],
-    ),
-  );
+  static FtermPreferences _decodePreferencesMap(Map<Object?, Object?> decoded) {
+    final parsedFontFamily = switch (decoded['fontFamily']) {
+      final String value => sanitizeFontFamily(value),
+      _ => null,
+    };
+    final parsedFontSource = parsedFontFamily == null
+        ? FtermFontSource.bundled
+        : FtermFontSource.fromWireName(decoded['fontSource']);
+    return FtermPreferences(
+      audioMuted: decoded['audioMuted'] == true,
+      audioVolume: _parseAudioVolume(decoded['audioVolume']),
+      autoHideSingleTab: decoded['autoHideSingleTab'] == true,
+      macosOptionAsAlt: decoded['macosOptionAsAlt'] == true,
+      fontSize: _parseFontSize(decoded['fontSize']),
+      fontFamily: parsedFontFamily,
+      fontSource: parsedFontSource,
+      shellExecutable: _parseOptionalText(decoded['shellExecutable']),
+      shellArguments: _parseStringList(decoded['shellArguments'], trim: false),
+      loginShell: _parseBool(decoded['loginShell'], fallback: true),
+      updateCheckMode: _parseUpdateCheckMode(decoded['updateCheckMode']),
+      includePrereleases: decoded['includePrereleases'] == true,
+      lastUpdateCheckUtc: _parseUtcDateTime(decoded['lastUpdateCheckUtc']),
+      skippedUpdateVersion: _parseOptionalText(decoded['skippedUpdateVersion']),
+      lastSeenWhatsNewVersion: _parseOptionalText(
+        decoded['lastSeenWhatsNewVersion'],
+      ),
+      lastReleaseTagEtag: _parseOptionalText(decoded['lastReleaseTagEtag']),
+      cachedReleaseTags: _parseStringList(
+        decoded['cachedReleaseTags'],
+        trim: true,
+      ),
+      backgroundImagePath: _parseOptionalText(decoded['backgroundImagePath']),
+      backgroundShaderPaths: _parseStringList(
+        decoded['backgroundShaderPaths'],
+        trim: true,
+      ),
+      foregroundShaderPaths: _parseStringList(
+        decoded['foregroundShaderPaths'],
+        trim: true,
+      ),
+      shaderAnimationMode: ShaderAnimationMode.fromWireName(
+        decoded['shaderAnimationMode'],
+      ),
+      shaderBackendOverride: ShaderBackendKind.tryFromWireName(
+        decoded['shaderBackendOverride'],
+      ),
+      customShaderProfileJson: _parseOptionalText(
+        decoded['customShaderProfileJson'],
+      ),
+      showPerfHud: decoded['showPerfHud'] == true,
+      gpuDriverPreference: GpuDriverPreference.fromWireName(
+        decoded['gpuDriverPreference'],
+      ),
+      maxShaderFps: _parseMaxShaderFps(decoded['maxShaderFps']),
+      localCliShaderPolicy: CliShaderPolicy.fromWireName(
+        decoded['localCliShaderPolicy'],
+        fallback: CliShaderPolicy.promptCustomGlsl,
+      ),
+      remoteCliShaderPolicy: CliShaderPolicy.fromWireName(
+        decoded['remoteCliShaderPolicy'],
+        fallback: CliShaderPolicy.disabled,
+      ),
+      cliFullPaneShaderMode: CliFullPaneShaderMode.fromWireName(
+        decoded['cliFullPaneShaderMode'],
+        fallback: CliFullPaneShaderMode.cliBeforeUser,
+      ),
+      trustedCliShaderHashes: _parseHashSet(decoded['trustedCliShaderHashes']),
+      metaKeyMode: FtermMetaKeyMode.fromWireName(decoded['metaKeyMode']),
+      passthroughShortcuts: _parsePassthroughShortcuts(
+        decoded['passthroughShortcuts'],
+      ),
+      kittyTempFileMedium: _parseBool(
+        decoded['kittyTempFileMedium'],
+        fallback: true,
+      ),
+      kittyFileMedium: _parseBool(decoded['kittyFileMedium'], fallback: true),
+      kittySharedMemoryMedium: _parseBool(
+        decoded['kittySharedMemoryMedium'],
+        fallback: true,
+      ),
+      kittyGpuCacheImages: _parseClampedInt(
+        decoded['kittyGpuCacheImages'],
+        fallback: defaultKittyGpuCacheImages,
+        min: minKittyGpuCacheImages,
+        max: maxKittyGpuCacheImages,
+      ),
+      kittyGpuCacheMiB: _parseClampedInt(
+        decoded['kittyGpuCacheMiB'],
+        fallback: defaultKittyGpuCacheMiB,
+        min: minKittyGpuCacheMiB,
+        max: maxKittyGpuCacheMiB,
+      ),
+      localClipboardWrite: _parseBool(
+        decoded['localClipboardWrite'],
+        fallback: true,
+      ),
+      localClipboardRead: _parseBool(
+        decoded['localClipboardRead'],
+        fallback: false,
+      ),
+      windowStartupPolicy: WindowStartupPolicy.fromWireName(
+        decoded['windowStartupPolicy'],
+      ),
+      lastWindowGeometry: WindowGeometry.tryFromJson(
+        decoded['lastWindowGeometry'],
+      ),
+      customWindowGeometry: WindowGeometry.tryFromJson(
+        decoded['customWindowGeometry'],
+      ),
+    );
+  }
 
   static WindowGeometry? _normalizeWindowGeometry(WindowGeometry? value) =>
       value != null && value.isValid ? value : null;
@@ -1085,64 +1124,68 @@ final class FtermPreferences {
   DateTime? get _normalizedCheckUtc => lastUpdateCheckUtc?.toUtc();
 
   /// Serializes this preference set as a JSON object string.
-  String toJsonString() => jsonEncode(<String, Object?>{
-    'audioMuted': audioMuted,
-    'audioVolume': audioVolume,
-    'autoHideSingleTab': autoHideSingleTab,
-    'macosOptionAsAlt': macosOptionAsAlt,
-    'fontSize': ?fontSize,
-    'shellExecutable': ?shellExecutable,
-    if (shellArguments.isNotEmpty) 'shellArguments': shellArguments,
-    'loginShell': loginShell,
-    'updateCheckMode': updateCheckMode.name,
-    'includePrereleases': includePrereleases,
-    if (_normalizedCheckUtc case final checkUtc?)
-      'lastUpdateCheckUtc': checkUtc.toIso8601String(),
-    'skippedUpdateVersion': ?skippedUpdateVersion,
-    'lastSeenWhatsNewVersion': ?lastSeenWhatsNewVersion,
-    'lastReleaseTagEtag': ?lastReleaseTagEtag,
-    if (cachedReleaseTags.isNotEmpty) 'cachedReleaseTags': cachedReleaseTags,
-    'backgroundImagePath': ?backgroundImagePath,
-    if (backgroundShaderPaths.isNotEmpty)
-      'backgroundShaderPaths': backgroundShaderPaths,
-    if (foregroundShaderPaths.isNotEmpty)
-      'foregroundShaderPaths': foregroundShaderPaths,
-    'shaderAnimationMode': shaderAnimationMode.wireName,
-    if (shaderBackendOverride case final backendOverride?)
-      'shaderBackendOverride': backendOverride.wireName,
-    'customShaderProfileJson': ?customShaderProfileJson,
-    if (showPerfHud) 'showPerfHud': true,
-    if (gpuDriverPreference != GpuDriverPreference.auto)
-      'gpuDriverPreference': gpuDriverPreference.wireName,
-    'maxShaderFps': ?maxShaderFps,
-    'localCliShaderPolicy': localCliShaderPolicy.wireName,
-    'remoteCliShaderPolicy': remoteCliShaderPolicy.wireName,
-    'cliFullPaneShaderMode': cliFullPaneShaderMode.wireName,
-    if (trustedCliShaderHashes.isNotEmpty)
-      'trustedCliShaderHashes': [...trustedCliShaderHashes]..sort(),
-    'metaKeyMode': metaKeyMode.wireName,
-    'passthroughShortcuts': [
-      for (final chord in passthroughShortcuts) chord.toCanonicalString(),
-    ],
-    'kittyTempFileMedium': kittyTempFileMedium,
-    'kittyFileMedium': kittyFileMedium,
-    'kittySharedMemoryMedium': kittySharedMemoryMedium,
-    if (kittyGpuCacheImages != defaultKittyGpuCacheImages)
-      'kittyGpuCacheImages': effectiveKittyGpuCacheImages,
-    if (kittyGpuCacheMiB != defaultKittyGpuCacheMiB)
-      'kittyGpuCacheMiB': kittyGpuCacheMiB.clamp(
-        minKittyGpuCacheMiB,
-        maxKittyGpuCacheMiB,
-      ),
-    'localClipboardWrite': localClipboardWrite,
-    'localClipboardRead': localClipboardRead,
-    if (windowStartupPolicy != WindowStartupPolicy.rememberLast)
-      'windowStartupPolicy': windowStartupPolicy.wireName,
-    if (lastWindowGeometry case final geom?)
-      'lastWindowGeometry': geom.toJson(),
-    if (customWindowGeometry case final geom?)
-      'customWindowGeometry': geom.toJson(),
-  });
+  String toJsonString() {
+    final cleanFontFamily = sanitizeFontFamily(fontFamily);
+    final wireFontSource = cleanFontFamily == null || fontSource == .bundled
+        ? null
+        : fontSource.wireName;
+    return jsonEncode(<String, Object?>{
+      'audioMuted': audioMuted,
+      'audioVolume': audioVolume,
+      'autoHideSingleTab': autoHideSingleTab,
+      'macosOptionAsAlt': macosOptionAsAlt,
+      'fontSize': ?fontSize,
+      'fontFamily': ?cleanFontFamily,
+      'fontSource': ?wireFontSource,
+      'shellExecutable': ?shellExecutable,
+      if (shellArguments.isNotEmpty) 'shellArguments': shellArguments,
+      'loginShell': loginShell,
+      'updateCheckMode': updateCheckMode.name,
+      'includePrereleases': includePrereleases,
+      'lastUpdateCheckUtc': ?_normalizedCheckUtc?.toIso8601String(),
+      'skippedUpdateVersion': ?skippedUpdateVersion,
+      'lastSeenWhatsNewVersion': ?lastSeenWhatsNewVersion,
+      'lastReleaseTagEtag': ?lastReleaseTagEtag,
+      if (cachedReleaseTags.isNotEmpty) 'cachedReleaseTags': cachedReleaseTags,
+      'backgroundImagePath': ?backgroundImagePath,
+      if (backgroundShaderPaths.isNotEmpty)
+        'backgroundShaderPaths': backgroundShaderPaths,
+      if (foregroundShaderPaths.isNotEmpty)
+        'foregroundShaderPaths': foregroundShaderPaths,
+      'shaderAnimationMode': shaderAnimationMode.wireName,
+      'shaderBackendOverride': ?shaderBackendOverride?.wireName,
+      'customShaderProfileJson': ?customShaderProfileJson,
+      if (showPerfHud) 'showPerfHud': true,
+      if (gpuDriverPreference != GpuDriverPreference.auto)
+        'gpuDriverPreference': gpuDriverPreference.wireName,
+      'maxShaderFps': ?maxShaderFps,
+      'localCliShaderPolicy': localCliShaderPolicy.wireName,
+      'remoteCliShaderPolicy': remoteCliShaderPolicy.wireName,
+      'cliFullPaneShaderMode': cliFullPaneShaderMode.wireName,
+      if (trustedCliShaderHashes.isNotEmpty)
+        'trustedCliShaderHashes': [...trustedCliShaderHashes]..sort(),
+      'metaKeyMode': metaKeyMode.wireName,
+      'passthroughShortcuts': [
+        for (final chord in passthroughShortcuts) chord.toCanonicalString(),
+      ],
+      'kittyTempFileMedium': kittyTempFileMedium,
+      'kittyFileMedium': kittyFileMedium,
+      'kittySharedMemoryMedium': kittySharedMemoryMedium,
+      if (kittyGpuCacheImages != defaultKittyGpuCacheImages)
+        'kittyGpuCacheImages': effectiveKittyGpuCacheImages,
+      if (kittyGpuCacheMiB != defaultKittyGpuCacheMiB)
+        'kittyGpuCacheMiB': kittyGpuCacheMiB.clamp(
+          minKittyGpuCacheMiB,
+          maxKittyGpuCacheMiB,
+        ),
+      'localClipboardWrite': localClipboardWrite,
+      'localClipboardRead': localClipboardRead,
+      if (windowStartupPolicy != WindowStartupPolicy.rememberLast)
+        'windowStartupPolicy': windowStartupPolicy.wireName,
+      'lastWindowGeometry': ?lastWindowGeometry?.toJson(),
+      'customWindowGeometry': ?customWindowGeometry?.toJson(),
+    });
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -1153,6 +1196,8 @@ final class FtermPreferences {
           other.autoHideSingleTab == autoHideSingleTab &&
           other.macosOptionAsAlt == macosOptionAsAlt &&
           other.fontSize == fontSize &&
+          other.fontFamily == fontFamily &&
+          other.fontSource == fontSource &&
           other.shellExecutable == shellExecutable &&
           listEquals(other.shellArguments, shellArguments) &&
           other.loginShell == loginShell &&
@@ -1196,6 +1241,8 @@ final class FtermPreferences {
     autoHideSingleTab,
     macosOptionAsAlt,
     fontSize,
+    fontFamily,
+    fontSource,
     shellExecutable,
     Object.hashAll(shellArguments),
     loginShell,

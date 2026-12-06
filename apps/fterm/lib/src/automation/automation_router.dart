@@ -11,6 +11,9 @@ import 'package:termui_cast_client_core/termui_cast_client_core.dart'
 import 'package:termui_flutter/termui_flutter.dart'
     show ShaderDiagnostic, TerminalShaderPreset;
 
+import '../font_loader.dart';
+import '../fonts/google_font_service.dart';
+import '../fonts/system_font_models.dart';
 import '../shader_editor/shader_editor_controller.dart';
 import '../shader_editor/shader_editor_pane.dart';
 import '../workspace/fterm_pane_controller.dart';
@@ -141,6 +144,8 @@ final class AutomationRouter {
       'appearanceMode':
           _workspace.workspaceSettings.themeSettings.appearanceMode.name,
       'fontSize': _workspace.effectiveFontSize,
+      'fontFamily': _workspace.effectiveFontFamily,
+      'fontSource': _workspace.activeFontSource.wireName,
       'perfHud': _workspace.showPerfHud,
       'backgroundShaderChain': _workspace.backgroundShaderChain,
       'foregroundShaderChain': _workspace.foregroundShaderChain,
@@ -214,6 +219,25 @@ final class AutomationRouter {
       return _badRequest(error.message);
     }
 
+    if (parsed.resetFontFamily) {
+      _workspace.resetFontFamily();
+    } else if (parsed.fontFamily case final family?) {
+      try {
+        await _workspace.selectFont(
+          family,
+          source: parsed.fontSource ?? FtermFontSource.bundled,
+        );
+      } on GoogleFontLoadException catch (error) {
+        return switch (error.kind) {
+          .notFound => _badRequest(error.message),
+          .networkOrCache || .unsupported => AutomationHttpResponse.error(
+            statusCode: 502,
+            code: 'bad_gateway',
+            message: error.message,
+          ),
+        };
+      }
+    }
     if (parsed.fontSize case final size?) {
       _workspace.setFontSize(size);
     }
@@ -242,6 +266,7 @@ final class AutomationRouter {
 
   _UiUpdateRequest _parseUiUpdateRequest(Map<String, Object?> body) {
     final fontSize = _readOptionalPositiveDouble(body, 'fontSize');
+    final (fontFamily, fontSource, resetFontFamily) = _parseUiFontRequest(body);
     final rawTheme = _readOptionalString(body, 'theme');
     tui.TerminalColorTheme? theme;
     if (rawTheme != null) {
@@ -261,10 +286,49 @@ final class AutomationRouter {
     }
     return (
       fontSize: fontSize,
+      fontFamily: fontFamily,
+      fontSource: fontSource,
+      resetFontFamily: resetFontFamily,
       theme: theme,
       perfHud: perfHud,
       overlay: overlay,
     );
+  }
+
+  static (String?, FtermFontSource?, bool) _parseUiFontRequest(
+    Map<String, Object?> body,
+  ) {
+    final rawFontFamily = _readOptionalString(body, 'fontFamily');
+    final rawFontSource = _readOptionalString(body, 'fontSource');
+    FtermFontSource? parsedSource;
+    if (rawFontSource != null) {
+      parsedSource = FtermFontSource.tryFromWireName(rawFontSource);
+      if (parsedSource == null) {
+        throw FormatException('Unsupported fontSource "$rawFontSource".');
+      }
+    }
+    if (rawFontFamily == null) {
+      if (parsedSource != null) {
+        throw const FormatException(
+          'Field "fontFamily" is required when "fontSource" is provided.',
+        );
+      }
+      return (null, null, false);
+    }
+    final sanitized = sanitizeFontFamily(rawFontFamily);
+    if (sanitized == null) {
+      return (null, null, true);
+    }
+    final resolvedSource =
+        parsedSource ??
+        (bundledSelectableFontFamilies.contains(sanitized)
+            ? FtermFontSource.bundled
+            : FtermFontSource.system);
+    if (resolvedSource == .bundled &&
+        !bundledSelectableFontFamilies.contains(sanitized)) {
+      throw FormatException('Unknown bundled font family "$sanitized".');
+    }
+    return (sanitized, resolvedSource, false);
   }
 
   void _applyOverlay(FtermOverlay overlay) {
@@ -282,6 +346,8 @@ final class AutomationRouter {
 
   Map<String, Object?> _buildUiSnapshot() => <String, Object?>{
     'fontSize': _workspace.effectiveFontSize,
+    'fontFamily': _workspace.effectiveFontFamily,
+    'fontSource': _workspace.activeFontSource.wireName,
     'theme': _workspace.activeTerminalTheme.id,
     'appearanceMode':
         _workspace.workspaceSettings.themeSettings.appearanceMode.name,
@@ -1564,6 +1630,9 @@ final class AutomationRouter {
 
 typedef _UiUpdateRequest = ({
   double? fontSize,
+  String? fontFamily,
+  FtermFontSource? fontSource,
+  bool resetFontFamily,
   tui.TerminalColorTheme? theme,
   bool? perfHud,
   FtermOverlay? overlay,

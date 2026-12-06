@@ -408,6 +408,9 @@ final class TuiAtlasPainter extends CustomPainter {
   /// The fallback font families.
   final List<String>? fontFamilyFallback;
 
+  /// Optional per-variant typeface family overrides (e.g. for `google_fonts`).
+  final Map<GlyphStyleVariant, String>? fontFamilyByVariant;
+
   /// Enables sub-pixel bleeding to prevent gaps during fractional transformations. Defaults to kIsWeb.
   final bool enableBleed;
 
@@ -519,6 +522,7 @@ final class TuiAtlasPainter extends CustomPainter {
     required this.atlas,
     required this.fontFamily,
     this.fontFamilyFallback,
+    this.fontFamilyByVariant,
     required this.fallbackPainters,
     required this.onMissingGlyphs,
     this.onMissingStyledGlyphs,
@@ -1231,12 +1235,32 @@ final class TuiAtlasPainter extends CustomPainter {
       fontFamily.hashCode,
       internals.hashFontFallback(fontFamilyFallback),
     );
-    h = TuiAtlasStagingCache.mixWord(
+    h = TuiAtlasStagingCache.mixPair(
       h,
+      _hashVariantMap(fontFamilyByVariant),
       (enableBleed ? 1 : 0) | (enableLigatures ? 2 : 0),
     );
     return TuiAtlasStagingCache.finalizeHash(h);
   }
+
+  static int _hashVariantMap(Map<GlyphStyleVariant, String>? variants) {
+    if (variants == null || variants.isEmpty) return 0;
+    var h = 0x517CC1B7;
+    for (final variant in GlyphStyleVariant.values) {
+      if (variants[variant] case final family?) {
+        h = TuiAtlasStagingCache.mixPair(h, variant.index, family.hashCode);
+      }
+    }
+    return TuiAtlasStagingCache.finalizeHash(h);
+  }
+
+  String _resolveVariantFontFamily({bool bold = false, bool italic = false}) =>
+      resolveAtlasFontFamilyForVariant(
+        fontFamily,
+        fontFamilyByVariant,
+        bold: bold,
+        italic: italic,
+      );
 
   void _stageGridCells(
     TuiAtlasStagingCache cache,
@@ -1992,7 +2016,7 @@ final class TuiAtlasPainter extends CustomPainter {
       text: TextSpan(
         text: text,
         style: TextStyle(
-          fontFamily: fontFamily,
+          fontFamily: _resolveVariantFontFamily(bold: isBold, italic: isItalic),
           fontFamilyFallback: fontFamilyFallback,
           fontFeatures: const [
             ui.FontFeature.enable('liga'),
@@ -2783,12 +2807,16 @@ final class TuiAtlasPainter extends CustomPainter {
     required bool isItalic,
     required int colorArgb,
   }) {
+    final resolvedFamily = _resolveVariantFontFamily(
+      bold: isBold,
+      italic: isItalic,
+    );
     final fallbackHash = fontFamilyFallback == null
         ? 0
         : Object.hashAll(fontFamilyFallback!);
     final key = (
       text: text,
-      fontFamily: fontFamily,
+      fontFamily: resolvedFamily,
       fontFallbackHash: fallbackHash,
       fontSize: fontSize,
       isBold: isBold,
@@ -2808,7 +2836,7 @@ final class TuiAtlasPainter extends CustomPainter {
       text: TextSpan(
         text: text,
         style: TextStyle(
-          fontFamily: fontFamily,
+          fontFamily: resolvedFamily,
           fontFamilyFallback: fontFamilyFallback,
           fontSize: fontSize,
           color: Color(colorArgb),
@@ -2877,7 +2905,7 @@ final class TuiAtlasPainter extends CustomPainter {
       text: TextSpan(
         text: char,
         style: TextStyle(
-          fontFamily: fontFamily,
+          fontFamily: _resolveVariantFontFamily(bold: isBold, italic: isItalic),
           fontFamilyFallback: fontFamilyFallback,
           fontSize: atlas.fontSize,
           color: color,
@@ -3333,7 +3361,7 @@ final class TuiAtlasPainter extends CustomPainter {
       cursorRow: cursorRow,
       composingText: composingText,
       composingPainter: composingPainter,
-      fontFamily: fontFamily,
+      fontFamily: _resolveVariantFontFamily(),
       fontFamilyFallback: fontFamilyFallback,
       fontSize: atlas.fontSize,
       defaultForegroundArgb: defaultForegroundArgb,
@@ -3513,6 +3541,7 @@ final class TuiAtlasPainter extends CustomPainter {
       oldDelegate.composingPainter != composingPainter ||
       oldDelegate.fontFamily != fontFamily ||
       !listEquals(oldDelegate.fontFamilyFallback, fontFamilyFallback) ||
+      !mapEquals(oldDelegate.fontFamilyByVariant, fontFamilyByVariant) ||
       oldDelegate.fallbackPainters != fallbackPainters ||
       oldDelegate.enableBleed != enableBleed ||
       oldDelegate.enableLigatures != enableLigatures ||
