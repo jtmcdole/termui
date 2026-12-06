@@ -3,6 +3,53 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-06
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`termui` - `v0.23.2`](#termui---v0232)
+ - [`termui_flutter` - `v0.19.5`](#termui_flutter---v0195)
+ - [`termui_pty` - `v0.17.4`](#termui_pty---v0174)
+ - [`termui_recorder` - `v0.10.18`](#termui_recorder---v01018)
+ - [`termui_test` - `v0.4.18`](#termui_test---v0418)
+ - [`termui_hotreload` - `v0.6.44`](#termui_hotreload---v0644)
+ - [`termui_tinpot` - `v0.5.16`](#termui_tinpot---v0516)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_recorder` - `v0.10.18`
+ - `termui_test` - `v0.4.18`
+ - `termui_hotreload` - `v0.6.44`
+ - `termui_tinpot` - `v0.5.16`
+
+---
+
+#### `termui` - `v0.23.2`
+
+ - **REFACTOR**(termui): reduce cognitive complexity in IntervalTree (#438).
+ - **REFACTOR**(termui): reduce cognitive complexity in LazyTable (#436).
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+
+#### `termui_flutter` - `v0.19.5`
+
+ - **FEAT**(fterm): support user-defined bundled, system, and Google fonts (#623).
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+
+#### `termui_pty` - `v0.17.4`
+
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+
+
 ## 2026-12-05
 
 ### Changes

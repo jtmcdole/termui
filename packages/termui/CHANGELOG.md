@@ -1,3 +1,9 @@
+## 0.23.2
+
+ - **REFACTOR**(termui): reduce cognitive complexity in IntervalTree (#438).
+ - **REFACTOR**(termui): reduce cognitive complexity in LazyTable (#436).
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+
 ## 0.23.1
 
  - **REFACTOR**(termui): reduce cognitive complexity in IntervalTree (#438).

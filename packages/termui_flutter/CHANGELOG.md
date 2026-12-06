@@ -1,3 +1,8 @@
+## 0.19.5
+
+ - **FEAT**(fterm): support user-defined bundled, system, and Google fonts (#623).
+ - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
+
 ## 0.19.4
 
  - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).
