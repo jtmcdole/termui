@@ -123,6 +123,19 @@ Desktop launchers often skip shell init files. Open **Connect to Relay** (click 
 
 When running on Web without a server/token, `fterm` opens a Flutter **Connect to Relay** modal dialog (dismissible with `Escape`). Desktop settings and saved relay credentials persist to `~/.config/fterm/settings.json` (`0700` dir, `0600` atomic file on POSIX; migrating legacy `~/.config/termui_cast/settings.json` cleanly) and `%APPDATA%\fterm\settings.json` on Windows.
 
+### Connecting to Private-CA `wss://` Relays
+
+For relays using a private CA over `wss://`, pass `--tls-ca` or set `TERMUI_CAST_TLS_CA` on desktop (`macos`, `linux`, `windows`):
+
+```bash
+TERMUI_CAST_SERVER_URL=wss://192.168.1.50:8420/v1/client \
+TERMUI_CAST_TOKEN=viewer-secret \
+TERMUI_CAST_TLS_CA="$HOME/.config/termui_cast/tls/ca.pem" \
+flutter run -d macos
+```
+
+You can also open **Connect to Relay** and fill in **Custom TLS CA Certificate Path**. `fterm` saves the path in `settings.json` and forwards it when you share a local pane with `Ctrl+\ b` over `wss://`. On Web, browsers rely on the OS certificate store instead of a local `.pem` path.
+
 ## Build and Test
 
 ```bash

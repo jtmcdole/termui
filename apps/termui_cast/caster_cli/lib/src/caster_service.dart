@@ -868,7 +868,9 @@ final class CasterConfig {
     if (parsedUri.scheme != 'wss') {
       throw const FormatException('--tls-ca requires a wss:// server URI.');
     }
-    return TlsClientConfig(caCertPath: rawTlsCa);
+    return TlsClientConfig(
+      caCertPath: expandHomePath(rawTlsCa, environment: environment),
+    );
   }
 
   static SessionId _resolveSessionId(

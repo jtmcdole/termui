@@ -15,49 +15,51 @@ import 'package:test/test.dart';
 
 const String _caCertPem = '''
 -----BEGIN CERTIFICATE-----
-MIIBdzCCAR6gAwIBAgIUXvxwKySGI5WuKDv2Zb4lTDE/7cEwCgYIKoZIzj0EAwIw
-GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwIBcNMjYxMjA2MDM1NDQzWhgPMjEy
-NjExMTIwMzU0NDNaMBkxFzAVBgNVBAMMDlRlcm1VSSBUZXN0IENBMFkwEwYHKoZI
-zj0CAQYIKoZIzj0DAQcDQgAEgAdRv1GTr9lnv3EB1zTfsFHZuZq5hMopZl2wR+gk
-XjmGQC9Lx253JAlxzMCE8b+IOFNUeNoUkIW76Pt5y1oFXaNCMEAwHQYDVR0OBBYE
-FMONhvbXcDXKz5EFWcYrhFl4zxgiMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/
-BAQDAgEGMAoGCCqGSM49BAMCA0cAMEQCIH2edGB2NvNPgXqMe6tH/UCKAMH0a8Dm
-tfgWMHaheuKmAiBqhKfDtZflWD63m4agv7lPMJWw69n0uLrYTHjNvr8Ifw==
+MIIBdTCCARygAwIBAgIUd20XIDGCYoaYndh7bBdAyofd3ZowCgYIKoZIzj0EAwIw
+GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwHhcNMjYxMjA2MDYzODM5WhcNMzYx
+MjAzMDYzODM5WjAZMRcwFQYDVQQDDA5UZXJtVUkgVGVzdCBDQTBZMBMGByqGSM49
+AgEGCCqGSM49AwEHA0IABCNCldQSKLrWljdZREUGNo8hppCgFrPo4rVPh1brBPGl
+dO9rj+9HsSuiz9qB6qlNNHV5i9D1P5c9Ds19CluD6hKjQjBAMA8GA1UdEwEB/wQF
+MAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBSYLlEvj4PJYiv2BTK4urSg
+PxscVzAKBggqhkjOPQQDAgNHADBEAiA5fEVFjjzjxl2ttIBVbLaFxKDIf7hySBMA
+gcIJA8iEowIgZ2DK70uGzF53Tn7ZvAgPiR59t9TBUS1b7NHGT7727i0=
 -----END CERTIFICATE-----
 ''';
 
 const String _serverCertPem = '''
 -----BEGIN CERTIFICATE-----
-MIIBfDCCASKgAwIBAgIUCBkRxPt41y9jlYIjlsyVUpDqaN0wCgYIKoZIzj0EAwIw
-GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwIBcNMjYxMjA2MDM1NDQzWhgPMjEy
-NjExMTIwMzU0NDNaMBQxEjAQBgNVBAMMCTEyNy4wLjAuMTBZMBMGByqGSM49AgEG
-CCqGSM49AwEHA0IABMlKoLV2+ZB333w9HLUejWhdr6R3iJ9vfORuQ0qdNN6KmByd
-0b7xl5RmAGBVeqQe5thM20YZ70I3j/xSX5VBHMWjSzBJMBoGA1UdEQQTMBGHBH8A
-AAGCCWxvY2FsaG9zdDAJBgNVHRMEAjAAMAsGA1UdDwQEAwIFoDATBgNVHSUEDDAK
-BggrBgEFBQcDATAKBggqhkjOPQQDAgNIADBFAiBA3UU6lQ67DMCuL5f28xVYpART
-eoFFgVG2C4e9ASlMVQIhAMrY3PNjzuqz5i2Yw5n0MtYRGn6dayEBznWm5AJ5UiYS
+MIIBwjCCAWigAwIBAgIUZh3UjVUnR7vwti6jowUm8A5wQEMwCgYIKoZIzj0EAwIw
+GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwHhcNMjYxMjA2MDYzODM5WhcNMjkw
+MjEzMDYzODM5WjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwWTATBgcqhkjOPQIBBggq
+hkjOPQMBBwNCAAQNZgi/FOMjbK7hUvsn3phdpeYO5BVuubBz9XbaA0QxnjjpNrIH
+3Co5l6C+Rb6KgG/bdWSLEnKleElbguSNtSgfo4GSMIGPMAwGA1UdEwEB/wQCMAAw
+DgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBoGA1UdEQQTMBGH
+BH8AAAGCCWxvY2FsaG9zdDAdBgNVHQ4EFgQUPcckL7b4qAG40a+qWGFemXWKX1Qw
+HwYDVR0jBBgwFoAUmC5RL4+DyWIr9gUyuLq0oD8bHFcwCgYIKoZIzj0EAwIDSAAw
+RQIhANfs94bSLxyTGjXL0fXKW/Dz9oNZa5EFZnw0F9JW6DaDAiBFgD85foqPqKGz
+PQ/TfiZUuMV6QHWDsP5TLV9XXRGB6w==
 -----END CERTIFICATE-----
 ''';
 
 const String _serverKeyPem = '''
 -----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg0gDHSKubFlmazUuC
-ntKK26YfxvzdzKTecuijJPuksOWhRANCAATJSqC1dvmQd998PRy1Ho1oXa+kd4if
-b3zkbkNKnTTeipgcndG+8ZeUZgBgVXqkHubYTNtGGe9CN4/8Ul+VQRzF
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg/2OnKaKGLzPBMwJD
+6Yl0kVK9f7qIBLwm8wVOu+RljDOhRANCAAQNZgi/FOMjbK7hUvsn3phdpeYO5BVu
+ubBz9XbaA0QxnjjpNrIH3Co5l6C+Rb6KgG/bdWSLEnKleElbguSNtSgf
 -----END PRIVATE KEY-----
 ''';
 
 const String _otherCaCertPem = '''
 -----BEGIN CERTIFICATE-----
-MIIBgTCCASagAwIBAgIUbmQaxxYJ6qDIjqGs4Miz8TVP96IwCgYIKoZIzj0EAwIw
-HTEbMBkGA1UEAwwST3RoZXIgVW50cnVzdGVkIENBMCAXDTI2MTIwNjAzNTQ0M1oY
-DzIxMjYxMTEyMDM1NDQzWjAdMRswGQYDVQQDDBJPdGhlciBVbnRydXN0ZWQgQ0Ew
-WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATplgp7ABGQUL58Q4iXSFGf9ocAGVEV
-tUAogFnkn/mFCYS1CsNBUAHIQ380AHl6iyLMtERVxTE74rnbO9IcdUPPo0IwQDAd
-BgNVHQ4EFgQUxokPQknF2SIewWV87jzJ1h3nPmEwDwYDVR0TAQH/BAUwAwEB/zAO
-BgNVHQ8BAf8EBAMCAQYwCgYIKoZIzj0EAwIDSQAwRgIhAOHU7VAjdq5jJjEV6g+c
-Y66TkBUUIp0L5F0m88cggmjiAiEA6Duebxl5DRa/YsKoeemHUS0WTwQhYfIr9tcD
-6+vr6nI=
+MIIBfjCCASSgAwIBAgIUHA7t/jXVq72kYuFdC50SVhoybFUwCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwST3RoZXIgVW50cnVzdGVkIENBMB4XDTI2MTIwNjA2MzgzOVoX
+DTM2MTIwMzA2MzgzOVowHTEbMBkGA1UEAwwST3RoZXIgVW50cnVzdGVkIENBMFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAPgfpMGgaZmvludVGxrFeqk0loMsczkn
+YgcZkOOGbFzmxIfIVfzoM9mIsgQ+XXS03xfgMhnhsCHEh3hqkz7nUKNCMEAwDwYD
+VR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFKbcMOJbSH1i
+UnnUkuM+ysdWq0K3MAoGCCqGSM49BAMCA0gAMEUCICRS3XP+VkvenXfMxVYsW3Ea
+smEKwJthkKW0ohYwGRCoAiEAkfttDrIzBnmXeJR3EfjQzLVv4bjaXc7disu3IqCh
+M0o=
 -----END CERTIFICATE-----
 ''';
 
@@ -342,6 +344,65 @@ void main() {
           environment: <String, String>{'TERMUI_CAST_TLS_CA': caFile.path},
         )!;
         check(cliClearedCfg.tlsConfig).isNull();
+      },
+    );
+
+    test(
+      'expands leading ~/ in --tls-ca and TERMUI_CAST_TLS_CA using injected environment only',
+      () {
+        final expectedCaPath = expandHomePath(
+          '~/ca.pem',
+          environment: <String, String>{'HOME': tempDir.path},
+        );
+
+        final cliHomeCfg = CasterConfig.fromArgs(
+          const <String>[
+            '--server',
+            'wss://relay.example.com/v1/caster',
+            '--tls-ca=~/ca.pem',
+            '--',
+            'zsh',
+          ],
+          environment: <String, String>{'HOME': tempDir.path},
+        )!;
+        check(cliHomeCfg.tlsConfig).isNotNull();
+        check(cliHomeCfg.tlsConfig!.caCertPath).equals(expectedCaPath);
+        check(
+          cliHomeCfg.tlsConfig!.caCertPath,
+        ).not((it) => it.equals('~/ca.pem'));
+
+        final envHomeCfg = CasterConfig.fromArgs(
+          const <String>['--', 'zsh'],
+          environment: <String, String>{
+            'HOME': tempDir.path,
+            'TERMUI_CAST_SERVER_URL': 'wss://relay.example.com/v1/caster',
+            'TERMUI_CAST_TLS_CA': '~/ca.pem',
+          },
+        )!;
+        check(envHomeCfg.tlsConfig).isNotNull();
+        check(envHomeCfg.tlsConfig!.caCertPath).equals(expectedCaPath);
+
+        final noHomeCliCfg = CasterConfig.fromArgs(const <String>[
+          '--server',
+          'wss://relay.example.com/v1/caster',
+          '--tls-ca=~/ca.pem',
+          '--',
+          'zsh',
+        ], environment: const <String, String>{})!;
+        check(
+          noHomeCliCfg.tlsConfig,
+        ).equals(TlsClientConfig(caCertPath: '~/ca.pem'));
+
+        final noHomeEnvCfg = CasterConfig.fromArgs(
+          const <String>['--', 'zsh'],
+          environment: const <String, String>{
+            'TERMUI_CAST_SERVER_URL': 'wss://relay.example.com/v1/caster',
+            'TERMUI_CAST_TLS_CA': '~/ca.pem',
+          },
+        )!;
+        check(
+          noHomeEnvCfg.tlsConfig,
+        ).equals(TlsClientConfig(caCertPath: '~/ca.pem'));
       },
     );
   });

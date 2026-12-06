@@ -806,6 +806,34 @@ void main() {
         check(authDenyAll.isDigestActive(.client, null)).isFalse();
       },
     );
+
+    test(
+      'constantTimeEquals32 enforces 32-byte lengths and constant-time equality',
+      () {
+        final expected = Uint8List.fromList(List<int>.generate(32, (i) => i));
+        final equal = Uint8List.fromList(List<int>.generate(32, (i) => i));
+        final singleBitMismatch = Uint8List.fromList(expected)..[31] ^= 0x01;
+
+        check(
+          TokenAuthenticator.constantTimeEquals32(expected, equal),
+        ).isTrue();
+        check(
+          TokenAuthenticator.constantTimeEquals32(expected, singleBitMismatch),
+        ).isFalse();
+        check(
+          TokenAuthenticator.constantTimeEquals32(Uint8List(31), Uint8List(32)),
+        ).isFalse();
+        check(
+          TokenAuthenticator.constantTimeEquals32(Uint8List(32), Uint8List(16)),
+        ).isFalse();
+        check(
+          TokenAuthenticator.constantTimeEquals32(Uint8List(0), Uint8List(0)),
+        ).isFalse();
+        check(
+          TokenAuthenticator.constantTimeEquals32(expected, Uint8List(0)),
+        ).isFalse();
+      },
+    );
   });
 
   group('validateSessionTitle', () {

@@ -526,12 +526,12 @@ Generate a local Certificate Authority (`ca.pem`) and a server certificate (`ser
 mkdir -p ~/.config/termui_cast/tls && chmod 700 ~/.config/termui_cast/tls
 cd ~/.config/termui_cast/tls
 
-# Copy the root CA bundle to a known path for casters and desktop fterm
-cp "$(mkcert -CAROOT)/rootCA.pem" ca.pem
-
-# Issue a server cert for your LAN IP and hostname
+# Issue a server cert for your LAN IP and hostname (creates rootCA.pem on first run)
 mkcert -cert-file server.pem -key-file server.key 192.168.1.50 term-host.local localhost 127.0.0.1
 chmod 600 server.key
+
+# Copy the root CA bundle to a known path for casters and desktop fterm
+cp "$(mkcert -CAROOT)/rootCA.pem" ca.pem
 ```
 
 Run `mkcert -install` on machines that open the `fterm` Web viewer in a browser so the OS trust store accepts `server.pem`.
@@ -570,17 +570,20 @@ If you encrypt `server.key` with a passphrase, put the passphrase in a `0600` UT
 Create a YAML mapping with top-level `casters:` and `clients:` sections. Each entry maps a human-readable peer label to either a plaintext secret or a `sha256:<64-hex>` digest:
 
 ```bash
+mkdir -p ~/.config/termui_cast && chmod 700 ~/.config/termui_cast
+
 CASTER_SECRET="$(openssl rand -hex 32)"
 CLIENT_SECRET="$(openssl rand -hex 32)"
 CLIENT_SHA256="sha256:$(printf '%s' "$CLIENT_SECRET" | openssl dgst -sha256 -r | awk '{print $1}')"
 
-cat > ~/.config/termui_cast/tokens.yaml <<EOF
+(umask 077 && cat > ~/.config/termui_cast/tokens.yaml <<EOF
 casters:
   build-box: ${CASTER_SECRET}
 
 clients:
   john-laptop: ${CLIENT_SHA256}
 EOF
+)
 chmod 600 ~/.config/termui_cast/tokens.yaml
 ```
 
@@ -689,12 +692,16 @@ termui_cast_server \
   --tokens-file ~/.config/termui_cast/tokens.yaml
 ```
 
-Verify that the user running `termui_cast_server` can read `fullchain.pem` and `privkey.pem`. Because `termui_cast_server` loads TLS keys only at startup, configure a Certbot `--deploy-hook` to restart the service on renewal:
+Verify that the user running `termui_cast_server` can read `fullchain.pem` and `privkey.pem`. Because `termui_cast_server` loads TLS keys only at startup, install a persistent Certbot deploy hook so scheduled `certbot.timer` renewals restart `termui-cast-server` automatically:
 
 ```bash
-sudo certbot renew --deploy-hook "systemctl restart termui-cast-server"
+sudo install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+sudo install -m 0755 /dev/stdin /etc/letsencrypt/renewal-hooks/deploy/termui-cast-server.sh <<'EOF'
+#!/bin/sh
+systemctl restart termui-cast-server
+EOF
 ```
 
 #### LAN-Only Hosts without Port 80 (`DNS-01`)
 
-For hosts on a private LAN or Tailnet without public port 80, issue a certificate using `DNS-01` instead of `--acme-webroot`. Certbot DNS plugins (such as `certbot-dns-cloudflare` or `certbot-dns-route53`) prove domain ownership with TXT records. Point `--tls-cert` and `--tls-key` at the resulting `fullchain.pem` and `privkey.pem` files, and use the same `--deploy-hook` to restart `termui_cast_server` after each renewal.
+For hosts on a private LAN or Tailnet without public port 80, issue a certificate using `DNS-01` instead of `--acme-webroot`. Certbot DNS plugins (such as `certbot-dns-cloudflare` or `certbot-dns-route53`) prove domain ownership with TXT records. Point `--tls-cert` and `--tls-key` at the resulting `fullchain.pem` and `privkey.pem` files, and use the same `/etc/letsencrypt/renewal-hooks/deploy/termui-cast-server.sh` deploy hook to restart `termui_cast_server` after each renewal.
