@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:args/args.dart';
 import 'package:path/path.dart' as p;
+import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
 
 /// Validated startup configuration for the stateless relay server.
 final class ServerConfig {
@@ -50,6 +51,15 @@ final class ServerConfig {
   /// Canonicalized `http://` or `https://` origins explicitly allowed on WebSocket upgrades.
   final Set<String> allowedOrigins;
 
+  /// Optional in-app TLS certificate and private key configuration.
+  final TlsServerConfig? tlsConfig;
+
+  /// Optional path to a live-reloaded YAML tokens file (`--tokens-file`).
+  final String? tokensFilePath;
+
+  /// Whether in-app TLS (`https://` / `wss://`) is enabled.
+  bool get isTlsEnabled => tlsConfig != null;
+
   final List<({String scheme, String host, int port})> _allowedOriginEndpoints;
 
   /// Non-fatal startup configuration warnings (e.g. secrets passed on CLI argv).
@@ -70,6 +80,8 @@ final class ServerConfig {
     String? revision,
     this.authTimeout = const Duration(seconds: 2),
     Iterable<String> allowedOrigins = const [],
+    this.tlsConfig,
+    this.tokensFilePath,
     List<String> warnings = const [],
   }) : host = host ?? InternetAddress.loopbackIPv4,
        requireClientAuthHeader = _normalizeRequiredClientAuthHeader(
@@ -97,8 +109,21 @@ final class ServerConfig {
         'Static web directory not found or missing index.html (or index.html.gz): "$webRoot"',
       );
     }
+    if (tokensFilePath != null && tokensFilePath!.trim().isEmpty) {
+      throw const FormatException('--tokens-file must not be empty');
+    }
+    _validateAuthConfig();
+  }
+
+  void _validateAuthConfig() {
+    final hasTokensFile = tokensFilePath != null;
     final hasCaster = casterToken != null && casterToken!.isNotEmpty;
     final hasClient = clientToken != null && clientToken!.isNotEmpty;
+    if (hasTokensFile && (hasCaster || hasClient)) {
+      throw const FormatException(
+        '--tokens-file cannot be combined with single-token caster/client tokens',
+      );
+    }
     if (requireClientAuthHeader != null && !trustProxyClientAuth) {
       throw const FormatException(
         '--require-client-auth-header requires --trust-proxy-client-auth',
@@ -110,16 +135,12 @@ final class ServerConfig {
         '--client-token or --client-token-file',
       );
     }
-    if (!host.isLoopback && !hasCaster) {
+    if (host.isLoopback || hasTokensFile) return;
+    if (!hasCaster || (!trustProxyClientAuth && !hasClient)) {
       throw FormatException(
         'Non-loopback host ${host.address} requires '
-        '${trustProxyClientAuth ? '--caster-token' : 'both --caster-token and --client-token'}',
-      );
-    }
-    if (!host.isLoopback && !trustProxyClientAuth && !hasClient) {
-      throw FormatException(
-        'Non-loopback host ${host.address} requires both '
-        '--caster-token and --client-token',
+        '${trustProxyClientAuth ? '--caster-token' : 'both --caster-token and --client-token'} '
+        '(or --tokens-file)',
       );
     }
   }
@@ -161,8 +182,11 @@ final class ServerConfig {
     final parsed = _tryParseHttpOrigin(originHeaders.single);
     if (parsed == null) return false;
     if (host.isLoopback) {
-      return _isLoopbackHost(parsed.host) ||
-          allowedOrigins.contains(parsed.origin);
+      if ((!isTlsEnabled || parsed.scheme == 'https') &&
+          _isLoopbackHost(parsed.host)) {
+        return true;
+      }
+      return allowedOrigins.contains(parsed.origin);
     }
     if (_matchesSameHostOrigin(
       parsed,
@@ -182,7 +206,8 @@ final class ServerConfig {
   ) {
     final reqHost = _parseHostHeader(requestHostHeader);
     if (reqHost == null || parsed.host != reqHost.host) return false;
-    final requireHttps = _isHttpsForwardedProto(forwardedProtoHeader);
+    final requireHttps =
+        isTlsEnabled || _isHttpsForwardedProto(forwardedProtoHeader);
     if (requireHttps && parsed.scheme != 'https') return false;
     return reqHost.port != null ? parsed.port == reqHost.port : !parsed.hasPort;
   }
@@ -269,6 +294,26 @@ final class ServerConfig {
         'allowed-origin',
         help:
             'Additional http(s) Origin header allowed (or \$TERMUI_CAST_ALLOWED_ORIGINS).',
+      )
+      ..addOption(
+        'tls-cert',
+        help:
+            'Path to PEM X.509 certificate chain file for in-app TLS (or \$TERMUI_CAST_TLS_CERT).',
+      )
+      ..addOption(
+        'tls-key',
+        help:
+            'Path to PEM private key file for in-app TLS (or \$TERMUI_CAST_TLS_KEY).',
+      )
+      ..addOption(
+        'tls-key-password-file',
+        help:
+            'Optional UTF-8 passphrase file for an encrypted TLS private key (or \$TERMUI_CAST_TLS_KEY_PASSWORD_FILE).',
+      )
+      ..addOption(
+        'tokens-file',
+        help:
+            'Path to live-reloaded YAML tokens file defining casters and clients (or \$TERMUI_CAST_TOKENS_FILE).',
       );
   }
 
@@ -304,27 +349,33 @@ final class ServerConfig {
       results,
       env,
     );
+    final tokensFilePath = _resolveTokensFilePath(results, env);
+    final tlsConfig = _resolveTlsConfig(results, env);
     _validateAuthFlagCombinations(
       host: host,
       insecureNoAuth: insecureNoAuth,
       trustProxyClientAuth: trustProxyClientAuth,
       requireClientAuthHeader: requireClientAuthHeader,
+      tokensFilePath: tokensFilePath,
       results: results,
       env: env,
     );
 
     final warnings = _collectArgvTokenWarnings(results);
-    final autoMint = host.isLoopback && !insecureNoAuth;
-    final casterAuth = _resolveToken(
-      results,
-      'caster-token',
-      'caster-token-file',
-      env,
-      'TERMUI_CAST_CASTER_TOKEN',
-      'TERMUI_CAST_CASTER_TOKEN_FILE',
-      autoMint: autoMint,
-    );
-    final clientAuth = trustProxyClientAuth
+    final autoMint =
+        host.isLoopback && !insecureNoAuth && tokensFilePath == null;
+    final casterAuth = tokensFilePath != null
+        ? (token: null, autoGenerated: false)
+        : _resolveToken(
+            results,
+            'caster-token',
+            'caster-token-file',
+            env,
+            'TERMUI_CAST_CASTER_TOKEN',
+            'TERMUI_CAST_CASTER_TOKEN_FILE',
+            autoMint: autoMint,
+          );
+    final clientAuth = (trustProxyClientAuth || tokensFilePath != null)
         ? (token: null, autoGenerated: false)
         : _resolveToken(
             results,
@@ -354,6 +405,8 @@ final class ServerConfig {
       ),
       revision: _resolveRevision(results, env),
       allowedOrigins: _resolveAllowedOrigins(results, env),
+      tlsConfig: tlsConfig,
+      tokensFilePath: tokensFilePath,
       warnings: warnings,
     );
   }
@@ -363,6 +416,7 @@ final class ServerConfig {
     required bool insecureNoAuth,
     required bool trustProxyClientAuth,
     required String? requireClientAuthHeader,
+    required String? tokensFilePath,
     required ArgResults results,
     required Map<String, String> env,
   }) {
@@ -374,6 +428,20 @@ final class ServerConfig {
     if (trustProxyClientAuth && insecureNoAuth) {
       throw const FormatException(
         '--trust-proxy-client-auth cannot be combined with --insecure-no-auth',
+      );
+    }
+    if (tokensFilePath != null && insecureNoAuth) {
+      throw const FormatException(
+        '--tokens-file cannot be combined with --insecure-no-auth',
+      );
+    }
+    if (tokensFilePath != null &&
+        (_hasConfiguredCasterToken(results, env) ||
+            _hasConfiguredClientToken(results, env))) {
+      throw const FormatException(
+        '--tokens-file cannot be combined with single-token flags or '
+        'environment variables (--caster-token*, --client-token*, '
+        'TERMUI_CAST_CASTER_TOKEN*, TERMUI_CAST_CLIENT_TOKEN*)',
       );
     }
     if (requireClientAuthHeader != null && !trustProxyClientAuth) {
@@ -389,6 +457,15 @@ final class ServerConfig {
     }
   }
 
+  static bool _hasConfiguredCasterToken(
+    ArgResults results,
+    Map<String, String> env,
+  ) =>
+      results.wasParsed('caster-token') ||
+      results.wasParsed('caster-token-file') ||
+      _nonEmpty(env['TERMUI_CAST_CASTER_TOKEN']) != null ||
+      _nonEmpty(env['TERMUI_CAST_CASTER_TOKEN_FILE']) != null;
+
   static bool _hasConfiguredClientToken(
     ArgResults results,
     Map<String, String> env,
@@ -397,6 +474,74 @@ final class ServerConfig {
       results.wasParsed('client-token-file') ||
       _nonEmpty(env['TERMUI_CAST_CLIENT_TOKEN']) != null ||
       _nonEmpty(env['TERMUI_CAST_CLIENT_TOKEN_FILE']) != null;
+
+  static String? _resolveTokensFilePath(
+    ArgResults results,
+    Map<String, String> env,
+  ) => _resolveOptionalNonEmptyOption(
+    results,
+    'tokens-file',
+    env,
+    'TERMUI_CAST_TOKENS_FILE',
+  );
+
+  static TlsServerConfig? _resolveTlsConfig(
+    ArgResults results,
+    Map<String, String> env,
+  ) {
+    final certPath = _resolveOptionalNonEmptyOption(
+      results,
+      'tls-cert',
+      env,
+      'TERMUI_CAST_TLS_CERT',
+    );
+    final keyPath = _resolveOptionalNonEmptyOption(
+      results,
+      'tls-key',
+      env,
+      'TERMUI_CAST_TLS_KEY',
+    );
+    final passwordFilePath = _resolveOptionalNonEmptyOption(
+      results,
+      'tls-key-password-file',
+      env,
+      'TERMUI_CAST_TLS_KEY_PASSWORD_FILE',
+    );
+    if (certPath == null && keyPath == null) {
+      if (passwordFilePath != null) {
+        throw const FormatException(
+          '--tls-key-password-file requires both --tls-cert and --tls-key.',
+        );
+      }
+      return null;
+    }
+    if (certPath == null || keyPath == null) {
+      throw const FormatException(
+        'Both --tls-cert and --tls-key must be specified together.',
+      );
+    }
+    return TlsServerConfig(
+      certPath: certPath,
+      keyPath: keyPath,
+      keyPasswordFilePath: passwordFilePath,
+    );
+  }
+
+  static String? _resolveOptionalNonEmptyOption(
+    ArgResults results,
+    String optionName,
+    Map<String, String> env,
+    String envName,
+  ) {
+    if (results.wasParsed(optionName)) {
+      final value = _nonEmpty(results[optionName] as String?);
+      if (value == null) {
+        throw FormatException('--$optionName must not be empty.');
+      }
+      return value;
+    }
+    return _nonEmpty(env[envName]);
+  }
 
   static List<String> _collectArgvTokenWarnings(ArgResults results) => [
     if (results.wasParsed('caster-token') &&

@@ -19,8 +19,10 @@ final class WsRelayHandler {
   /// Backing stateless session registry.
   final SessionRegistry registry;
 
-  /// Bearer-token verifier for caster and client roles.
-  final TokenAuthenticator authenticator;
+  TokenAuthenticator _authenticator;
+
+  /// Active bearer-token verifier for caster and client roles.
+  TokenAuthenticator get authenticator => _authenticator;
 
   /// Deadline for receiving the initial binary `AuthFrame`.
   final Duration authTimeout;
@@ -43,13 +45,13 @@ final class WsRelayHandler {
   /// Creates a WebSocket relay channel handler.
   WsRelayHandler({
     required this.registry,
-    required this.authenticator,
+    required TokenAuthenticator authenticator,
     this.authTimeout = const Duration(seconds: 2),
     this.maxPendingAuth = defaultMaxPendingAuth,
     this.maxTotalPeers = defaultMaxTotalPeers,
     this.enableShaderFrames = true,
     this.onLog,
-  });
+  }) : _authenticator = authenticator;
 
   /// Number of currently attached peers awaiting authentication.
   int get pendingAuthCount {
@@ -95,6 +97,22 @@ final class WsRelayHandler {
     _attachPeer(role: .client, channel: channel, closeWithCode: closeWithCode);
   }
 
+  /// Replaces the active bearer-token policy with [next] and immediately
+  /// evicts any authenticated peer whose matched digest is no longer active.
+  ///
+  /// Returns the number of evicted peers.
+  Future<int> updateAuthenticator(TokenAuthenticator next) async {
+    _authenticator = next;
+    final toRevoke = [
+      for (final session in _sessions)
+        if (session.isAuthenticated &&
+            !next.isDigestActive(session.role, session.authMatch?.digest))
+          session,
+    ];
+    await [for (final session in toRevoke) session.revoke()].wait;
+    return toRevoke.length;
+  }
+
   /// Closes all currently attached peer sessions.
   Future<void> close() async {
     final active = [..._sessions];
@@ -114,7 +132,7 @@ final class WsRelayHandler {
       channel: channel,
       closeWithCode: closeWithCode,
       registry: registry,
-      authenticator: authenticator,
+      getAuthenticator: () => _authenticator,
       authTimeout: authTimeout,
       enableShaderFrames: enableShaderFrames,
       onLog: onLog,
@@ -146,7 +164,7 @@ final class _RelayPeerSession {
   final StreamChannel<Uint8List> channel;
   final Future<void> Function(int code, String reason)? closeWithCode;
   final SessionRegistry registry;
-  final TokenAuthenticator authenticator;
+  final TokenAuthenticator Function() getAuthenticator;
   final Duration authTimeout;
   final bool enableShaderFrames;
   final void Function(String message)? onLog;
@@ -159,15 +177,19 @@ final class _RelayPeerSession {
   Timer? _authTimer;
   CasterPeer? _casterPeer;
   ClientPeer? _clientPeer;
+  AuthMatch? _authMatch;
   bool isAuthenticated = false;
   bool _terminated = false;
+  bool _terminationLogged = false;
+
+  AuthMatch? get authMatch => _authMatch;
 
   _RelayPeerSession({
     required this.role,
     required this.channel,
     required this.closeWithCode,
     required this.registry,
-    required this.authenticator,
+    required this.getAuthenticator,
     required this.authTimeout,
     required this.enableShaderFrames,
     required this.onLog,
@@ -228,10 +250,12 @@ final class _RelayPeerSession {
         );
         return false;
       }
-      if (!authenticator.verify(role, message.token)) {
+      final match = getAuthenticator().authenticate(role, message.token);
+      if (match == null) {
         unawaited(_rejectAndClose('auth_failed', 'Invalid bearer token'));
         return false;
       }
+      _authMatch = match;
       _peerSupportsShaderFrames =
           protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
           message.shaderFrames;
@@ -245,6 +269,7 @@ final class _RelayPeerSession {
   void _onAuthenticated() {
     if (_terminated) return;
     isAuthenticated = true;
+    onLog?.call('Connected ${role.name} ${_formatPeerLabel(_authMatch)}');
     final negotiatedShaderFrames =
         _peerProtocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
         enableShaderFrames &&
@@ -473,10 +498,28 @@ final class _RelayPeerSession {
     }
   }
 
+  Future<void> revoke() async {
+    if (_terminated || !isAuthenticated) return;
+    _terminationLogged = true;
+    onLog?.call(
+      'Revoked ${role.name} ${_formatPeerLabel(_authMatch)}: '
+      'token removed or rotated',
+    );
+    final closer = closeWithCode;
+    _cleanup(closeSink: closer == null);
+    if (closer != null) {
+      await closer(1008, 'Token revoked').catchError((Object _) {});
+    }
+  }
+
   void _cleanup({bool closeSink = true}) {
     if (_terminated) return;
     _terminated = true;
     _phase = .closed;
+    if (isAuthenticated && !_terminationLogged) {
+      _terminationLogged = true;
+      onLog?.call('Disconnected ${role.name} ${_formatPeerLabel(_authMatch)}');
+    }
     onTerminated();
     _authTimer?.cancel();
     _authTimer = null;
@@ -488,4 +531,14 @@ final class _RelayPeerSession {
     final client = _clientPeer;
     if (client != null) registry.detachClientPeer(client, closeSink: closeSink);
   }
+}
+
+String _formatPeerLabel(AuthMatch? match) {
+  if (match == null || match.isUnrestricted) {
+    return '(unauthenticated)';
+  }
+  if (match.label == 'default') {
+    return '(${match.fingerprint})';
+  }
+  return '"${match.label}" (${match.fingerprint})';
 }

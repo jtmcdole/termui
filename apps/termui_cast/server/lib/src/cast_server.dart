@@ -9,6 +9,8 @@ import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
 import 'server_config.dart';
 import 'session_registry.dart';
 import 'static_web_handler.dart';
+import 'tokens_file.dart';
+import 'tokens_file_watcher.dart';
 import 'ws_relay_handler.dart';
 
 /// Running HTTP / HTTPS WebSocket relay and optional static web server instance.
@@ -24,6 +26,7 @@ final class CastServer {
 
   final HttpServer _httpServer;
   final StaticWebHandler? _staticHandler;
+  final TokensFileWatcher? _tokensWatcher;
   late final StreamSubscription<HttpRequest> _requestSub;
   bool _closed = false;
 
@@ -33,8 +36,10 @@ final class CastServer {
     required this.handler,
     required HttpServer httpServer,
     StaticWebHandler? staticHandler,
+    TokensFileWatcher? tokensWatcher,
   }) : _httpServer = httpServer,
-       _staticHandler = staticHandler {
+       _staticHandler = staticHandler,
+       _tokensWatcher = tokensWatcher {
     _requestSub = _httpServer.listen(
       _handleHttpRequest,
       onError: (Object error) => handler.onLog?.call('HTTP error: $error'),
@@ -47,26 +52,38 @@ final class CastServer {
   /// Bound TCP port.
   int get port => _httpServer.port;
 
-  /// Local-connectable HTTP base URI for the server (`<basePath>/`).
+  /// Local-connectable HTTP / HTTPS base URI for the server (`<basePath>/`).
   ///
   /// Wildcard bind addresses (`0.0.0.0` and `::`) are normalized to loopback
   /// (`127.0.0.1` and `::1`). Serves static web assets when [ServerConfig.webRoot]
   /// is configured; `<basePath>/healthz` is always served relative to this URI.
-  Uri get httpUri => _endpointUri('http', '${config.basePath}/');
+  Uri get httpUri => _endpointUri(
+    config.isTlsEnabled ? 'https' : 'http',
+    '${config.basePath}/',
+  );
 
   /// Local-connectable WebSocket URI for caster peers (`<basePath>/v1/caster`).
   ///
   /// Wildcard bind addresses (`0.0.0.0` and `::`) are normalized to loopback
   /// (`127.0.0.1` and `::1`).
-  Uri get casterUri => _endpointUri('ws', '${config.basePath}/v1/caster');
+  Uri get casterUri => _endpointUri(
+    config.isTlsEnabled ? 'wss' : 'ws',
+    '${config.basePath}/v1/caster',
+  );
 
   /// Local-connectable WebSocket URI for viewer client peers (`<basePath>/v1/client`).
   ///
   /// Wildcard bind addresses (`0.0.0.0` and `::`) are normalized to loopback
   /// (`127.0.0.1` and `::1`).
-  Uri get clientUri => _endpointUri('ws', '${config.basePath}/v1/client');
+  Uri get clientUri => _endpointUri(
+    config.isTlsEnabled ? 'wss' : 'ws',
+    '${config.basePath}/v1/client',
+  );
 
   /// Binds an HTTP or HTTPS server according to [config].
+  ///
+  /// Validates TLS materials and initial `--tokens-file` contents before
+  /// binding the listening socket so startup failures never leak a port.
   static Future<CastServer> bind(
     ServerConfig config, {
     Clock clock = const Clock(),
@@ -75,18 +92,23 @@ final class CastServer {
     int maxPendingAuth = WsRelayHandler.defaultMaxPendingAuth,
     int maxTotalPeers = WsRelayHandler.defaultMaxTotalPeers,
     void Function(String message)? onLog,
+    Stream<void>? tokenReloadSignals,
   }) async {
     final staticHandler = config.webRoot == null
         ? null
         : StaticWebHandler(config.webRoot!, basePath: config.basePath);
-    final httpServer = await _bindHttpServer(config);
+    final tlsConfig = config.tlsConfig;
+    final securityContext = tlsConfig == null
+        ? null
+        : await tlsConfig.buildSecurityContext();
+    final authenticator = await _loadInitialAuthenticator(config, onLog: onLog);
+    final httpServer = await _bindHttpServer(
+      config,
+      securityContext: securityContext,
+    );
     final registry = SessionRegistry(
       clock: clock,
       scrollbackRequestTimeout: scrollbackRequestTimeout,
-    );
-    final authenticator = TokenAuthenticator(
-      casterToken: config.casterToken,
-      clientToken: config.clientToken,
     );
     final handler = WsRelayHandler(
       registry: registry,
@@ -96,19 +118,86 @@ final class CastServer {
       maxTotalPeers: maxTotalPeers,
       onLog: onLog,
     );
+    final tokensWatcher = _startTokensWatcher(
+      config,
+      handler: handler,
+      onLog: onLog,
+      reloadSignals: tokenReloadSignals,
+    );
     return CastServer._(
       config: config,
       registry: registry,
       handler: handler,
       httpServer: httpServer,
       staticHandler: staticHandler,
+      tokensWatcher: tokensWatcher,
     );
   }
 
-  /// Gracefully closes the HTTP listener and all active WebSocket peers.
+  static Future<TokenAuthenticator> _loadInitialAuthenticator(
+    ServerConfig config, {
+    void Function(String message)? onLog,
+  }) async {
+    final tokensPath = config.tokensFilePath;
+    if (tokensPath == null) {
+      return TokenAuthenticator(
+        casterToken: config.casterToken,
+        clientToken: config.clientToken,
+      );
+    }
+    final permissionWarning = checkTokensFilePermissions(tokensPath);
+    if (permissionWarning != null) {
+      onLog?.call('WARNING: $permissionWarning');
+    }
+    return TokensFileParser.parseFile(
+      tokensPath,
+      trustProxyClientAuth: config.trustProxyClientAuth,
+    );
+  }
+
+  static TokensFileWatcher? _startTokensWatcher(
+    ServerConfig config, {
+    required WsRelayHandler handler,
+    void Function(String message)? onLog,
+    Stream<void>? reloadSignals,
+  }) {
+    final tokensPath = config.tokensFilePath;
+    if (tokensPath == null) return null;
+    return TokensFileWatcher(
+      path: tokensPath,
+      trustProxyClientAuth: config.trustProxyClientAuth,
+      reloadSignals: reloadSignals,
+      onReload: (next) async {
+        final evicted = await handler.updateAuthenticator(next);
+        onLog?.call(
+          'Reloaded tokens file "$tokensPath" '
+          '(evicted $evicted stale peer${evicted == 1 ? '' : 's'})',
+        );
+      },
+      onError: (error, _) {
+        onLog?.call(
+          'WARNING: Failed to reload tokens file "$tokensPath": $error; '
+          'keeping previous active tokens',
+        );
+      },
+    )..start();
+  }
+
+  /// Manually reloads [ServerConfig.tokensFilePath] and evicts any stale peers.
+  ///
+  /// Returns `true` when a valid policy was loaded and applied, or `false` if
+  /// no tokens file is configured, the server is closed, or parsing failed.
+  Future<bool> reloadTokensFile() async {
+    final watcher = _tokensWatcher;
+    if (_closed || watcher == null) return false;
+    return watcher.reloadNow();
+  }
+
+  /// Gracefully closes the HTTP listener, tokens watcher, and active peers.
   Future<void> close() async {
     _closed = true;
     await _requestSub.cancel();
+    await _tokensWatcher?.close();
     await [handler.close(), registry.close()].wait;
     await _httpServer.close(force: true);
   }
@@ -282,6 +371,10 @@ final class CastServer {
     return values.any((value) => value.trim().isNotEmpty);
   }
 
-  static Future<HttpServer> _bindHttpServer(ServerConfig config) =>
-      HttpServer.bind(config.host, config.port);
+  static Future<HttpServer> _bindHttpServer(
+    ServerConfig config, {
+    SecurityContext? securityContext,
+  }) => securityContext != null
+      ? HttpServer.bindSecure(config.host, config.port, securityContext)
+      : HttpServer.bind(config.host, config.port);
 }
