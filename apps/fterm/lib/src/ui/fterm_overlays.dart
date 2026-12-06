@@ -352,6 +352,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
   late final TextEditingController _urlCtrl;
   late final TextEditingController _clientTokenCtrl;
   late final TextEditingController _casterTokenCtrl;
+  late final TextEditingController _tlsCaCtrl;
   late final TextEditingController _iapSaCtrl;
   late final TextEditingController _iapKeyCtrl;
   late final TextEditingController _gcloudPathCtrl;
@@ -368,6 +369,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     _urlCtrl = TextEditingController(text: ws.activeRelayUri.toString());
     _clientTokenCtrl = TextEditingController(text: ws.activeClientToken);
     _casterTokenCtrl = TextEditingController(text: ws.activeCasterToken);
+    _tlsCaCtrl = TextEditingController(text: ws.activeTlsCaPath);
     _iapSaCtrl = TextEditingController(text: ws.activeIapServiceAccount);
     _iapKeyCtrl = TextEditingController(text: ws.activeIapKeyFilePath);
     _gcloudPathCtrl = TextEditingController(text: ws.activeGcloudPath);
@@ -391,6 +393,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     _urlCtrl.dispose();
     _clientTokenCtrl.dispose();
     _casterTokenCtrl.dispose();
+    _tlsCaCtrl.dispose();
     _iapSaCtrl.dispose();
     _iapKeyCtrl.dispose();
     _gcloudPathCtrl.dispose();
@@ -484,6 +487,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
         iapKeyFilePath: iapFields.keyFilePath,
         gcloudPath: iapFields.gcloudPath,
         gcloudEnvironment: iapFields.gcloudEnvironment,
+        tlsCaPath: widget.workspace.isDesktopHost ? _tlsCaCtrl.text : null,
       );
     } on FormatException catch (e) {
       if (mounted) {
@@ -513,7 +517,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
             ClientConnectionState.authenticated ||
         remoteCount > 0;
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       child: FocusTraversalGroup(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -525,10 +529,10 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
               onClose: widget.workspace.dismissOverlay,
             ),
             if (statusMsg != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               Text(statusMsg, style: TextStyle(color: p.danger, fontSize: 11)),
             ],
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             TextField(
               key: const ValueKey('connect-url-field'),
               controller: _urlCtrl,
@@ -539,7 +543,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
               ),
               onSubmitted: (_) => unawaited(_submit()),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             TextField(
               key: const ValueKey('connect-token-field'),
               controller: _clientTokenCtrl,
@@ -548,7 +552,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
               onSubmitted: (_) => unawaited(_submit()),
             ),
             if (widget.workspace.isDesktopHost) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               TextField(
                 key: const ValueKey('connect-caster-token-field'),
                 controller: _casterTokenCtrl,
@@ -559,7 +563,18 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
                 ),
                 onSubmitted: (_) => unawaited(_submit()),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
+              TextField(
+                key: const ValueKey('connect-tls-ca-field'),
+                controller: _tlsCaCtrl,
+                decoration: _inputDeco(
+                  'Custom TLS CA Certificate Path (optional, wss://)',
+                  p,
+                  hint: '/path/to/ca.pem',
+                ),
+                onSubmitted: (_) => unawaited(_submit()),
+              ),
+              const SizedBox(height: 10),
               _ConnectIapSection(
                 palette: p,
                 mode: _iapMode,
@@ -576,7 +591,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
                 onSubmit: () => unawaited(_submit()),
               ),
             ],
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             Wrap(
               alignment: WrapAlignment.end,
               spacing: 8,
@@ -617,6 +632,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     labelStyle: TextStyle(color: p.muted, fontSize: 11),
     hintStyle: TextStyle(color: p.muted.withValues(alpha: 0.6), fontSize: 11),
     isDense: true,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
     border: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
     enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
   );
@@ -687,7 +703,7 @@ final class _ConnectIapSection extends StatelessWidget {
           ],
         ),
         if (mode == _ConnectIapMode.serviceAccount) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           TextField(
             key: const ValueKey('connect-iap-sa-field'),
             controller: saController,
@@ -698,7 +714,7 @@ final class _ConnectIapSection extends StatelessWidget {
             ),
             onSubmitted: (_) => onSubmit(),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           TextField(
             key: const ValueKey('connect-gcloud-path-field'),
             controller: gcloudPathController,
@@ -718,7 +734,7 @@ final class _ConnectIapSection extends StatelessWidget {
               style: TextStyle(color: helperColor, fontSize: 10),
             ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           TextField(
             key: const ValueKey('connect-gcloud-env-field'),
             controller: gcloudEnvController,
@@ -735,7 +751,7 @@ final class _ConnectIapSection extends StatelessWidget {
           ),
         ],
         if (mode == _ConnectIapMode.keyFile) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           TextField(
             key: const ValueKey('connect-iap-key-field'),
             controller: keyController,

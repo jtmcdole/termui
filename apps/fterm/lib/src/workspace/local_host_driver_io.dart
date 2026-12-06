@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
+import 'package:termui_cast_protocol/termui_cast_protocol_io.dart'
+    show TlsClientConfig;
 import 'package:termui_caster_cli/termui_caster_cli.dart';
 import 'package:termui_pty/termui_pty.dart';
 
@@ -402,7 +404,8 @@ final class _IoLocalPaneHost
     implements
         PromptIndexedPaneHost,
         KittyMediaConfigurablePaneHost,
-        ClipboardConfigurablePaneHost {
+        ClipboardConfigurablePaneHost,
+        TlsShareConfigurablePaneHost {
   @override
   final String id;
   final String _executableName;
@@ -418,6 +421,7 @@ final class _IoLocalPaneHost
   StreamSubscription<CasterStatusSnapshot>? _shareStatusSub;
   LocalShareSnapshot _shareSnapshot = LocalShareSnapshot.unshared;
   String? _lastShareError;
+  String? _tlsCaPath;
   bool _disposed = false;
 
   _IoLocalPaneHost({
@@ -456,6 +460,11 @@ final class _IoLocalPaneHost
     }
     final sessionId = _nextSessionId();
     final safeTitle = _sanitizeShareTitle(title);
+    final tlsCaPath = _tlsCaPath;
+    final tlsConfig =
+        serverUri.scheme == 'wss' && tlsCaPath != null && tlsCaPath.isNotEmpty
+        ? TlsClientConfig(caCertPath: tlsCaPath)
+        : null;
     final config = CasterConfig(
       serverUri: serverUri,
       token: casterToken,
@@ -463,6 +472,7 @@ final class _IoLocalPaneHost
       title: safeTitle,
       initialCols: port.cols.clamp(1, 400),
       initialRows: port.rows.clamp(1, 200),
+      tlsConfig: tlsConfig,
       uploadDirPath: uploadDirPath,
       command: <String>[_executableName],
     );
@@ -616,6 +626,13 @@ final class _IoLocalPaneHost
     _session.terminal
       ..onClipboardRead = onRead
       ..canReadClipboard = canRead;
+  }
+
+  @override
+  void setShareTlsCaPath(String? tlsCaPath) {
+    if (_disposed) return;
+    final trimmed = tlsCaPath?.trim();
+    _tlsCaPath = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
   }
 
   @override

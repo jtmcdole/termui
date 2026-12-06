@@ -215,6 +215,11 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       serverUri: widget.config.serverUri,
       token: widget.config.token,
       iapTokenProvider: widget.config.iapTokenProvider,
+      tlsCaPath:
+          widget.config.serverUri.scheme == 'wss' &&
+              widget.config.tlsCaPath.isNotEmpty
+          ? widget.config.tlsCaPath
+          : null,
       channelFactory: widget.channelFactory,
     );
     String? lastLoggedError;

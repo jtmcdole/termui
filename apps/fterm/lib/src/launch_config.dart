@@ -37,6 +37,10 @@ final class CastLaunchConfig {
   /// (`--gcloud-path` / `TERMUI_CAST_GCLOUD_PATH`).
   final String gcloudPath;
 
+  /// Optional startup custom PEM CA certificate path
+  /// (`--tls-ca` / `TERMUI_CAST_TLS_CA`).
+  final String tlsCaPath;
+
   /// Sanitized CLI arguments forwarded when relaunching `fterm` after an
   /// in-place desktop update (file paths canonicalized, raw secrets stripped).
   final List<String> relaunchArgs;
@@ -80,6 +84,7 @@ final class CastLaunchConfig {
     this.iapServiceAccount = '',
     this.iapKeyFilePath = '',
     this.gcloudPath = '',
+    this.tlsCaPath = '',
     List<String> relaunchArgs = const [],
     this.traceOutPath,
     this.traceDuration,
@@ -118,6 +123,7 @@ final class CastLaunchConfig {
     String envServerUrl = '',
     String envToken = '',
     String envCasterToken = '',
+    String envTlsCaPath = '',
     IapTokenProvider? iapTokenProvider,
   }) {
     final hasHttpOrigin = _hasHttpOrigin(baseUri);
@@ -130,6 +136,7 @@ final class CastLaunchConfig {
         ? fragToken
         : envToken;
     final trimmedServer = envServerUrl.trim();
+    final trimmedTlsCa = envTlsCaPath.trim();
 
     if (trimmedServer.isNotEmpty) {
       return CastLaunchConfig(
@@ -138,6 +145,7 @@ final class CastLaunchConfig {
         casterToken: envCasterToken,
         promptForConnection: false,
         iapTokenProvider: iapTokenProvider,
+        tlsCaPath: trimmedTlsCa,
       );
     }
     return CastLaunchConfig(
@@ -146,6 +154,7 @@ final class CastLaunchConfig {
       casterToken: envCasterToken,
       promptForConnection: !hasHttpOrigin && resolvedToken.trim().isEmpty,
       iapTokenProvider: iapTokenProvider,
+      tlsCaPath: trimmedTlsCa,
     );
   }
 

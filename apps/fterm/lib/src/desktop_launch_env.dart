@@ -56,6 +56,12 @@ final class DesktopLaunchOverrides {
   /// Optional canonicalized `--gcloud-path` CLI override, if non-empty.
   final String? cliGcloudPath;
 
+  /// Canonicalized `--tls-ca` CLI override, if non-empty.
+  final String? cliTlsCaPath;
+
+  /// Canonicalized `TERMUI_CAST_TLS_CA` environment fallback, if non-empty.
+  final String? envTlsCaPath;
+
   /// Whether `--token` was explicitly supplied on the CLI.
   final bool hasCliToken;
 
@@ -67,6 +73,9 @@ final class DesktopLaunchOverrides {
 
   /// Whether `--iap-key-file` was explicitly supplied on the CLI.
   final bool hasCliIapKeyFile;
+
+  /// Whether `--tls-ca` was explicitly supplied on the CLI.
+  final bool hasCliTlsCa;
 
   /// Optional base path for automatic startup performance trace recording.
   final String? traceOutPath;
@@ -106,10 +115,13 @@ final class DesktopLaunchOverrides {
     this.envIapKeyFile,
     this.gcloudPath,
     this.cliGcloudPath,
+    this.cliTlsCaPath,
+    this.envTlsCaPath,
     this.hasCliToken = false,
     this.hasCliCasterToken = false,
     this.hasCliIapServiceAccount = false,
     this.hasCliIapKeyFile = false,
+    this.hasCliTlsCa = false,
     this.traceOutPath,
     this.traceDuration,
     this.traceExitOnComplete = false,
@@ -118,6 +130,10 @@ final class DesktopLaunchOverrides {
     this.automationPort,
     this.automationTokenOverride,
   });
+
+  /// Effective custom PEM CA certificate path override (`--tls-ca` over
+  /// `TERMUI_CAST_TLS_CA`), if any.
+  String? get tlsCaPath => cliTlsCaPath ?? envTlsCaPath;
 
   /// Whether any HTTP automation driver CLI flag or environment override is set.
   bool get hasAutomationConfig =>
@@ -136,13 +152,14 @@ final class DesktopLaunchOverrides {
     if (cliIapServiceAccount case final sa?) ...['--iap-service-account', sa],
     if (cliIapKeyFile case final kf?) ...['--iap-key-file', kf],
     if (cliGcloudPath case final gp?) ...['--gcloud-path', gp],
+    if (cliTlsCaPath case final ca?) ...['--tls-ca', ca],
   ]);
 }
 
 /// Parses optional `--server` / `--url`, `--token`, `--token-file`,
 /// `--caster-token`, `--caster-token-file`, `--iap-service-account`,
-/// and `--iap-key-file` CLI flags from [args], along with `TERMUI_CAST_*`
-/// environment fallbacks in [environment].
+/// `--iap-key-file`, `--gcloud-path`, and `--tls-ca` CLI flags from [args],
+/// along with `TERMUI_CAST_*` environment fallbacks in [environment].
 ///
 /// Unknown platform arguments (such as macOS LaunchServices flags) and any
 /// arguments following `--` are ignored. Throws [FormatException] when a
@@ -184,6 +201,12 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
     flag: '--gcloud-path',
     canonicalize: canonicalize,
   );
+  final cliTlsCaPath = _resolveRequiredFileFlag(
+    present: cli.hasTlsCa,
+    raw: cli.tlsCa,
+    flag: '--tls-ca',
+    canonicalize: canonicalize,
+  );
   final cliTraceOut = _resolveRequiredTextFlag(
     present: cli.hasTraceOut,
     raw: cli.traceOut,
@@ -209,6 +232,7 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
   final cliServer = _nonEmptyTrimmed(cli.serverUrl);
   final envKeyRaw = _nonEmptyTrimmed(environment['TERMUI_CAST_IAP_KEY_FILE']);
   final envGcloudRaw = _nonEmptyTrimmed(environment['TERMUI_CAST_GCLOUD_PATH']);
+  final envTlsCaRaw = _nonEmptyTrimmed(environment['TERMUI_CAST_TLS_CA']);
   return DesktopLaunchOverrides(
     serverUrl:
         cliServer ?? _nonEmptyTrimmed(environment['TERMUI_CAST_SERVER_URL']),
@@ -231,10 +255,13 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
         cliGcloudPath ??
         (envGcloudRaw == null ? null : canonicalize(envGcloudRaw)),
     cliGcloudPath: cliGcloudPath,
+    cliTlsCaPath: cliTlsCaPath,
+    envTlsCaPath: envTlsCaRaw == null ? null : canonicalize(envTlsCaRaw),
     hasCliToken: cli.hasToken,
     hasCliCasterToken: cli.hasCasterToken,
     hasCliIapServiceAccount: cli.hasIapServiceAccount,
     hasCliIapKeyFile: cli.hasIapKeyFile,
+    hasCliTlsCa: cli.hasTlsCa,
     traceOutPath:
         cliTraceOut ?? _nonEmptyTrimmed(environment['TERMUI_TRACE_OUT']),
     traceDuration: traceDuration,
@@ -380,15 +407,18 @@ CastLaunchConfig resolveCastLaunchConfig({
     serverUri: baseConfig.serverUri,
     requireWssForEnv: false,
   );
+  _validateTlsCaOptions(overrides: overrides, serverUri: baseConfig.serverUri);
   final relaunchArgs = overrides.relaunchArgs;
   final hasTraceConfig =
       overrides.traceOutPath != null ||
       overrides.traceDuration != null ||
       overrides.traceExitOnComplete;
   final hasGcloudOverride = overrides.gcloudPath != null;
+  final hasTlsCaOverride = overrides.tlsCaPath != null;
   if (iapProvider == null &&
       iapFactory == null &&
       !hasGcloudOverride &&
+      !hasTlsCaOverride &&
       relaunchArgs.isEmpty &&
       !hasTraceConfig &&
       !overrides.hasAutomationConfig) {
@@ -404,6 +434,7 @@ CastLaunchConfig resolveCastLaunchConfig({
     iapServiceAccount: selectedIapSa ?? '',
     iapKeyFilePath: selectedIapKey ?? '',
     gcloudPath: overrides.gcloudPath ?? '',
+    tlsCaPath: overrides.tlsCaPath ?? '',
     relaunchArgs: relaunchArgs,
     traceOutPath: overrides.traceOutPath,
     traceDuration: overrides.traceDuration,
@@ -550,6 +581,15 @@ void _validateIapCredentialFormat({
   }
 }
 
+void _validateTlsCaOptions({
+  required DesktopLaunchOverrides overrides,
+  required Uri serverUri,
+}) {
+  if (overrides.hasCliTlsCa && serverUri.scheme != 'wss') {
+    throw const FormatException('--tls-ca requires a wss:// server URI.');
+  }
+}
+
 void _validateIapOptions({
   required Uri serverUri,
   required String? serviceAccount,
@@ -580,6 +620,7 @@ final class _ParsedCliFlags {
   final String? iapServiceAccount;
   final String? iapKeyFile;
   final String? gcloudPath;
+  final String? tlsCa;
   final String? traceOut;
   final String? traceSeconds;
   final bool hasToken;
@@ -589,6 +630,7 @@ final class _ParsedCliFlags {
   final bool hasIapServiceAccount;
   final bool hasIapKeyFile;
   final bool hasGcloudPath;
+  final bool hasTlsCa;
   final bool hasTraceOut;
   final bool hasTraceSeconds;
   final bool traceExit;
@@ -606,6 +648,7 @@ final class _ParsedCliFlags {
     required this.iapServiceAccount,
     required this.iapKeyFile,
     required this.gcloudPath,
+    required this.tlsCa,
     required this.traceOut,
     required this.traceSeconds,
     required this.hasToken,
@@ -615,6 +658,7 @@ final class _ParsedCliFlags {
     required this.hasIapServiceAccount,
     required this.hasIapKeyFile,
     required this.hasGcloudPath,
+    required this.hasTlsCa,
     required this.hasTraceOut,
     required this.hasTraceSeconds,
     required this.traceExit,
@@ -634,6 +678,7 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
   String? iapServiceAccount;
   String? iapKeyFile;
   String? gcloudPath;
+  String? tlsCa;
   String? traceOut;
   String? traceSeconds;
   String? automationPort;
@@ -644,6 +689,7 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
   var hasIapServiceAccount = false;
   var hasIapKeyFile = false;
   var hasGcloudPath = false;
+  var hasTlsCa = false;
   var hasTraceOut = false;
   var hasTraceSeconds = false;
   var traceExit = false;
@@ -681,6 +727,9 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
       case '--gcloud-path':
         gcloudPath = readValue();
         hasGcloudPath = true;
+      case '--tls-ca':
+        tlsCa = readValue();
+        hasTlsCa = true;
       case '--trace-out':
         traceOut = readValue();
         hasTraceOut = true;
@@ -715,6 +764,7 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
     iapServiceAccount: iapServiceAccount,
     iapKeyFile: iapKeyFile,
     gcloudPath: gcloudPath,
+    tlsCa: tlsCa,
     traceOut: traceOut,
     traceSeconds: traceSeconds,
     hasToken: hasToken,
@@ -724,6 +774,7 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
     hasIapServiceAccount: hasIapServiceAccount,
     hasIapKeyFile: hasIapKeyFile,
     hasGcloudPath: hasGcloudPath,
+    hasTlsCa: hasTlsCa,
     hasTraceOut: hasTraceOut,
     hasTraceSeconds: hasTraceSeconds,
     traceExit: traceExit,

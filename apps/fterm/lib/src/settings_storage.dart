@@ -1264,6 +1264,9 @@ final class RelayCredentials {
   /// subprocess (e.g. `CLOUDSDK_CONTEXT_AWARE_*` or `HTTPS_PROXY`).
   final Map<String, String> gcloudEnvironment;
 
+  /// Saved custom PEM CA certificate path for desktop `wss://` connections.
+  final String tlsCaPath;
+
   /// Creates an immutable [RelayCredentials] value.
   ///
   /// Callers supplying a non-empty [gcloudEnvironment] must pass an unmodifiable
@@ -1278,6 +1281,7 @@ final class RelayCredentials {
     this.iapKeyFilePath = '',
     this.gcloudPath = '',
     this.gcloudEnvironment = const <String, String>{},
+    this.tlsCaPath = '',
   });
 
   /// Whether all credential fields are empty.
@@ -1288,7 +1292,8 @@ final class RelayCredentials {
       iapServiceAccount.isEmpty &&
       iapKeyFilePath.isEmpty &&
       gcloudPath.isEmpty &&
-      gcloudEnvironment.isEmpty;
+      gcloudEnvironment.isEmpty &&
+      tlsCaPath.isEmpty;
 
   /// Decodes [RelayCredentials] from JSON string [raw], returning [empty] when
   /// missing or malformed.
@@ -1305,6 +1310,7 @@ final class RelayCredentials {
         iapKeyFilePath: _readString(decoded['iapKeyFilePath']),
         gcloudPath: _readString(decoded['gcloudPath']),
         gcloudEnvironment: _readEnvironmentMap(decoded['gcloudEnvironment']),
+        tlsCaPath: _readString(decoded['tlsCaPath']),
       );
     } on Object {
       return empty;
@@ -1342,6 +1348,7 @@ final class RelayCredentials {
       if (iapKeyFilePath.isNotEmpty) 'iapKeyFilePath': iapKeyFilePath,
       if (gcloudPath.isNotEmpty) 'gcloudPath': gcloudPath,
       if (validEnv.isNotEmpty) 'gcloudEnvironment': validEnv,
+      if (tlsCaPath.isNotEmpty) 'tlsCaPath': tlsCaPath,
     });
   }
 
@@ -1355,7 +1362,8 @@ final class RelayCredentials {
           other.iapServiceAccount == iapServiceAccount &&
           other.iapKeyFilePath == iapKeyFilePath &&
           other.gcloudPath == gcloudPath &&
-          mapEquals(other.gcloudEnvironment, gcloudEnvironment);
+          mapEquals(other.gcloudEnvironment, gcloudEnvironment) &&
+          other.tlsCaPath == tlsCaPath;
 
   @override
   int get hashCode => Object.hash(
@@ -1369,6 +1377,7 @@ final class RelayCredentials {
       for (final MapEntry(:key, :value) in gcloudEnvironment.entries)
         Object.hash(key, value),
     ]),
+    tlsCaPath,
   );
 }
 

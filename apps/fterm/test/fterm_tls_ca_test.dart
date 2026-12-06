@@ -1,0 +1,929 @@
+@TestOn('vm')
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:fterm/src/audio/fterm_audio_controller.dart';
+import 'package:fterm/src/desktop_launch_env.dart';
+import 'package:fterm/src/font_loader.dart';
+import 'package:fterm/src/fterm_app.dart';
+import 'package:fterm/src/settings_storage.dart';
+import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
+import 'package:fterm/src/workspace/local_host_driver.dart';
+import 'package:fterm/src/workspace/local_host_driver_io.dart';
+import 'package:material_ui/material_ui.dart' show TextField;
+import 'package:path/path.dart' as p;
+import 'package:termui/termui.dart' show TerminalBrightness;
+import 'package:termui_cast_client_core/termui_cast_client_core.dart'
+    show CastClientRepository, WsClientTransport;
+import 'package:termui_cast_protocol/termui_cast_protocol.dart';
+import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
+import 'package:termui_cast_server/termui_cast_server.dart';
+import 'package:termui_pty/termui_pty.dart'
+    show PtyRouter, PtyRouterSession, RoutedPtyBackend, TerminalPort;
+
+import 'support/app_three_way_harness.dart';
+
+const String _testCaCertPem = '''
+-----BEGIN CERTIFICATE-----
+MIIBdzCCAR6gAwIBAgIUXvxwKySGI5WuKDv2Zb4lTDE/7cEwCgYIKoZIzj0EAwIw
+GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwIBcNMjYxMjA2MDM1NDQzWhgPMjEy
+NjExMTIwMzU0NDNaMBkxFzAVBgNVBAMMDlRlcm1VSSBUZXN0IENBMFkwEwYHKoZI
+zj0CAQYIKoZIzj0DAQcDQgAEgAdRv1GTr9lnv3EB1zTfsFHZuZq5hMopZl2wR+gk
+XjmGQC9Lx253JAlxzMCE8b+IOFNUeNoUkIW76Pt5y1oFXaNCMEAwHQYDVR0OBBYE
+FMONhvbXcDXKz5EFWcYrhFl4zxgiMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/
+BAQDAgEGMAoGCCqGSM49BAMCA0cAMEQCIH2edGB2NvNPgXqMe6tH/UCKAMH0a8Dm
+tfgWMHaheuKmAiBqhKfDtZflWD63m4agv7lPMJWw69n0uLrYTHjNvr8Ifw==
+-----END CERTIFICATE-----
+''';
+
+const String _testServerCertPem = '''
+-----BEGIN CERTIFICATE-----
+MIIBfDCCASKgAwIBAgIUCBkRxPt41y9jlYIjlsyVUpDqaN0wCgYIKoZIzj0EAwIw
+GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwIBcNMjYxMjA2MDM1NDQzWhgPMjEy
+NjExMTIwMzU0NDNaMBQxEjAQBgNVBAMMCTEyNy4wLjAuMTBZMBMGByqGSM49AgEG
+CCqGSM49AwEHA0IABMlKoLV2+ZB333w9HLUejWhdr6R3iJ9vfORuQ0qdNN6KmByd
+0b7xl5RmAGBVeqQe5thM20YZ70I3j/xSX5VBHMWjSzBJMBoGA1UdEQQTMBGHBH8A
+AAGCCWxvY2FsaG9zdDAJBgNVHRMEAjAAMAsGA1UdDwQEAwIFoDATBgNVHSUEDDAK
+BggrBgEFBQcDATAKBggqhkjOPQQDAgNIADBFAiBA3UU6lQ67DMCuL5f28xVYpART
+eoFFgVG2C4e9ASlMVQIhAMrY3PNjzuqz5i2Yw5n0MtYRGn6dayEBznWm5AJ5UiYS
+-----END CERTIFICATE-----
+''';
+
+const String _testServerKeyPem = '''
+-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg0gDHSKubFlmazUuC
+ntKK26YfxvzdzKTecuijJPuksOWhRANCAATJSqC1dvmQd998PRy1Ho1oXa+kd4if
+b3zkbkNKnTTeipgcndG+8ZeUZgBgVXqkHubYTNtGGe9CN4/8Ul+VQRzF
+-----END PRIVATE KEY-----
+''';
+
+void main() {
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    await loadCastFonts();
+  });
+
+  group('RelayCredentials and CastLaunchConfig TLS CA', () {
+    test('RelayCredentials round-trips tlsCaPath and preserves legacy JSON compatibility', () {
+      expect(RelayCredentials.empty.tlsCaPath, isEmpty);
+      expect(RelayCredentials.empty.isEmpty, isTrue);
+
+      const caOnly = RelayCredentials(tlsCaPath: '/certs/ca.pem');
+      expect(caOnly.isEmpty, isFalse);
+
+      const full = RelayCredentials(
+        serverUrl: 'wss://relay.lan/v1/client',
+        clientToken: 'viewer-tok',
+        casterToken: 'caster-tok',
+        iapServiceAccount: 'sa@proj.iam.gserviceaccount.com',
+        iapKeyFilePath: '/keys/sa.json',
+        gcloudPath: '/usr/local/bin/gcloud',
+        tlsCaPath: '/etc/ssl/custom-ca.pem',
+      );
+      final decoded = RelayCredentials.fromJsonString(full.toJsonString());
+      expect(decoded, equals(full));
+      expect(decoded.hashCode, equals(full.hashCode));
+      expect(decoded.tlsCaPath, equals('/etc/ssl/custom-ca.pem'));
+
+      final legacy = RelayCredentials.fromJsonString(
+        jsonEncode(<String, Object?>{
+          'serverUrl': 'wss://legacy.example/v1/client',
+          'clientToken': 'old-tok',
+        }),
+      );
+      expect(legacy.tlsCaPath, isEmpty);
+    });
+
+    test(
+      'CastLaunchConfig parses optional envTlsCaPath and defaults to empty',
+      () {
+        final defaultCfg = CastLaunchConfig();
+        expect(defaultCfg.tlsCaPath, isEmpty);
+
+        final envWithoutServer = CastLaunchConfig.fromEnvironmentAndUri(
+          baseUri: Uri.parse('file:///Users/dev/fterm/'),
+          envTlsCaPath: '  /certs/lan-ca.pem  ',
+        );
+        expect(
+          envWithoutServer.serverUri,
+          equals(CastLaunchConfig.defaultServerUri),
+        );
+        expect(envWithoutServer.tlsCaPath, equals('/certs/lan-ca.pem'));
+
+        final envWithServer = CastLaunchConfig.fromEnvironmentAndUri(
+          baseUri: Uri.parse('file:///Users/dev/fterm/'),
+          envServerUrl: 'wss://relay.lan/v1/client',
+          envTlsCaPath: '  /certs/lan-ca.pem  ',
+        );
+        expect(envWithServer.tlsCaPath, equals('/certs/lan-ca.pem'));
+      },
+    );
+
+    test('desktop_launch_env parses --tls-ca and TERMUI_CAST_TLS_CA, canonicalizes relaunchArgs, and guards ws://', () {
+      final desktopBase = Uri.parse('file:///Users/dev/fterm/');
+
+      // Env-only TERMUI_CAST_TLS_CA without --server keeps default ws:// non-fatal
+      // and is not dropped by resolveCastLaunchConfig's early return.
+      final envOnlyDefaultWs = resolveCastLaunchConfig(
+        baseUri: desktopBase,
+        environment: const {'TERMUI_CAST_TLS_CA': './certs/env-ca.pem'},
+        canonicalizePath: (raw) => '/abs/${raw.replaceFirst('./', '')}',
+      );
+      expect(
+        envOnlyDefaultWs.serverUri,
+        equals(CastLaunchConfig.defaultServerUri),
+      );
+      expect(envOnlyDefaultWs.tlsCaPath, equals('/abs/certs/env-ca.pem'));
+      expect(envOnlyDefaultWs.relaunchArgs, isEmpty);
+
+      // Env fallback with wss:// server omits --tls-ca from relaunchArgs.
+      final envWithWss = resolveCastLaunchConfig(
+        baseUri: desktopBase,
+        args: const ['--server=wss://relay.lan/v1/client'],
+        environment: const {'TERMUI_CAST_TLS_CA': './certs/env-ca.pem'},
+        canonicalizePath: (raw) => '/abs/${raw.replaceFirst('./', '')}',
+      );
+      expect(envWithWss.tlsCaPath, equals('/abs/certs/env-ca.pem'));
+      expect(
+        envWithWss.relaunchArgs,
+        equals(const ['--server', 'wss://relay.lan/v1/client']),
+      );
+
+      // CLI --tls-ca overrides env, canonicalizes path, and forwards in relaunchArgs.
+      final cliOverride = resolveCastLaunchConfig(
+        baseUri: desktopBase,
+        args: const [
+          '--server',
+          'wss://relay.lan/v1/client',
+          '--tls-ca',
+          '~/ca/lan.pem',
+        ],
+        environment: const {'TERMUI_CAST_TLS_CA': '/ignored/env-ca.pem'},
+        canonicalizePath: (raw) => '/home/dev/${raw.replaceFirst('~/', '')}',
+      );
+      expect(cliOverride.tlsCaPath, equals('/home/dev/ca/lan.pem'));
+      expect(
+        cliOverride.relaunchArgs,
+        equals(const [
+          '--server',
+          'wss://relay.lan/v1/client',
+          '--tls-ca',
+          '/home/dev/ca/lan.pem',
+        ]),
+      );
+
+      // Equals syntax --tls-ca=... also works.
+      final equalsCli = resolveCastLaunchConfig(
+        baseUri: desktopBase,
+        args: const [
+          '--server=wss://relay.lan/v1/client',
+          '--tls-ca=./local-ca.pem',
+        ],
+        environment: const {},
+        canonicalizePath: (raw) => '/work/${raw.replaceFirst('./', '')}',
+      );
+      expect(equalsCli.tlsCaPath, equals('/work/local-ca.pem'));
+      expect(
+        equalsCli.relaunchArgs,
+        equals(const [
+          '--server',
+          'wss://relay.lan/v1/client',
+          '--tls-ca',
+          '/work/local-ca.pem',
+        ]),
+      );
+
+      // Explicit CLI --tls-ca rejects both explicit ws:// and default ws://.
+      expect(
+        () => resolveCastLaunchConfig(
+          baseUri: desktopBase,
+          args: const [
+            '--server=ws://127.0.0.1:8420/v1/client',
+            '--tls-ca=/certs/ca.pem',
+          ],
+          environment: const {},
+          canonicalizePath: (raw) => raw,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => resolveCastLaunchConfig(
+          baseUri: desktopBase,
+          args: const ['--tls-ca=/certs/ca.pem'],
+          environment: const {},
+          canonicalizePath: (raw) => raw,
+        ),
+        throwsFormatException,
+      );
+
+      // Blank --tls-ca throws FormatException; blank env var is ignored.
+      expect(
+        () => resolveCastLaunchConfig(
+          baseUri: desktopBase,
+          args: const ['--server=wss://relay.lan/v1/client', '--tls-ca=   '],
+          environment: const {},
+          canonicalizePath: (raw) => raw,
+        ),
+        throwsFormatException,
+      );
+      final blankEnv = resolveCastLaunchConfig(
+        baseUri: desktopBase,
+        environment: const {'TERMUI_CAST_TLS_CA': '   '},
+        canonicalizePath: (raw) => raw,
+      );
+      expect(blankEnv.tlsCaPath, isEmpty);
+    });
+  });
+
+  group('FtermApp and FtermWorkspaceController TLS CA propagation', () {
+    testWidgets(
+      'FtermApp forwards tlsCaPath only on wss:// and stays safe with ambient CA on ws://',
+      (tester) async {
+        final harness = AppThreeWayWsHarness();
+        addTearDown(harness.dispose);
+
+        late FtermWorkspaceController wssWs;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(
+              serverUri: Uri.parse('wss://relay.lan:8443/v1/client'),
+              token: 'tok',
+              tlsCaPath: '/certs/lan-ca.pem',
+            ),
+            channelFactory: harness.openClientChannel,
+            localHostDriver: _StubDesktopDriver(),
+            audioControllerFactory: () =>
+                FtermAudioController(requireUserGesture: false),
+            settingsStorage: _InMemorySettingsStorage(),
+            onWorkspaceCreated: (ws) => wssWs = ws,
+            deferStartupForWindowBoundsOverride: false,
+          ),
+        );
+        await settleCastApp(tester);
+        expect(
+          wssWs.repository.transport.tlsCaPath,
+          equals('/certs/lan-ca.pem'),
+        );
+        expect(wssWs.activeTlsCaPath, equals('/certs/lan-ca.pem'));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settleCastApp(tester);
+
+        late FtermWorkspaceController wsWs;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(
+              serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+              token: 'tok',
+              tlsCaPath: '/certs/ambient-ca.pem',
+            ),
+            channelFactory: harness.openClientChannel,
+            localHostDriver: _StubDesktopDriver(),
+            audioControllerFactory: () =>
+                FtermAudioController(requireUserGesture: false),
+            settingsStorage: _InMemorySettingsStorage(),
+            onWorkspaceCreated: (ws) => wsWs = ws,
+            deferStartupForWindowBoundsOverride: false,
+          ),
+        );
+        await settleCastApp(tester);
+        expect(wsWs.repository.transport.tlsCaPath, isNull);
+        expect(wsWs.activeTlsCaPath, equals('/certs/ambient-ca.pem'));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settleCastApp(tester);
+      },
+    );
+
+    test('hydrates saved tlsCaPath in _startInitialRelayConnection, supports ws<->wss transitions, and propagates to LocalPaneHost shares', () async {
+      final storage = _InMemorySettingsStorage();
+      saveStoredRelayCredentials(
+        storage,
+        const RelayCredentials(
+          serverUrl: 'wss://saved.lan:8443/v1/client',
+          clientToken: 'saved-viewer',
+          casterToken: 'saved-caster',
+          tlsCaPath: '/saved/ca.pem',
+        ),
+      );
+
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      final driver = _FakeDesktopHostDriver();
+
+      // Match launchConfig serverUri & token to saved credentials while leaving
+      // launchConfig.tlsCaPath empty so tlsCaChanged alone triggers reconnect.
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(
+          serverUri: Uri.parse('wss://saved.lan:8443/v1/client'),
+          token: 'saved-viewer',
+        ),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: Uri.parse('wss://saved.lan:8443/v1/client'),
+            token: 'saved-viewer',
+            channelFactory: harness.openClientChannel,
+          ),
+          enableReconnect: false,
+        ),
+        localHostDriver: driver,
+        audioController: FtermAudioController(requireUserGesture: false),
+        storage: storage,
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      expect(ws.activeTlsCaPath, equals('/saved/ca.pem'));
+      expect(ws.relayCredentials.tlsCaPath, equals('/saved/ca.pem'));
+
+      await ws.start();
+      expect(ws.repository.transport.tlsCaPath, equals('/saved/ca.pem'));
+
+      // Share propagation on wss:// passes saved CA to TlsShareConfigurablePaneHost.
+      expect(await ws.togglePaneShare(), isTrue);
+      final host = driver.hosts.single;
+      expect(host.setCaCalls, equals(<String?>['/saved/ca.pem']));
+      expect(
+        host.lastShareServerUri,
+        equals(Uri.parse('wss://saved.lan:8443/v1/caster')),
+      );
+
+      // Stop active share so we can test ws:// share clearing later.
+      expect(await ws.togglePaneShare(), isTrue);
+
+      // Plain LocalPaneHost fake (not implementing TlsShareConfigurablePaneHost) still works.
+      final plainDriver = _PlainDesktopHostDriver();
+      final plainWs = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(
+          serverUri: Uri.parse('wss://saved.lan:8443/v1/client'),
+          token: 'saved-viewer',
+          casterToken: 'saved-caster',
+          tlsCaPath: '/launch/ca.pem',
+        ),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: Uri.parse('wss://saved.lan:8443/v1/client'),
+            token: 'saved-viewer',
+            tlsCaPath: '/launch/ca.pem',
+            channelFactory: harness.openClientChannel,
+          ),
+          enableReconnect: false,
+        ),
+        localHostDriver: plainDriver,
+        audioController: FtermAudioController(requireUserGesture: false),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(plainWs.dispose);
+      await plainWs.start();
+      expect(await plainWs.togglePaneShare(), isTrue);
+
+      // connectRelay rejects explicit non-empty tlsCaPath on ws:// without mutating state.
+      await expectLater(
+        () => ws.connectRelay(
+          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+          clientToken: 'plain-tok',
+          tlsCaPath: '/bad/ca.pem',
+        ),
+        throwsFormatException,
+      );
+      expect(ws.activeTlsCaPath, equals('/saved/ca.pem'));
+      expect(
+        ws.activeRelayUri,
+        equals(Uri.parse('wss://saved.lan:8443/v1/client')),
+      );
+
+      // Switching wss:// -> ws:// with tlsCaPath omitted (null) succeeds without crashing,
+      // clears transport.tlsCaPath, and clears host CA before startShare.
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+        clientToken: 'plain-tok',
+      );
+      expect(ws.repository.transport.tlsCaPath, isNull);
+      expect(ws.activeTlsCaPath, equals('/saved/ca.pem'));
+      expect(await ws.togglePaneShare(), isTrue);
+      expect(host.setCaCalls.last, isNull);
+      expect(await ws.togglePaneShare(), isTrue);
+
+      // Switching ws:// -> wss:// with tlsCaPath omitted restores active CA on transport.
+      await ws.connectRelay(
+        serverUri: Uri.parse('wss://saved.lan:8443/v1/client'),
+        clientToken: 'saved-viewer',
+      );
+      expect(ws.repository.transport.tlsCaPath, equals('/saved/ca.pem'));
+
+      // Explicit empty tlsCaPath clears activeTlsCaPath, transport, and storage.
+      await ws.connectRelay(
+        serverUri: Uri.parse('wss://saved.lan:8443/v1/client'),
+        clientToken: 'saved-viewer',
+        tlsCaPath: '   ',
+      );
+      expect(ws.activeTlsCaPath, isEmpty);
+      expect(ws.repository.transport.tlsCaPath, isNull);
+      expect(loadStoredRelayCredentials(storage).tlsCaPath, isEmpty);
+    });
+
+    test('IoLocalHostDriver pane host implements TlsShareConfigurablePaneHost and trusts private CA over wss://', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final tempDir = Directory.systemTemp.createTempSync('fterm_tls_share_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+        final caFile = File(p.join(tempDir.path, 'ca.pem'))
+          ..writeAsStringSync(_testCaCertPem);
+        final serverCertFile = File(p.join(tempDir.path, 'server.pem'))
+          ..writeAsStringSync(_testServerCertPem);
+        final serverKeyFile = File(p.join(tempDir.path, 'server.key'))
+          ..writeAsStringSync(_testServerKeyPem);
+
+        final serverCtx = await TlsServerConfig(
+          certPath: serverCertFile.path,
+          keyPath: serverKeyFile.path,
+        ).buildSecurityContext();
+        final httpServer = await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          0,
+          serverCtx,
+        );
+        addTearDown(() => httpServer.close(force: true));
+
+        final registry = SessionRegistry();
+        final relayHandler = WsRelayHandler(
+          registry: registry,
+          authenticator: TokenAuthenticator(
+            casterToken: 'caster-secret',
+            clientToken: 'client-secret',
+          ),
+        );
+        addTearDown(() async {
+          await relayHandler.close();
+          await registry.close();
+        });
+        final sub = httpServer.listen((req) async {
+          if (req.uri.path == '/v1/caster' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final (:channel, :closeWithCode) = await upgradeCastWebSocket(req);
+            relayHandler.attachCasterChannel(
+              channel,
+              closeWithCode: closeWithCode,
+            );
+            return;
+          }
+          req.response.statusCode = req.method == 'HEAD'
+              ? HttpStatus.noContent
+              : HttpStatus.notFound;
+          await req.response.close();
+        });
+        addTearDown(sub.cancel);
+
+        final driver = IoLocalHostDriver(
+          backendFactory: ({
+            required executable,
+            required arguments,
+            required initialCols,
+            required initialRows,
+            required pixelWidth,
+            required pixelHeight,
+            workingDirectory,
+            environment,
+          }) => _FakeRoutedBackend(),
+          downloadConPty: false,
+        );
+        addTearDown(driver.dispose);
+
+        final host = await driver.openShell(const LocalShellConfig());
+        expect(host, isA<TlsShareConfigurablePaneHost>());
+        final tlsHost = host as TlsShareConfigurablePaneHost;
+        tlsHost.setShareTlsCaPath(caFile.path);
+
+        final sessionId = await host.startShare(
+          serverUri: Uri.parse('wss://127.0.0.1:${httpServer.port}/v1/caster'),
+          casterToken: 'caster-secret',
+          title: 'TLS Share Shell',
+        );
+
+        await _waitUntil(() => registry.sessions.any((s) => s.id == sessionId));
+        expect(registry.sessions.map((s) => s.id), contains(sessionId));
+        await host.stopShare();
+      }, _PassthroughHttpOverrides());
+    });
+  });
+
+  group('_ConnectOverlay TLS CA field', () {
+    testWidgets(
+      'shows pre-populated CA field on desktop, validates ws://, persists on wss://, and hides on Web',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(760, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final storage = _InMemorySettingsStorage();
+        saveStoredRelayCredentials(
+          storage,
+          const RelayCredentials(
+            serverUrl: 'wss://relay.lan:8443/v1/client',
+            clientToken: 'saved-client',
+            tlsCaPath: '/saved/ca.pem',
+          ),
+        );
+        final harness = AppThreeWayWsHarness();
+        addTearDown(harness.dispose);
+        final desktopDriver = _FakeDesktopHostDriver();
+
+        late FtermWorkspaceController desktopWs;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(promptForConnection: true),
+            channelFactory: harness.openClientChannel,
+            localHostDriver: desktopDriver,
+            audioControllerFactory: () =>
+                FtermAudioController(requireUserGesture: false),
+            settingsStorage: storage,
+            onWorkspaceCreated: (ws) => desktopWs = ws,
+            deferStartupForWindowBoundsOverride: false,
+          ),
+        );
+        await settleCastApp(tester);
+
+        desktopWs.setOverlay(FtermOverlay.connect);
+        await tester.pump();
+
+        final caFieldFinder = find.byKey(
+          const ValueKey('connect-tls-ca-field'),
+        );
+        expect(caFieldFinder, findsOneWidget);
+        final caField = tester.widget<TextField>(caFieldFinder);
+        expect(caField.controller?.text, equals('/saved/ca.pem'));
+
+        // Switching URL to ws:// while CA is non-empty shows validation error without dismissing overlay.
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-url-field')),
+          'ws://127.0.0.1:8420/v1/client',
+        );
+        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await tester.pump();
+        expect(
+          find.text('Custom TLS CA certificate requires a wss:// relay URL.'),
+          findsOneWidget,
+        );
+        expect(desktopWs.activeOverlay, equals(FtermOverlay.connect));
+
+        // Switching back to wss:// with updated CA path connects, updates transport, and persists.
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-url-field')),
+          'wss://relay2.lan:8443/v1/client',
+        );
+        await tester.enterText(caFieldFinder, '/updated/ca.pem');
+        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await settleCastApp(tester);
+
+        expect(desktopWs.activeOverlay, equals(FtermOverlay.none));
+        expect(desktopWs.activeTlsCaPath, equals('/updated/ca.pem'));
+        expect(
+          desktopWs.repository.transport.tlsCaPath,
+          equals('/updated/ca.pem'),
+        );
+        expect(
+          loadStoredRelayCredentials(storage).tlsCaPath,
+          equals('/updated/ca.pem'),
+        );
+
+        // Unmount desktop app and verify Web hides the CA field cleanly.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settleCastApp(tester);
+
+        late FtermWorkspaceController webWs;
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(promptForConnection: true),
+            channelFactory: harness.openClientChannel,
+            localHostDriver: createLocalHostDriver(),
+            audioControllerFactory: () =>
+                FtermAudioController(requireUserGesture: false),
+            settingsStorage: _InMemorySettingsStorage(),
+            isWebOverride: true,
+            onWorkspaceCreated: (ws) => webWs = ws,
+            deferStartupForWindowBoundsOverride: false,
+          ),
+        );
+        await settleCastApp(tester);
+
+        expect(webWs.isDesktopHost, isFalse);
+        webWs.setOverlay(FtermOverlay.connect);
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connect-tls-ca-field')),
+          findsNothing,
+        );
+
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-url-field')),
+          'wss://web-relay.lan/v1/client',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('connect-token-field')),
+          'web-tok',
+        );
+        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await settleCastApp(tester);
+        expect(webWs.repository.transport.tlsCaPath, isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await settleCastApp(tester);
+      },
+    );
+  });
+}
+
+final class _PassthroughHttpOverrides extends HttpOverrides {}
+
+Future<void> _waitUntil(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final sw = Stopwatch()..start();
+  while (!condition() && sw.elapsed < timeout) {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  expect(condition(), isTrue);
+}
+
+final class _InMemorySettingsStorage implements SettingsStorage {
+  final Map<String, String> _values = <String, String>{};
+
+  @override
+  String? getItem(String key) => _values[key];
+
+  @override
+  void setItem(String key, String value) {
+    _values[key] = value;
+  }
+}
+
+final class _FakeRoutedBackend implements RoutedPtyBackend {
+  final StreamController<Uint8List> _output =
+      StreamController<Uint8List>.broadcast();
+  final Completer<int> _exitCode = Completer<int>();
+
+  @override
+  Stream<Uint8List> get output => _output.stream;
+
+  @override
+  Future<int> get exitCode => _exitCode.future;
+
+  @override
+  void write(Uint8List bytes) {}
+
+  @override
+  void resize(int cols, int rows, {int pixelWidth = 0, int pixelHeight = 0}) {}
+
+  @override
+  void kill() {
+    if (!_exitCode.isCompleted) {
+      _exitCode.complete(0);
+    }
+    if (!_output.isClosed) {
+      unawaited(_output.close());
+    }
+  }
+
+  @override
+  Future<void> dispose() async {
+    kill();
+  }
+}
+
+final class _StubDesktopDriver implements LocalHostDriver {
+  final PtyRouter _router = PtyRouter();
+  final List<_FakeLocalPaneHost> hosts = <_FakeLocalPaneHost>[];
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<LocalPaneHost> openShell(LocalShellConfig config) async {
+    final session = _router.createSession(backend: _FakeRoutedBackend());
+    final host = _FakeLocalPaneHost(
+      id: 'stub-${hosts.length + 1}',
+      session: session,
+      port: session.openPort(),
+    );
+    hosts.add(host);
+    return host;
+  }
+
+  @override
+  Future<void> dispose() async {
+    for (final host in hosts) {
+      await host.dispose();
+    }
+    await _router.dispose();
+  }
+}
+
+final class _FakeDesktopHostDriver implements LocalHostDriver {
+  final PtyRouter _router = PtyRouter();
+  final List<_FakeLocalPaneHost> hosts = <_FakeLocalPaneHost>[];
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<LocalPaneHost> openShell(LocalShellConfig config) async {
+    final session = _router.createSession(backend: _FakeRoutedBackend());
+    final host = _FakeLocalPaneHost(
+      id: 'fake-${hosts.length + 1}',
+      session: session,
+      port: session.openPort(),
+    );
+    hosts.add(host);
+    return host;
+  }
+
+  @override
+  Future<void> dispose() async {
+    for (final host in hosts) {
+      await host.dispose();
+    }
+    await _router.dispose();
+  }
+}
+
+final class _PlainDesktopHostDriver implements LocalHostDriver {
+  final PtyRouter _router = PtyRouter();
+  final List<_PlainLocalPaneHost> hosts = <_PlainLocalPaneHost>[];
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<LocalPaneHost> openShell(LocalShellConfig config) async {
+    final session = _router.createSession(backend: _FakeRoutedBackend());
+    final host = _PlainLocalPaneHost(
+      id: 'plain-${hosts.length + 1}',
+      session: session,
+      port: session.openPort(),
+    );
+    hosts.add(host);
+    return host;
+  }
+
+  @override
+  Future<void> dispose() async {
+    for (final host in hosts) {
+      await host.dispose();
+    }
+    await _router.dispose();
+  }
+}
+
+final class _PlainLocalPaneHost implements LocalPaneHost {
+  @override
+  final String id;
+  final PtyRouterSession _session;
+  @override
+  final TerminalPort port;
+  final StreamController<LocalShareSnapshot> _shareCtrl =
+      StreamController<LocalShareSnapshot>.broadcast();
+  LocalShareSnapshot _snapshot = LocalShareSnapshot.unshared;
+  bool _disposed = false;
+
+  _PlainLocalPaneHost({
+    required this.id,
+    required this._session,
+    required this.port,
+  });
+
+  @override
+  Future<int> get exitCode => _session.exitCode;
+
+  @override
+  LocalShareSnapshot get shareSnapshot => _snapshot;
+
+  @override
+  Stream<LocalShareSnapshot> get shareUpdates => _shareCtrl.stream;
+
+  @override
+  Future<SessionId> startShare({
+    required Uri serverUri,
+    required String casterToken,
+    required String title,
+    String? uploadDirPath,
+    IapTokenProvider? iapTokenProvider,
+    CasterTransportOpener? channelOpener,
+  }) async {
+    const id = SessionId('plain-shared-1');
+    _snapshot = const LocalShareSnapshot(
+      state: LocalShareState.live,
+      sessionId: id,
+    );
+    _shareCtrl.add(_snapshot);
+    return id;
+  }
+
+  @override
+  Future<void> stopShare() async {
+    _snapshot = LocalShareSnapshot.unshared;
+    _shareCtrl.add(_snapshot);
+  }
+
+  @override
+  void setColorScheme(TerminalBrightness brightness) {
+    _session.terminal.setColorScheme(brightness);
+  }
+
+  @override
+  bool isLiveRowWrapped(int row) => _session.terminal.isRowWrapped(row);
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    await port.dispose();
+    await _session.dispose();
+    if (!_shareCtrl.isClosed) {
+      await _shareCtrl.close();
+    }
+  }
+}
+
+final class _FakeLocalPaneHost implements TlsShareConfigurablePaneHost {
+  @override
+  final String id;
+  final PtyRouterSession _session;
+  @override
+  final TerminalPort port;
+  final StreamController<LocalShareSnapshot> _shareCtrl =
+      StreamController<LocalShareSnapshot>.broadcast();
+  LocalShareSnapshot _snapshot = LocalShareSnapshot.unshared;
+  final List<String?> setCaCalls = <String?>[];
+  Uri? lastShareServerUri;
+  bool _disposed = false;
+
+  _FakeLocalPaneHost({
+    required this.id,
+    required this._session,
+    required this.port,
+  });
+
+  @override
+  Future<int> get exitCode => _session.exitCode;
+
+  @override
+  LocalShareSnapshot get shareSnapshot => _snapshot;
+
+  @override
+  Stream<LocalShareSnapshot> get shareUpdates => _shareCtrl.stream;
+
+  @override
+  void setShareTlsCaPath(String? tlsCaPath) {
+    setCaCalls.add(tlsCaPath);
+  }
+
+  @override
+  Future<SessionId> startShare({
+    required Uri serverUri,
+    required String casterToken,
+    required String title,
+    String? uploadDirPath,
+    IapTokenProvider? iapTokenProvider,
+    CasterTransportOpener? channelOpener,
+  }) async {
+    lastShareServerUri = serverUri;
+    const id = SessionId('fake-shared-1');
+    _snapshot = const LocalShareSnapshot(
+      state: LocalShareState.live,
+      sessionId: id,
+    );
+    _shareCtrl.add(_snapshot);
+    return id;
+  }
+
+  @override
+  Future<void> stopShare() async {
+    _snapshot = LocalShareSnapshot.unshared;
+    _shareCtrl.add(_snapshot);
+  }
+
+  @override
+  void setColorScheme(TerminalBrightness brightness) {
+    _session.terminal.setColorScheme(brightness);
+  }
+
+  @override
+  bool isLiveRowWrapped(int row) => _session.terminal.isRowWrapped(row);
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    await port.dispose();
+    await _session.dispose();
+    if (!_shareCtrl.isClosed) {
+      await _shareCtrl.close();
+    }
+  }
+}
