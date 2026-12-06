@@ -508,7 +508,11 @@ final class _RelayPeerSession {
     final closer = closeWithCode;
     _cleanup(closeSink: closer == null);
     if (closer != null) {
-      await closer(1008, 'Token revoked').catchError((Object _) {});
+      try {
+        await closer(1008, 'Token revoked');
+      } on Object catch (_) {
+        unawaited(channel.sink.close().catchError((Object _) {}));
+      }
     }
   }
 

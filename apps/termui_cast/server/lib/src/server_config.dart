@@ -63,6 +63,9 @@ final class ServerConfig {
   /// Optional dedicated plain-HTTP port serving only `/.well-known/acme-challenge/`.
   final int? httpChallengePort;
 
+  /// Optional environment map used when expanding `~/` paths hermetically.
+  final Map<String, String>? environment;
+
   /// Whether in-app TLS (`https://` / `wss://`) is enabled.
   bool get isTlsEnabled => tlsConfig != null;
 
@@ -90,6 +93,7 @@ final class ServerConfig {
     this.tokensFilePath,
     String? acmeWebroot,
     this.httpChallengePort,
+    Map<String, String>? environment,
     List<String> warnings = const [],
   }) : host = host ?? InternetAddress.loopbackIPv4,
        requireClientAuthHeader = _normalizeRequiredClientAuthHeader(
@@ -97,7 +101,12 @@ final class ServerConfig {
        ),
        basePath = _normalizeBasePath(basePath),
        revision = _normalizeRevision(revision),
-       acmeWebroot = acmeWebroot == null ? null : expandHomePath(acmeWebroot),
+       environment = environment == null
+           ? null
+           : Map<String, String>.unmodifiable(environment),
+       acmeWebroot = acmeWebroot == null
+           ? null
+           : expandHomePath(acmeWebroot, environment: environment),
        allowedOrigins = Set<String>.unmodifiable({
          for (final raw in allowedOrigins) _parseRequiredHttpOrigin(raw).origin,
        }),
@@ -455,6 +464,7 @@ final class ServerConfig {
       tokensFilePath: tokensFilePath,
       acmeWebroot: _resolveAcmeWebroot(results, env),
       httpChallengePort: _resolveHttpChallengePort(results, env),
+      environment: env,
       warnings: warnings,
     );
   }
@@ -526,7 +536,7 @@ final class ServerConfig {
   static String? _resolveTokensFilePath(
     ArgResults results,
     Map<String, String> env,
-  ) => _resolveOptionalNonEmptyOption(
+  ) => _resolveOptionalExpandedPathOption(
     results,
     'tokens-file',
     env,
@@ -536,12 +546,24 @@ final class ServerConfig {
   static String? _resolveAcmeWebroot(
     ArgResults results,
     Map<String, String> env,
+  ) => _resolveOptionalExpandedPathOption(
+    results,
+    'acme-webroot',
+    env,
+    'TERMUI_CAST_ACME_WEBROOT',
+  );
+
+  static String? _resolveOptionalExpandedPathOption(
+    ArgResults results,
+    String optionName,
+    Map<String, String> env,
+    String envName,
   ) {
     final raw = _resolveOptionalNonEmptyOption(
       results,
-      'acme-webroot',
+      optionName,
       env,
-      'TERMUI_CAST_ACME_WEBROOT',
+      envName,
     );
     return raw == null ? null : expandHomePath(raw, environment: env);
   }
@@ -568,19 +590,19 @@ final class ServerConfig {
     ArgResults results,
     Map<String, String> env,
   ) {
-    final certPath = _resolveOptionalNonEmptyOption(
+    final certPath = _resolveOptionalExpandedPathOption(
       results,
       'tls-cert',
       env,
       'TERMUI_CAST_TLS_CERT',
     );
-    final keyPath = _resolveOptionalNonEmptyOption(
+    final keyPath = _resolveOptionalExpandedPathOption(
       results,
       'tls-key',
       env,
       'TERMUI_CAST_TLS_KEY',
     );
-    final passwordFilePath = _resolveOptionalNonEmptyOption(
+    final passwordFilePath = _resolveOptionalExpandedPathOption(
       results,
       'tls-key-password-file',
       env,

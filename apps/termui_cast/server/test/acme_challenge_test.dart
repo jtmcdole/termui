@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:checks/checks.dart';
 import 'package:path/path.dart' as p;
@@ -13,35 +14,37 @@ import 'package:test/test.dart';
 
 const String _caCertPem = '''
 -----BEGIN CERTIFICATE-----
-MIIBdzCCAR6gAwIBAgIUXvxwKySGI5WuKDv2Zb4lTDE/7cEwCgYIKoZIzj0EAwIw
-GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwIBcNMjYxMjA2MDM1NDQzWhgPMjEy
-NjExMTIwMzU0NDNaMBkxFzAVBgNVBAMMDlRlcm1VSSBUZXN0IENBMFkwEwYHKoZI
-zj0CAQYIKoZIzj0DAQcDQgAEgAdRv1GTr9lnv3EB1zTfsFHZuZq5hMopZl2wR+gk
-XjmGQC9Lx253JAlxzMCE8b+IOFNUeNoUkIW76Pt5y1oFXaNCMEAwHQYDVR0OBBYE
-FMONhvbXcDXKz5EFWcYrhFl4zxgiMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/
-BAQDAgEGMAoGCCqGSM49BAMCA0cAMEQCIH2edGB2NvNPgXqMe6tH/UCKAMH0a8Dm
-tfgWMHaheuKmAiBqhKfDtZflWD63m4agv7lPMJWw69n0uLrYTHjNvr8Ifw==
+MIIBdTCCARygAwIBAgIUd20XIDGCYoaYndh7bBdAyofd3ZowCgYIKoZIzj0EAwIw
+GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwHhcNMjYxMjA2MDYzODM5WhcNMzYx
+MjAzMDYzODM5WjAZMRcwFQYDVQQDDA5UZXJtVUkgVGVzdCBDQTBZMBMGByqGSM49
+AgEGCCqGSM49AwEHA0IABCNCldQSKLrWljdZREUGNo8hppCgFrPo4rVPh1brBPGl
+dO9rj+9HsSuiz9qB6qlNNHV5i9D1P5c9Ds19CluD6hKjQjBAMA8GA1UdEwEB/wQF
+MAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBSYLlEvj4PJYiv2BTK4urSg
+PxscVzAKBggqhkjOPQQDAgNHADBEAiA5fEVFjjzjxl2ttIBVbLaFxKDIf7hySBMA
+gcIJA8iEowIgZ2DK70uGzF53Tn7ZvAgPiR59t9TBUS1b7NHGT7727i0=
 -----END CERTIFICATE-----
 ''';
 
 const String _serverCertPem = '''
 -----BEGIN CERTIFICATE-----
-MIIBfDCCASKgAwIBAgIUCBkRxPt41y9jlYIjlsyVUpDqaN0wCgYIKoZIzj0EAwIw
-GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwIBcNMjYxMjA2MDM1NDQzWhgPMjEy
-NjExMTIwMzU0NDNaMBQxEjAQBgNVBAMMCTEyNy4wLjAuMTBZMBMGByqGSM49AgEG
-CCqGSM49AwEHA0IABMlKoLV2+ZB333w9HLUejWhdr6R3iJ9vfORuQ0qdNN6KmByd
-0b7xl5RmAGBVeqQe5thM20YZ70I3j/xSX5VBHMWjSzBJMBoGA1UdEQQTMBGHBH8A
-AAGCCWxvY2FsaG9zdDAJBgNVHRMEAjAAMAsGA1UdDwQEAwIFoDATBgNVHSUEDDAK
-BggrBgEFBQcDATAKBggqhkjOPQQDAgNIADBFAiBA3UU6lQ67DMCuL5f28xVYpART
-eoFFgVG2C4e9ASlMVQIhAMrY3PNjzuqz5i2Yw5n0MtYRGn6dayEBznWm5AJ5UiYS
+MIIBwjCCAWigAwIBAgIUZh3UjVUnR7vwti6jowUm8A5wQEMwCgYIKoZIzj0EAwIw
+GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwHhcNMjYxMjA2MDYzODM5WhcNMjkw
+MjEzMDYzODM5WjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwWTATBgcqhkjOPQIBBggq
+hkjOPQMBBwNCAAQNZgi/FOMjbK7hUvsn3phdpeYO5BVuubBz9XbaA0QxnjjpNrIH
+3Co5l6C+Rb6KgG/bdWSLEnKleElbguSNtSgfo4GSMIGPMAwGA1UdEwEB/wQCMAAw
+DgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBoGA1UdEQQTMBGH
+BH8AAAGCCWxvY2FsaG9zdDAdBgNVHQ4EFgQUPcckL7b4qAG40a+qWGFemXWKX1Qw
+HwYDVR0jBBgwFoAUmC5RL4+DyWIr9gUyuLq0oD8bHFcwCgYIKoZIzj0EAwIDSAAw
+RQIhANfs94bSLxyTGjXL0fXKW/Dz9oNZa5EFZnw0F9JW6DaDAiBFgD85foqPqKGz
+PQ/TfiZUuMV6QHWDsP5TLV9XXRGB6w==
 -----END CERTIFICATE-----
 ''';
 
 const String _serverKeyPem = '''
 -----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg0gDHSKubFlmazUuC
-ntKK26YfxvzdzKTecuijJPuksOWhRANCAATJSqC1dvmQd998PRy1Ho1oXa+kd4if
-b3zkbkNKnTTeipgcndG+8ZeUZgBgVXqkHubYTNtGGe9CN4/8Ul+VQRzF
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg/2OnKaKGLzPBMwJD
+6Yl0kVK9f7qIBLwm8wVOu+RljDOhRANCAAQNZgi/FOMjbK7hUvsn3phdpeYO5BVu
+ubBz9XbaA0QxnjjpNrIH3Co5l6C+Rb6KgG/bdWSLEnKleElbguSNtSgf
 -----END PRIVATE KEY-----
 ''';
 
@@ -146,6 +149,63 @@ void main() {
         )!;
         check(bothEphemeral.port).equals(0);
         check(bothEphemeral.httpChallengePort).equals(0);
+
+        // Empty environment must NEVER fall back to host Platform.environment['HOME'].
+        check(
+              () => ServerConfig.fromArgs(
+                const ['--acme-webroot=~/'],
+                environment: const {},
+                currentDirectory: tempDir,
+              ),
+            )
+            .throws<FormatException>()
+            .has((e) => e.message, 'message')
+            .contains('~/');
+
+        check(
+              () => ServerConfig(
+                acmeWebroot: '~/missing-acme',
+                environment: const {},
+              ),
+            )
+            .throws<FormatException>()
+            .has((e) => e.message, 'message')
+            .contains('~/missing-acme');
+
+        // runServerCli honors injected HOME for --acme-webroot=~/... and rejects missing HOME.
+        final shutdown = StreamController<void>();
+        final ready = Completer<void>();
+        final outBuf = StringBuffer();
+        final cliFuture = runServerCli(
+          const ['--port=0', '--acme-webroot=~/env-acme', '--no-web'],
+          out: _CallbackSink(
+            outBuf,
+            onWrite: () {
+              if (!ready.isCompleted &&
+                  outBuf.toString().contains('Listening on')) {
+                ready.complete();
+              }
+            },
+          ),
+          err: StringBuffer(),
+          shutdownSignal: shutdown.stream,
+          environment: {'HOME': tempDir.path},
+          currentDirectory: tempDir,
+        );
+        await ready.future.timeout(const Duration(seconds: 3));
+        shutdown.add(null);
+        await shutdown.close();
+        check(await cliFuture).equals(0);
+
+        final noHomeErr = StringBuffer();
+        final noHomeExit = await runServerCli(
+          const ['--port=0', '--acme-webroot=~/', '--no-web'],
+          err: noHomeErr,
+          environment: const {},
+          currentDirectory: tempDir,
+        );
+        check(noHomeExit).equals(64);
+        check(noHomeErr.toString()).contains('~/');
       },
     );
 
@@ -829,7 +889,270 @@ void main() {
         check(bindErr.toString()).contains('${occupied.port}');
       },
     );
+
+    test(
+      'AcmeChallengeHandler._readChallengeBytes uses bounded openRead and stops past maxChallengeBytes + 1 on concurrent growth',
+      () async {
+        await challengeDir.create(recursive: true);
+        final growingFile = File(p.join(challengeDir.path, 'growing-token'));
+        await growingFile.writeAsString('init');
+        final canonicalTargetPath = await growingFile.resolveSymbolicLinks();
+        final rootZone = Zone.root;
+
+        var readAsBytesCalled = false;
+        final openReadCalls = <({int? start, int? end})>[];
+        var emittedBytes = 0;
+
+        await IOOverrides.runZoned(
+          () async {
+            final handler = AcmeChallengeHandler(acmeWebroot.path);
+            final probeServer = await HttpServer.bind(
+              InternetAddress.loopbackIPv4,
+              0,
+            );
+            addTearDown(() => probeServer.close(force: true));
+            final sub = probeServer.listen(handler.handle);
+            addTearDown(sub.cancel);
+
+            final resp = await _sendRawHttpRequest(
+              host: '127.0.0.1',
+              port: probeServer.port,
+              method: 'GET',
+              rawPath: '/.well-known/acme-challenge/growing-token',
+            );
+            check(resp.statusCode).equals(HttpStatus.notFound);
+          },
+          createFile: (path) {
+            final realFile = rootZone.run(() => File(path));
+            if (path == canonicalTargetPath) {
+              return _GrowingFileProxy(
+                realFile,
+                onReadAsBytes: () => readAsBytesCalled = true,
+                onOpenRead: (start, end) =>
+                    openReadCalls.add((start: start, end: end)),
+                onBytesEmitted: (count) => emittedBytes += count,
+              );
+            }
+            return realFile;
+          },
+        );
+
+        check(readAsBytesCalled).isFalse();
+        check(openReadCalls).deepEquals([
+          (start: 0, end: AcmeChallengeHandler.maxChallengeBytes + 1),
+        ]);
+        check(emittedBytes).equals(AcmeChallengeHandler.maxChallengeBytes + 1);
+      },
+    );
   });
+}
+
+final class _GrowingFileProxy implements File {
+  final File _inner;
+  final void Function() onReadAsBytes;
+  final void Function(int? start, int? end) onOpenRead;
+  final void Function(int count) onBytesEmitted;
+
+  _GrowingFileProxy(
+    this._inner, {
+    required this.onReadAsBytes,
+    required this.onOpenRead,
+    required this.onBytesEmitted,
+  });
+
+  @override
+  Future<Uint8List> readAsBytes() {
+    onReadAsBytes();
+    return _inner.readAsBytes();
+  }
+
+  @override
+  Uint8List readAsBytesSync() {
+    onReadAsBytes();
+    return _inner.readAsBytesSync();
+  }
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) async* {
+    onOpenRead(start, end);
+    final chunk1 = Uint8List(2048);
+    onBytesEmitted(chunk1.length);
+    yield chunk1;
+    final chunk2 = Uint8List(2049);
+    onBytesEmitted(chunk2.length);
+    yield chunk2;
+    // If consumer failed to abort above 4096 bytes, this oversized chunk would emit.
+    final chunk3 = Uint8List(65536);
+    onBytesEmitted(chunk3.length);
+    yield chunk3;
+  }
+
+  @override
+  File get absolute => _inner.absolute;
+
+  @override
+  Future<File> copy(String newPath) => _inner.copy(newPath);
+
+  @override
+  File copySync(String newPath) => _inner.copySync(newPath);
+
+  @override
+  Future<File> create({bool recursive = false, bool exclusive = false}) =>
+      _inner.create(recursive: recursive, exclusive: exclusive);
+
+  @override
+  void createSync({bool recursive = false, bool exclusive = false}) =>
+      _inner.createSync(recursive: recursive, exclusive: exclusive);
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) =>
+      _inner.delete(recursive: recursive);
+
+  @override
+  void deleteSync({bool recursive = false}) =>
+      _inner.deleteSync(recursive: recursive);
+
+  @override
+  Future<bool> exists() => _inner.exists();
+
+  @override
+  bool existsSync() => _inner.existsSync();
+
+  @override
+  bool get isAbsolute => _inner.isAbsolute;
+
+  @override
+  Future<DateTime> lastAccessed() => _inner.lastAccessed();
+
+  @override
+  DateTime lastAccessedSync() => _inner.lastAccessedSync();
+
+  @override
+  Future<DateTime> lastModified() => _inner.lastModified();
+
+  @override
+  DateTime lastModifiedSync() => _inner.lastModifiedSync();
+
+  @override
+  Future<int> length() => _inner.length();
+
+  @override
+  int lengthSync() => _inner.lengthSync();
+
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) =>
+      _inner.open(mode: mode);
+
+  @override
+  RandomAccessFile openSync({FileMode mode = FileMode.read}) =>
+      _inner.openSync(mode: mode);
+
+  @override
+  IOSink openWrite({
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+  }) => _inner.openWrite(mode: mode, encoding: encoding);
+
+  @override
+  Directory get parent => _inner.parent;
+
+  @override
+  String get path => _inner.path;
+
+  @override
+  Future<List<String>> readAsLines({Encoding encoding = utf8}) =>
+      _inner.readAsLines(encoding: encoding);
+
+  @override
+  List<String> readAsLinesSync({Encoding encoding = utf8}) =>
+      _inner.readAsLinesSync(encoding: encoding);
+
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) =>
+      _inner.readAsString(encoding: encoding);
+
+  @override
+  String readAsStringSync({Encoding encoding = utf8}) =>
+      _inner.readAsStringSync(encoding: encoding);
+
+  @override
+  Future<File> rename(String newPath) => _inner.rename(newPath);
+
+  @override
+  File renameSync(String newPath) => _inner.renameSync(newPath);
+
+  @override
+  Future<String> resolveSymbolicLinks() => _inner.resolveSymbolicLinks();
+
+  @override
+  String resolveSymbolicLinksSync() => _inner.resolveSymbolicLinksSync();
+
+  @override
+  Future<void> setLastAccessed(DateTime time) => _inner.setLastAccessed(time);
+
+  @override
+  void setLastAccessedSync(DateTime time) => _inner.setLastAccessedSync(time);
+
+  @override
+  Future<void> setLastModified(DateTime time) => _inner.setLastModified(time);
+
+  @override
+  void setLastModifiedSync(DateTime time) => _inner.setLastModifiedSync(time);
+
+  @override
+  Future<FileStat> stat() => _inner.stat();
+
+  @override
+  FileStat statSync() => _inner.statSync();
+
+  @override
+  Uri get uri => _inner.uri;
+
+  @override
+  Stream<FileSystemEvent> watch({
+    int events = FileSystemEvent.all,
+    bool recursive = false,
+  }) => _inner.watch(events: events, recursive: recursive);
+
+  @override
+  Future<File> writeAsBytes(
+    List<int> bytes, {
+    FileMode mode = FileMode.write,
+    bool flush = false,
+  }) => _inner.writeAsBytes(bytes, mode: mode, flush: flush);
+
+  @override
+  void writeAsBytesSync(
+    List<int> bytes, {
+    FileMode mode = FileMode.write,
+    bool flush = false,
+  }) => _inner.writeAsBytesSync(bytes, mode: mode, flush: flush);
+
+  @override
+  Future<File> writeAsString(
+    String contents, {
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+    bool flush = false,
+  }) => _inner.writeAsString(
+    contents,
+    mode: mode,
+    encoding: encoding,
+    flush: flush,
+  );
+
+  @override
+  void writeAsStringSync(
+    String contents, {
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+    bool flush = false,
+  }) => _inner.writeAsStringSync(
+    contents,
+    mode: mode,
+    encoding: encoding,
+    flush: flush,
+  );
 }
 
 final class _CallbackSink implements StringSink {

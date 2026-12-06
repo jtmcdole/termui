@@ -82,6 +82,54 @@ clients: {}
     );
 
     test(
+      'treats bare empty casters/clients sections with comments as DenyAllRolePolicy while rejecting explicit null',
+      () {
+        final commentedOut = TokensFileParser.parse('''
+casters:
+  # alice: removed
+clients:
+  # bob: removed
+''', trustProxyClientAuth: false);
+        check(commentedOut.policyFor(.caster)).isA<DenyAllRolePolicy>();
+        check(commentedOut.policyFor(.client)).isA<DenyAllRolePolicy>();
+
+        final bareCasterWithClient = TokensFileParser.parse('''
+casters:
+clients:
+  v1: viewer-secret
+''', trustProxyClientAuth: false);
+        check(bareCasterWithClient.policyFor(.caster)).isA<DenyAllRolePolicy>();
+        check(
+          bareCasterWithClient.policyFor(.client),
+        ).isA<AllowDigestsRolePolicy>();
+        check(
+          bareCasterWithClient.authenticate(.client, 'viewer-secret'),
+        ).isNotNull();
+
+        final inlineComment = TokensFileParser.parse('''
+casters: # inline comment
+clients:
+  # removed
+''', trustProxyClientAuth: false);
+        check(inlineComment.policyFor(.caster)).isA<DenyAllRolePolicy>();
+        check(inlineComment.policyFor(.client)).isA<DenyAllRolePolicy>();
+
+        for (final explicitNull in const [
+          'casters: null\n',
+          'clients: null\n',
+        ]) {
+          check(
+            because: explicitNull,
+            () => TokensFileParser.parse(
+              explicitNull,
+              trustProxyClientAuth: false,
+            ),
+          ).throws<FormatException>();
+        }
+      },
+    );
+
+    test(
       'supports trustProxyClientAuth by assigning UnrestrictedRolePolicy and forbidding clients section',
       () {
         final auth = TokensFileParser.parse('''
@@ -254,11 +302,12 @@ casters:
           reloadSignals: signals.stream,
           readFile: (path) async {
             readCount++;
+            final contents = await File(path).readAsString();
             if (readCount == 1) {
               firstReadStarted.complete();
               await releaseFirstRead.future;
             }
-            return File(path).readAsString();
+            return contents;
           },
           onReload: reloaded.add,
           onError: (err, _) => errors.add(err),
@@ -298,7 +347,57 @@ casters:
         final closing = watcher2.close();
         releaseThird.complete();
         await closing;
+        check(reloaded.length).equals(2);
         check(await watcher2.reloadNow()).isFalse();
+      },
+    );
+
+    test(
+      'TokensFileWatcher returns per-wave boolean results when concurrent queued reload fails',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('tokens_per_wave_');
+        addTearDown(() => dir.delete(recursive: true));
+        final tokensPath = p.join(dir.path, 'tokens.yaml');
+        await File(tokensPath).writeAsString('casters:\n  a: tok-a\n');
+
+        final firstReadStarted = Completer<void>();
+        final releaseFirstRead = Completer<void>();
+        var readCount = 0;
+        final reloaded = <TokenAuthenticator>[];
+        final errors = <Object>[];
+
+        final watcher = TokensFileWatcher(
+          path: tokensPath,
+          trustProxyClientAuth: false,
+          readFile: (path) async {
+            readCount++;
+            final contents = await File(path).readAsString();
+            if (readCount == 1) {
+              firstReadStarted.complete();
+              await releaseFirstRead.future;
+            }
+            return contents;
+          },
+          onReload: reloaded.add,
+          onError: (err, _) => errors.add(err),
+        )..start();
+        addTearDown(watcher.close);
+
+        final first = watcher.reloadNow();
+        await firstReadStarted.future;
+
+        // Corrupt file before queuing two concurrent callers onto wave 2.
+        await File(tokensPath).writeAsString('casters: [unclosed');
+        final second = watcher.reloadNow();
+        final third = watcher.reloadNow();
+
+        releaseFirstRead.complete();
+        check(await first).isTrue();
+        check(await second).isFalse();
+        check(await third).isFalse();
+        check(readCount).equals(2);
+        check(reloaded.length).equals(1);
+        check(errors.length).equals(1);
       },
     );
 
@@ -528,6 +627,88 @@ casters:
         ).throws<FormatException>();
       },
     );
+
+    test(
+      'expands ~/ in --tokens-file using injected HOME without leaking Platform.environment',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'tokens_home_env_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+        final cfgDir = Directory(p.join(tempDir.path, 'cfg'));
+        await cfgDir.create();
+        final tokensFile = File(p.join(cfgDir.path, 'tokens.yaml'));
+        await tokensFile.writeAsString('casters:\n  c1: home-secret\n');
+
+        final fromCli = ServerConfig.fromArgs(
+          const ['--tokens-file=~/cfg/tokens.yaml'],
+          environment: {'HOME': tempDir.path},
+          currentDirectory: tempDir,
+        )!;
+        check(fromCli.tokensFilePath).equals(tokensFile.path);
+
+        final fromEnv = ServerConfig.fromArgs(
+          const [],
+          environment: {
+            'HOME': tempDir.path,
+            'TERMUI_CAST_TOKENS_FILE': '~/cfg/tokens.yaml',
+          },
+          currentDirectory: tempDir,
+        )!;
+        check(fromEnv.tokensFilePath).equals(tokensFile.path);
+
+        final noHome = ServerConfig.fromArgs(
+          const ['--tokens-file=~/cfg/tokens.yaml'],
+          environment: const {},
+          currentDirectory: tempDir,
+        )!;
+        check(noHome.tokensFilePath).equals('~/cfg/tokens.yaml');
+
+        // runServerCli honors injected HOME and fails hermetically when HOME is absent.
+        final shutdown = StreamController<void>();
+        final ready = Completer<void>();
+        final outBuf = StringBuffer();
+        final cliFuture = runServerCli(
+          const ['--port=0', '--tokens-file=~/cfg/tokens.yaml', '--no-web'],
+          out: _WatchingSink(
+            outBuf,
+            onWrite: () {
+              if (!ready.isCompleted &&
+                  outBuf.toString().contains('Listening on')) {
+                ready.complete();
+              }
+            },
+          ),
+          err: StringBuffer(),
+          shutdownSignal: shutdown.stream,
+          environment: {'HOME': tempDir.path},
+          currentDirectory: tempDir,
+        );
+        await ready.future.timeout(const Duration(seconds: 3));
+        shutdown.add(null);
+        await shutdown.close();
+        check(await cliFuture).equals(0);
+
+        final requestedPaths = <String>[];
+        final rootZone = Zone.root;
+        final errNoHome = StringBuffer();
+        final exitNoHome = await IOOverrides.runZoned(
+          () => runServerCli(
+            const ['--port=0', '--tokens-file=~/cfg/tokens.yaml', '--no-web'],
+            err: errNoHome,
+            environment: const {},
+            currentDirectory: tempDir,
+          ),
+          createFile: (path) {
+            requestedPaths.add(path);
+            return rootZone.run(() => File(path));
+          },
+        );
+        check(exitNoHome).equals(78);
+        check(errNoHome.toString()).contains('Error:');
+        check(requestedPaths).contains('~/cfg/tokens.yaml');
+      },
+    );
   });
 
   group('WsRelayHandler hash logging and updateAuthenticator eviction', () {
@@ -730,6 +911,91 @@ casters:
           check(line).not((it) => it.contains(casterSecret));
           check(line).not((it) => it.contains(defaultSecret));
         }
+      },
+    );
+
+    test(
+      'WsRelayHandler.updateAuthenticator survives sync-throwing and async-rejecting closeWithCode and closes channel.sink',
+      () async {
+        final registry = SessionRegistry();
+        addTearDown(registry.close);
+        final handler = WsRelayHandler(
+          registry: registry,
+          authenticator: TokenAuthenticator.fromPolicies(
+            casterPolicy: AllowDigestsRolePolicy({
+              'sync-throw-caster': TokenAuthenticator.parseDigestOrPlaintext(
+                'caster-sync-secret',
+              ),
+            }),
+            clientPolicy: AllowDigestsRolePolicy({
+              'async-throw-client': TokenAuthenticator.parseDigestOrPlaintext(
+                'client-async-secret',
+              ),
+            }),
+          ),
+        );
+        addTearDown(handler.close);
+
+        final casterCtrl = StreamChannelController<Uint8List>();
+        final casterSinkClosed = Completer<void>();
+        final casterSub = casterCtrl.local.stream.listen(
+          (_) {},
+          onDone: casterSinkClosed.complete,
+        );
+        addTearDown(casterSub.cancel);
+        handler.attachCasterChannel(
+          casterCtrl.foreign,
+          closeWithCode: (_, _) => throw StateError('sync closer boom'),
+        );
+        casterCtrl.local.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: 'caster-sync-secret'),
+          ),
+        );
+
+        final clientCtrl = StreamChannelController<Uint8List>();
+        final clientSinkClosed = Completer<void>();
+        final clientSub = clientCtrl.local.stream.listen(
+          (_) {},
+          onDone: clientSinkClosed.complete,
+        );
+        addTearDown(clientSub.cancel);
+        handler.attachClientChannel(
+          clientCtrl.foreign,
+          closeWithCode: (_, _) async => throw StateError('async closer boom'),
+        );
+        clientCtrl.local.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .client, token: 'client-async-secret'),
+          ),
+        );
+        await pumpEventQueue();
+
+        casterCtrl.local.sink.add(
+          BufferFrameCodec.encode(
+            RegisterSessionFrame(
+              sessionId: SessionId('sess-sync-err'),
+              title: 'zsh',
+              cols: 80,
+              rows: 24,
+            ),
+          ),
+        );
+        await pumpEventQueue();
+        check(registry.sessions).length.equals(1);
+
+        final evicted = await handler.updateAuthenticator(
+          TokenAuthenticator.fromPolicies(
+            casterPolicy: const DenyAllRolePolicy(),
+            clientPolicy: const DenyAllRolePolicy(),
+          ),
+        );
+        check(evicted).equals(2);
+        check(registry.sessions).isEmpty();
+        await Future.wait([
+          casterSinkClosed.future,
+          clientSinkClosed.future,
+        ]).timeout(const Duration(seconds: 2));
       },
     );
   });
@@ -1273,7 +1539,400 @@ casters:
         await rebindAfterClose.close();
       },
     );
+
+    test(
+      'commenting out the last caster on live reload evicts it with 1008 and rejects reconnects',
+      () async {
+        final tokensPath = p.join(tempDir.path, 'tokens.yaml');
+        const casterSecret = 'last-caster-secret';
+        const clientSecret = 'keep-client-secret';
+        await File(tokensPath).writeAsString('''
+casters:
+  c1: $casterSecret
+clients:
+  v1: $clientSecret
+''');
+
+        final server = await CastServer.bind(
+          ServerConfig(
+            host: InternetAddress.loopbackIPv4,
+            port: 0,
+            tokensFilePath: tokensPath,
+          ),
+        );
+        addTearDown(server.close);
+
+        final casterWs = await WebSocket.connect('${server.casterUri}');
+        addTearDown(casterWs.close);
+        final casterAuthed = Completer<void>();
+        final casterDone = Completer<void>();
+        casterWs.listen((raw) {
+          if (raw is List<int> &&
+              !casterAuthed.isCompleted &&
+              BufferFrameCodec.decode(Uint8List.fromList(raw))
+                  is AuthAcceptedFrame) {
+            casterAuthed.complete();
+          }
+        }, onDone: casterDone.complete);
+        casterWs.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: casterSecret),
+          ),
+        );
+
+        final clientWs = await connectCastWebSocket(server.clientUri);
+        addTearDown(() => clientWs.sink.close());
+        final clientAuthed = Completer<void>();
+        final clientDone = Completer<void>();
+        final clientSub = clientWs.stream.listen((b) {
+          if (!clientAuthed.isCompleted &&
+              BufferFrameCodec.decode(b) is AuthAcceptedFrame) {
+            clientAuthed.complete();
+          }
+        }, onDone: clientDone.complete);
+        addTearDown(clientSub.cancel);
+        clientWs.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .client, token: clientSecret),
+          ),
+        );
+
+        await Future.wait([
+          casterAuthed.future,
+          clientAuthed.future,
+        ]).timeout(const Duration(seconds: 3));
+
+        // Comment out the last caster (bare `casters:` followed by comment).
+        await _atomicWrite(tokensPath, '''
+casters:
+  # c1: $casterSecret
+clients:
+  v1: $clientSecret
+''');
+
+        await casterDone.future.timeout(const Duration(seconds: 3));
+        check(casterWs.closeCode).equals(1008);
+        check(casterWs.closeReason).equals('Token revoked');
+        check(clientDone.isCompleted).isFalse();
+        check(
+          server.handler.authenticator.policyFor(.caster),
+        ).isA<DenyAllRolePolicy>();
+
+        // Reconnect attempt with the commented-out caster token is rejected.
+        final reconnect = await connectCastWebSocket(server.casterUri);
+        addTearDown(() => reconnect.sink.close());
+        final reconnectFrames = <CastMessage>[];
+        final reconnectDone = Completer<void>();
+        final reconnectSub = reconnect.stream.listen(
+          (b) => reconnectFrames.add(BufferFrameCodec.decode(b)),
+          onDone: reconnectDone.complete,
+        );
+        addTearDown(reconnectSub.cancel);
+        reconnect.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: casterSecret),
+          ),
+        );
+        await reconnectDone.future.timeout(const Duration(seconds: 2));
+        check(reconnectFrames).any(
+          (m) => m
+              .isA<ErrorFrame>()
+              .has((e) => e.code, 'code')
+              .equals('auth_failed'),
+        );
+      },
+    );
+
+    test(
+      'CastServer reloads and evicts peers with 1008 on Kubernetes-style ..data symlink swap',
+      () async {
+        final mountDir = Directory(p.join(tempDir.path, 'k8s-mount'));
+        final v1Dir = Directory(p.join(mountDir.path, '..v1'));
+        final v2Dir = Directory(p.join(mountDir.path, '..v2'));
+        await [
+          mountDir.create(),
+          v1Dir.create(recursive: true),
+          v2Dir.create(recursive: true),
+        ].wait;
+
+        await File(p.join(v1Dir.path, 'tokens.yaml')).writeAsString('''
+casters:
+  c1: k8s-secret-v1
+''');
+        await File(p.join(v2Dir.path, 'tokens.yaml')).writeAsString('''
+casters:
+  c2: k8s-secret-v2
+''');
+
+        final dataLink = Link(p.join(mountDir.path, '..data'));
+        await dataLink.create('..v1');
+        final tokensLink = Link(p.join(mountDir.path, 'tokens.yaml'));
+        await tokensLink.create('..data/tokens.yaml');
+
+        final server = await CastServer.bind(
+          ServerConfig(
+            host: InternetAddress.loopbackIPv4,
+            port: 0,
+            tokensFilePath: tokensLink.path,
+          ),
+        );
+        addTearDown(server.close);
+
+        final v1Ws = await WebSocket.connect('${server.casterUri}');
+        addTearDown(v1Ws.close);
+        final v1Authed = Completer<void>();
+        final v1Done = Completer<void>();
+        v1Ws.listen((raw) {
+          if (raw is List<int> &&
+              !v1Authed.isCompleted &&
+              BufferFrameCodec.decode(Uint8List.fromList(raw))
+                  is AuthAcceptedFrame) {
+            v1Authed.complete();
+          }
+        }, onDone: v1Done.complete);
+        v1Ws.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: 'k8s-secret-v1'),
+          ),
+        );
+        await v1Authed.future.timeout(const Duration(seconds: 3));
+
+        // Atomic Kubernetes ..data_tmp -> ..data symlink swap.
+        final tmpDataLink = Link(p.join(mountDir.path, '..data_tmp'));
+        await tmpDataLink.create('..v2');
+        await tmpDataLink.rename(dataLink.path);
+
+        await v1Done.future.timeout(const Duration(seconds: 3));
+        check(v1Ws.closeCode).equals(1008);
+
+        // New v2 token works immediately after symlink swap.
+        final v2Channel = await connectCastWebSocket(server.casterUri);
+        addTearDown(() => v2Channel.sink.close());
+        final v2Authed = Completer<void>();
+        final v2Sub = v2Channel.stream.listen((b) {
+          if (!v2Authed.isCompleted &&
+              BufferFrameCodec.decode(b) is AuthAcceptedFrame) {
+            v2Authed.complete();
+          }
+        });
+        addTearDown(v2Sub.cancel);
+        v2Channel.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: 'k8s-secret-v2'),
+          ),
+        );
+        await v2Authed.future.timeout(const Duration(seconds: 3));
+      },
+      testOn: 'posix',
+    );
+
+    test(
+      'CastServer reloads and evicts peers with 1008 when cross-directory symlink target is edited',
+      () async {
+        final linkDir = Directory(p.join(tempDir.path, 'link-dir'));
+        final targetDir = Directory(p.join(tempDir.path, 'target-dir'));
+        await [linkDir.create(), targetDir.create()].wait;
+
+        final realTarget = File(p.join(targetDir.path, 'real_tokens.yaml'));
+        await realTarget.writeAsString('''
+casters:
+  c1: cross-secret-v1
+''');
+        final linkPath = p.join(linkDir.path, 'tokens.yaml');
+        await Link(linkPath).create(realTarget.path);
+
+        final server = await CastServer.bind(
+          ServerConfig(
+            host: InternetAddress.loopbackIPv4,
+            port: 0,
+            tokensFilePath: linkPath,
+          ),
+        );
+        addTearDown(server.close);
+
+        final v1Ws = await WebSocket.connect('${server.casterUri}');
+        addTearDown(v1Ws.close);
+        final v1Authed = Completer<void>();
+        final v1Done = Completer<void>();
+        v1Ws.listen((raw) {
+          if (raw is List<int> &&
+              !v1Authed.isCompleted &&
+              BufferFrameCodec.decode(Uint8List.fromList(raw))
+                  is AuthAcceptedFrame) {
+            v1Authed.complete();
+          }
+        }, onDone: v1Done.complete);
+        v1Ws.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: 'cross-secret-v1'),
+          ),
+        );
+        await v1Authed.future.timeout(const Duration(seconds: 3));
+
+        // Edit target in targetDir via atomic rename without touching linkDir.
+        await _atomicWrite(realTarget.path, '''
+casters:
+  c2: cross-secret-v2
+''');
+
+        await v1Done.future.timeout(const Duration(seconds: 3));
+        check(v1Ws.closeCode).equals(1008);
+
+        final v2Channel = await connectCastWebSocket(server.casterUri);
+        addTearDown(() => v2Channel.sink.close());
+        final v2Authed = Completer<void>();
+        final v2Sub = v2Channel.stream.listen((b) {
+          if (!v2Authed.isCompleted &&
+              BufferFrameCodec.decode(b) is AuthAcceptedFrame) {
+            v2Authed.complete();
+          }
+        });
+        addTearDown(v2Sub.cancel);
+        v2Channel.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: 'cross-secret-v2'),
+          ),
+        );
+        await v2Authed.future.timeout(const Duration(seconds: 3));
+      },
+      testOn: 'posix',
+    );
+
+    test(
+      'CastServer.close() closes peers, registry, and both HTTP servers even when tokens watcher close throws',
+      () async {
+        final tokensPath = p.join(tempDir.path, 'teardown-tokens.yaml');
+        await File(tokensPath).writeAsString('casters:\n  c1: tok-1\n');
+        final acmeWebroot = Directory(p.join(tempDir.path, 'acme'));
+        await acmeWebroot.create();
+
+        final probe1 = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final probe2 = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final mainPort = probe1.port;
+        final challengePort = probe2.port;
+        await [probe1.close(), probe2.close()].wait;
+
+        final failingSignalStream = _FailOnCancelStream(
+          StreamController<void>.broadcast().stream,
+        );
+        final server = await CastServer.bind(
+          ServerConfig(
+            host: InternetAddress.loopbackIPv4,
+            port: mainPort,
+            tokensFilePath: tokensPath,
+            acmeWebroot: acmeWebroot.path,
+            httpChallengePort: challengePort,
+          ),
+          tokenReloadSignals: failingSignalStream,
+        );
+
+        final caster = await connectCastWebSocket(server.casterUri);
+        addTearDown(() => caster.sink.close());
+        final casterAuthed = Completer<void>();
+        final casterDone = Completer<void>();
+        final casterSub = caster.stream.listen((b) {
+          if (!casterAuthed.isCompleted &&
+              BufferFrameCodec.decode(b) is AuthAcceptedFrame) {
+            casterAuthed.complete();
+          }
+        }, onDone: casterDone.complete);
+        addTearDown(casterSub.cancel);
+        caster.sink.add(
+          BufferFrameCodec.encode(
+            const AuthFrame(role: .caster, token: 'tok-1'),
+          ),
+        );
+        await casterAuthed.future.timeout(const Duration(seconds: 3));
+
+        caster.sink.add(
+          BufferFrameCodec.encode(
+            RegisterSessionFrame(
+              sessionId: SessionId('teardown-sess'),
+              title: 'zsh',
+              cols: 80,
+              rows: 24,
+            ),
+          ),
+        );
+        await pumpEventQueue();
+        check(server.registry.sessions).length.equals(1);
+
+        // tokensWatcher.close() throws from failingSignalStream's cancel(),
+        // yet handler, registry, and both HTTP servers must still be closed.
+        await check(
+          server.close(),
+        ).throws<ParallelWaitError<List<void>, List<AsyncError?>>>();
+        await casterDone.future.timeout(const Duration(seconds: 2));
+        check(server.registry.sessions).isEmpty();
+
+        final rebindMain = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          mainPort,
+        );
+        final rebindChallenge = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          challengePort,
+        );
+        await [rebindMain.close(), rebindChallenge.close()].wait;
+      },
+    );
   });
+}
+
+final class _FailOnCancelStream extends Stream<void> {
+  final Stream<void> _delegate;
+
+  _FailOnCancelStream(this._delegate);
+
+  @override
+  StreamSubscription<void> listen(
+    void Function(void event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    final inner = _delegate.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+    return _FailOnCancelSubscription(inner);
+  }
+}
+
+final class _FailOnCancelSubscription implements StreamSubscription<void> {
+  final StreamSubscription<void> _inner;
+
+  _FailOnCancelSubscription(this._inner);
+
+  @override
+  Future<E> asFuture<E>([E? futureValue]) => _inner.asFuture<E>(futureValue);
+
+  @override
+  Future<void> cancel() async {
+    await _inner.cancel();
+    throw StateError('signal cancel failed');
+  }
+
+  @override
+  bool get isPaused => _inner.isPaused;
+
+  @override
+  void onData(void Function(void data)? handleData) =>
+      _inner.onData(handleData);
+
+  @override
+  void onDone(void Function()? handleDone) => _inner.onDone(handleDone);
+
+  @override
+  void onError(Function? handleError) => _inner.onError(handleError);
+
+  @override
+  void pause([Future<void>? resumeSignal]) => _inner.pause(resumeSignal);
+
+  @override
+  void resume() => _inner.resume();
 }
 
 final class _ThrowOnceStream extends Stream<void> {

@@ -127,11 +127,14 @@ final class CastServer {
         : StaticWebHandler(config.webRoot!, basePath: config.basePath);
     final acmeHandler = config.acmeWebroot == null
         ? null
-        : AcmeChallengeHandler(config.acmeWebroot!);
+        : AcmeChallengeHandler(
+            config.acmeWebroot!,
+            environment: config.environment,
+          );
     final tlsConfig = config.tlsConfig;
     final securityContext = tlsConfig == null
         ? null
-        : await tlsConfig.buildSecurityContext();
+        : await tlsConfig.buildSecurityContext(environment: config.environment);
     final authenticator = await _loadInitialAuthenticator(config, onLog: onLog);
     final httpServer = await _bindHttpServer(
       config,
@@ -193,13 +196,17 @@ final class CastServer {
         clientToken: config.clientToken,
       );
     }
-    final permissionWarning = checkTokensFilePermissions(tokensPath);
+    final permissionWarning = checkTokensFilePermissions(
+      tokensPath,
+      environment: config.environment,
+    );
     if (permissionWarning != null) {
       onLog?.call('WARNING: $permissionWarning');
     }
     return TokensFileParser.parseFile(
       tokensPath,
       trustProxyClientAuth: config.trustProxyClientAuth,
+      environment: config.environment,
     );
   }
 
@@ -214,6 +221,7 @@ final class CastServer {
     return TokensFileWatcher(
       path: tokensPath,
       trustProxyClientAuth: config.trustProxyClientAuth,
+      environment: config.environment,
       reloadSignals: reloadSignals,
       onReload: (next) async {
         final evicted = await handler.updateAuthenticator(next);
@@ -252,13 +260,19 @@ final class CastServer {
         if (_challengeSub case final challengeSub?) challengeSub.cancel(),
       ].wait;
     } finally {
-      await _tokensWatcher?.close();
-      await [handler.close(), registry.close()].wait;
-      await [
-        _httpServer.close(force: true),
-        if (_httpChallengeServer case final challengeServer?)
-          challengeServer.close(force: true),
-      ].wait;
+      try {
+        await _tokensWatcher?.close();
+      } finally {
+        try {
+          await [handler.close(), registry.close()].wait;
+        } finally {
+          try {
+            await _httpServer.close(force: true);
+          } finally {
+            await _httpChallengeServer?.close(force: true);
+          }
+        }
+      }
     }
   }
 

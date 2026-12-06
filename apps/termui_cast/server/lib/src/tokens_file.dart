@@ -19,10 +19,13 @@ Future<String> _defaultTokensFileReader(String path) =>
 abstract final class TokensFileParser {
   /// Parses [yamlContent] into an immutable [TokenAuthenticator].
   ///
-  /// Empty `casters: {}` / `clients: {}` sections (or omitted sections) map to
-  /// [DenyAllRolePolicy] so removals fail closed. When [trustProxyClientAuth]
-  /// is `true`, any `clients:` section in [yamlContent] is rejected with a
-  /// [FormatException] and `CastRole.client` is assigned [UnrestrictedRolePolicy].
+  /// Empty `casters: {}` / `clients: {}` sections, bare empty sections (e.g.
+  /// `casters:` with only comments), or omitted sections map to
+  /// [DenyAllRolePolicy] so removals fail closed, while explicit `null` values
+  /// (e.g. `casters: null`) throw [FormatException]. When
+  /// [trustProxyClientAuth] is `true`, any `clients:` section in [yamlContent]
+  /// is rejected with a [FormatException] and `CastRole.client` is assigned
+  /// [UnrestrictedRolePolicy].
   static TokenAuthenticator parse(
     String yamlContent, {
     required bool trustProxyClientAuth,
@@ -103,6 +106,11 @@ abstract final class TokensFileParser {
     required String sectionName,
   }) {
     if (sectionNode == null) {
+      return const DenyAllRolePolicy();
+    }
+    if (sectionNode is YamlScalar &&
+        sectionNode.value == null &&
+        sectionNode.span.text.isEmpty) {
       return const DenyAllRolePolicy();
     }
     if (sectionNode is! YamlMap) {

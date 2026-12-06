@@ -117,9 +117,14 @@ final class AcmeChallengeHandler {
         return null;
       }
 
-      final bytes = await file.readAsBytes();
-      if (bytes.length > maxChallengeBytes) return null;
-      return bytes;
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in file.openRead(0, maxChallengeBytes + 1)) {
+        builder.add(chunk);
+        if (builder.length > maxChallengeBytes) {
+          return null;
+        }
+      }
+      return builder.takeBytes();
     } on FileSystemException {
       return null;
     }

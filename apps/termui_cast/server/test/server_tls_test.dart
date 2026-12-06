@@ -13,60 +13,62 @@ import 'package:test/test.dart';
 
 const String _caCertPem = '''
 -----BEGIN CERTIFICATE-----
-MIIBdzCCAR6gAwIBAgIUXvxwKySGI5WuKDv2Zb4lTDE/7cEwCgYIKoZIzj0EAwIw
-GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwIBcNMjYxMjA2MDM1NDQzWhgPMjEy
-NjExMTIwMzU0NDNaMBkxFzAVBgNVBAMMDlRlcm1VSSBUZXN0IENBMFkwEwYHKoZI
-zj0CAQYIKoZIzj0DAQcDQgAEgAdRv1GTr9lnv3EB1zTfsFHZuZq5hMopZl2wR+gk
-XjmGQC9Lx253JAlxzMCE8b+IOFNUeNoUkIW76Pt5y1oFXaNCMEAwHQYDVR0OBBYE
-FMONhvbXcDXKz5EFWcYrhFl4zxgiMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/
-BAQDAgEGMAoGCCqGSM49BAMCA0cAMEQCIH2edGB2NvNPgXqMe6tH/UCKAMH0a8Dm
-tfgWMHaheuKmAiBqhKfDtZflWD63m4agv7lPMJWw69n0uLrYTHjNvr8Ifw==
+MIIBdTCCARygAwIBAgIUd20XIDGCYoaYndh7bBdAyofd3ZowCgYIKoZIzj0EAwIw
+GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwHhcNMjYxMjA2MDYzODM5WhcNMzYx
+MjAzMDYzODM5WjAZMRcwFQYDVQQDDA5UZXJtVUkgVGVzdCBDQTBZMBMGByqGSM49
+AgEGCCqGSM49AwEHA0IABCNCldQSKLrWljdZREUGNo8hppCgFrPo4rVPh1brBPGl
+dO9rj+9HsSuiz9qB6qlNNHV5i9D1P5c9Ds19CluD6hKjQjBAMA8GA1UdEwEB/wQF
+MAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBSYLlEvj4PJYiv2BTK4urSg
+PxscVzAKBggqhkjOPQQDAgNHADBEAiA5fEVFjjzjxl2ttIBVbLaFxKDIf7hySBMA
+gcIJA8iEowIgZ2DK70uGzF53Tn7ZvAgPiR59t9TBUS1b7NHGT7727i0=
 -----END CERTIFICATE-----
 ''';
 
 const String _serverCertPem = '''
 -----BEGIN CERTIFICATE-----
-MIIBfDCCASKgAwIBAgIUCBkRxPt41y9jlYIjlsyVUpDqaN0wCgYIKoZIzj0EAwIw
-GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwIBcNMjYxMjA2MDM1NDQzWhgPMjEy
-NjExMTIwMzU0NDNaMBQxEjAQBgNVBAMMCTEyNy4wLjAuMTBZMBMGByqGSM49AgEG
-CCqGSM49AwEHA0IABMlKoLV2+ZB333w9HLUejWhdr6R3iJ9vfORuQ0qdNN6KmByd
-0b7xl5RmAGBVeqQe5thM20YZ70I3j/xSX5VBHMWjSzBJMBoGA1UdEQQTMBGHBH8A
-AAGCCWxvY2FsaG9zdDAJBgNVHRMEAjAAMAsGA1UdDwQEAwIFoDATBgNVHSUEDDAK
-BggrBgEFBQcDATAKBggqhkjOPQQDAgNIADBFAiBA3UU6lQ67DMCuL5f28xVYpART
-eoFFgVG2C4e9ASlMVQIhAMrY3PNjzuqz5i2Yw5n0MtYRGn6dayEBznWm5AJ5UiYS
+MIIBwjCCAWigAwIBAgIUZh3UjVUnR7vwti6jowUm8A5wQEMwCgYIKoZIzj0EAwIw
+GTEXMBUGA1UEAwwOVGVybVVJIFRlc3QgQ0EwHhcNMjYxMjA2MDYzODM5WhcNMjkw
+MjEzMDYzODM5WjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwWTATBgcqhkjOPQIBBggq
+hkjOPQMBBwNCAAQNZgi/FOMjbK7hUvsn3phdpeYO5BVuubBz9XbaA0QxnjjpNrIH
+3Co5l6C+Rb6KgG/bdWSLEnKleElbguSNtSgfo4GSMIGPMAwGA1UdEwEB/wQCMAAw
+DgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBoGA1UdEQQTMBGH
+BH8AAAGCCWxvY2FsaG9zdDAdBgNVHQ4EFgQUPcckL7b4qAG40a+qWGFemXWKX1Qw
+HwYDVR0jBBgwFoAUmC5RL4+DyWIr9gUyuLq0oD8bHFcwCgYIKoZIzj0EAwIDSAAw
+RQIhANfs94bSLxyTGjXL0fXKW/Dz9oNZa5EFZnw0F9JW6DaDAiBFgD85foqPqKGz
+PQ/TfiZUuMV6QHWDsP5TLV9XXRGB6w==
 -----END CERTIFICATE-----
 ''';
 
 const String _serverKeyPem = '''
 -----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg0gDHSKubFlmazUuC
-ntKK26YfxvzdzKTecuijJPuksOWhRANCAATJSqC1dvmQd998PRy1Ho1oXa+kd4if
-b3zkbkNKnTTeipgcndG+8ZeUZgBgVXqkHubYTNtGGe9CN4/8Ul+VQRzF
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg/2OnKaKGLzPBMwJD
+6Yl0kVK9f7qIBLwm8wVOu+RljDOhRANCAAQNZgi/FOMjbK7hUvsn3phdpeYO5BVu
+ubBz9XbaA0QxnjjpNrIH3Co5l6C+Rb6KgG/bdWSLEnKleElbguSNtSgf
 -----END PRIVATE KEY-----
 ''';
 
 const String _serverEncryptedKeyPem = '''
 -----BEGIN ENCRYPTED PRIVATE KEY-----
-MIH0MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBDcYK27n+oE2PikSl66
-jTVnAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQ96Z7mehwaUJ7iirB
-ZkvVdwSBkD90bnnTuAsrwzr+dn91K60JXQfSHmAisU9LRvYyGJmUwlrcphMek4YL
-yFWFl0xkaJIsO1Wn21NDNvsvXbp7KAnVkZBJNV/VgJfaXA0FVv8JufDQF1WQ+v2v
-EfRm65j4g0jqJjkzmAuHLYK7hF06V07j8+Ry4g1Vvq+LSLLrbCkbLzxgiNX6Ym/g
-GK2QQAAQhg==
+MIH0MF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBClNuDTNT+8jbZOspvh
+Oo0cAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQ0FTn/U3YFM1jbtQS
+IzsJHQSBkDA9kfp+7fC/qGwZ1dReGm2/GGttfTqOEquaBBpen3zh4A6cdNtp4tWM
+43jseJ2C8GcuaO8YrmMara3ueWf2beHChGBk8ErZd2pm28UjGqg5z1MvUNOE/JQF
+QrslnaHLtOLeye9u34p8VKrozwl5mMcOZofShbF2A28rB/3vLIMzw+sAAIBzHloL
+aFXLIg0YtA==
 -----END ENCRYPTED PRIVATE KEY-----
 ''';
 
 const String _otherCaCertPem = '''
 -----BEGIN CERTIFICATE-----
-MIIBgTCCASagAwIBAgIUbmQaxxYJ6qDIjqGs4Miz8TVP96IwCgYIKoZIzj0EAwIw
-HTEbMBkGA1UEAwwST3RoZXIgVW50cnVzdGVkIENBMCAXDTI2MTIwNjAzNTQ0M1oY
-DzIxMjYxMTEyMDM1NDQzWjAdMRswGQYDVQQDDBJPdGhlciBVbnRydXN0ZWQgQ0Ew
-WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATplgp7ABGQUL58Q4iXSFGf9ocAGVEV
-tUAogFnkn/mFCYS1CsNBUAHIQ380AHl6iyLMtERVxTE74rnbO9IcdUPPo0IwQDAd
-BgNVHQ4EFgQUxokPQknF2SIewWV87jzJ1h3nPmEwDwYDVR0TAQH/BAUwAwEB/zAO
-BgNVHQ8BAf8EBAMCAQYwCgYIKoZIzj0EAwIDSQAwRgIhAOHU7VAjdq5jJjEV6g+c
-Y66TkBUUIp0L5F0m88cggmjiAiEA6Duebxl5DRa/YsKoeemHUS0WTwQhYfIr9tcD
-6+vr6nI=
+MIIBfjCCASSgAwIBAgIUHA7t/jXVq72kYuFdC50SVhoybFUwCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwST3RoZXIgVW50cnVzdGVkIENBMB4XDTI2MTIwNjA2MzgzOVoX
+DTM2MTIwMzA2MzgzOVowHTEbMBkGA1UEAwwST3RoZXIgVW50cnVzdGVkIENBMFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEAPgfpMGgaZmvludVGxrFeqk0loMsczkn
+YgcZkOOGbFzmxIfIVfzoM9mIsgQ+XXS03xfgMhnhsCHEh3hqkz7nUKNCMEAwDwYD
+VR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFKbcMOJbSH1i
+UnnUkuM+ysdWq0K3MAoGCCqGSM49BAMCA0gAMEUCICRS3XP+VkvenXfMxVYsW3Ea
+smEKwJthkKW0ohYwGRCoAiEAkfttDrIzBnmXeJR3EfjQzLVv4bjaXc7disu3IqCh
+M0o=
 -----END CERTIFICATE-----
 ''';
 
@@ -160,6 +162,131 @@ void main() {
             keyPasswordFilePath: '/cli/pass.txt',
           ),
         );
+      },
+    );
+
+    test(
+      'expands ~/ in --tls-cert, --tls-key, and --tls-key-password-file using injected HOME without leaking Platform.environment',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('tls_home_env_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        final tlsDir = Directory(p.join(tempDir.path, 'tls'));
+        await tlsDir.create();
+        final certFile = File(p.join(tlsDir.path, 'server.pem'));
+        final keyFile = File(p.join(tlsDir.path, 'server-enc.key'));
+        final passFile = File(p.join(tlsDir.path, 'key.pass'));
+        await [
+          certFile.writeAsString(_serverCertPem),
+          keyFile.writeAsString(_serverEncryptedKeyPem),
+          passFile.writeAsString('$_encryptedKeyPassword\n'),
+        ].wait;
+
+        final fromCli = ServerConfig.fromArgs(
+          const [
+            '--tls-cert=~/tls/server.pem',
+            '--tls-key=~/tls/server-enc.key',
+            '--tls-key-password-file=~/tls/key.pass',
+          ],
+          environment: {'HOME': tempDir.path},
+          currentDirectory: tempDir,
+        )!;
+        check(fromCli.tlsConfig).equals(
+          TlsServerConfig(
+            certPath: certFile.path,
+            keyPath: keyFile.path,
+            keyPasswordFilePath: passFile.path,
+          ),
+        );
+
+        final fromEnv = ServerConfig.fromArgs(
+          const [],
+          environment: {
+            'HOME': tempDir.path,
+            'TERMUI_CAST_TLS_CERT': '~/tls/server.pem',
+            'TERMUI_CAST_TLS_KEY': '~/tls/server-enc.key',
+            'TERMUI_CAST_TLS_KEY_PASSWORD_FILE': '~/tls/key.pass',
+          },
+          currentDirectory: tempDir,
+        )!;
+        check(fromEnv.tlsConfig).equals(
+          TlsServerConfig(
+            certPath: certFile.path,
+            keyPath: keyFile.path,
+            keyPasswordFilePath: passFile.path,
+          ),
+        );
+
+        final noHome = ServerConfig.fromArgs(
+          const [
+            '--tls-cert=~/tls/server.pem',
+            '--tls-key=~/tls/server-enc.key',
+            '--tls-key-password-file=~/tls/key.pass',
+          ],
+          environment: const {},
+          currentDirectory: tempDir,
+        )!;
+        check(noHome.tlsConfig).equals(
+          TlsServerConfig(
+            certPath: '~/tls/server.pem',
+            keyPath: '~/tls/server-enc.key',
+            keyPasswordFilePath: '~/tls/key.pass',
+          ),
+        );
+
+        // runServerCli binds HTTPS/WSS using injected HOME and fails hermetically without HOME.
+        final shutdown = StreamController<void>();
+        final outReady = Completer<void>();
+        final outBuf = StringBuffer();
+        final cliFuture = runServerCli(
+          const [
+            '--port=0',
+            '--tls-cert=~/tls/server.pem',
+            '--tls-key=~/tls/server-enc.key',
+            '--tls-key-password-file=~/tls/key.pass',
+            '--no-web',
+          ],
+          out: _CallbackSink(
+            outBuf,
+            onWrite: () {
+              if (!outReady.isCompleted && outBuf.toString().contains('WSS:')) {
+                outReady.complete();
+              }
+            },
+          ),
+          err: StringBuffer(),
+          shutdownSignal: shutdown.stream,
+          environment: {'HOME': tempDir.path},
+          currentDirectory: tempDir,
+        );
+        await outReady.future.timeout(const Duration(seconds: 3));
+        shutdown.add(null);
+        await shutdown.close();
+        check(await cliFuture).equals(0);
+
+        final requestedPaths = <String>[];
+        final rootZone = Zone.root;
+        final noHomeErr = StringBuffer();
+        final noHomeExit = await IOOverrides.runZoned(
+          () => runServerCli(
+            const [
+              '--port=0',
+              '--tls-cert=~/tls/server.pem',
+              '--tls-key=~/tls/server-enc.key',
+              '--tls-key-password-file=~/tls/key.pass',
+              '--no-web',
+            ],
+            err: noHomeErr,
+            environment: const {},
+            currentDirectory: tempDir,
+          ),
+          createFile: (path) {
+            requestedPaths.add(path);
+            return rootZone.run(() => File(path));
+          },
+        );
+        check(noHomeExit).equals(78);
+        check(noHomeErr.toString()).contains('Failed to read TLS certificate');
+        check(requestedPaths).contains('~/tls/server.pem');
       },
     );
 
