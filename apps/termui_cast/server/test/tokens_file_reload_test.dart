@@ -1854,9 +1854,9 @@ casters:
             ),
           ),
         );
-        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        final stopwatch = Stopwatch()..start();
         while (server.registry.sessions.isEmpty &&
-            DateTime.now().isBefore(deadline)) {
+            stopwatch.elapsed < const Duration(seconds: 2)) {
           await Future<void>.delayed(const Duration(milliseconds: 5));
         }
         check(server.registry.sessions).length.equals(1);

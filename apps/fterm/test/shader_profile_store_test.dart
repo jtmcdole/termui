@@ -223,7 +223,7 @@ void _defineIoShaderProfileStoreTests() {
         shadersDir = Directory(p.join(tempDir.path, 'shaders'));
         store = io_store.IoShaderProfileStore(
           shadersDir,
-          watchDebounce: const Duration(milliseconds: 150),
+          watchDebounce: const Duration(milliseconds: 400),
         );
       });
 
@@ -361,15 +361,10 @@ void _defineIoShaderProfileStoreTests() {
 
       test('coalesces rapid .glsl modifications into one debounced ShaderDirectoryChange', () async {
         await shadersDir.create(recursive: true);
-        final debouncedStore = io_store.IoShaderProfileStore(
-          shadersDir,
-          watchDebounce: const Duration(milliseconds: 400),
-        );
-        addTearDown(debouncedStore.dispose);
         final events = <ShaderDirectoryChange>[];
         final firstEvent = Completer<ShaderDirectoryChange>();
 
-        final sub = debouncedStore.watchShaderDirectory().listen((change) {
+        final sub = store.watchShaderDirectory().listen((change) {
           events.add(change);
           if (!firstEvent.isCompleted) {
             firstEvent.complete(change);
@@ -377,8 +372,8 @@ void _defineIoShaderProfileStoreTests() {
         });
         addTearDown(sub.cancel);
 
-        // Give the OS directory watcher a brief moment to attach.
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        // Give the OS directory watcher enough margin to attach on loaded CI.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
 
         final shaderFile = File(p.join(shadersDir.path, 'live.glsl'));
         final ignoredFile = File(p.join(shadersDir.path, 'ignore.txt'));
@@ -399,8 +394,9 @@ void _defineIoShaderProfileStoreTests() {
         await Future<void>.delayed(const Duration(milliseconds: 500));
         expect(events.length, equals(1));
 
-        debouncedStore.dispose();
-        expect(await debouncedStore.watchShaderDirectory().toList(), isEmpty);
+        await sub.cancel();
+        store.dispose();
+        expect(await store.watchShaderDirectory().toList(), isEmpty);
       });
     },
   );
