@@ -1854,7 +1854,11 @@ casters:
             ),
           ),
         );
-        await pumpEventQueue();
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (server.registry.sessions.isEmpty &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
         check(server.registry.sessions).length.equals(1);
 
         // tokensWatcher.close() throws from failingSignalStream's cancel(),

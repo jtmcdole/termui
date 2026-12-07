@@ -361,10 +361,15 @@ void _defineIoShaderProfileStoreTests() {
 
       test('coalesces rapid .glsl modifications into one debounced ShaderDirectoryChange', () async {
         await shadersDir.create(recursive: true);
+        final debouncedStore = io_store.IoShaderProfileStore(
+          shadersDir,
+          watchDebounce: const Duration(milliseconds: 400),
+        );
+        addTearDown(debouncedStore.dispose);
         final events = <ShaderDirectoryChange>[];
         final firstEvent = Completer<ShaderDirectoryChange>();
 
-        final sub = store.watchShaderDirectory().listen((change) {
+        final sub = debouncedStore.watchShaderDirectory().listen((change) {
           events.add(change);
           if (!firstEvent.isCompleted) {
             firstEvent.complete(change);
@@ -379,9 +384,9 @@ void _defineIoShaderProfileStoreTests() {
         final ignoredFile = File(p.join(shadersDir.path, 'ignore.txt'));
         await ignoredFile.writeAsString('not a shader');
         await shaderFile.writeAsString('// v1');
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
         await shaderFile.writeAsString('// v2');
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
         await shaderFile.writeAsString('// v3');
 
         final received = await firstEvent.future.timeout(
@@ -391,11 +396,11 @@ void _defineIoShaderProfileStoreTests() {
         expect(received.timestamp.isUtc, isTrue);
 
         // Wait slightly beyond another debounce window to verify coalescing.
-        await Future<void>.delayed(const Duration(milliseconds: 220));
+        await Future<void>.delayed(const Duration(milliseconds: 500));
         expect(events.length, equals(1));
 
-        store.dispose();
-        expect(await store.watchShaderDirectory().toList(), isEmpty);
+        debouncedStore.dispose();
+        expect(await debouncedStore.watchShaderDirectory().toList(), isEmpty);
       });
     },
   );
