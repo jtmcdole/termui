@@ -932,6 +932,18 @@ final class VirtualTerminal implements TerminalHandler {
     return entry;
   }
 
+  KittyAsyncReplyCompleter? _reserveKittyAsyncReplySlot() {
+    final slot = _enqueuePendingAsyncReply();
+    if (slot == null) return null;
+    final epoch = _clipboardReadEpoch;
+    var finished = false;
+    return (replies) {
+      if (finished || _clipboardReadEpoch != epoch) return;
+      finished = true;
+      _finishAsyncReplySlot(slot, replies);
+    };
+  }
+
   void _finishAsyncReplySlot(_ReplyQueueEntry? slot, List<String> replies) {
     if (slot != null) {
       slot.replies = replies;
@@ -952,8 +964,9 @@ final class VirtualTerminal implements TerminalHandler {
         final entry = _replyQueue.removeFirst();
         final replies = entry.replies;
         if (replies == null) continue;
+        final epoch = _clipboardReadEpoch;
         for (final reply in replies) {
-          if (_disposed) return;
+          if (_disposed || _clipboardReadEpoch != epoch) break;
           onReply?.call(reply);
         }
       }
@@ -1033,6 +1046,7 @@ final class VirtualTerminal implements TerminalHandler {
         allowLocalFiles: _allowLocalKittyFiles,
         asyncLocalMedia: _asyncLocalKittyMedia,
         onAsyncImageReady: _notifyListeners,
+        reserveAsyncReplySlot: _reserveKittyAsyncReplySlot,
       );
 
   late final AudioApcHandler _audioApcHandler = AudioApcHandler(
