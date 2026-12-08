@@ -136,10 +136,19 @@ final class AuthoritativeTerminal {
   void setAllowRgb24Kitty(bool value) {
     if (_allowRgb24Kitty == value) return;
     _allowRgb24Kitty = value;
-    _kittyStateSync.allowRgb24Kitty = value;
+    if (_pendingKittyChunks.isNotEmpty ||
+        (value && _skippedOversizedData.isNotEmpty)) {
+      _hasDeferredKittySync = true;
+    }
+    for (final entry in _pendingKittyChunks.entries) {
+      if (identical(_syncedKittyData[entry.key], entry.value.data)) {
+        _syncedKittyData.remove(entry.key);
+      }
+    }
     _preparedChunkWire.clear();
     _pendingKittyChunks.clear();
     _skippedOversizedData.clear();
+    _kittyStateSync.setAllowRgb24Kitty(value);
   }
 
   late int _shadowCols;
@@ -2214,6 +2223,7 @@ final class _ChunkedAnimationFrameOp extends _PendingKittyStateOp {
   final int frameNumber;
   final int gapMs;
   final KittyImageData data;
+  final int wireFormat;
   final KittyChunkEncoding encoding;
   final Uint8List wireBytes;
   final int totalDecodedBytes;
@@ -2225,6 +2235,7 @@ final class _ChunkedAnimationFrameOp extends _PendingKittyStateOp {
     required this.frameNumber,
     required this.gapMs,
     required this.data,
+    required this.wireFormat,
     required this.encoding,
     required this.wireBytes,
     required this.totalDecodedBytes,
@@ -2243,6 +2254,23 @@ final class _KittyStateSync {
   bool get hasPending => _pending.isNotEmpty;
 
   void clearPending() => _pending.clear();
+
+  void setAllowRgb24Kitty(bool value) {
+    allowRgb24Kitty = value;
+    var abortedAny = false;
+    for (final op in _pending) {
+      if (op is _ChunkedAnimationFrameOp) {
+        _syncedAnimations[op.imageId]?.frames.remove(op.frameNumber);
+        abortedAny = true;
+      }
+    }
+    if (abortedAny) {
+      _pending.removeWhere((op) => op is _ChunkedAnimationFrameOp);
+    }
+    if (abortedAny || value) {
+      _lastRevision = -1;
+    }
+  }
 
   void clearAll() {
     _pending.clear();
@@ -2371,13 +2399,13 @@ final class _KittyStateSync {
     final syncedFrames = <int, _SyncedAnimationFrame>{};
     for (final frame in anim.frames) {
       if (!_isValidFrameNumber(frame.frameNumber)) continue;
+      if (frame.frameNumber > 1 || !identical(frame.imageData, rootImage)) {
+        if (!_enqueueAnimationFrame(id, frame, onLog: onLog)) continue;
+      }
       syncedFrames[frame.frameNumber] = (
         data: frame.imageData,
         gapMs: _clampInt32(frame.gapMs),
       );
-      if (frame.frameNumber > 1 || !identical(frame.imageData, rootImage)) {
-        _enqueueAnimationFrame(id, frame, onLog: onLog);
-      }
     }
     final wireLoopCount = _clampUint32(anim.loopCount);
     final wireFrameNumber = _wireFrameNumber(anim.currentFrameNumber);
@@ -2493,17 +2521,17 @@ final class _KittyStateSync {
     final nextFrames = <int, _SyncedAnimationFrame>{};
     for (final frame in anim.frames) {
       if (!_isValidFrameNumber(frame.frameNumber)) continue;
-      nextFrames[frame.frameNumber] = (
-        data: frame.imageData,
-        gapMs: _clampInt32(frame.gapMs),
-      );
       if (_shouldEmitFrameChunk(
         frame,
         rootImage,
         prev?.frames[frame.frameNumber],
       )) {
-        _enqueueAnimationFrame(id, frame, onLog: onLog);
+        if (!_enqueueAnimationFrame(id, frame, onLog: onLog)) continue;
       }
+      nextFrames[frame.frameNumber] = (
+        data: frame.imageData,
+        gapMs: _clampInt32(frame.gapMs),
+      );
     }
     final wireLoopCount = _clampUint32(anim.loopCount);
     final wireFrameNumber = _wireFrameNumber(anim.currentFrameNumber);
@@ -2552,7 +2580,7 @@ final class _KittyStateSync {
         prevFrame.gapMs != _clampInt32(frame.gapMs);
   }
 
-  void _enqueueAnimationFrame(
+  bool _enqueueAnimationFrame(
     int imageId,
     KittyAnimationFrame frame, {
     void Function(String message)? onLog,
@@ -2566,7 +2594,7 @@ final class _KittyStateSync {
       onLog?.call(
         'Skipping Kitty animation frame id=$imageId r=${frame.frameNumber}: exceeds 16 MiB limit or invalid payload',
       );
-      return;
+      return false;
     }
     final wireData = AuthoritativeTerminal._normalizeWireKittyImage(
       data,
@@ -2587,12 +2615,14 @@ final class _KittyStateSync {
         imageId: imageId,
         frameNumber: frame.frameNumber,
         gapMs: _clampInt32(frame.gapMs),
-        data: wireData,
+        data: data,
+        wireFormat: wireData.format,
         encoding: encoding,
         wireBytes: wireBytes,
         totalDecodedBytes: raw.length,
       ),
     );
+    return true;
   }
 
   void _enqueuePlacementUpserts(List<KittyPlacement> placements) {
@@ -2678,7 +2708,7 @@ final class _KittyStateSync {
         pixelHeight: op.data.pixelHeight,
         gridCols: op.data.gridCols,
         gridRows: op.data.gridRows,
-        format: op.data.format,
+        format: op.wireFormat,
         encoding: op.encoding,
         totalDecodedBytes: op.totalDecodedBytes,
         totalWireBytes: totalWire,

@@ -2705,6 +2705,126 @@ void _defineAuthoritativeTracerTests() {
         check(v11Chunk!.format).equals(KittyImageData.formatRgb24);
         check(v11Chunk.totalDecodedBytes).equals(largeW * largeH * 3);
         check(BufferFrameCodec.encode(v11Chunk)).isNotEmpty();
+
+        // 4. format=24 animation frames emit normalized format=32 chunks when
+        //    allowRgb24Kitty is false (never pruned as stale) and re-encode
+        //    in-flight chunks cleanly across allowRgb24Kitty toggles, including
+        //    4.8 MP (14.4 MiB RGB24 > 16 MiB RGBA32) images.
+        auth.setAllowRgb24Kitty(false);
+        // Aborted v11Chunk above is re-staged automatically on the next delta pass.
+        auth.takeNextFrame();
+        check(auth.hasPendingKittyChunks).isTrue();
+        final restagedV10Chunk = auth.takeNextKittyChunkFrame(
+          maxChunkBytes: 4096,
+        );
+        check(restagedV10Chunk).isNotNull();
+        check(restagedV10Chunk!.format).equals(KittyImageData.formatRgba32);
+
+        final animRgb = Uint8List.fromList(List<int>.filled(16 * 16 * 3, 77));
+        registry.registerAnimationFrame(
+          501,
+          KittyAnimationFrame(
+            frameNumber: 2,
+            gapMs: 40,
+            imageData: KittyImageData(
+              imageId: 501,
+              pixelWidth: 16,
+              pixelHeight: 16,
+              rgbaPixels: animRgb,
+              gridCols: 1,
+              gridRows: 1,
+              format: KittyImageData.formatRgb24,
+            ),
+          ),
+        );
+        final v10AnimFrame = auth.takeNextKittyStateFrame(maxChunkBytes: 256);
+        check(v10AnimFrame).isNotNull();
+        final v10AnimChunk =
+            v10AnimFrame!.payload as CastKittyAnimationFrameChunk;
+        check(v10AnimChunk.format).equals(KittyImageData.formatRgba32);
+
+        // Register a 4.8 MP (2400x2000) RGB24 image: 14.4 MiB as RGB24 (fits v11
+        // 16 MiB cap) vs 19.2 MiB as RGBA32 (skipped on v10).
+        final highMpRgb = Uint8List(2400 * 2000 * 3)..fillRange(0, 128, 91);
+        registry.registerImage(
+          KittyImageData(
+            imageId: 503,
+            pixelWidth: 2400,
+            pixelHeight: 2000,
+            rgbaPixels: highMpRgb,
+            gridCols: 4,
+            gridRows: 2,
+            format: KittyImageData.formatRgb24,
+          ),
+        );
+        while (auth.takeNextKittyChunkFrame() != null) {}
+        while (auth.takeNextKittyStateFrame() != null) {}
+        auth.takeNextFrame();
+        // Under allowRgb24Kitty == false, 503 was skipped (>16 MiB RGBA32).
+        check(auth.hasPendingKittyChunks).isFalse();
+
+        // Flipping allowRgb24Kitty -> true marks deferred sync dirty and stages
+        // 503 natively as format=24 without needing a keyframe or PTY write.
+        auth.setAllowRgb24Kitty(true);
+        check(auth.isDirty).isTrue();
+        auth.takeNextFrame();
+        check(auth.hasPendingKittyChunks).isTrue();
+        final highMpChunk = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
+        check(highMpChunk).isNotNull();
+        check(highMpChunk!.imageId).equals(503);
+        check(highMpChunk.format).equals(KittyImageData.formatRgb24);
+
+        // Start a multi-chunk format=24 animation frame under v11, then flip
+        // allowRgb24Kitty -> false mid-stream: remaining format=24 chunks are
+        // aborted and re-encoded as format=32.
+        final noisyAnimRgb = Uint8List(32 * 32 * 3);
+        var animSeed = 0x2468ACE1;
+        for (var i = 0; i < noisyAnimRgb.length; i++) {
+          animSeed = (animSeed * 1664525 + 1013904223) & 0xFFFFFFFF;
+          noisyAnimRgb[i] = (animSeed >> 16) & 0xFF;
+        }
+        registry.registerAnimationFrame(
+          501,
+          KittyAnimationFrame(
+            frameNumber: 3,
+            gapMs: 40,
+            imageData: KittyImageData(
+              imageId: 501,
+              pixelWidth: 32,
+              pixelHeight: 32,
+              rgbaPixels: noisyAnimRgb,
+              gridCols: 1,
+              gridRows: 1,
+              format: KittyImageData.formatRgb24,
+            ),
+          ),
+        );
+        CastKittyAnimationFrameChunk? firstV11Anim;
+        while (true) {
+          final next = auth.takeNextKittyStateFrame(maxChunkBytes: 512);
+          check(next).isNotNull();
+          if (next!.payload case final CastKittyAnimationFrameChunk c
+              when c.frameNumber == 3) {
+            firstV11Anim = c;
+            break;
+          }
+        }
+        check(firstV11Anim.format).equals(KittyImageData.formatRgb24);
+        check(firstV11Anim.chunkCount).isGreaterThan(1);
+
+        auth.setAllowRgb24Kitty(false);
+        CastKittyAnimationFrameChunk? reencodedV10Anim;
+        while (true) {
+          final next = auth.takeNextKittyStateFrame(maxChunkBytes: 512);
+          check(next).isNotNull();
+          if (next!.payload case final CastKittyAnimationFrameChunk c
+              when c.frameNumber == 3) {
+            reencodedV10Anim = c;
+            break;
+          }
+        }
+        check(reencodedV10Anim.chunkIndex).equals(0);
+        check(reencodedV10Anim.format).equals(KittyImageData.formatRgba32);
       },
     );
   });

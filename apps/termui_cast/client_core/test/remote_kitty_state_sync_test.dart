@@ -1891,7 +1891,7 @@ void main() {
     );
 
     test(
-      'assembles chunked format=24 RGB24 Kitty images cleanly on protocol v11',
+      'assembles multi-chunk deflated format=24 0x1B and 0x1E frames and recovers from corrupt RGB24 byte counts on protocol v11',
       () async {
         const sessionId = SessionId('kitty-rgb24-chunk');
         final env = await _openConnectedPort(sessionId);
@@ -1908,35 +1908,112 @@ void main() {
         );
         await Future<void>.delayed(Duration.zero);
 
-        final rgb24 = Uint8List.fromList(<int>[
-          10, 20, 30, // px 0
-          40, 50, 60, // px 1
-          70, 80, 90, // px 2
-          100, 110, 120, // px 3
-        ]);
-        env.server.send(
-          KittyImageChunkFrame(
-            sessionId: sessionId,
-            imageId: 404,
-            pixelWidth: 2,
-            pixelHeight: 2,
-            gridCols: 1,
-            gridRows: 1,
-            format: 24,
-            totalDecodedBytes: rgb24.length,
-            totalWireBytes: rgb24.length,
-            chunkIndex: 0,
-            chunkCount: 1,
-            data: rgb24,
-          ),
+        // 1. Multi-chunk (3 chunks) deflateRaw 0x1B format=24 image assembly.
+        final rgb24 = Uint8List.fromList(
+          List<int>.generate(8 * 4 * 3, (i) => (i * 17 + 11) & 0xFF),
         );
-        await Future<void>.delayed(Duration.zero);
+        final deflated = BufferFrameCodec.compressKittyBytes(rgb24);
+        final part1 = deflated.sublist(0, 20);
+        final part2 = deflated.sublist(20, 45);
+        final part3 = deflated.sublist(45);
+        final parts = <Uint8List>[part1, part2, part3];
+        for (var idx = 0; idx < parts.length; idx++) {
+          env.server.send(
+            KittyImageChunkFrame(
+              sessionId: sessionId,
+              imageId: 404,
+              pixelWidth: 8,
+              pixelHeight: 4,
+              gridCols: 2,
+              gridRows: 1,
+              format: 24,
+              encoding: .deflateRaw,
+              totalDecodedBytes: rgb24.length,
+              totalWireBytes: deflated.length,
+              chunkIndex: idx,
+              chunkCount: parts.length,
+              data: parts[idx],
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+          if (idx < parts.length - 1) {
+            check(env.port.slot.kittyRegistry.lookupImage(404)).isNull();
+          }
+        }
 
         check(env.port.slot.state).equals(ClientSessionSyncState.synchronized);
         final img = env.port.slot.kittyRegistry.lookupImage(404);
         check(img).isNotNull();
         check(img!.format).equals(24);
         check(img.rgbaPixels).deepEquals(rgb24);
+
+        // 2. Multi-chunk (2 chunks) deflateRaw 0x1E CastKittyAnimationFrameChunk
+        //    format=24 assembly.
+        final animRgb24 = Uint8List.fromList(
+          List<int>.generate(8 * 4 * 3, (i) => (255 - i * 9) & 0xFF),
+        );
+        final animDeflated = BufferFrameCodec.compressKittyBytes(animRgb24);
+        final animSplit = animDeflated.length ~/ 2;
+        final animParts = <Uint8List>[
+          animDeflated.sublist(0, animSplit),
+          animDeflated.sublist(animSplit),
+        ];
+        for (var idx = 0; idx < animParts.length; idx++) {
+          env.server.send(
+            KittyStateFrame(
+              sessionId: sessionId,
+              payload: CastKittyAnimationFrameChunk(
+                imageId: 404,
+                frameNumber: 2,
+                gapMs: 33,
+                pixelWidth: 8,
+                pixelHeight: 4,
+                gridCols: 2,
+                gridRows: 1,
+                format: 24,
+                encoding: .deflateRaw,
+                totalDecodedBytes: animRgb24.length,
+                totalWireBytes: animDeflated.length,
+                chunkIndex: idx,
+                chunkCount: animParts.length,
+                data: animParts[idx],
+              ),
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+        }
+        final anim = env.port.slot.kittyRegistry.lookupAnimation(404);
+        check(anim).isNotNull();
+        final frame2 = anim!.frames.firstWhere((f) => f.frameNumber == 2);
+        check(frame2.imageData.format).equals(24);
+        check(frame2.imageData.rgbaPixels).deepEquals(animRgb24);
+
+        // 3. Deflated format=24 payload whose inflated byte count mismatches
+        //    totalDecodedBytes / w*h*3 triggers corrupt-frame keyframe recovery.
+        final wrongBytes = BufferFrameCodec.compressKittyBytes(
+          Uint8List(8 * 4 * 3 - 1),
+        );
+        env.server.send(
+          KittyImageChunkFrame(
+            sessionId: sessionId,
+            imageId: 405,
+            pixelWidth: 8,
+            pixelHeight: 4,
+            gridCols: 2,
+            gridRows: 1,
+            format: 24,
+            encoding: .deflateRaw,
+            totalDecodedBytes: 8 * 4 * 3,
+            totalWireBytes: wrongBytes.length,
+            chunkIndex: 0,
+            chunkCount: 1,
+            data: wrongBytes,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        check(
+          env.port.slot.state,
+        ).equals(ClientSessionSyncState.awaitingKeyframe);
       },
     );
   });
