@@ -959,13 +959,6 @@ final class SessionSlot {
     if (pixelBytes.length != totalDecodedBytes) {
       throw const ProtocolFormatException('Kitty decoded byte length mismatch');
     }
-    if (format == 24) {
-      final expected = pixelWidth * pixelHeight * 3;
-      if (pixelBytes.length != expected) {
-        throw const ProtocolFormatException('Invalid RGB24 Kitty byte length');
-      }
-      return;
-    }
     if (format == 32) {
       final expected = pixelWidth * pixelHeight * 4;
       if (pixelBytes.length != expected) {

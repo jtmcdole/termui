@@ -4106,7 +4106,9 @@ final class _KittyGpuImageCache {
         _advanceRawDecodeQueue(registry, data);
         return;
       }
-      if (!kIsWeb && data.format == KittyImageData.formatRgb24) {
+      if (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.windows &&
+          data.format == KittyImageData.formatRgb24) {
         expandedRgba = rgbaBytes;
       }
       buffer = await ui.ImmutableBuffer.fromUint8List(rgbaBytes);
@@ -4165,6 +4167,10 @@ final class _KittyGpuImageCache {
     Uint8List? decodedRgba,
   ) {
     if (decodedRgba != null) return decodedRgba;
+    if (data.format == KittyImageData.formatRgb24 &&
+        (kIsWeb || defaultTargetPlatform != TargetPlatform.windows)) {
+      return null;
+    }
     return data.toRgba32Bytes();
   }
 

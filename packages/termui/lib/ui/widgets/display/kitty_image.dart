@@ -510,14 +510,13 @@ final class KittyImageData {
   /// For [formatRgba32], returns [rgbaPixels] directly without copying.
   Uint8List? toRgba32Bytes() {
     if (pixelWidth <= 0 || pixelHeight <= 0 || rgbaPixels.isEmpty) return null;
-    final totalPixels = pixelWidth * pixelHeight;
     if (format == formatRgba32) {
-      return rgbaPixels.length >= totalPixels * 4 ? rgbaPixels : null;
+      if (pixelWidth > (rgbaPixels.length ~/ 4) ~/ pixelHeight) return null;
+      return rgbaPixels;
     }
     if (format == formatRgb24) {
-      return rgbaPixels.length >= totalPixels * 3
-          ? expandRgb24ToRgba32(rgbaPixels, totalPixels)
-          : null;
+      if (pixelWidth > (rgbaPixels.length ~/ 3) ~/ pixelHeight) return null;
+      return expandRgb24ToRgba32(rgbaPixels, pixelWidth * pixelHeight);
     }
     return null;
   }
@@ -1450,12 +1449,13 @@ class KittyImageRegistry {
 
   static bool _isValidRgbaBuffer(KittyImageData data) {
     if (data.pixelWidth <= 0 || data.pixelHeight <= 0) return false;
-    final totalPixels = data.pixelWidth * data.pixelHeight;
     if (data.format == KittyImageData.formatRgba32) {
-      return data.rgbaPixels.length >= totalPixels * 4;
+      return data.pixelWidth <=
+          (data.rgbaPixels.length ~/ 4) ~/ data.pixelHeight;
     }
     if (data.format == KittyImageData.formatRgb24) {
-      return data.rgbaPixels.length >= totalPixels * 3;
+      return data.pixelWidth <=
+          (data.rgbaPixels.length ~/ 3) ~/ data.pixelHeight;
     }
     return false;
   }

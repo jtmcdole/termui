@@ -397,9 +397,9 @@ typedef _MediaWorkerResponse = ({
   int nativeLength,
 });
 
-int? _checkedRgbaPixelCount(int width, int height, int maxBytes) {
+int? _checkedPixelCount(int width, int height, int bpp, int maxBytes) {
   if (width <= 0 || height <= 0) return 0;
-  if (maxBytes < 0 || width > (maxBytes ~/ 4) ~/ height) return null;
+  if (maxBytes < 0 || width > (maxBytes ~/ bpp) ~/ height) return null;
   return width * height;
 }
 
@@ -423,13 +423,14 @@ Uint8List? _normalizeWorkerPixels({
   if (expectedWidth <= 0 || expectedHeight <= 0) {
     return format == 32 ? bytes : null;
   }
-  final pixelCount = _checkedRgbaPixelCount(
+  final bpp = format == 24 ? 3 : 4;
+  final pixelCount = _checkedPixelCount(
     expectedWidth,
     expectedHeight,
+    bpp,
     maxBytes,
   );
   if (pixelCount == null) throw const KittyPayloadTooLargeException();
-  final bpp = format == 24 ? 3 : 4;
   final needed = pixelCount * bpp;
   if (bytes.length < needed) return null;
   return bytes.length == needed
@@ -540,15 +541,16 @@ _MediaWorkerResponse? _tryExecutePosixNativeRequest(
   if (resolved.fullPath == null) {
     return _statusResponse(message.id, _WorkerStatus.invalid);
   }
-  final pixelCount = _checkedRgbaPixelCount(
+  final bpp = message.format == 24 ? 3 : 4;
+  final pixelCount = _checkedPixelCount(
     message.expectedWidth,
     message.expectedHeight,
+    bpp,
     message.maxBytes,
   );
   if (pixelCount == null) {
     return _statusResponse(message.id, _WorkerStatus.tooLarge);
   }
-  final bpp = message.format == 24 ? 3 : 4;
   final outcome = readPosixKittyFileToNative(
     rootDir: resolved.rootDir!,
     relativeSegments: resolved.relativeSegments,

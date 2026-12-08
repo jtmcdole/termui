@@ -766,5 +766,43 @@ void main() {
         );
       },
     );
+
+    test(
+      'readPlatformKittyMediumAsync accepts valid format=24 RGB24 payload up to maxBytes',
+      () async {
+        final rgb24 = Uint8List.fromList(const <int>[
+          10,
+          20,
+          30,
+          40,
+          50,
+          60,
+          70,
+          80,
+          90,
+          100,
+          110,
+          120,
+        ]);
+        final file = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-rgb24-exact-$pid.rgb',
+        )..writeAsBytesSync(rgb24);
+        addTearDown(() {
+          if (file.existsSync()) file.deleteSync();
+        });
+
+        final res = await readPlatformKittyMediumAsync(
+          't',
+          Uint8List.fromList(utf8.encode(file.path)),
+          maxBytes: 12,
+          unlink: false,
+          format: 24,
+          expectedWidth: 2,
+          expectedHeight: 2,
+        );
+        expect(res, isA<KittyMediumReadOk>());
+        expect((res as KittyMediumReadOk).bytes, equals(rgb24));
+      },
+    );
   });
 }

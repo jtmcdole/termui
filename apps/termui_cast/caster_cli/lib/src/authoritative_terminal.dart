@@ -24,6 +24,7 @@ const int _minPngBytes = 24;
 
 typedef _PreparedKittyWire = ({
   KittyImageData data,
+  int wireFormat,
   KittyChunkEncoding encoding,
   Uint8List wireBytes,
   int totalDecodedBytes,
@@ -32,6 +33,7 @@ typedef _PreparedKittyWire = ({
 final class _PendingKittyChunkTransfer {
   final int imageId;
   final KittyImageData data;
+  final int wireFormat;
   final KittyChunkEncoding encoding;
   final Uint8List wireBytes;
   final int totalDecodedBytes;
@@ -41,6 +43,7 @@ final class _PendingKittyChunkTransfer {
   _PendingKittyChunkTransfer({
     required this.imageId,
     required this.data,
+    required this.wireFormat,
     required this.encoding,
     required this.wireBytes,
     required this.totalDecodedBytes,
@@ -1123,7 +1126,7 @@ final class AuthoritativeTerminal {
       pixelHeight: transfer.data.pixelHeight,
       gridCols: transfer.data.gridCols,
       gridRows: transfer.data.gridRows,
-      format: transfer.data.format,
+      format: transfer.wireFormat,
       encoding: transfer.encoding,
       totalDecodedBytes: transfer.totalDecodedBytes,
       totalWireBytes: totalWire,
@@ -1153,6 +1156,7 @@ final class AuthoritativeTerminal {
     _pendingKittyChunks[id] = _PendingKittyChunkTransfer(
       imageId: id,
       data: data,
+      wireFormat: prepared.wireFormat,
       encoding: prepared.encoding,
       wireBytes: prepared.wireBytes,
       totalDecodedBytes: prepared.totalDecodedBytes,
@@ -1169,10 +1173,11 @@ final class AuthoritativeTerminal {
     if (cached != null && identical(cached.data, data)) {
       return cached;
     }
-    final raw = data.rgbaPixels;
+    final wireData = _normalizeWireKittyImage(data);
+    final raw = wireData.rgbaPixels;
     var encoding = KittyChunkEncoding.raw;
     var wireBytes = raw;
-    if (data.format == 32 || data.format == 24) {
+    if (wireData.format == 32) {
       final compressed = BufferFrameCodec.compressKittyBytes(raw);
       if (compressed.length < raw.length) {
         encoding = KittyChunkEncoding.deflateRaw;
@@ -1181,6 +1186,7 @@ final class AuthoritativeTerminal {
     }
     final prepared = (
       data: data,
+      wireFormat: wireData.format,
       encoding: encoding,
       wireBytes: wireBytes,
       totalDecodedBytes: raw.length,
@@ -1255,7 +1261,8 @@ final class AuthoritativeTerminal {
     required int remainingBudget,
     required bool syncTracking,
   }) {
-    final wireBytes = KittyImagePayload.estimateWireBytes(data);
+    final wireData = _normalizeWireKittyImage(data);
+    final wireBytes = KittyImagePayload.estimateWireBytes(wireData);
     if (wireBytes > _maxInlineImageBytes) {
       _stageKittyChunk(id, data);
       if (syncTracking) _syncedKittyData[id] = data;
@@ -1267,7 +1274,7 @@ final class AuthoritativeTerminal {
       _syncedKittyData.remove(id);
       return -1;
     }
-    payloads.add(KittyImagePayload.fromImageData(data));
+    payloads.add(KittyImagePayload.fromImageData(wireData));
     if (syncTracking) _syncedKittyData[id] = data;
     return wireBytes;
   }
@@ -1375,7 +1382,8 @@ final class AuthoritativeTerminal {
       final data = registry.lookupImage(id);
       if (data == null || identical(_syncedKittyData[id], data)) continue;
       if (!_acceptOrSkipKittyData(id, data)) continue;
-      final wireBytes = KittyImagePayload.estimateWireBytes(data);
+      final wireData = _normalizeWireKittyImage(data);
+      final wireBytes = KittyImagePayload.estimateWireBytes(wireData);
       if (wireBytes > _maxInlineImageBytes) {
         final consumed = _stageChunkUpsert(
           id,
@@ -1396,7 +1404,7 @@ final class AuthoritativeTerminal {
         deferred = true;
         continue;
       }
-      upserts.add(KittyImagePayload.fromImageData(data));
+      upserts.add(KittyImagePayload.fromImageData(wireData));
       remainingBudget -= wireBytes;
       _syncedKittyData[id] = data;
     }
@@ -1482,11 +1490,31 @@ final class AuthoritativeTerminal {
       return false;
     }
     return switch (data.format) {
-      24 => byteLen == w * h * 3,
+      24 =>
+        byteLen == w * h * 3 &&
+            w * h * 4 <= BufferFrameCodec.maxKittyImageBytes,
       32 => byteLen == w * h * 4,
       100 => _hasValidPngHeader(data.rgbaPixels, w, h),
       _ => false,
     };
+  }
+
+  /// Normalizes `format=24` RGB24 images to `format=32` RGBA32 so wire v9/v10
+  /// relays and clients receive a supported pixel format.
+  static KittyImageData _normalizeWireKittyImage(KittyImageData data) {
+    if (data.format != KittyImageData.formatRgb24) return data;
+    final rgba = data.toRgba32Bytes();
+    if (rgba == null) return data;
+    return KittyImageData(
+      imageId: data.imageId,
+      pixelWidth: data.pixelWidth,
+      pixelHeight: data.pixelHeight,
+      rgbaPixels: rgba,
+      gridCols: data.gridCols,
+      gridRows: data.gridRows,
+      format: KittyImageData.formatRgba32,
+      version: data.version,
+    );
   }
 
   static bool _hasValidPngHeader(Uint8List bytes, int width, int height) {
@@ -2496,10 +2524,11 @@ final class _KittyStateSync {
       );
       return;
     }
-    final raw = data.rgbaPixels;
+    final wireData = AuthoritativeTerminal._normalizeWireKittyImage(data);
+    final raw = wireData.rgbaPixels;
     var encoding = KittyChunkEncoding.raw;
     var wireBytes = raw;
-    if (data.format == 32 || data.format == 24) {
+    if (wireData.format == 32) {
       final compressed = BufferFrameCodec.compressKittyBytes(raw);
       if (compressed.length < raw.length) {
         encoding = KittyChunkEncoding.deflateRaw;
@@ -2511,7 +2540,7 @@ final class _KittyStateSync {
         imageId: imageId,
         frameNumber: frame.frameNumber,
         gapMs: _clampInt32(frame.gapMs),
-        data: data,
+        data: wireData,
         encoding: encoding,
         wireBytes: wireBytes,
         totalDecodedBytes: raw.length,

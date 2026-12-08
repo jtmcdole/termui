@@ -1603,5 +1603,128 @@ void main() {
         atlas.dispose();
       }
     });
+
+    test('TuiAtlasPainter subpixel fallback renders formatRgb24 placeholder and direct placements with 3-bpp stride', () async {
+      final atlas = await GlyphAtlasGenerator.generate(
+        fontFamily: 'monospace',
+        fontSize: 14.0,
+        devicePixelRatio: 1.0,
+      );
+      try {
+        // 2x1 RGB24 image: left pixel red (255,0,0), right pixel green (0,255,0).
+        final rgb24 = Uint8List.fromList(const <int>[
+          255, 0, 0, // px (0,0) red
+          0, 255, 0, // px (1,0) green
+        ]);
+        final placeholderData = KittyImageData(
+          imageId: 301,
+          pixelWidth: 2,
+          pixelHeight: 1,
+          rgbaPixels: rgb24,
+          gridCols: 2,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        final directData = KittyImageData(
+          imageId: 302,
+          pixelWidth: 2,
+          pixelHeight: 1,
+          rgbaPixels: rgb24,
+          gridCols: 2,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+
+        final registry = KittyImageRegistry()
+          ..registerImage(placeholderData)
+          ..registerImage(directData)
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 302,
+              placementId: 1,
+              gridCol: 0,
+              gridRow: 1,
+              cols: 2,
+              rows: 1,
+              zIndex: 1,
+            ),
+          );
+        final buf = Buffer.blank(4, 2)
+          ..registerKittyRegistry(const tui_geo.Rect(0, 0, 4, 2), registry);
+        buf.setAttributes(
+          0,
+          0,
+          char: kittyPlaceholderCell(0, 0),
+          fg: 0xFF000000 | 301,
+          bg: 0xFF000000,
+          modifiers: Modifier.kittyPlaceholder,
+        );
+        buf.setAttributes(
+          1,
+          0,
+          char: kittyPlaceholderCell(0, 1),
+          fg: 0xFF000000 | 301,
+          bg: 0xFF000000,
+          modifiers: Modifier.kittyPlaceholder,
+        );
+
+        final painter = TuiAtlasPainter(
+          buffer: buf,
+          atlas: atlas,
+          fontFamily: 'monospace',
+          fallbackPainters: {},
+          onMissingGlyphs: null,
+          defaultBackgroundArgb: 0xFF000000,
+        );
+        final w = (buf.width * atlas.cellWidth).ceil();
+        final h = (buf.height * atlas.cellHeight).ceil();
+        final cellW = atlas.cellWidth.floor();
+        final cellH = atlas.cellHeight.floor();
+        final rgba = await _renderPainterRgba(painter);
+
+        // Row 0: U+10EEEE placeholder fallback draws red in col 0 and green in col 1.
+        expect(
+          _regionContainsColor(rgba, w, h, 0, 0, cellW, cellH, 255, 0, 0),
+          isTrue,
+        );
+        expect(
+          _regionContainsColor(
+            rgba,
+            w,
+            h,
+            cellW,
+            0,
+            cellW * 2,
+            cellH,
+            0,
+            255,
+            0,
+          ),
+          isTrue,
+        );
+        // Row 1: direct placement fallback draws red in col 0 and green in col 1.
+        expect(
+          _regionContainsColor(rgba, w, h, 0, cellH, cellW, h, 255, 0, 0),
+          isTrue,
+        );
+        expect(
+          _regionContainsColor(
+            rgba,
+            w,
+            h,
+            cellW,
+            cellH,
+            cellW * 2,
+            h,
+            0,
+            255,
+            0,
+          ),
+          isTrue,
+        );
+      } finally {
+        atlas.dispose();
+      }
+    });
   });
 }
