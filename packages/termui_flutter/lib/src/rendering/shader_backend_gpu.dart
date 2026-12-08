@@ -202,9 +202,11 @@ final class KittyTextureUploadCache<T extends Object> {
   int? _maxBytes;
 
   /// Optional callback invoked whenever a cached texture is evicted by
-  /// [cacheSlot] replacement, LRU capacity/byte pressure, or [updateLimits].
+  /// [cacheSlot] replacement, same-image texture replacement, LRU
+  /// capacity/byte pressure, or [updateLimits].
   ///
-  /// Not invoked on [clear] (such as backend disposal).
+  /// Not invoked on [clear] (such as backend disposal) or when re-storing the
+  /// exact same texture instance for an already-cached image.
   final void Function(T evicted)? onEvict;
 
   /// Optional maximum estimated texture bytes retained before LRU eviction.
@@ -321,7 +323,11 @@ final class KittyTextureUploadCache<T extends Object> {
     final rawBytes = byteSize ?? (image.width * image.height * 4);
     final resolvedBytes = rawBytes > 0 ? rawBytes : 0;
     _bindSlot(image, cacheSlot);
-    _removeKey(image, notifyEvict: false);
+    final existing = _entries[image];
+    _removeKey(
+      image,
+      notifyEvict: existing != null && !identical(existing.texture, texture),
+    );
     final configuredBudget = maxBytes;
     final budgetBytes = configuredBudget == null
         ? null
@@ -850,7 +856,7 @@ final class FlutterGpuShaderBackend
       initialCapacity: maxImages,
       maxBytes: maxBytes,
     );
-    if (maxImages < prevMaxImages ||
+    if (_uploadedKittyTextures.capacity < prevMaxImages ||
         (prevMaxBytes != null && maxBytes < prevMaxBytes)) {
       _kittyTextureRecyclePool.clear();
     }

@@ -1174,7 +1174,7 @@ final class KittyTextureRecyclePool<T extends Object> {
     if (width <= 0 || height <= 0) return;
     final bytes = width * height * 4;
     if (bytes <= 0 || bytes > maxBytes) return;
-    _evictUntilFits(bytes);
+    if (!_evictUntilFits(bytes)) return;
     if (safeFrameDelay == 0) {
       _ready.add((
         texture: texture,
@@ -1219,14 +1219,22 @@ final class KittyTextureRecyclePool<T extends Object> {
     _totalBytes = 0;
   }
 
-  void _evictUntilFits(int incomingBytes) {
+  bool _evictUntilFits(int incomingBytes) {
+    var readyBytes = 0;
+    for (final entry in _ready) {
+      readyBytes += entry.bytes;
+    }
+    final quarantinedBytes = math.max(0, _totalBytes - readyBytes);
+    if (_quarantine.length >= maxEntries ||
+        quarantinedBytes + incomingBytes > maxBytes) {
+      return false;
+    }
     while ((_quarantine.length + _ready.length >= maxEntries ||
             _totalBytes + incomingBytes > maxBytes) &&
-        (_ready.isNotEmpty || _quarantine.isNotEmpty)) {
-      final removedBytes = _ready.isNotEmpty
-          ? _ready.removeAt(0).bytes
-          : _quarantine.removeFirst().bytes;
+        _ready.isNotEmpty) {
+      final removedBytes = _ready.removeAt(0).bytes;
       _totalBytes = math.max(0, _totalBytes - removedBytes);
     }
+    return true;
   }
 }
