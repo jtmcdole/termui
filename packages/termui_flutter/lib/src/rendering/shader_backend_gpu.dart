@@ -211,6 +211,13 @@ final class KittyTextureUploadCache<T extends Object> {
   /// exact same texture instance for an already-cached image.
   final void Function(T evicted)? onEvict;
 
+  /// Optional destination recycle pool resized before [onEvict] fires during
+  /// [updateLimits].
+  final KittyTextureRecyclePool<T>? kittyRecyclePool;
+
+  /// Optional RGB24 staging recycle pool resized during [updateLimits].
+  final KittyTextureRecyclePool<T>? rgb24StagingRecyclePool;
+
   /// Optional maximum estimated texture bytes retained before LRU eviction.
   int? get maxBytes => _maxBytes;
   int _capacity;
@@ -228,6 +235,8 @@ final class KittyTextureUploadCache<T extends Object> {
     required int initialCapacity,
     int? maxBytes,
     this.onEvict,
+    this.kittyRecyclePool,
+    this.rgb24StagingRecyclePool,
   }) : _initialCapacity = initialCapacity,
        _maxBytes = maxBytes,
        _capacity = initialCapacity {
@@ -244,9 +253,10 @@ final class KittyTextureUploadCache<T extends Object> {
   }
 
   /// Updates the configured LRU [initialCapacity] and optional [maxBytes]
-  /// budget, evicting oldest entries immediately when the cache exceeds the new
-  /// bounds. No-op when both bounds are unchanged so dynamic `ensureCapacity`
-  /// headroom is preserved.
+  /// budget (along with any attached [kittyRecyclePool] and
+  /// [rgb24StagingRecyclePool]), evicting oldest entries immediately when the
+  /// cache exceeds the new bounds. No-op when both bounds are unchanged so
+  /// dynamic `ensureCapacity` headroom is preserved.
   void updateLimits({required int initialCapacity, int? maxBytes}) {
     if (initialCapacity <= 0) {
       throw RangeError.value(
@@ -260,6 +270,20 @@ final class KittyTextureUploadCache<T extends Object> {
     }
     if (initialCapacity == _initialCapacity && maxBytes == _maxBytes) {
       return;
+    }
+    if (maxBytes != null) {
+      final poolLimits = FlutterGpuShaderBackend.computeKittyRecyclePoolLimits(
+        maxImages: initialCapacity,
+        maxBytes: maxBytes,
+      );
+      kittyRecyclePool?.updateLimits(
+        maxEntries: poolLimits.maxEntries,
+        maxBytes: poolLimits.kittyMaxBytes,
+      );
+      rgb24StagingRecyclePool?.updateLimits(
+        maxEntries: poolLimits.maxEntries,
+        maxBytes: poolLimits.rgb24StagingMaxBytes,
+      );
     }
     final shrunkCapacity = initialCapacity < _initialCapacity;
     _initialCapacity = initialCapacity;
@@ -806,6 +830,15 @@ final class FlutterGpuShaderBackend
   static const int _kittyRecycleSafeFrameDelay = 3;
   static const int _kittyRecycleMaxEntries = 4;
 
+  /// Default recycle-pool caps derived from [kittyGpuCacheMaxImages] and
+  /// [kittyGpuCacheMaxBytes].
+  @visibleForTesting
+  static final ({int maxEntries, int kittyMaxBytes, int rgb24StagingMaxBytes})
+  defaultKittyRecyclePoolLimits = computeKittyRecyclePoolLimits(
+    maxImages: _maxUploadedKittyTextures,
+    maxBytes: _maxUploadedKittyTextureBytes,
+  );
+
   gpu.UniformSlot? _directAtlasSamplerSlot;
   gpu.RenderPipeline? _directAtlasPipeline;
   gpu.ShaderLibrary? _rgb24UnpackLibrary;
@@ -816,20 +849,14 @@ final class FlutterGpuShaderBackend
   final KittyTextureRecyclePool<gpu.Texture> _rgb24StagingRecyclePool =
       KittyTextureRecyclePool<gpu.Texture>(
         safeFrameDelay: _kittyRecycleSafeFrameDelay,
-        maxEntries: math.min(
-          _kittyRecycleMaxEntries,
-          _maxUploadedKittyTextures,
-        ),
-        maxBytes: math.max(1, (_maxUploadedKittyTextureBytes * 3) ~/ 8),
+        maxEntries: defaultKittyRecyclePoolLimits.maxEntries,
+        maxBytes: defaultKittyRecyclePoolLimits.rgb24StagingMaxBytes,
       );
   final KittyTextureRecyclePool<gpu.Texture> _kittyTextureRecyclePool =
       KittyTextureRecyclePool<gpu.Texture>(
         safeFrameDelay: _kittyRecycleSafeFrameDelay,
-        maxEntries: math.min(
-          _kittyRecycleMaxEntries,
-          _maxUploadedKittyTextures,
-        ),
-        maxBytes: math.max(1, _maxUploadedKittyTextureBytes ~/ 2),
+        maxEntries: defaultKittyRecyclePoolLimits.maxEntries,
+        maxBytes: defaultKittyRecyclePoolLimits.kittyMaxBytes,
       );
   final Map<gpu.Texture, ({int width, int height, bool isDevicePrivate})>
   _kittyTextureMeta =
@@ -848,6 +875,8 @@ final class FlutterGpuShaderBackend
       KittyTextureUploadCache<gpu.Texture>(
         initialCapacity: _maxUploadedKittyTextures,
         maxBytes: _maxUploadedKittyTextureBytes,
+        kittyRecyclePool: _kittyTextureRecyclePool,
+        rgb24StagingRecyclePool: _rgb24StagingRecyclePool,
         onEvict: _onKittyTextureEvicted,
       );
   final Map<ui.Image, Future<bool>> _pixelUploadsInFlight =
@@ -937,26 +966,39 @@ final class FlutterGpuShaderBackend
     required int maxImages,
     required int maxBytes,
   }) {
-    final prevMaxImages = _uploadedKittyTextures.capacity;
-    final prevMaxBytes = _uploadedKittyTextures.maxBytes;
     _uploadedKittyTextures.updateLimits(
       initialCapacity: maxImages,
       maxBytes: maxBytes,
     );
-    final poolEntries = math.min(_kittyRecycleMaxEntries, maxImages);
-    _kittyTextureRecyclePool.updateLimits(
-      maxEntries: poolEntries,
-      maxBytes: math.max(1, maxBytes ~/ 2),
-    );
-    _rgb24StagingRecyclePool.updateLimits(
-      maxEntries: poolEntries,
-      maxBytes: math.max(1, (maxBytes * 3) ~/ 8),
-    );
-    if (_uploadedKittyTextures.capacity < prevMaxImages ||
-        (prevMaxBytes != null && maxBytes < prevMaxBytes)) {
-      _kittyTextureRecyclePool.clear();
-      _rgb24StagingRecyclePool.clear();
+  }
+
+  /// Computes bounded recycle-pool limits derived from a Kitty GPU cache
+  /// budget of [maxImages] entries and [maxBytes] bytes.
+  @visibleForTesting
+  static ({int maxEntries, int kittyMaxBytes, int rgb24StagingMaxBytes})
+  computeKittyRecyclePoolLimits({
+    required int maxImages,
+    required int maxBytes,
+  }) {
+    if (maxImages <= 0) {
+      throw RangeError.value(maxImages, 'maxImages', 'Must be positive.');
     }
+    if (maxBytes <= 0) {
+      throw RangeError.value(maxBytes, 'maxBytes', 'Must be positive.');
+    }
+    final maxEntries = math.min(_kittyRecycleMaxEntries, maxImages);
+    final kittyMaxBytes = math.max(1, maxBytes ~/ 2);
+    final wholeEighthsBytes = (maxBytes ~/ 8) * 3;
+    final remainderEighthsBytes = ((maxBytes % 8) * 3) ~/ 8;
+    final rgb24StagingMaxBytes = math.max(
+      1,
+      wholeEighthsBytes + remainderEighthsBytes,
+    );
+    return (
+      maxEntries: maxEntries,
+      kittyMaxBytes: kittyMaxBytes,
+      rgb24StagingMaxBytes: rgb24StagingMaxBytes,
+    );
   }
 
   void _onKittyTextureEvicted(gpu.Texture evicted) {

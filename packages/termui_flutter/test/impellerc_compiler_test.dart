@@ -2716,7 +2716,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(cache.capacity < prevMaxImages, isFalse);
     });
 
-    test('KittyTextureRecyclePool.updateLimits validates bounds, drops excess ready-first, and enforces resized caps', () {
+    test('KittyTextureRecyclePool.updateLimits validates bounds, drops excess FIFO ready-first, and preserves multi-epoch quarantine timing', () {
       final pool = KittyTextureRecyclePool<String>(
         safeFrameDelay: 2,
         maxEntries: 4,
@@ -2728,35 +2728,54 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         throwsRangeError,
       );
       expect(
+        () => pool.updateLimits(maxEntries: -1, maxBytes: 64),
+        throwsRangeError,
+      );
+      expect(
         () => pool.updateLimits(maxEntries: 4, maxBytes: 0),
         throwsRangeError,
       );
+      expect(
+        () => pool.updateLimits(maxEntries: 4, maxBytes: -1),
+        throwsRangeError,
+      );
 
-      // Populate 1 ready entry (16 bytes) and 2 quarantined entries (32 bytes).
-      pool.retire('ready-1', width: 2, height: 2, isDevicePrivate: false);
+      // Retire two ready entries across epochs 0..1 (4B + 8B) and two
+      // quarantined entries across epochs 2..3 (16B + 16B = 44B total).
+      pool.retire('ready-1', width: 1, height: 1, isDevicePrivate: false);
       pool.advanceEpoch();
+      pool.retire('ready-2', width: 1, height: 2, isDevicePrivate: false);
       pool.advanceEpoch();
       pool.retire('quar-1', width: 2, height: 2, isDevicePrivate: false);
+      pool.advanceEpoch();
       pool.retire('quar-2', width: 2, height: 2, isDevicePrivate: false);
-      expect(pool.readyCount, equals(1));
+      expect(pool.readyCount, equals(2));
       expect(pool.quarantinedCount, equals(2));
-      expect(pool.totalBytes, equals(48));
+      expect(pool.totalBytes, equals(44));
 
       // No-op update preserves all entries.
       pool.updateLimits(maxEntries: 4, maxBytes: 64);
-      expect(pool.length, equals(3));
-      expect(pool.totalBytes, equals(48));
+      expect(pool.length, equals(4));
+      expect(pool.totalBytes, equals(44));
 
-      // Shrinking maxEntries to 2 drops ready-1 first and keeps both
-      // quarantined entries intact.
-      pool.updateLimits(maxEntries: 2, maxBytes: 64);
-      expect(pool.maxEntries, equals(2));
+      // Shrinking maxEntries to 3 drops oldest ready-1 (1x1, 4B) first and
+      // retains newer ready-2 (1x2, 8B) plus both quarantined entries.
+      pool.updateLimits(maxEntries: 3, maxBytes: 64);
+      expect(pool.maxEntries, equals(3));
+      expect(pool.readyCount, equals(1));
+      expect(pool.quarantinedCount, equals(2));
+      expect(pool.totalBytes, equals(40));
+      expect(pool.acquire(1, 1, isDevicePrivate: false), isNull);
+
+      // Shrinking maxBytes to 32 drops remaining ready-2 (8B) before touching
+      // quarantined entries.
+      pool.updateLimits(maxEntries: 3, maxBytes: 32);
       expect(pool.readyCount, equals(0));
       expect(pool.quarantinedCount, equals(2));
       expect(pool.totalBytes, equals(32));
 
       // Shrinking maxBytes to 16 drops oldest quarantined entry (quar-1).
-      pool.updateLimits(maxEntries: 2, maxBytes: 16);
+      pool.updateLimits(maxEntries: 3, maxBytes: 16);
       expect(pool.maxBytes, equals(16));
       expect(pool.quarantinedCount, equals(1));
       expect(pool.totalBytes, equals(16));
@@ -2765,17 +2784,178 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       pool.retire('too-big', width: 4, height: 2, isDevicePrivate: false);
       expect(pool.length, equals(1));
 
-      // Remaining quar-2 graduates and can be acquired.
+      // quar-2 (retired at epoch 3) stays quarantined at epoch 4, then
+      // graduates at epoch 5.
       pool.advanceEpoch();
+      expect(pool.acquire(2, 2, isDevicePrivate: false), isNull);
       pool.advanceEpoch();
       expect(pool.acquire(2, 2, isDevicePrivate: false), equals('quar-2'));
       expect(pool.totalBytes, equals(0));
 
-      // Raising limits admits larger textures again.
+      // Raising limits admits larger textures again across subsequent epochs.
       pool.updateLimits(maxEntries: 4, maxBytes: 64);
       pool.retire('larger', width: 4, height: 2, isDevicePrivate: false);
       expect(pool.quarantinedCount, equals(1));
       expect(pool.totalBytes, equals(32));
+      pool.advanceEpoch();
+      expect(pool.acquire(4, 2, isDevicePrivate: false), isNull);
+      pool.advanceEpoch();
+      expect(pool.acquire(4, 2, isDevicePrivate: false), equals('larger'));
+      expect(pool.totalBytes, equals(0));
+    });
+
+    test('KittyTextureUploadCache.updateLimits synchronizes companion recycle pools with overflow-safe budgets across shrink epochs', () {
+      // Bounds validation and overflow-safe budget derivation.
+      expect(
+        () => FlutterGpuShaderBackend.computeKittyRecyclePoolLimits(
+          maxImages: 0,
+          maxBytes: 64,
+        ),
+        throwsRangeError,
+      );
+      expect(
+        () => FlutterGpuShaderBackend.computeKittyRecyclePoolLimits(
+          maxImages: 4,
+          maxBytes: 0,
+        ),
+        throwsRangeError,
+      );
+
+      final defaults = FlutterGpuShaderBackend.defaultKittyRecyclePoolLimits;
+      expect(defaults.maxEntries, equals(4));
+      expect(defaults.kittyMaxBytes, equals(128 * 1024 * 1024));
+      expect(defaults.rgb24StagingMaxBytes, equals(96 * 1024 * 1024));
+
+      final small = FlutterGpuShaderBackend.computeKittyRecyclePoolLimits(
+        maxImages: 2,
+        maxBytes: 1,
+      );
+      expect(small.maxEntries, equals(2));
+      expect(small.kittyMaxBytes, equals(1));
+      expect(small.rgb24StagingMaxBytes, equals(1));
+
+      final oddBytes = FlutterGpuShaderBackend.computeKittyRecyclePoolLimits(
+        maxImages: 8,
+        maxBytes: 15,
+      );
+      expect(oddBytes.maxEntries, equals(4));
+      expect(oddBytes.kittyMaxBytes, equals(7));
+      expect(oddBytes.rgb24StagingMaxBytes, equals(5));
+
+      final largeSentinel =
+          FlutterGpuShaderBackend.computeKittyRecyclePoolLimits(
+            maxImages: 16,
+            maxBytes: 1 << 62,
+          );
+      expect(largeSentinel.kittyMaxBytes, equals(1 << 61));
+      expect(largeSentinel.rgb24StagingMaxBytes, equals(0x1800000000000000));
+
+      final maxInt64 = FlutterGpuShaderBackend.computeKittyRecyclePoolLimits(
+        maxImages: 16,
+        maxBytes: 0x7fffffffffffffff,
+      );
+      expect(maxInt64.rgb24StagingMaxBytes, equals(0x2fffffffffffffff));
+
+      // Multi-epoch cache-to-pool shrink synchronization.
+      final destMeta = <String, ({int width, int height})>{
+        'oversized-evicted': (width: 4, height: 3), // 48B
+        'fitting-evicted': (width: 2, height: 2), // 16B
+        'kept': (width: 13, height: 1), // 52B
+      };
+      final kittyPool = KittyTextureRecyclePool<String>(
+        safeFrameDelay: 2,
+        maxEntries: 4,
+        maxBytes: 64,
+      );
+      final stagingPool = KittyTextureRecyclePool<String>(
+        safeFrameDelay: 2,
+        maxEntries: 4,
+        maxBytes: 48,
+      );
+      final uploadCache = KittyTextureUploadCache<String>(
+        initialCapacity: 8,
+        maxBytes: 128,
+        kittyRecyclePool: kittyPool,
+        rgb24StagingRecyclePool: stagingPool,
+        onEvict: (tex) {
+          final meta = destMeta[tex];
+          if (meta == null) return;
+          kittyPool.retire(
+            tex,
+            width: meta.width,
+            height: meta.height,
+            isDevicePrivate: true,
+          );
+        },
+      );
+
+      // Seed both recycle pools with a 16-byte ready texture and graduate them.
+      kittyPool.retire('ready-dst', width: 2, height: 2, isDevicePrivate: true);
+      stagingPool.retire(
+        'ready-stg',
+        width: 2,
+        height: 2,
+        isDevicePrivate: false,
+      );
+      kittyPool.advanceEpoch();
+      kittyPool.advanceEpoch();
+      stagingPool.advanceEpoch();
+      stagingPool.advanceEpoch();
+      expect(kittyPool.readyCount, equals(1));
+      expect(stagingPool.readyCount, equals(1));
+
+      uploadCache.store(Object(), 'oversized-evicted', byteSize: 48);
+      uploadCache.store(Object(), 'fitting-evicted', byteSize: 16);
+      uploadCache.store(Object(), 'kept', byteSize: 52);
+
+      // Invalid limits throw before mutating any pool or cache state.
+      expect(
+        () => uploadCache.updateLimits(initialCapacity: 0, maxBytes: 64),
+        throwsRangeError,
+      );
+      expect(
+        () => uploadCache.updateLimits(initialCapacity: 4, maxBytes: 0),
+        throwsRangeError,
+      );
+      expect(uploadCache.length, equals(3));
+      expect(kittyPool.maxBytes, equals(64));
+      expect(stagingPool.maxBytes, equals(48));
+
+      // Shrink cache budget from 128B -> 64B (kittyPool -> 32B, staging -> 24B)
+      // and maxImages from 8 -> 2 (poolEntries -> 2).
+      // Because pools resize before uploadCache evicts:
+      // - 'oversized-evicted' (48B > 32B) is rejected without evicting 'ready-dst'
+      // - 'fitting-evicted' (16B) retires into quarantine alongside 'ready-dst' (16B)
+      // - 'ready-stg' (16B <= 24B) survives in stagingPool
+      uploadCache.updateLimits(initialCapacity: 2, maxBytes: 64);
+      expect(uploadCache.length, equals(1));
+      expect(kittyPool.maxEntries, equals(2));
+      expect(kittyPool.maxBytes, equals(32));
+      expect(stagingPool.maxEntries, equals(2));
+      expect(stagingPool.maxBytes, equals(24));
+      expect(kittyPool.readyCount, equals(1));
+      expect(kittyPool.quarantinedCount, equals(1));
+      expect(kittyPool.totalBytes, equals(32));
+      expect(stagingPool.readyCount, equals(1));
+
+      // Both surviving ready textures are immediately reusable on this frame.
+      expect(
+        kittyPool.acquire(2, 2, isDevicePrivate: true),
+        equals('ready-dst'),
+      );
+      expect(
+        stagingPool.acquire(2, 2, isDevicePrivate: false),
+        equals('ready-stg'),
+      );
+
+      // Newly evicted 'fitting-evicted' obeys the 2-epoch quarantine delay.
+      kittyPool.advanceEpoch();
+      expect(kittyPool.acquire(2, 2, isDevicePrivate: true), isNull);
+      kittyPool.advanceEpoch();
+      expect(
+        kittyPool.acquire(2, 2, isDevicePrivate: true),
+        equals('fitting-evicted'),
+      );
     });
   });
 }
