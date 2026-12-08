@@ -76,57 +76,57 @@ void main() {
     });
 
     test(
-      'encodes and decodes v10 and legacy v9 capability flags, shaders, and spawn while rejecting v8 and v11',
+      'encodes and decodes v11 and legacy v10 capability flags, shaders, and spawn while rejecting v9 and v12',
       () {
-        check(BufferFrameCodec.protocolVersion).equals(10);
-        check(BufferFrameCodec.legacyProtocolVersion).equals(9);
+        check(BufferFrameCodec.protocolVersion).equals(11);
+        check(BufferFrameCodec.legacyProtocolVersion).equals(10);
         check(BufferFrameCodec.shaderProtocolVersion).equals(9);
 
-        // v10 AuthFrame omits capFlags when false and appends 0x01 when true.
-        final v10AuthOff = BufferFrameCodec.encode(
+        // v11 AuthFrame omits capFlags when false and appends 0x01 when true.
+        final v11AuthOff = BufferFrameCodec.encode(
           const AuthFrame(role: .caster, token: ''),
         );
-        check(v10AuthOff).deepEquals([10, 0x01, 0, 0, 0]);
-        final decodedV10Off = BufferFrameCodec.decodeWithVersion(v10AuthOff);
-        check(decodedV10Off.protocolVersion).equals(10);
-        check((decodedV10Off.message as AuthFrame).shaderFrames).isFalse();
+        check(v11AuthOff).deepEquals([11, 0x01, 0, 0, 0]);
+        final decodedV11Off = BufferFrameCodec.decodeWithVersion(v11AuthOff);
+        check(decodedV11Off.protocolVersion).equals(11);
+        check((decodedV11Off.message as AuthFrame).shaderFrames).isFalse();
 
-        final v10AuthOn = BufferFrameCodec.encode(
+        final v11AuthOn = BufferFrameCodec.encode(
           const AuthFrame(role: .client, token: 'tok', shaderFrames: true),
         );
-        check(v10AuthOn[0]).equals(10);
-        check(v10AuthOn.last).equals(0x01);
-        final decodedV10On = BufferFrameCodec.decodeWithVersion(v10AuthOn);
-        check(decodedV10On.protocolVersion).equals(10);
-        final authOn = decodedV10On.message as AuthFrame;
+        check(v11AuthOn[0]).equals(11);
+        check(v11AuthOn.last).equals(0x01);
+        final decodedV11On = BufferFrameCodec.decodeWithVersion(v11AuthOn);
+        check(decodedV11On.protocolVersion).equals(11);
+        final authOn = decodedV11On.message as AuthFrame;
         check(authOn.role).equals(CastRole.client);
         check(authOn.token).equals('tok');
         check(authOn.shaderFrames).isTrue();
 
-        // Legacy v9 encoding retains shaderFrames, allowSpawn, 0x1C, and 0x1D.
-        final v9Auth = BufferFrameCodec.encode(
+        // Legacy v10 encoding retains shaderFrames, allowSpawn, 0x1C, 0x1D, and 0x1E.
+        final v10Auth = BufferFrameCodec.encode(
           const AuthFrame(role: .caster, token: '', shaderFrames: true),
           protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
-        check(v9Auth).deepEquals([9, 0x01, 0, 0, 0, 0x01]);
-        final decodedV9Auth = BufferFrameCodec.decodeWithVersion(v9Auth);
-        check(decodedV9Auth.protocolVersion).equals(9);
-        check((decodedV9Auth.message as AuthFrame).shaderFrames).isTrue();
+        check(v10Auth).deepEquals([10, 0x01, 0, 0, 0, 0x01]);
+        final decodedV10Auth = BufferFrameCodec.decodeWithVersion(v10Auth);
+        check(decodedV10Auth.protocolVersion).equals(10);
+        check((decodedV10Auth.message as AuthFrame).shaderFrames).isTrue();
 
-        final v9Accepted = BufferFrameCodec.encode(
+        final v10Accepted = BufferFrameCodec.encode(
           const AuthAcceptedFrame(role: .caster, shaderFrames: true),
           protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
-        check(v9Accepted).deepEquals([9, 0x02, 0, 0x01]);
-        final decodedV9Accepted = BufferFrameCodec.decodeWithVersion(
-          v9Accepted,
+        check(v10Accepted).deepEquals([10, 0x02, 0, 0x01]);
+        final decodedV10Accepted = BufferFrameCodec.decodeWithVersion(
+          v10Accepted,
         );
-        check(decodedV9Accepted.protocolVersion).equals(9);
+        check(decodedV10Accepted.protocolVersion).equals(10);
         check(
-          (decodedV9Accepted.message as AuthAcceptedFrame).shaderFrames,
+          (decodedV10Accepted.message as AuthAcceptedFrame).shaderFrames,
         ).isTrue();
 
-        final v9Sub = BufferFrameCodec.encode(
+        final v10Sub = BufferFrameCodec.encode(
           const SubscribeSessionFrame(
             sessionId: sessionId,
             cols: 80,
@@ -135,13 +135,13 @@ void main() {
           ),
           protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
-        check(v9Sub[0]).equals(9);
+        check(v10Sub[0]).equals(10);
         check(
-          (BufferFrameCodec.decode(v9Sub) as SubscribeSessionFrame)
+          (BufferFrameCodec.decode(v10Sub) as SubscribeSessionFrame)
               .shaderFrames,
         ).isTrue();
 
-        final v9Reg = BufferFrameCodec.encode(
+        final v10Reg = BufferFrameCodec.encode(
           const RegisterSessionFrame(
             sessionId: sessionId,
             title: 'zsh',
@@ -151,12 +151,12 @@ void main() {
           ),
           protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
-        check(v9Reg[0]).equals(9);
+        check(v10Reg[0]).equals(10);
         check(
-          (BufferFrameCodec.decode(v9Reg) as RegisterSessionFrame).allowSpawn,
+          (BufferFrameCodec.decode(v10Reg) as RegisterSessionFrame).allowSpawn,
         ).isTrue();
 
-        final v9Dir = BufferFrameCodec.encode(
+        final v10Dir = BufferFrameCodec.encode(
           const SessionDirectoryFrame(
             sessions: [
               SessionSummary(
@@ -171,113 +171,99 @@ void main() {
           ),
           protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
-        check(v9Dir[0]).equals(9);
-        final decodedV9Dir =
-            BufferFrameCodec.decode(v9Dir) as SessionDirectoryFrame;
-        check(decodedV9Dir.sessions.single.isUserPinned).isTrue();
-        check(decodedV9Dir.sessions.single.allowSpawn).isTrue();
+        check(v10Dir[0]).equals(10);
+        final decodedV10Dir =
+            BufferFrameCodec.decode(v10Dir) as SessionDirectoryFrame;
+        check(decodedV10Dir.sessions.single.isUserPinned).isTrue();
+        check(decodedV10Dir.sessions.single.allowSpawn).isTrue();
 
-        // v9 supports 0x1C ShaderFrame and 0x1D SpawnSessionFrame.
-        final v9Shader = BufferFrameCodec.encode(
+        // v10 supports 0x1C ShaderFrame, 0x1D SpawnSessionFrame, and 0x1E KittyStateFrame.
+        final v10Shader = BufferFrameCodec.encode(
           const ShaderFrame(
             sessionId: sessionId,
             payload: CastResetShaderPayload(target: 'all'),
           ),
           protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
-        check(v9Shader[0]).equals(9);
+        check(v10Shader[0]).equals(10);
         check(
           BufferFrameCodec.inspectRelayShaderFrame(
-            v9Shader,
+            v10Shader,
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         ).isTrue();
         check(
           BufferFrameCodec.inspectRelayShaderFrame(
-            v9Shader,
+            v10Shader,
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.protocolVersion,
           ),
         ).isFalse();
-        check(BufferFrameCodec.decode(v9Shader)).isA<ShaderFrame>();
+        check(BufferFrameCodec.decode(v10Shader)).isA<ShaderFrame>();
 
-        final v9Spawn = BufferFrameCodec.encode(
+        final v10Spawn = BufferFrameCodec.encode(
           const SpawnSessionFrame(sessionId: sessionId),
           protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
-        check(v9Spawn[0]).equals(9);
-        check(BufferFrameCodec.decode(v9Spawn)).isA<SpawnSessionFrame>();
+        check(v10Spawn[0]).equals(10);
+        check(BufferFrameCodec.decode(v10Spawn)).isA<SpawnSessionFrame>();
 
-        // v9 rejects v10-only 0x1E KittyStateFrame on encode and decode.
-        check(
-          () => BufferFrameCodec.encode(
-            const KittyStateFrame(
-              sessionId: sessionId,
-              payload: CastKittyAnimationClear(imageId: 0),
-            ),
-            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
-          ),
-        ).throws<ProtocolFormatException>();
         final v10KittyState = BufferFrameCodec.encode(
           const KittyStateFrame(
             sessionId: sessionId,
             payload: CastKittyAnimationClear(imageId: 0),
           ),
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
-        final spoofedV9KittyState = Uint8List.fromList([
-          9,
-          ...v10KittyState.sublist(1),
-        ]);
-        check(
-          () => BufferFrameCodec.decode(spoofedV9KittyState),
-        ).throws<ProtocolFormatException>();
+        check(v10KittyState[0]).equals(10);
+        check(BufferFrameCodec.decode(v10KittyState)).isA<KittyStateFrame>();
 
-        // Unsupported wire versions (v8, v11) and expectedProtocolVersion enforcement.
+        // Unsupported wire versions (v9, v12) and expectedProtocolVersion enforcement.
         check(
           () => BufferFrameCodec.encode(
             const BellFrame(sessionId: sessionId),
-            protocolVersion: 8,
+            protocolVersion: 9,
           ),
         ).throws<UnsupportedProtocolVersionException>();
         check(
           () => BufferFrameCodec.encode(
             const BellFrame(sessionId: sessionId),
-            protocolVersion: 11,
+            protocolVersion: 12,
           ),
         ).throws<UnsupportedProtocolVersionException>();
         check(
-          () => BufferFrameCodec.decode(Uint8List.fromList([8, 0x01, 0, 0, 0])),
+          () => BufferFrameCodec.decode(Uint8List.fromList([9, 0x01, 0, 0, 0])),
         ).throws<UnsupportedProtocolVersionException>();
         check(
           () =>
-              BufferFrameCodec.decode(Uint8List.fromList([11, 0x01, 0, 0, 0])),
+              BufferFrameCodec.decode(Uint8List.fromList([12, 0x01, 0, 0, 0])),
         ).throws<UnsupportedProtocolVersionException>();
         check(
           () => BufferFrameCodec.decode(
-            v9Auth,
+            v10Auth,
             expectedProtocolVersion: BufferFrameCodec.protocolVersion,
           ),
         ).throws<UnsupportedProtocolVersionException>();
 
         // adaptWireVersion is zero-copy when matching, copies on flip, and rejects bad versions.
-        final v10Bell = BufferFrameCodec.encode(
+        final v11Bell = BufferFrameCodec.encode(
           const BellFrame(sessionId: sessionId),
         );
         check(
           identical(
-            BufferFrameCodec.adaptWireVersion(v10Bell, protocolVersion: 10),
-            v10Bell,
+            BufferFrameCodec.adaptWireVersion(v11Bell, protocolVersion: 11),
+            v11Bell,
           ),
         ).isTrue();
-        final v9Bell = BufferFrameCodec.adaptWireVersion(
-          v10Bell,
-          protocolVersion: 9,
+        final v10Bell = BufferFrameCodec.adaptWireVersion(
+          v11Bell,
+          protocolVersion: 10,
         );
-        check(v9Bell[0]).equals(9);
         check(v10Bell[0]).equals(10);
+        check(v11Bell[0]).equals(11);
         check(
-          () => BufferFrameCodec.adaptWireVersion(v10Bell, protocolVersion: 8),
+          () => BufferFrameCodec.adaptWireVersion(v11Bell, protocolVersion: 9),
         ).throws<UnsupportedProtocolVersionException>();
 
         // patchScrollbackChunkRequestId validates targetProtocolVersion.

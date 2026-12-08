@@ -121,7 +121,8 @@ final class UnsubscribeSessionFrame extends CastMessage {
   const UnsubscribeSessionFrame({required this.sessionId});
 }
 
-/// Server notification informing a caster of its active viewer count.
+/// Server notification informing a caster of its active viewer count and
+/// negotiated subscriber capabilities.
 final class SubscriberCountFrame extends CastMessage {
   /// Target session whose viewer count changed.
   final SessionId sessionId;
@@ -129,10 +130,16 @@ final class SubscriberCountFrame extends CastMessage {
   /// Current number of subscribed clients.
   final int subscriberCount;
 
+  /// Whether all currently subscribed clients support protocol v11+ native
+  /// `format=24` RGB24 Kitty frames (`false` on protocol v10 or when any
+  /// legacy v10 subscriber is attached).
+  final bool allowRgb24Kitty;
+
   /// Creates a subscriber count update frame.
   const SubscriberCountFrame({
     required this.sessionId,
     required this.subscriberCount,
+    this.allowRgb24Kitty = false,
   });
 }
 

@@ -226,20 +226,21 @@ void main() {
         ),
       );
 
-      check(
-        () => BufferFrameCodec.encode(
-          const KittyStateFrame(
-            sessionId: sessionId,
-            payload: CastKittyAnimationClear(imageId: 1),
-          ),
-          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+      // Both v11 and legacy v10 support 0x1E KittyStateFrame; dropped v9 is rejected.
+      final v10Wire = BufferFrameCodec.encode(
+        const KittyStateFrame(
+          sessionId: sessionId,
+          payload: CastKittyAnimationClear(imageId: 1),
         ),
-      ).throws<ProtocolFormatException>();
+        protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+      );
+      check(v10Wire[0]).equals(10);
+      check(BufferFrameCodec.decode(v10Wire)).isA<KittyStateFrame>();
 
       final v9Wire = Uint8List.fromList([9, ...wire.sublist(1)]);
       check(
         () => BufferFrameCodec.decode(v9Wire),
-      ).throws<ProtocolFormatException>();
+      ).throws<UnsupportedProtocolVersionException>();
       check(
         BufferFrameCodec.inspectRelayKittyStateFrame(
           v9Wire,
@@ -279,10 +280,7 @@ void main() {
           ),
           protocolVersion: BufferFrameCodec.kittyStateProtocolVersion,
         );
-        final v9Wire = Uint8List.fromList([
-          BufferFrameCodec.legacyProtocolVersion,
-          ...wire.sublist(1),
-        ]);
+        final v9Wire = Uint8List.fromList([9, ...wire.sublist(1)]);
 
         // expectedProtocolVersion: null accepts supported versions >= floor.
         check(
@@ -316,19 +314,19 @@ void main() {
           ),
         ).isFalse();
 
-        // Rejecting legacyProtocolVersion even when wire matches legacyProtocolVersion.
+        // Explicit protocolVersion mismatch rejects v10 frame when v11 expected.
         check(
           BufferFrameCodec.inspectRelayKittyStateFrame(
             wire,
             expectedSession: sessionId,
-            expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
+            expectedProtocolVersion: BufferFrameCodec.protocolVersion,
           ),
         ).isFalse();
         check(
           BufferFrameCodec.inspectRelayKittyStateFrame(
             v9Wire,
             expectedSession: sessionId,
-            expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
+            expectedProtocolVersion: 9,
           ),
         ).isFalse();
       },

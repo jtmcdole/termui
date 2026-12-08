@@ -138,11 +138,11 @@ void main() {
 
         await pumpEventQueue();
 
-        check(v10CasterOnFrames.single).deepEquals([10, 0x02, 0x00, 0x01]);
-        check(v9CasterOnFrames.single).deepEquals([9, 0x02, 0x00, 0x01]);
-        check(v9ClientOnFrames.first).deepEquals([9, 0x02, 0x01, 0x01]);
-        check(v10ClientOffFrames.first).deepEquals([10, 0x02, 0x01]);
-        check(v9CasterDisabledFrames.single).deepEquals([9, 0x02, 0x00]);
+        check(v10CasterOnFrames.single).deepEquals([11, 0x02, 0x00, 0x01]);
+        check(v9CasterOnFrames.single).deepEquals([10, 0x02, 0x00, 0x01]);
+        check(v9ClientOnFrames.first).deepEquals([10, 0x02, 0x01, 0x01]);
+        check(v10ClientOffFrames.first).deepEquals([11, 0x02, 0x01]);
+        check(v9CasterDisabledFrames.single).deepEquals([10, 0x02, 0x00]);
       },
     );
 
@@ -207,8 +207,8 @@ void main() {
         );
         await pumpEventQueue();
 
-        // Client receives v10 AuthAcceptedFrame + v10 SessionDirectoryFrame with allowSpawn=true.
-        check(clientRaw.first).deepEquals([10, 0x02, 0x01, 0x01]);
+        // Client receives v11 AuthAcceptedFrame + v11 SessionDirectoryFrame with allowSpawn=true.
+        check(clientRaw.first).deepEquals([11, 0x02, 0x01, 0x01]);
         final initialDir = clientRaw
             .map(
               (b) => BufferFrameCodec.decode(
@@ -732,13 +732,13 @@ void main() {
         check(
           () => registry.registerCasterPeer(
             sink: dummyOut.sink,
-            protocolVersion: 8,
+            protocolVersion: 9,
           ),
         ).throws<UnsupportedProtocolVersionException>();
         check(
           () => registry.registerClientPeer(
             sink: dummyOut.sink,
-            protocolVersion: 11,
+            protocolVersion: 12,
           ),
         ).throws<UnsupportedProtocolVersionException>();
       },

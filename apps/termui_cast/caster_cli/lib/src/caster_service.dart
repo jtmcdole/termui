@@ -1935,8 +1935,8 @@ final class CasterService {
     switch (msg) {
       case AuthAcceptedFrame(:final shaderFrames):
         unawaited(_onAuthAccepted(shaderFrames: shaderFrames));
-      case SubscriberCountFrame(:final subscriberCount):
-        _onSubscriberCount(subscriberCount);
+      case SubscriberCountFrame(:final subscriberCount, :final allowRgb24Kitty):
+        _onSubscriberCount(subscriberCount, allowRgb24Kitty: allowRgb24Kitty);
       case RequestKeyframeFrame():
         _onRequestKeyframe();
       case RequestScrollbackFrame frame:
@@ -2060,12 +2060,13 @@ final class CasterService {
     onLog?.call('Registered session "${config.sessionId.value}" on $safeUri');
   }
 
-  void _onSubscriberCount(int count) {
+  void _onSubscriberCount(int count, {bool allowRgb24Kitty = false}) {
     final prevCount = _subscriberCount;
     if (count != prevCount) {
       onLog?.call('Active viewers: $count');
     }
     _subscriberCount = count;
+    terminal.setAllowRgb24Kitty(count > 0 && allowRgb24Kitty);
     if (!stateMachine.isRegistered) {
       _lastError = null;
       unawaited(stateMachine.dispatch(.registered).then((_) => _emitStatus()));

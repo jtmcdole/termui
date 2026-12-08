@@ -255,10 +255,10 @@ SessionTitleValidation validateSessionTitle(String input) {
 /// Binary wire codec for [CastMessage] frames and 1D [Buffer] delta application.
 abstract final class BufferFrameCodec {
   /// Current binary wire protocol version byte.
-  static const int protocolVersion = 10;
+  static const int protocolVersion = 11;
 
   /// Legacy binary wire protocol version byte supported for backwards-compatible peers.
-  static const int legacyProtocolVersion = 9;
+  static const int legacyProtocolVersion = 10;
 
   /// Minimum binary wire protocol version supporting shaders (`0x1C`),
   /// capability flags (`shaderFrames`), and remote spawn (`0x1D`, `allowSpawn`).
@@ -266,6 +266,10 @@ abstract final class BufferFrameCodec {
 
   /// Lowest wire protocol version supporting `0x1E` [KittyStateFrame] messages (`10`).
   static const int kittyStateProtocolVersion = 10;
+
+  /// Lowest wire protocol version supporting native `format=24` RGB24 Kitty
+  /// payloads and `SubscriberCountFrame.allowRgb24Kitty` (`11`).
+  static const int rgb24KittyProtocolVersion = 11;
 
   /// Returns `true` when [version] is either [protocolVersion] or [legacyProtocolVersion].
   static bool isSupportedProtocolVersion(int version) =>
@@ -395,7 +399,8 @@ abstract final class BufferFrameCodec {
     if (!isSupportedProtocolVersion(protocolVersion)) {
       throw UnsupportedProtocolVersionException(protocolVersion);
     }
-    final writer = _FrameWriter()..writeUint8(protocolVersion);
+    final writer = _FrameWriter(protocolVersion: protocolVersion)
+      ..writeUint8(protocolVersion);
     switch (message) {
       case AuthFrame frame:
         _encodeAuth(writer, frame, protocolVersion: protocolVersion);
@@ -411,11 +416,18 @@ abstract final class BufferFrameCodec {
         writer
           ..writeUint8(_tagUnsubscribeSession)
           ..writeSessionId(sessionId);
-      case SubscriberCountFrame(:final sessionId, :final subscriberCount):
+      case SubscriberCountFrame(
+        :final sessionId,
+        :final subscriberCount,
+        :final allowRgb24Kitty,
+      ):
         writer
           ..writeUint8(_tagSubscriberCount)
           ..writeSessionId(sessionId)
           ..writeUint32(subscriberCount);
+        if (protocolVersion >= rgb24KittyProtocolVersion) {
+          writer.writeUint8(allowRgb24Kitty ? 0x01 : 0x00);
+        }
       case RequestKeyframeFrame(:final sessionId):
         writer
           ..writeUint8(_tagRequestKeyframe)
@@ -543,11 +555,14 @@ abstract final class BufferFrameCodec {
         'Incoming frame exceeds $maxFrameBytes bytes: ${frame.length}',
       );
     }
-    final reader = _FrameReader(frame);
-    final version = reader.readUint8();
+    if (frame.isEmpty) {
+      throw const ProtocolFormatException('Unexpected end of frame');
+    }
+    final version = frame[0];
     if (!_matchesExpectedVersion(version, expectedProtocolVersion)) {
       throw UnsupportedProtocolVersionException(version);
     }
+    final reader = _FrameReader(frame, protocolVersion: version)..skip(1);
     final tag = reader.readUint8();
     final message = _decodeByTag(reader, tag, protocolVersion: version);
     if (!reader.isAtEnd) {
@@ -585,7 +600,7 @@ abstract final class BufferFrameCodec {
         'Relay buffer frame exceeds $maxFrameBytes bytes: ${frame.length}',
       );
     }
-    final reader = _FrameReader(frame)..skip(2);
+    final reader = _FrameReader(frame, protocolVersion: frame[0])..skip(2);
     if (reader.readSessionId() != expectedSession) return null;
     final seq = reader.readUint53();
     final isSnapshot = tag == _tagBufferSnapshot;
@@ -754,7 +769,7 @@ abstract final class BufferFrameCodec {
         'Relay Kitty chunk frame exceeds $maxFrameBytes bytes: ${frame.length}',
       );
     }
-    final reader = _FrameReader(frame)..skip(2);
+    final reader = _FrameReader(frame, protocolVersion: frame[0])..skip(2);
     if (reader.readSessionId() != expectedSession) return false;
     _readValidatedKittyChunkHeader(reader);
     if (!reader.isAtEnd) {
@@ -816,7 +831,7 @@ abstract final class BufferFrameCodec {
         'Relay KittyStateFrame exceeds $maxKittyStateFrameBytes bytes: ${frame.length}',
       );
     }
-    final reader = _FrameReader(frame)..skip(2);
+    final reader = _FrameReader(frame, protocolVersion: frame[0])..skip(2);
     final sessionId = reader.readSessionId();
     if (sessionId != expectedSession) return false;
     try {
@@ -830,6 +845,30 @@ abstract final class BufferFrameCodec {
       throw CorruptSessionFrameException(sessionId, e.message);
     }
     return true;
+  }
+
+  /// Returns `true` when a validated `0x1B` [KittyImageChunkFrame] or `0x1E`
+  /// [KittyStateFrame] animation-frame chunk carries `format == 24` (RGB24)
+  /// pixels, which require protocol v11+ subscribers.
+  static bool isRgb24KittyChunkOrStateFrame(Uint8List frame) {
+    if (frame.length < 4 || frame[0] < rgb24KittyProtocolVersion) return false;
+    final tag = frame[1];
+    if (tag != _tagKittyImageChunk && tag != _tagKittyState) return false;
+    final sessionLen = (frame[2] << 8) | frame[3];
+    var offset = 4 + sessionLen;
+    if (tag == _tagKittyImageChunk) {
+      // imageId(4) + version(4) + pixelWidth(2) + pixelHeight(2) + gridCols(2) + gridRows(2)
+      offset += 16;
+      return offset < frame.length && frame[offset] == 24;
+    }
+    // 0x1E KittyStateFrame: kind(1)
+    if (offset >= frame.length ||
+        frame[offset] != _kittyStateKindAnimationFrameChunk) {
+      return false;
+    }
+    // kind(1) + imageId(4) + frameNumber(2) + gapMs(4) + version(4) + pixelWidth(2) + pixelHeight(2) + gridCols(2) + gridRows(2)
+    offset += 23;
+    return offset < frame.length && frame[offset] == 24;
   }
 
   /// Applies [delta] to [buffer] via `setRange` when `(baseSeq, cols, rows)` match.
@@ -958,9 +997,9 @@ CastMessage _decodeByTag(
     _tagUnsubscribeSession => UnsubscribeSessionFrame(
       sessionId: reader.readSessionId(),
     ),
-    _tagSubscriberCount => SubscriberCountFrame(
-      sessionId: reader.readSessionId(),
-      subscriberCount: reader.readUint32(),
+    _tagSubscriberCount => _decodeSubscriberCount(
+      reader,
+      protocolVersion: protocolVersion,
     ),
     _tagRequestKeyframe => RequestKeyframeFrame(
       sessionId: reader.readSessionId(),
@@ -1238,6 +1277,29 @@ KittyChunkEncoding _decodeKittyChunkEncoding(int raw) => switch (raw) {
   _ => throw ProtocolFormatException('Invalid KittyChunkEncoding byte: $raw'),
 };
 
+SubscriberCountFrame _decodeSubscriberCount(
+  _FrameReader reader, {
+  required int protocolVersion,
+}) {
+  final sessionId = reader.readSessionId();
+  final subscriberCount = reader.readUint32();
+  var allowRgb24Kitty = false;
+  if (protocolVersion >= BufferFrameCodec.rgb24KittyProtocolVersion) {
+    final flags = reader.readUint8();
+    if ((flags & ~0x01) != 0) {
+      throw ProtocolFormatException(
+        'Invalid SubscriberCountFrame flags byte: $flags',
+      );
+    }
+    allowRgb24Kitty = (flags & 0x01) != 0;
+  }
+  return SubscriberCountFrame(
+    sessionId: sessionId,
+    subscriberCount: subscriberCount,
+    allowRgb24Kitty: allowRgb24Kitty,
+  );
+}
+
 void _validateKittyChunkMetadata({
   required int imageId,
   required int version,
@@ -1252,6 +1314,7 @@ void _validateKittyChunkMetadata({
   required int chunkIndex,
   required int chunkCount,
   required int dataLength,
+  required int protocolVersion,
 }) {
   _validateKittyImageDimensions(
     imageId: imageId,
@@ -1268,6 +1331,7 @@ void _validateKittyChunkMetadata({
     pixelHeight: pixelHeight,
     totalDecodedBytes: totalDecodedBytes,
     totalWireBytes: totalWireBytes,
+    protocolVersion: protocolVersion,
   );
   _validateKittyChunkSliceBounds(
     totalWireBytes: totalWireBytes,
@@ -1284,17 +1348,27 @@ void _validateKittyChunkFormatAndSizes({
   required int pixelHeight,
   required int totalDecodedBytes,
   required int totalWireBytes,
+  required int protocolVersion,
 }) {
-  if (format == 32) {
-    final expected = pixelWidth * pixelHeight * 4;
-    if (expected > BufferFrameCodec.maxKittyImageBytes) {
+  if (format == 24 &&
+      protocolVersion < BufferFrameCodec.rgb24KittyProtocolVersion) {
+    throw ProtocolFormatException(
+      'RGB24 Kitty format requires protocol v${BufferFrameCodec.rgb24KittyProtocolVersion}, got v$protocolVersion',
+    );
+  }
+  if (format == 24 || format == 32) {
+    final bpp = format == 24 ? 3 : 4;
+    final label = format == 24 ? 'RGB24' : 'RGBA32';
+    if (pixelWidth >
+        (BufferFrameCodec.maxKittyImageBytes ~/ bpp) ~/ pixelHeight) {
       throw ProtocolFormatException(
-        'RGBA32 Kitty totalDecodedBytes exceeds ${BufferFrameCodec.maxKittyImageBytes}: $expected',
+        '$label Kitty totalDecodedBytes exceeds ${BufferFrameCodec.maxKittyImageBytes}',
       );
     }
+    final expected = pixelWidth * pixelHeight * bpp;
     if (totalDecodedBytes != expected) {
       throw ProtocolFormatException(
-        'RGBA32 Kitty totalDecodedBytes $totalDecodedBytes != $expected',
+        '$label Kitty totalDecodedBytes $totalDecodedBytes != $expected',
       );
     }
   } else if (format == 100) {
@@ -1377,6 +1451,7 @@ void _encodeKittyImageChunk(_FrameWriter writer, KittyImageChunkFrame frame) {
     chunkIndex: frame.chunkIndex,
     chunkCount: frame.chunkCount,
     dataLength: frame.data.length,
+    protocolVersion: writer.protocolVersion,
   );
   if (frame.chunkIndex == 0 && frame.format == 100 && frame.encoding == .raw) {
     _validatePngIhdrSlice(
@@ -1449,6 +1524,7 @@ _readValidatedKittyChunkHeader(_FrameReader reader) {
     chunkIndex: chunkIndex,
     chunkCount: chunkCount,
     dataLength: dataLength,
+    protocolVersion: reader.protocolVersion,
   );
   reader._require(dataLength);
   final dataOffset = reader._offset;
@@ -1597,6 +1673,7 @@ void _encodeKittyAnimationFrameChunk(
     chunkIndex: chunk.chunkIndex,
     chunkCount: chunk.chunkCount,
     dataLength: chunk.data.length,
+    protocolVersion: writer.protocolVersion,
   );
   if (chunk.chunkIndex == 0 && chunk.format == 100 && chunk.encoding == .raw) {
     _validatePngIhdrSlice(
@@ -1875,6 +1952,7 @@ _readValidatedKittyAnimationFrameHeader(_FrameReader reader) {
     chunkIndex: chunkIndex,
     chunkCount: chunkCount,
     dataLength: dataLength,
+    protocolVersion: reader.protocolVersion,
   );
   reader._require(dataLength);
   final dataOffset = reader._offset;
@@ -3746,7 +3824,7 @@ void _writeCompressibleTail(
   _FrameWriter writer,
   void Function(_FrameWriter tailWriter) encodeTail,
 ) {
-  final tailWriter = _FrameWriter();
+  final tailWriter = _FrameWriter(protocolVersion: writer.protocolVersion);
   encodeTail(tailWriter);
   final rawTail = tailWriter.takeBytes();
   if (rawTail.length > BufferFrameCodec.maxFrameBytes) {
@@ -3772,7 +3850,10 @@ void _writeCompressibleTail(
 _FrameReader _readTailReader(_FrameReader reader) {
   final flag = reader.readUint8();
   if (flag == _compressionRaw) {
-    return _FrameReader(reader.readRemainingBytes());
+    return _FrameReader(
+      reader.readRemainingBytes(),
+      protocolVersion: reader.protocolVersion,
+    );
   }
   if (flag != _compressionDeflateRaw) {
     throw ProtocolFormatException('Invalid compression flag: $flag');
@@ -3804,7 +3885,7 @@ _FrameReader _readTailReader(_FrameReader reader) {
       'Inflated tail length ${inflated.length} != expected $uncompressedLen',
     );
   }
-  return _FrameReader(inflated);
+  return _FrameReader(inflated, protocolVersion: reader.protocolVersion);
 }
 
 T _decodeSessionTail<T>(
@@ -3925,7 +4006,10 @@ void _inspectRelayScrollbackTail(_FrameReader reader, int rowCount) {
   }
 }
 
-void _validateKittyPayload(KittyImagePayload payload) {
+void _validateKittyPayload(
+  KittyImagePayload payload, {
+  required int protocolVersion,
+}) {
   final w = payload.pixelWidth;
   final h = payload.pixelHeight;
   _validateKittyImageDimensions(
@@ -3936,7 +4020,13 @@ void _validateKittyPayload(KittyImagePayload payload) {
     gridRows: payload.gridRows,
   );
   _checkUint32(payload.version, 'kittyImage.version');
-  _validateKittyPayloadFormatBytes(payload.format, w, h, payload.bytes.length);
+  _validateKittyPayloadFormatBytes(
+    payload.format,
+    w,
+    h,
+    payload.bytes.length,
+    protocolVersion: protocolVersion,
+  );
   if (payload.format == 100) {
     _validatePngIhdrSlice(payload.bytes, 0, payload.bytes.length, w, h);
   }
@@ -3987,14 +4077,29 @@ bool _matchesPngIhdrMagic(Uint8List bytes, int offset) {
       bytes[offset + 15] == 0x52;
 }
 
-void _validateKittyPayloadFormatBytes(int format, int w, int h, int byteLen) {
+void _validateKittyPayloadFormatBytes(
+  int format,
+  int w,
+  int h,
+  int byteLen, {
+  required int protocolVersion,
+}) {
   if (byteLen <= 0 || byteLen > BufferFrameCodec.maxFrameBytes) {
     throw ProtocolFormatException('Invalid Kitty byte length: $byteLen');
   }
-  if (format == 32) {
-    if (byteLen != w * h * 4) {
+  if (format == 24 &&
+      protocolVersion < BufferFrameCodec.rgb24KittyProtocolVersion) {
+    throw ProtocolFormatException(
+      'RGB24 Kitty format requires protocol v${BufferFrameCodec.rgb24KittyProtocolVersion}, got v$protocolVersion',
+    );
+  }
+  if (format == 24 || format == 32) {
+    final bpp = format == 24 ? 3 : 4;
+    final label = format == 24 ? 'RGB24' : 'RGBA32';
+    if (w > (BufferFrameCodec.maxFrameBytes ~/ bpp) ~/ h ||
+        byteLen != w * h * bpp) {
       throw ProtocolFormatException(
-        'RGBA32 Kitty byte length $byteLen != ${w * h * 4}',
+        '$label Kitty byte length $byteLen != ${w * h * bpp}',
       );
     }
     return;
@@ -4644,7 +4749,10 @@ FileUploadAckFrame _decodeFileUploadAck(_FrameReader reader) {
 }
 
 final class _FrameWriter {
+  final int protocolVersion;
   final BytesBuilder _builder = BytesBuilder(copy: false);
+
+  _FrameWriter({this.protocolVersion = BufferFrameCodec.protocolVersion});
 
   void writeUint8(int value) => _builder.addByte(value & 0xFF);
 
@@ -4881,7 +4989,7 @@ final class _FrameWriter {
   }
 
   void writeKittyPayload(KittyImagePayload payload) {
-    _validateKittyPayload(payload);
+    _validateKittyPayload(payload, protocolVersion: protocolVersion);
     writeUint32(payload.imageId);
     writeUint16(payload.pixelWidth);
     writeUint16(payload.pixelHeight);
@@ -4966,9 +5074,13 @@ final class _FrameWriter {
 final class _FrameReader {
   final Uint8List _bytes;
   final ByteData _view;
+  final int protocolVersion;
   int _offset = 0;
 
-  _FrameReader(this._bytes) : _view = ByteData.sublistView(_bytes);
+  _FrameReader(
+    this._bytes, {
+    this.protocolVersion = BufferFrameCodec.protocolVersion,
+  }) : _view = ByteData.sublistView(_bytes);
 
   int get offset => _offset;
 
@@ -5438,7 +5550,13 @@ final class _FrameReader {
         'Invalid decoded Kitty header id=$imageId ${pixelWidth}x$pixelHeight',
       );
     }
-    _validateKittyPayloadFormatBytes(format, pixelWidth, pixelHeight, byteLen);
+    _validateKittyPayloadFormatBytes(
+      format,
+      pixelWidth,
+      pixelHeight,
+      byteLen,
+      protocolVersion: protocolVersion,
+    );
     return (
       imageId: imageId,
       pixelWidth: pixelWidth,

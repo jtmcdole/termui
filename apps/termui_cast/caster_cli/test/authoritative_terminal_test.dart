@@ -2655,8 +2655,8 @@ void _defineAuthoritativeTracerTests() {
         ).isNotEmpty();
 
         // 2. Large chunked RGB24 image -> normalized to format=32 RGBA32 on
-        //    KittyImageChunkFrame.
-        const largeW = 1100;
+        //    KittyImageChunkFrame (1400x1000x3 = 4.2 MiB > inline cap).
+        const largeW = 1400;
         const largeH = 1000;
         final largeRgb24 = Uint8List(largeW * largeH * 3)
           ..fillRange(0, largeW * largeH * 3, 42);
@@ -2684,6 +2684,27 @@ void _defineAuthoritativeTracerTests() {
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         ).isNotEmpty();
+
+        // 3. When allowRgb24Kitty is enabled (all subscribers on protocol v11+),
+        //    both inline snapshots and chunked frames emit native format=24.
+        auth.setAllowRgb24Kitty(true);
+        check(auth.allowRgb24Kitty).isTrue();
+        final v11Snap = auth.takeSnapshot();
+        final v11Inline = v11Snap.kittyImages!
+            .firstWhere((p) => p.imageId == 501)
+            .toImageData();
+        check(v11Inline.format).equals(KittyImageData.formatRgb24);
+        check(v11Inline.rgbaPixels).deepEquals(smallRgb24);
+        check(
+          BufferFrameCodec.encode(BufferSnapshotFrame(snapshot: v11Snap)),
+        ).isNotEmpty();
+
+        check(auth.hasPendingKittyChunks).isTrue();
+        final v11Chunk = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
+        check(v11Chunk).isNotNull();
+        check(v11Chunk!.format).equals(KittyImageData.formatRgb24);
+        check(v11Chunk.totalDecodedBytes).equals(largeW * largeH * 3);
+        check(BufferFrameCodec.encode(v11Chunk)).isNotEmpty();
       },
     );
   });
