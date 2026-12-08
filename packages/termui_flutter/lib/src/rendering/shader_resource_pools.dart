@@ -1077,11 +1077,14 @@ final class KittyTextureRecyclePool<T extends Object> {
   /// Minimum number of frame epochs a retired texture must wait before reuse.
   final int safeFrameDelay;
 
+  int _maxEntries;
+  int _maxBytes;
+
   /// Maximum total textures retained across quarantine and ready lists.
-  final int maxEntries;
+  int get maxEntries => _maxEntries;
 
   /// Maximum total estimated texture bytes retained across quarantine and ready.
-  final int maxBytes;
+  int get maxBytes => _maxBytes;
 
   int _epoch = 0;
   int _totalBytes = 0;
@@ -1117,9 +1120,10 @@ final class KittyTextureRecyclePool<T extends Object> {
   /// Creates a bounded frame-quarantined texture recycle pool.
   KittyTextureRecyclePool({
     this.safeFrameDelay = 3,
-    this.maxEntries = 4,
-    this.maxBytes = 128 * 1024 * 1024,
-  }) {
+    int maxEntries = 4,
+    int maxBytes = 128 * 1024 * 1024,
+  }) : _maxEntries = maxEntries,
+       _maxBytes = maxBytes {
     if (safeFrameDelay < 0) {
       throw RangeError.value(safeFrameDelay, 'safeFrameDelay', 'Must be >= 0.');
     }
@@ -1210,6 +1214,32 @@ final class KittyTextureRecyclePool<T extends Object> {
       }
     }
     return null;
+  }
+
+  /// Updates the retained [maxEntries] and [maxBytes] caps, immediately
+  /// dropping excess entries (preferring ready entries before quarantined
+  /// ones) when the pool exceeds the new bounds. No-op when both bounds are
+  /// unchanged.
+  void updateLimits({required int maxEntries, required int maxBytes}) {
+    if (maxEntries <= 0) {
+      throw RangeError.value(maxEntries, 'maxEntries', 'Must be positive.');
+    }
+    if (maxBytes <= 0) {
+      throw RangeError.value(maxBytes, 'maxBytes', 'Must be positive.');
+    }
+    if (maxEntries == _maxEntries && maxBytes == _maxBytes) {
+      return;
+    }
+    _maxEntries = maxEntries;
+    _maxBytes = maxBytes;
+    while ((_quarantine.length + _ready.length > _maxEntries ||
+            _totalBytes > _maxBytes) &&
+        (_ready.isNotEmpty || _quarantine.isNotEmpty)) {
+      final removedBytes = _ready.isNotEmpty
+          ? _ready.removeAt(0).bytes
+          : _quarantine.removeFirst().bytes;
+      _totalBytes = math.max(0, _totalBytes - removedBytes);
+    }
   }
 
   /// Drops all quarantined and ready textures immediately.

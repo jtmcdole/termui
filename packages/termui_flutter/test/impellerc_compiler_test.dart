@@ -2715,5 +2715,67 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(cache.capacity, equals(prevMaxImages));
       expect(cache.capacity < prevMaxImages, isFalse);
     });
+
+    test('KittyTextureRecyclePool.updateLimits validates bounds, drops excess ready-first, and enforces resized caps', () {
+      final pool = KittyTextureRecyclePool<String>(
+        safeFrameDelay: 2,
+        maxEntries: 4,
+        maxBytes: 64,
+      );
+
+      expect(
+        () => pool.updateLimits(maxEntries: 0, maxBytes: 64),
+        throwsRangeError,
+      );
+      expect(
+        () => pool.updateLimits(maxEntries: 4, maxBytes: 0),
+        throwsRangeError,
+      );
+
+      // Populate 1 ready entry (16 bytes) and 2 quarantined entries (32 bytes).
+      pool.retire('ready-1', width: 2, height: 2, isDevicePrivate: false);
+      pool.advanceEpoch();
+      pool.advanceEpoch();
+      pool.retire('quar-1', width: 2, height: 2, isDevicePrivate: false);
+      pool.retire('quar-2', width: 2, height: 2, isDevicePrivate: false);
+      expect(pool.readyCount, equals(1));
+      expect(pool.quarantinedCount, equals(2));
+      expect(pool.totalBytes, equals(48));
+
+      // No-op update preserves all entries.
+      pool.updateLimits(maxEntries: 4, maxBytes: 64);
+      expect(pool.length, equals(3));
+      expect(pool.totalBytes, equals(48));
+
+      // Shrinking maxEntries to 2 drops ready-1 first and keeps both
+      // quarantined entries intact.
+      pool.updateLimits(maxEntries: 2, maxBytes: 64);
+      expect(pool.maxEntries, equals(2));
+      expect(pool.readyCount, equals(0));
+      expect(pool.quarantinedCount, equals(2));
+      expect(pool.totalBytes, equals(32));
+
+      // Shrinking maxBytes to 16 drops oldest quarantined entry (quar-1).
+      pool.updateLimits(maxEntries: 2, maxBytes: 16);
+      expect(pool.maxBytes, equals(16));
+      expect(pool.quarantinedCount, equals(1));
+      expect(pool.totalBytes, equals(16));
+
+      // New cap rejects textures larger than 16 bytes.
+      pool.retire('too-big', width: 4, height: 2, isDevicePrivate: false);
+      expect(pool.length, equals(1));
+
+      // Remaining quar-2 graduates and can be acquired.
+      pool.advanceEpoch();
+      pool.advanceEpoch();
+      expect(pool.acquire(2, 2, isDevicePrivate: false), equals('quar-2'));
+      expect(pool.totalBytes, equals(0));
+
+      // Raising limits admits larger textures again.
+      pool.updateLimits(maxEntries: 4, maxBytes: 64);
+      pool.retire('larger', width: 4, height: 2, isDevicePrivate: false);
+      expect(pool.quarantinedCount, equals(1));
+      expect(pool.totalBytes, equals(32));
+    });
   });
 }

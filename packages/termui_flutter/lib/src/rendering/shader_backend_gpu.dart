@@ -805,8 +805,6 @@ final class FlutterGpuShaderBackend
   static const int _minGpuRgb24UnpackPixels = 4096;
   static const int _kittyRecycleSafeFrameDelay = 3;
   static const int _kittyRecycleMaxEntries = 4;
-  static const int _kittyRecycleMaxBytes = 128 * 1024 * 1024;
-  static const int _rgb24StagingRecycleMaxBytes = 96 * 1024 * 1024;
 
   gpu.UniformSlot? _directAtlasSamplerSlot;
   gpu.RenderPipeline? _directAtlasPipeline;
@@ -818,14 +816,20 @@ final class FlutterGpuShaderBackend
   final KittyTextureRecyclePool<gpu.Texture> _rgb24StagingRecyclePool =
       KittyTextureRecyclePool<gpu.Texture>(
         safeFrameDelay: _kittyRecycleSafeFrameDelay,
-        maxEntries: _kittyRecycleMaxEntries,
-        maxBytes: _rgb24StagingRecycleMaxBytes,
+        maxEntries: math.min(
+          _kittyRecycleMaxEntries,
+          _maxUploadedKittyTextures,
+        ),
+        maxBytes: math.max(1, (_maxUploadedKittyTextureBytes * 3) ~/ 8),
       );
   final KittyTextureRecyclePool<gpu.Texture> _kittyTextureRecyclePool =
       KittyTextureRecyclePool<gpu.Texture>(
         safeFrameDelay: _kittyRecycleSafeFrameDelay,
-        maxEntries: _kittyRecycleMaxEntries,
-        maxBytes: _kittyRecycleMaxBytes,
+        maxEntries: math.min(
+          _kittyRecycleMaxEntries,
+          _maxUploadedKittyTextures,
+        ),
+        maxBytes: math.max(1, _maxUploadedKittyTextureBytes ~/ 2),
       );
   final Map<gpu.Texture, ({int width, int height, bool isDevicePrivate})>
   _kittyTextureMeta =
@@ -938,6 +942,15 @@ final class FlutterGpuShaderBackend
     _uploadedKittyTextures.updateLimits(
       initialCapacity: maxImages,
       maxBytes: maxBytes,
+    );
+    final poolEntries = math.min(_kittyRecycleMaxEntries, maxImages);
+    _kittyTextureRecyclePool.updateLimits(
+      maxEntries: poolEntries,
+      maxBytes: math.max(1, maxBytes ~/ 2),
+    );
+    _rgb24StagingRecyclePool.updateLimits(
+      maxEntries: poolEntries,
+      maxBytes: math.max(1, (maxBytes * 3) ~/ 8),
     );
     if (_uploadedKittyTextures.capacity < prevMaxImages ||
         (prevMaxBytes != null && maxBytes < prevMaxBytes)) {
