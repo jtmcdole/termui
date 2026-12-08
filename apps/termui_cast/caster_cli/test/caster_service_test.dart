@@ -5969,6 +5969,172 @@ void _registerWaveformQueryReplyTest() {
         });
       },
     );
+
+    test(
+      'SubscriberCountFrame.allowRgb24Kitty toggles native format=24 vs RGBA32 and flushes re-staged chunks without new PTY output',
+      () {
+        fakeAsync((async) {
+          const sessionId = SessionId('kitty-rgb24-service-toggle');
+          final pty = _FakePtySession();
+          late StreamChannel<Uint8List> serverSide;
+          final serverFrames = <CastMessage>[];
+          final service = CasterService(
+            config: CasterConfig(
+              sessionId: sessionId,
+              title: 'rgb24-toggle',
+              initialCols: 20,
+              initialRows: 6,
+              command: const ['sh'],
+            ),
+            pty: pty,
+            frameCoalesceInterval: const Duration(milliseconds: 5),
+            channelOpener: () async {
+              final pair = StreamChannelController<Uint8List>();
+              serverSide = pair.foreign;
+              return pair.local;
+            },
+          );
+
+          unawaited(service.start());
+          async.flushMicrotasks();
+          final sub = serverSide.stream.listen((raw) {
+            serverFrames.add(BufferFrameCodec.decode(raw));
+          });
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const AuthAcceptedFrame(role: .caster, shaderFrames: true),
+            ),
+          );
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const SubscriberCountFrame(
+                sessionId: sessionId,
+                subscriberCount: 1,
+                allowRgb24Kitty: true,
+              ),
+            ),
+          );
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const RequestKeyframeFrame(sessionId: sessionId),
+            ),
+          );
+          async.flushMicrotasks();
+          check(service.terminal.allowRgb24Kitty).isTrue();
+          serverFrames.clear();
+
+          // Upload an incompressible >4 MiB 1600x1200 RGB24 image (>4 chunks)
+          // plus a format=24 animation frame 2.
+          final rgb = Uint8List(1600 * 1200 * 3);
+          var seed = 0x13579BDF;
+          for (var i = 0; i < rgb.length; i++) {
+            seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF;
+            rgb[i] = (seed >> 16) & 0xFF;
+          }
+          final rootB64 = base64Encode(zlib.encode(rgb));
+          final tx = StringBuffer();
+          for (var offset = 0; offset < rootB64.length; offset += 4096) {
+            final end = (offset + 4096).clamp(0, rootB64.length);
+            final more = end < rootB64.length ? 1 : 0;
+            final slice = rootB64.substring(offset, end);
+            if (offset == 0) {
+              tx.write(
+                '\x1b_Gi=610,p=1,a=T,f=24,o=z,s=1600,v=1200,c=4,r=2,q=2,m=$more;$slice\x1b\\',
+              );
+            } else {
+              tx.write('\x1b_Gm=$more;$slice\x1b\\');
+            }
+          }
+          final anim1B64 = base64Encode(const <int>[255, 0, 0, 0, 255, 0]);
+          final anim2B64 = base64Encode(const <int>[0, 0, 255, 255, 255, 0]);
+          final anim3B64 = base64Encode(const <int>[1, 2, 3, 4, 5, 6]);
+          tx
+            ..write('\x1b_Ga=T,i=611,f=24,s=2,v=1,c=1,r=1,q=2;$anim1B64\x1b\\')
+            ..write('\x1b_Ga=f,i=611,r=2,f=24,s=2,v=1,z=50,q=2;$anim2B64\x1b\\')
+            ..write('\x1b_Ga=t,i=611,f=24,s=2,v=1,q=2;$anim3B64\x1b\\');
+          pty.emitText('$tx');
+          async.flushMicrotasks();
+
+          // Drain all v11 chunks and verify native format=24 across 0x1B and
+          // seeded frame-1 0x1E CastKittyAnimationFrameChunk.
+          for (var i = 0; i < 10; i++) {
+            async.elapse(const Duration(milliseconds: 5));
+          }
+          final v11Chunks = serverFrames
+              .whereType<KittyImageChunkFrame>()
+              .toList();
+          check(v11Chunks).isNotEmpty();
+          check(v11Chunks.first.format).equals(24);
+          final v11AnimFrame1 = serverFrames
+              .whereType<KittyStateFrame>()
+              .map((f) => f.payload)
+              .whereType<CastKittyAnimationFrameChunk>()
+              .firstWhere((c) => c.imageId == 611 && c.frameNumber == 1);
+          check(v11AnimFrame1.format).equals(24);
+
+          // Legacy v10 viewer joins: SubscriberCountFrame(allowRgb24Kitty: false)
+          // + RequestKeyframeFrame downgrades both 0x1B and 0x1E to format=32,
+          // stopping mid-transfer after the initial keyframe drain (4 chunks)
+          // before upgrading back to allowRgb24Kitty: true with zero PTY writes.
+          serverFrames.clear();
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const SubscriberCountFrame(
+                sessionId: sessionId,
+                subscriberCount: 2,
+                allowRgb24Kitty: false,
+              ),
+            ),
+          );
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const RequestKeyframeFrame(sessionId: sessionId),
+            ),
+          );
+          async.flushMicrotasks();
+          check(service.terminal.allowRgb24Kitty).isFalse();
+          final initialV10Chunks = serverFrames
+              .whereType<KittyImageChunkFrame>()
+              .toList();
+          check(initialV10Chunks.length).equals(4);
+          check(initialV10Chunks.first.format).equals(32);
+          check(service.terminal.hasPendingKittyChunks).isTrue();
+
+          // Legacy v10 viewer disconnects mid-transfer -> SubscriberCountFrame(1,
+          // allowRgb24Kitty: true) without RequestKeyframeFrame or PTY output
+          // must re-stage and flush the full format=24 transfer across ticks.
+          serverFrames.clear();
+          serverSide.sink.add(
+            BufferFrameCodec.encode(
+              const SubscriberCountFrame(
+                sessionId: sessionId,
+                subscriberCount: 1,
+                allowRgb24Kitty: true,
+              ),
+            ),
+          );
+          async.flushMicrotasks();
+          check(service.terminal.allowRgb24Kitty).isTrue();
+          for (var i = 0; i < 10; i++) {
+            async.elapse(const Duration(milliseconds: 5));
+          }
+          final upgradedChunks = serverFrames
+              .whereType<KittyImageChunkFrame>()
+              .toList();
+          check(upgradedChunks).isNotEmpty();
+          check(upgradedChunks.first.chunkIndex).equals(0);
+          check(upgradedChunks.first.format).equals(24);
+          check(
+            upgradedChunks.last.chunkIndex,
+          ).equals(upgradedChunks.last.chunkCount - 1);
+
+          unawaited(pty.finish(0));
+          async.flushMicrotasks();
+          unawaited(sub.cancel());
+          async.flushMicrotasks();
+        });
+      },
+    );
   });
 }
 

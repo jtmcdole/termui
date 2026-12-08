@@ -871,6 +871,33 @@ abstract final class BufferFrameCodec {
     return offset < frame.length && frame[offset] == 24;
   }
 
+  /// Returns `true` when a validated `0x09` [BufferSnapshotFrame] or `0x0A`
+  /// [BufferDeltaFrame] embeds at least one inline `format == 24` (RGB24)
+  /// [KittyImagePayload], which requires protocol v11+ subscribers.
+  static bool hasInlineRgb24Kitty(Uint8List frame) {
+    if (frame.length < 4 || frame[0] < rgb24KittyProtocolVersion) return false;
+    final tag = frame[1];
+    if (tag != _tagBufferSnapshot && tag != _tagBufferDelta) return false;
+    final reader = _FrameReader(frame, protocolVersion: frame[0])..skip(2);
+    reader.readSessionId();
+    reader.readUint53();
+    final isSnapshot = tag == _tagBufferSnapshot;
+    if (!isSnapshot) {
+      reader.readUint53();
+    }
+    final cols = reader.readUint16();
+    final rows = reader.readUint16();
+    reader.skip(7);
+    reader.readScrollbackWindow();
+    reader.skipWrappedRows(rows);
+    final tail = _readTailReader(reader);
+    return _hasInlineRgb24InBufferTail(
+      tail,
+      isSnapshot: isSnapshot,
+      totalCells: cols * rows,
+    );
+  }
+
   /// Applies [delta] to [buffer] via `setRange` when `(baseSeq, cols, rows)` match.
   ///
   /// Returns `false` without mutating [buffer] when [currentSeq] does not match
@@ -1356,30 +1383,32 @@ void _validateKittyChunkFormatAndSizes({
       'RGB24 Kitty format requires protocol v${BufferFrameCodec.rgb24KittyProtocolVersion}, got v$protocolVersion',
     );
   }
-  if (format == 24 || format == 32) {
-    final bpp = format == 24 ? 3 : 4;
-    final label = format == 24 ? 'RGB24' : 'RGBA32';
-    if (pixelWidth >
-        (BufferFrameCodec.maxKittyImageBytes ~/ bpp) ~/ pixelHeight) {
-      throw ProtocolFormatException(
-        '$label Kitty totalDecodedBytes exceeds ${BufferFrameCodec.maxKittyImageBytes}',
+  switch (format) {
+    case 24:
+      _validateRawKittyChunkDecodedBytes(
+        bpp: 3,
+        label: 'RGB24',
+        pixelWidth: pixelWidth,
+        pixelHeight: pixelHeight,
+        totalDecodedBytes: totalDecodedBytes,
       );
-    }
-    final expected = pixelWidth * pixelHeight * bpp;
-    if (totalDecodedBytes != expected) {
-      throw ProtocolFormatException(
-        '$label Kitty totalDecodedBytes $totalDecodedBytes != $expected',
+    case 32:
+      _validateRawKittyChunkDecodedBytes(
+        bpp: 4,
+        label: 'RGBA32',
+        pixelWidth: pixelWidth,
+        pixelHeight: pixelHeight,
+        totalDecodedBytes: totalDecodedBytes,
       );
-    }
-  } else if (format == 100) {
-    if (totalDecodedBytes < _minPngBytes ||
-        totalDecodedBytes > BufferFrameCodec.maxKittyImageBytes) {
-      throw ProtocolFormatException(
-        'PNG Kitty totalDecodedBytes out of range: $totalDecodedBytes',
-      );
-    }
-  } else {
-    throw ProtocolFormatException('Unsupported Kitty image format: $format');
+    case 100:
+      if (totalDecodedBytes < _minPngBytes ||
+          totalDecodedBytes > BufferFrameCodec.maxKittyImageBytes) {
+        throw ProtocolFormatException(
+          'PNG Kitty totalDecodedBytes out of range: $totalDecodedBytes',
+        );
+      }
+    default:
+      throw ProtocolFormatException('Unsupported Kitty image format: $format');
   }
   if (totalWireBytes <= 0 ||
       totalWireBytes > BufferFrameCodec.maxKittyImageBytes) {
@@ -1390,6 +1419,27 @@ void _validateKittyChunkFormatAndSizes({
   if (encoding == .raw && totalWireBytes != totalDecodedBytes) {
     throw ProtocolFormatException(
       'Raw Kitty totalWireBytes $totalWireBytes != $totalDecodedBytes',
+    );
+  }
+}
+
+void _validateRawKittyChunkDecodedBytes({
+  required int bpp,
+  required String label,
+  required int pixelWidth,
+  required int pixelHeight,
+  required int totalDecodedBytes,
+}) {
+  if (pixelWidth >
+      (BufferFrameCodec.maxKittyImageBytes ~/ bpp) ~/ pixelHeight) {
+    throw ProtocolFormatException(
+      '$label Kitty totalDecodedBytes exceeds ${BufferFrameCodec.maxKittyImageBytes}',
+    );
+  }
+  final expected = pixelWidth * pixelHeight * bpp;
+  if (totalDecodedBytes != expected) {
+    throw ProtocolFormatException(
+      '$label Kitty totalDecodedBytes $totalDecodedBytes != $expected',
     );
   }
 }
@@ -4077,6 +4127,31 @@ bool _matchesPngIhdrMagic(Uint8List bytes, int offset) {
       bytes[offset + 15] == 0x52;
 }
 
+bool _hasInlineRgb24InBufferTail(
+  _FrameReader tail, {
+  required bool isSnapshot,
+  required int totalCells,
+}) {
+  if (isSnapshot) {
+    tail._skipCellSpan(totalCells);
+    return _hasRgb24InKittyTrailerList(tail, tail.readUint16());
+  }
+  _skipDeltaRuns(tail, totalCells);
+  tail.readUint8();
+  final removalCount = tail.readUint16();
+  tail.skip(removalCount * 4);
+  return _hasRgb24InKittyTrailerList(tail, tail.readUint16());
+}
+
+bool _hasRgb24InKittyTrailerList(_FrameReader tail, int count) {
+  for (var i = 0; i < count; i++) {
+    final header = tail._readValidatedKittyHeader();
+    if (header.format == 24) return true;
+    tail.skip(header.byteLen);
+  }
+  return false;
+}
+
 void _validateKittyPayloadFormatBytes(
   int format,
   int w,
@@ -4093,24 +4168,45 @@ void _validateKittyPayloadFormatBytes(
       'RGB24 Kitty format requires protocol v${BufferFrameCodec.rgb24KittyProtocolVersion}, got v$protocolVersion',
     );
   }
-  if (format == 24 || format == 32) {
-    final bpp = format == 24 ? 3 : 4;
-    final label = format == 24 ? 'RGB24' : 'RGBA32';
-    if (w > (BufferFrameCodec.maxFrameBytes ~/ bpp) ~/ h ||
-        byteLen != w * h * bpp) {
-      throw ProtocolFormatException(
-        '$label Kitty byte length $byteLen != ${w * h * bpp}',
+  switch (format) {
+    case 24:
+      _validateRawKittyPayloadBytes(
+        bpp: 3,
+        label: 'RGB24',
+        w: w,
+        h: h,
+        byteLen: byteLen,
       );
-    }
-    return;
+    case 32:
+      _validateRawKittyPayloadBytes(
+        bpp: 4,
+        label: 'RGBA32',
+        w: w,
+        h: h,
+        byteLen: byteLen,
+      );
+    case 100:
+      if (byteLen < _minPngBytes) {
+        throw ProtocolFormatException('PNG Kitty byte length $byteLen < 24');
+      }
+    default:
+      throw ProtocolFormatException('Unsupported Kitty image format: $format');
   }
-  if (format == 100) {
-    if (byteLen < _minPngBytes) {
-      throw ProtocolFormatException('PNG Kitty byte length $byteLen < 24');
-    }
-    return;
+}
+
+void _validateRawKittyPayloadBytes({
+  required int bpp,
+  required String label,
+  required int w,
+  required int h,
+  required int byteLen,
+}) {
+  if (w > (BufferFrameCodec.maxFrameBytes ~/ bpp) ~/ h ||
+      byteLen != w * h * bpp) {
+    throw ProtocolFormatException(
+      '$label Kitty byte length $byteLen != ${w * h * bpp}',
+    );
   }
-  throw ProtocolFormatException('Unsupported Kitty image format: $format');
 }
 
 void _writeSnapshotKittyTrailer(

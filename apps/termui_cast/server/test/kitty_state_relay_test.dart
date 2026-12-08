@@ -198,10 +198,172 @@ void main() {
         check(
           registry.forwardCasterKittyStateBytes(caster, rawRgb24Anim),
         ).isTrue();
+        final rawRgb24Chunk = BufferFrameCodec.encode(
+          KittyImageChunkFrame(
+            sessionId: sessionId,
+            imageId: 42,
+            version: 1,
+            pixelWidth: 2,
+            pixelHeight: 1,
+            gridCols: 1,
+            gridRows: 1,
+            format: 24,
+            encoding: .raw,
+            totalDecodedBytes: rgb24.length,
+            totalWireBytes: rgb24.length,
+            chunkIndex: 0,
+            chunkCount: 1,
+            data: rgb24,
+          ),
+        );
+        check(
+          registry.forwardCasterKittyChunkBytes(caster, rawRgb24Chunk),
+        ).isTrue();
+        await pumpEventQueue();
+        check(v10Received).length.equals(2);
+        check(identical(v10Received[0], rawRgb24Anim)).isTrue();
+        check(identical(v10Received[1], rawRgb24Chunk)).isTrue();
+        check(v9Received).isEmpty();
+
+        // Inline format=24 0x0A delta in a mixed v11+v10 session delivers only
+        // to v11 subscribers and downgrades synchronized v10 subscribers to
+        // awaitingKeyframe (requesting an RGBA32 keyframe) without sending
+        // corrupt wire-v10 format=24 bytes.
+        registry.unsubscribeClient(v10Awaiting, sessionId);
+        await pumpEventQueue();
+        v10Received.clear();
+        v9Received.clear();
+        final casterControl = <CastMessage>[];
+        final casterCtrlSub = casterOut.stream.listen((raw) {
+          casterControl.add(BufferFrameCodec.decode(raw));
+        });
+        addTearDown(casterCtrlSub.cancel);
+
+        final rawInlineRgb24Delta = BufferFrameCodec.encode(
+          BufferDeltaFrame(
+            delta: BufferDelta(
+              sessionId: sessionId,
+              seq: 2,
+              baseSeq: 1,
+              cols: 4,
+              rows: 2,
+              cursor: CursorState.origin,
+              modes: TerminalModes.defaults,
+              runs: const <CellRun>[],
+              kittyUpserts: <KittyImagePayload>[
+                KittyImagePayload(
+                  imageId: 77,
+                  pixelWidth: 2,
+                  pixelHeight: 1,
+                  gridCols: 1,
+                  gridRows: 1,
+                  format: 24,
+                  bytes: rgb24,
+                ),
+              ],
+            ),
+          ),
+        );
+        check(
+          registry.forwardCasterBufferBytes(caster, rawInlineRgb24Delta),
+        ).isTrue();
         await pumpEventQueue();
         check(v10Received).length.equals(1);
-        check(identical(v10Received.single, rawRgb24Anim)).isTrue();
         check(v9Received).isEmpty();
+        check(casterControl.whereType<RequestKeyframeFrame>()).isNotEmpty();
+
+        // An in-flight format=24 0x09 snapshot also skips awaiting v10 peers
+        // until an RGBA32 snapshot arrives.
+        v10Received.clear();
+        final rawInlineRgb24Snap = BufferFrameCodec.encode(
+          BufferSnapshotFrame(
+            snapshot: BufferSnapshot.fromBuffer(
+              sessionId: sessionId,
+              seq: 3,
+              buffer: Buffer.blank(4, 2),
+              cursor: CursorState.origin,
+              modes: TerminalModes.defaults,
+              kittyImages: <KittyImagePayload>[
+                KittyImagePayload(
+                  imageId: 77,
+                  pixelWidth: 2,
+                  pixelHeight: 1,
+                  gridCols: 1,
+                  gridRows: 1,
+                  format: 24,
+                  bytes: rgb24,
+                ),
+              ],
+            ),
+          ),
+        );
+        check(
+          registry.forwardCasterBufferBytes(caster, rawInlineRgb24Snap),
+        ).isTrue();
+        await pumpEventQueue();
+        check(v10Received).length.equals(1);
+        check(v9Received).isEmpty();
+
+        // Subsequent RGBA32 snapshot hydrates the awaiting v10 subscriber cleanly.
+        final rawRgbaSnap = BufferFrameCodec.encode(
+          BufferSnapshotFrame(
+            snapshot: BufferSnapshot.fromBuffer(
+              sessionId: sessionId,
+              seq: 4,
+              buffer: Buffer.blank(4, 2),
+              cursor: CursorState.origin,
+              modes: TerminalModes.defaults,
+              kittyImages: <KittyImagePayload>[
+                KittyImagePayload(
+                  imageId: 77,
+                  pixelWidth: 2,
+                  pixelHeight: 1,
+                  gridCols: 1,
+                  gridRows: 1,
+                  format: 32,
+                  bytes: Uint8List.fromList(const <int>[
+                    1, 2, 3, 255, //
+                    4, 5, 6, 255,
+                  ]),
+                ),
+              ],
+            ),
+          ),
+        );
+        check(registry.forwardCasterBufferBytes(caster, rawRgbaSnap)).isTrue();
+        await pumpEventQueue();
+        check(v9Received).length.equals(1);
+        final decodedV10Snap =
+            BufferFrameCodec.decode(
+                  v9Received.single,
+                  expectedProtocolVersion:
+                      BufferFrameCodec.legacyProtocolVersion,
+                )
+                as BufferSnapshotFrame;
+        check(decodedV10Snap.snapshot.kittyImages!.single.format).equals(32);
+
+        // SubscriberCountFrame.allowRgb24Kitty flips true when v10 leaves and
+        // back to false when a v10 peer subscribes.
+        casterControl.clear();
+        registry.unsubscribeClient(v9Client, sessionId);
+        await pumpEventQueue();
+        final upgradedCount = casterControl
+            .whereType<SubscriberCountFrame>()
+            .last;
+        check(upgradedCount.subscriberCount).equals(1);
+        check(upgradedCount.allowRgb24Kitty).isTrue();
+
+        casterControl.clear();
+        registry.subscribeClient(
+          v9Client,
+          const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+        );
+        await pumpEventQueue();
+        final downgradedCount = casterControl
+            .whereType<SubscriberCountFrame>()
+            .last;
+        check(downgradedCount.subscriberCount).equals(2);
+        check(downgradedCount.allowRgb24Kitty).isFalse();
 
         // Unsubscribing v10Client removes it from kittyStateSubscribers.
         registry.unsubscribeClient(v10Client, sessionId);

@@ -1674,6 +1674,7 @@ void main() {
           ),
         );
         final v11RgbSnapWire = BufferFrameCodec.encode(rgbSnap);
+        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbSnapWire)).isTrue();
         final decodedRgbSnap =
             BufferFrameCodec.decode(v11RgbSnapWire) as BufferSnapshotFrame;
         check(decodedRgbSnap.snapshot.kittyImages!.single.format).equals(24);
@@ -1683,6 +1684,62 @@ void main() {
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         ).throws<ProtocolFormatException>();
+
+        final rgbaSnapWire = BufferFrameCodec.encode(
+          BufferSnapshotFrame(
+            snapshot: BufferSnapshot(
+              sessionId: sessionId,
+              seq: 2,
+              cols: 1,
+              rows: 1,
+              cursor: CursorState.origin,
+              modes: TerminalModes.defaults,
+              characters: const <String>[' '],
+              attributes: Uint32List(3),
+              kittyImages: <KittyImagePayload>[
+                KittyImagePayload(
+                  imageId: 407,
+                  pixelWidth: 1,
+                  pixelHeight: 1,
+                  gridCols: 1,
+                  gridRows: 1,
+                  format: 32,
+                  bytes: Uint8List.fromList(const <int>[1, 2, 3, 255]),
+                ),
+              ],
+            ),
+          ),
+        );
+        check(BufferFrameCodec.hasInlineRgb24Kitty(rgbaSnapWire)).isFalse();
+
+        final v11RgbDeltaWire = BufferFrameCodec.encode(
+          BufferDeltaFrame(
+            delta: BufferDelta(
+              sessionId: sessionId,
+              seq: 3,
+              baseSeq: 2,
+              cols: 1,
+              rows: 1,
+              cursor: CursorState.origin,
+              modes: TerminalModes.defaults,
+              runs: const <CellRun>[],
+              kittyRemovals: const <int>[407],
+              kittyUpserts: <KittyImagePayload>[
+                KittyImagePayload(
+                  imageId: 408,
+                  pixelWidth: 2,
+                  pixelHeight: 2,
+                  gridCols: 1,
+                  gridRows: 1,
+                  format: 24,
+                  bytes: rgb24,
+                ),
+              ],
+            ),
+          ),
+        );
+        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbDeltaWire)).isTrue();
+        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbChunkWire)).isFalse();
 
         // Default RegisterSessionFrame resumeToken is 16 zero bytes.
         final defaultReg = RegisterSessionFrame(

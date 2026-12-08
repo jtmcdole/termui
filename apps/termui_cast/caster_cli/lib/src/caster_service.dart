@@ -2065,6 +2065,7 @@ final class CasterService {
     if (count != prevCount) {
       onLog?.call('Active viewers: $count');
     }
+    final prevAllowRgb24 = terminal.allowRgb24Kitty;
     _subscriberCount = count;
     terminal.setAllowRgb24Kitty(count > 0 && allowRgb24Kitty);
     if (!stateMachine.isRegistered) {
@@ -2085,15 +2086,14 @@ final class CasterService {
     }
     if (prevCount <= 0) {
       final router = _routerSession;
-      if (router != null) {
-        if (_lastRemoteViewport case (:final cols, :final rows)?) {
-          router.setEndpointViewport(
-            _remoteEndpointId,
-            cols,
-            rows,
-            isPrimary: false,
-          );
-        }
+      final viewport = _lastRemoteViewport;
+      if (router != null && viewport != null) {
+        router.setEndpointViewport(
+          _remoteEndpointId,
+          viewport.cols,
+          viewport.rows,
+          isPrimary: false,
+        );
       }
       if (stateMachine.state == .streaming && _shellTitle.isNotEmpty) {
         _sendFrame(
@@ -2101,6 +2101,9 @@ final class CasterService {
           droppable: true,
         );
       }
+    }
+    if (terminal.allowRgb24Kitty != prevAllowRgb24) {
+      _scheduleDirtyFlushIfSubscribed();
     }
   }
 

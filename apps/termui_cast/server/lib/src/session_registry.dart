@@ -1345,12 +1345,19 @@ final class SessionRegistry {
         session.lastSeq == seq &&
         session.awaitingKeyframe.isNotEmpty;
     session.lastSeq = seq;
-    final targets = unicastOnly
-        ? [...session.awaitingKeyframe]
-        : [...session.subscribers];
+    final rgb24Only =
+        session.rgb24KittySubscribers.length < session.subscribers.length &&
+        BufferFrameCodec.hasInlineRgb24Kitty(rawFrame);
+    final targets = _selectSnapshotTargets(
+      session,
+      unicastOnly: unicastOnly,
+      rgb24Only: rgb24Only,
+    );
     session.awaitingKeyframe.removeAll(targets);
     if (session.awaitingKeyframe.isEmpty) {
       session.pendingKeyframeSync = false;
+    } else if (rgb24Only) {
+      _syncCasterControl(session, requestKeyframe: true);
     }
     final wireFrame = _VersionedRawFrame(rawFrame);
     for (final subscriber in targets) {
@@ -1361,9 +1368,47 @@ final class SessionRegistry {
     if (dimsChanged) _broadcastDirectory();
   }
 
+  static List<ClientPeer> _selectSnapshotTargets(
+    _LiveSession session, {
+    required bool unicastOnly,
+    required bool rgb24Only,
+  }) {
+    final candidates = unicastOnly
+        ? session.awaitingKeyframe
+        : session.subscribers;
+    if (!rgb24Only) return [...candidates];
+    return [
+      for (final sub in candidates)
+        if (session.rgb24KittySubscribers.contains(sub)) sub,
+    ];
+  }
+
   void _forwardDelta(_LiveSession session, int seq, Uint8List rawFrame) {
     session.lastSeq = seq;
-    _fanOutSynchronizedFrame(session, rawFrame);
+    final rgb24Only =
+        session.rgb24KittySubscribers.length < session.subscribers.length &&
+        BufferFrameCodec.hasInlineRgb24Kitty(rawFrame);
+    if (!rgb24Only) {
+      _fanOutSynchronizedFrame(session, rawFrame);
+      return;
+    }
+    final shouldRequestKeyframe = session.awaitingKeyframe.isEmpty;
+    var downgradedLegacy = false;
+    for (final subscriber in session.subscribers) {
+      if (!session.rgb24KittySubscribers.contains(subscriber) &&
+          session.awaitingKeyframe.add(subscriber)) {
+        downgradedLegacy = true;
+      }
+    }
+    _fanOutSynchronizedFrame(
+      session,
+      rawFrame,
+      targets: session.rgb24KittySubscribers,
+    );
+    if (downgradedLegacy &&
+        (shouldRequestKeyframe || session.pendingKeyframeSync)) {
+      _syncCasterControl(session, requestKeyframe: true);
+    }
   }
 
   void _fanOutSynchronizedFrame(
