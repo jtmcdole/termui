@@ -147,6 +147,10 @@ final class TerminalShaderHost extends StatefulWidget {
   /// falls back to `TuiAtlasPainter` (e.g. alongside ligatures).
   final RegionFallbackRenderer? regionFallbackRenderer;
 
+  /// Optional callback invoked post-frame whenever the host enters or exits
+  /// dynamic Canvas fallback from direct GPU terminal rendering.
+  final ValueChanged<bool>? onDirectFallbackChanged;
+
   /// Default maximum ambient shader animation frame rate (`null` = uncapped
   /// display vsync rate so 120–240+ Hz panels lock cleanly without half-skipped
   /// beat-frequency frames). Slow presets remain automatically throttled by
@@ -202,6 +206,7 @@ final class TerminalShaderHost extends StatefulWidget {
     this.watchdog,
     this.regionLayoutsProvider,
     this.regionFallbackRenderer,
+    this.onDirectFallbackChanged,
     this.mouseLogicalListenable,
     this.maxAmbientFps = defaultMaxAmbientFps,
     required this.child,
@@ -248,6 +253,19 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   bool _backgroundPostFrameScheduled = false;
   bool _backgroundDirty = true;
   bool _directFallbackActive = false;
+  bool _lastReportedDirectFallback = false;
+
+  void _notifyDirectFallbackIfChanged() {
+    final active = _directFallbackActive;
+    if (_lastReportedDirectFallback == active) return;
+    _lastReportedDirectFallback = active;
+    final cb = widget.onDirectFallbackChanged;
+    if (cb == null) return;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (mounted) cb(_directFallbackActive);
+    });
+  }
+
   bool _directFallbackScheduled = false;
   bool _canvasOnlyRecoveryProbeScheduled = false;
   bool _directPrepareInFlight = false;
@@ -1967,6 +1985,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       _directFallbackReason = _DirectFallbackReason.none;
       if (_directFallbackActive) {
         setState(_exitDirectFallback);
+        _notifyDirectFallbackIfChanged();
       }
     }
     _frameNotifier.notify();
@@ -1997,6 +2016,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
         _directFallbackActive = true;
       });
       _replaceDirectOutputImage(null);
+      _notifyDirectFallbackIfChanged();
       if (_hasActiveRegionSupport) {
         _regionFallbackDirty = true;
         _scheduleRegionFallbackRender();
@@ -2229,6 +2249,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     } else {
       _exitDirectFallback();
     }
+    _notifyDirectFallbackIfChanged();
     _frameNotifier.notify();
     return true;
   }
@@ -2247,6 +2268,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
 
   @override
   Widget build(BuildContext context) {
+    _notifyDirectFallbackIfChanged();
     if (_isDirectModeActive) {
       final logicalSize = widget.directLogicalSize!;
       return SizedBox.fromSize(
