@@ -415,9 +415,10 @@ final class KittyTextureUploadCache<T extends Object> {
     if (width <= 0 || height <= 0) return null;
     if (quad.rawPixelFormat == KittyImageData.formatRgb24) {
       final raw = quad.rawRgbaPixels;
-      if (raw == null || raw.length < width * height * 3) return null;
+      if (raw == null || width > (raw.length ~/ 3) ~/ height) return null;
       return (width: width, height: height, rgbaBytes: null, rgbBytes: raw);
     }
+    if (quad.rawPixelFormat != KittyImageData.formatRgba32) return null;
     final validBytes = _validatedRawRgbaBytes(quad);
     if (validBytes == null) return null;
     return (
@@ -802,10 +803,10 @@ final class FlutterGpuShaderBackend
   gpu.Shader? _directAtlasFragmentShader;
   gpu.UniformSlot? _directAtlasUniformSlot;
   static const int _minGpuRgb24UnpackPixels = 4096;
-  static const int _rgb24StagingRingLength = 4;
   static const int _kittyRecycleSafeFrameDelay = 3;
   static const int _kittyRecycleMaxEntries = 4;
   static const int _kittyRecycleMaxBytes = 128 * 1024 * 1024;
+  static const int _rgb24StagingRecycleMaxBytes = 96 * 1024 * 1024;
 
   gpu.UniformSlot? _directAtlasSamplerSlot;
   gpu.RenderPipeline? _directAtlasPipeline;
@@ -814,11 +815,12 @@ final class FlutterGpuShaderBackend
   gpu.UniformSlot? _rgb24UnpackUniformSlot;
   gpu.UniformSlot? _rgb24UnpackSamplerSlot;
   final Float32List _rgb24DimsScratch = Float32List(4);
-  final GpuKeyedPool<(int, int, int), gpu.Texture> _rgb24StagingPool =
-      GpuKeyedPool<(int, int, int), gpu.Texture>(
-        maxEntries: _rgb24StagingRingLength,
+  final KittyTextureRecyclePool<gpu.Texture> _rgb24StagingRecyclePool =
+      KittyTextureRecyclePool<gpu.Texture>(
+        safeFrameDelay: _kittyRecycleSafeFrameDelay,
+        maxEntries: _kittyRecycleMaxEntries,
+        maxBytes: _rgb24StagingRecycleMaxBytes,
       );
-  int _rgb24StagingSlot = 0;
   final KittyTextureRecyclePool<gpu.Texture> _kittyTextureRecyclePool =
       KittyTextureRecyclePool<gpu.Texture>(
         safeFrameDelay: _kittyRecycleSafeFrameDelay,
@@ -940,6 +942,7 @@ final class FlutterGpuShaderBackend
     if (_uploadedKittyTextures.capacity < prevMaxImages ||
         (prevMaxBytes != null && maxBytes < prevMaxBytes)) {
       _kittyTextureRecyclePool.clear();
+      _rgb24StagingRecyclePool.clear();
     }
   }
 
@@ -1341,8 +1344,7 @@ final class FlutterGpuShaderBackend
     _rgb24UnpackUniformSlot = null;
     _rgb24UnpackSamplerSlot = null;
     _rgb24UnpackLibrary = null;
-    _rgb24StagingPool.clear();
-    _rgb24StagingSlot = 0;
+    _rgb24StagingRecyclePool.clear();
     _kittyTextureRecyclePool.clear();
     _kittyTextureMeta.clear();
     _directUnitQuadBuffer = null;
@@ -1627,19 +1629,21 @@ final class FlutterGpuShaderBackend
         : 0;
     try {
       final packed = packRgb24ForGpuStaging(width, height, rgbBytes);
-      final slot = _rgb24StagingSlot;
-      _rgb24StagingSlot = (slot + 1) % _rgb24StagingRingLength;
-      final stagingTex = _rgb24StagingPool.obtain(
-        (slot, packed.packedWidth, packed.packedHeight),
-        () => _context.createTexture(
-          gpu.StorageMode.hostVisible,
-          packed.packedWidth,
-          packed.packedHeight,
-          format: gpu.PixelFormat.r8g8b8a8UNormInt,
-          enableRenderTargetUsage: false,
-          enableShaderReadUsage: true,
-        ),
-      )..overwrite(packed.bytes);
+      final stagingTex =
+          (_rgb24StagingRecyclePool.acquire(
+                  packed.packedWidth,
+                  packed.packedHeight,
+                  isDevicePrivate: false,
+                ) ??
+                _context.createTexture(
+                  gpu.StorageMode.hostVisible,
+                  packed.packedWidth,
+                  packed.packedHeight,
+                  format: gpu.PixelFormat.r8g8b8a8UNormInt,
+                  enableRenderTargetUsage: false,
+                  enableShaderReadUsage: true,
+                ))
+            ..overwrite(packed.bytes);
       final dstTex =
           _kittyTextureRecyclePool.acquire(
             width,
@@ -1681,6 +1685,12 @@ final class FlutterGpuShaderBackend
       pass.bindTexture(samplerSlot, stagingTex, sampler: _nearestClampSampler);
       pass.draw(6);
       cmd.submit();
+      _rgb24StagingRecyclePool.retire(
+        stagingTex,
+        width: packed.packedWidth,
+        height: packed.packedHeight,
+        isDevicePrivate: false,
+      );
       _kittyTextureMeta[dstTex] = (
         width: width,
         height: height,
@@ -1781,6 +1791,7 @@ final class FlutterGpuShaderBackend
     _uniformBumpAllocator.advanceFrame();
     _auxQuadBumpAllocator.advanceFrame();
     _kittyTextureRecyclePool.advanceEpoch();
+    _rgb24StagingRecyclePool.advanceEpoch();
   }
 
   ui.Image? _executeDirectSurfaceRender({

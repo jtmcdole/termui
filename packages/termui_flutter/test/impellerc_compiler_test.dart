@@ -2278,6 +2278,30 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(largeOdd.packedWidth, equals(8192));
       expect(largeOdd.packedShift, equals(13));
       expect(largeOdd.packedHeight, lessThanOrEqualTo(8192));
+
+      // Medium odd dimensions (2365x2365 -> totalTexels > 2048^2) select shift 12.
+      final medOdd = FlutterGpuShaderBackend.packRgb24ForGpuStaging(
+        2365,
+        2365,
+        Uint8List(2365 * 2365 * 3),
+      );
+      expect(medOdd.packedWidth, equals(4096));
+      expect(medOdd.packedShift, equals(12));
+      expect(medOdd.packedHeight, lessThanOrEqualTo(4096));
+
+      // Odd width whose totalBytes exactly fills packedWidth * packedHeight * 4
+      // takes the zero-copy sublistView branch (1x8192x3 = 24576 = 2048x3x4).
+      final exactOddBytes = Uint8List(8192 * 3);
+      final exactOdd = FlutterGpuShaderBackend.packRgb24ForGpuStaging(
+        1,
+        8192,
+        exactOddBytes,
+      );
+      expect(exactOdd.packedWidth, equals(2048));
+      expect(exactOdd.packedHeight, equals(3));
+      expect(exactOdd.packedShift, equals(11));
+      exactOddBytes[0] = 0x5A;
+      expect(exactOdd.bytes.getUint8(0), equals(0x5A));
     });
 
     test('KittyTextureUploadCache resolves image-less formatRgb24 quads via uploadRawRgb24 and slot eviction', () {
@@ -2377,6 +2401,42 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         },
       );
       expect(cpuRes, equals(const <String>['cpu-expanded']));
+
+      // Truncated formatRgb24 payload must return null without calling upload callbacks.
+      final shortQuad = makeRgbQuad(Object(), Uint8List(4 * 2 * 3 - 1));
+      expect(
+        cpuCache.resolveQuads(
+          <GpuKittyQuad>[shortQuad],
+          uploadRawRgba: (_, _, _) => 'unexpected',
+          uploadRawRgb24: (_, _, _) => 'unexpected',
+        ),
+        isNull,
+      );
+
+      // Non-RGBA32/non-RGB24 rawPixelFormat (such as formatPng = 100) must be rejected.
+      final pngQuad = GpuKittyQuad(
+        rawRgbaPixels: Uint8List(4 * 2 * 4),
+        rawPixelFormat: 100,
+        pixelWidth: 4,
+        pixelHeight: 2,
+        rawPixelCacheKey: Object(),
+        dstX: 0,
+        dstY: 0,
+        dstWidth: 4,
+        dstHeight: 2,
+        u0: 0,
+        v0: 0,
+        u1: 1,
+        v1: 1,
+      );
+      expect(
+        cpuCache.resolveQuads(
+          <GpuKittyQuad>[pngQuad],
+          uploadRawRgba: (_, _, _) => 'unexpected',
+          uploadRawRgb24: (_, _, _) => 'unexpected',
+        ),
+        isNull,
+      );
     });
 
     test('impellerc compiles GpuAtlasShaders RGB24 unpack vertex and fragment bundle', () async {
