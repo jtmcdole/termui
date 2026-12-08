@@ -410,13 +410,26 @@ void _expectImageDataEqual(
   );
   expect(remote.gridCols, equals(local.gridCols), reason: '$label gridCols');
   expect(remote.gridRows, equals(local.gridRows), reason: '$label gridRows');
-  expect(remote.format, equals(local.format), reason: '$label format');
+  // Wire v10 casts RGB24 (f=24) images as RGBA32 (f=32) for backwards
+  // compatibility with older viewers.
+  final expectedRemoteFormat = local.format == tui.KittyImageData.formatRgb24
+      ? tui.KittyImageData.formatRgba32
+      : local.format;
+  expect(remote.format, equals(expectedRemoteFormat), reason: '$label format');
   expect(remote.version, equals(local.version), reason: '$label version');
-  expect(
-    remote.rgbaPixels,
-    equals(local.rgbaPixels),
-    reason: '$label rgbaPixels',
-  );
+  if (local.format == tui.KittyImageData.formatRgb24) {
+    expect(
+      remote.rgbaPixels,
+      equals(local.toRgba32Bytes()),
+      reason: '$label rgbaPixels (RGB24 expanded to RGBA32 over wire v10)',
+    );
+  } else {
+    expect(
+      remote.rgbaPixels,
+      equals(local.rgbaPixels),
+      reason: '$label rgbaPixels',
+    );
+  }
 }
 
 void _expectAnimationStateEqual(
