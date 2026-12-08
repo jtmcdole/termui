@@ -522,7 +522,12 @@ final class SessionRegistry {
     )) {
       return false;
     }
-    _fanOutSynchronizedFrame(session, rawFrame);
+    final rgb24Only = BufferFrameCodec.isRgb24KittyChunkOrStateFrame(rawFrame);
+    _fanOutSynchronizedFrame(
+      session,
+      rawFrame,
+      targets: rgb24Only ? session.rgb24KittySubscribers : null,
+    );
     if (session.pendingControlSync) {
       _syncCasterControl(session);
     }
@@ -530,7 +535,7 @@ final class SessionRegistry {
   }
 
   /// Validates and forwards a raw `0x1E` [KittyStateFrame] from [caster] to
-  /// synchronized v10 subscribers zero-copy, downgrading pressured subscribers
+  /// synchronized v10+ subscribers zero-copy, downgrading pressured subscribers
   /// to awaiting a keyframe.
   bool forwardCasterKittyStateBytes(CasterPeer caster, Uint8List rawFrame) {
     final session = _lookupCasterSession(caster);
@@ -542,10 +547,13 @@ final class SessionRegistry {
     )) {
       return false;
     }
+    final rgb24Only = BufferFrameCodec.isRgb24KittyChunkOrStateFrame(rawFrame);
     _fanOutSynchronizedFrame(
       session,
       rawFrame,
-      targets: session.kittyStateSubscribers,
+      targets: rgb24Only
+          ? session.rgb24KittySubscribers
+          : session.kittyStateSubscribers,
     );
     if (session.pendingControlSync) {
       _syncCasterControl(session);
@@ -705,6 +713,9 @@ final class SessionRegistry {
     if (client.protocolVersion >= BufferFrameCodec.kittyStateProtocolVersion) {
       session.kittyStateSubscribers.add(client);
     }
+    if (client.protocolVersion >= BufferFrameCodec.rgb24KittyProtocolVersion) {
+      session.rgb24KittySubscribers.add(client);
+    }
     final newlyAwaitingKeyframe = session.awaitingKeyframe.add(client);
     client._subscriptions.add(frame.sessionId);
     final viewportChanged =
@@ -796,11 +807,24 @@ final class SessionRegistry {
 
   bool _syncSubscriberCountToCaster(_LiveSession session) {
     final count = session.subscribers.length;
-    if (session.lastSentSubscriberCount == count) return true;
+    final allowRgb24 =
+        session.caster.protocolVersion >=
+            BufferFrameCodec.rgb24KittyProtocolVersion &&
+        count > 0 &&
+        session.rgb24KittySubscribers.length == count;
+    if (session.lastSentSubscriberCount == count &&
+        session.lastSentAllowRgb24Kitty == allowRgb24) {
+      return true;
+    }
     if (session.caster._drainAndCheckOutboundPressure()) return false;
     session.lastSentSubscriberCount = count;
+    session.lastSentAllowRgb24Kitty = allowRgb24;
     session.caster.sendMessage(
-      SubscriberCountFrame(sessionId: session.id, subscriberCount: count),
+      SubscriberCountFrame(
+        sessionId: session.id,
+        subscriberCount: count,
+        allowRgb24Kitty: allowRgb24,
+      ),
     );
     return true;
   }
@@ -848,6 +872,7 @@ final class SessionRegistry {
     session.subscriberViewports.remove(client);
     session.shaderSubscribers.remove(client);
     session.kittyStateSubscribers.remove(client);
+    session.rgb24KittySubscribers.remove(client);
     session.awaitingKeyframe.remove(client);
     session.scrollbackRequests.removeWhere(
       (_, entry) => identical(entry.client, client),
@@ -1614,6 +1639,7 @@ final class _LiveSession {
   int? requestedCols;
   int? requestedRows;
   int? lastSentSubscriberCount;
+  bool? lastSentAllowRgb24Kitty;
   int? lastSentRequestedCols;
   int? lastSentRequestedRows;
   bool pendingControlSync = false;
@@ -1624,6 +1650,7 @@ final class _LiveSession {
   final Set<ClientPeer> subscribers = {};
   final Set<ClientPeer> shaderSubscribers = {};
   final Set<ClientPeer> kittyStateSubscribers = {};
+  final Set<ClientPeer> rgb24KittySubscribers = {};
   final Map<ClientPeer, ({int cols, int rows})> subscriberViewports = {};
   final Set<ClientPeer> awaitingKeyframe = {};
   final Map<int, _PendingScrollbackRequest> scrollbackRequests = {};
@@ -1660,6 +1687,7 @@ final class _LiveSession {
 
   void resetSentControlStateForTakeover() {
     lastSentSubscriberCount = null;
+    lastSentAllowRgb24Kitty = null;
     lastSentRequestedCols = null;
     lastSentRequestedRows = null;
     pendingControlSync = false;

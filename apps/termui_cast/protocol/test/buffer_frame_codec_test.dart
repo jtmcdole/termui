@@ -1514,12 +1514,175 @@ void main() {
     );
 
     test(
-      'protocol v10 validates resumeToken, SessionCloseReason, RenameSessionFrame, and hostile titles',
+      'protocol v11 validates resumeToken, SessionCloseReason, RenameSessionFrame, RGB24 gating, and hostile titles',
       () {
-        check(BufferFrameCodec.protocolVersion).equals(10);
-        check(BufferFrameCodec.legacyProtocolVersion).equals(9);
+        check(BufferFrameCodec.protocolVersion).equals(11);
+        check(BufferFrameCodec.legacyProtocolVersion).equals(10);
         check(BufferFrameCodec.shaderProtocolVersion).equals(9);
+        check(BufferFrameCodec.kittyStateProtocolVersion).equals(10);
+        check(BufferFrameCodec.rgb24KittyProtocolVersion).equals(11);
         const sessionId = SessionId('sess-v3');
+
+        // SubscriberCountFrame round-trips allowRgb24Kitty on v11 and omits
+        // the flags byte on legacy v10.
+        final v11SubCount = BufferFrameCodec.encode(
+          const SubscriberCountFrame(
+            sessionId: sessionId,
+            subscriberCount: 2,
+            allowRgb24Kitty: true,
+          ),
+        );
+        final decodedV11SubCount =
+            BufferFrameCodec.decode(v11SubCount) as SubscriberCountFrame;
+        check(decodedV11SubCount.subscriberCount).equals(2);
+        check(decodedV11SubCount.allowRgb24Kitty).isTrue();
+
+        final badSubFlags = Uint8List.fromList([...v11SubCount]);
+        badSubFlags[badSubFlags.length - 1] = 0x02;
+        check(
+          () => BufferFrameCodec.decode(badSubFlags),
+        ).throws<ProtocolFormatException>();
+
+        final v10SubCount = BufferFrameCodec.encode(
+          const SubscriberCountFrame(
+            sessionId: sessionId,
+            subscriberCount: 2,
+            allowRgb24Kitty: true,
+          ),
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+        );
+        check(v10SubCount.length).equals(v11SubCount.length - 1);
+        final decodedV10SubCount =
+            BufferFrameCodec.decode(v10SubCount) as SubscriberCountFrame;
+        check(decodedV10SubCount.subscriberCount).equals(2);
+        check(decodedV10SubCount.allowRgb24Kitty).isFalse();
+
+        // format=24 RGB24 Kitty payloads round-trip on v11 and are rejected on
+        // legacy v10 across inline snapshots, 0x1B chunks, and 0x1E animation
+        // frame chunks.
+        final rgb24 = Uint8List.fromList(const <int>[
+          10, 20, 30, 40, 50, 60, //
+          70, 80, 90, 100, 110, 120,
+        ]);
+        final rgbChunk = KittyImageChunkFrame(
+          sessionId: sessionId,
+          imageId: 404,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          gridCols: 1,
+          gridRows: 1,
+          format: 24,
+          totalDecodedBytes: rgb24.length,
+          totalWireBytes: rgb24.length,
+          chunkIndex: 0,
+          chunkCount: 1,
+          data: rgb24,
+        );
+        final v11RgbChunkWire = BufferFrameCodec.encode(rgbChunk);
+        check(
+          BufferFrameCodec.inspectRelayKittyChunkFrame(
+            v11RgbChunkWire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+          ),
+        ).isTrue();
+        check(
+          BufferFrameCodec.isRgb24KittyChunkOrStateFrame(v11RgbChunkWire),
+        ).isTrue();
+        final decodedRgbChunk =
+            BufferFrameCodec.decode(v11RgbChunkWire) as KittyImageChunkFrame;
+        check(decodedRgbChunk.format).equals(24);
+        check(decodedRgbChunk.data).deepEquals(rgb24);
+
+        check(
+          () => BufferFrameCodec.encode(
+            rgbChunk,
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        ).throws<ProtocolFormatException>();
+        final spoofedV10RgbChunk = Uint8List.fromList([
+          BufferFrameCodec.legacyProtocolVersion,
+          ...v11RgbChunkWire.sublist(1),
+        ]);
+        check(
+          () => BufferFrameCodec.decode(spoofedV10RgbChunk),
+        ).throws<ProtocolFormatException>();
+        check(
+          () => BufferFrameCodec.inspectRelayKittyChunkFrame(
+            spoofedV10RgbChunk,
+            expectedSession: sessionId,
+          ),
+        ).throws<ProtocolFormatException>();
+
+        final rgbAnim = KittyStateFrame(
+          sessionId: sessionId,
+          payload: CastKittyAnimationFrameChunk(
+            imageId: 405,
+            frameNumber: 2,
+            gapMs: 16,
+            pixelWidth: 2,
+            pixelHeight: 2,
+            gridCols: 1,
+            gridRows: 1,
+            format: 24,
+            totalDecodedBytes: rgb24.length,
+            totalWireBytes: rgb24.length,
+            chunkIndex: 0,
+            chunkCount: 1,
+            data: rgb24,
+          ),
+        );
+        final v11RgbAnimWire = BufferFrameCodec.encode(rgbAnim);
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            v11RgbAnimWire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+          ),
+        ).isTrue();
+        check(
+          BufferFrameCodec.isRgb24KittyChunkOrStateFrame(v11RgbAnimWire),
+        ).isTrue();
+        check(
+          () => BufferFrameCodec.encode(
+            rgbAnim,
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        ).throws<ProtocolFormatException>();
+
+        final rgbSnap = BufferSnapshotFrame(
+          snapshot: BufferSnapshot(
+            sessionId: sessionId,
+            seq: 1,
+            cols: 1,
+            rows: 1,
+            cursor: CursorState.origin,
+            modes: TerminalModes.defaults,
+            characters: const <String>[' '],
+            attributes: Uint32List(3),
+            kittyImages: <KittyImagePayload>[
+              KittyImagePayload(
+                imageId: 406,
+                pixelWidth: 2,
+                pixelHeight: 2,
+                gridCols: 1,
+                gridRows: 1,
+                format: 24,
+                bytes: rgb24,
+              ),
+            ],
+          ),
+        );
+        final v11RgbSnapWire = BufferFrameCodec.encode(rgbSnap);
+        final decodedRgbSnap =
+            BufferFrameCodec.decode(v11RgbSnapWire) as BufferSnapshotFrame;
+        check(decodedRgbSnap.snapshot.kittyImages!.single.format).equals(24);
+        check(
+          () => BufferFrameCodec.encode(
+            rgbSnap,
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        ).throws<ProtocolFormatException>();
 
         // Default RegisterSessionFrame resumeToken is 16 zero bytes.
         final defaultReg = RegisterSessionFrame(

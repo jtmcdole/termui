@@ -159,13 +159,48 @@ void main() {
         ).isTrue();
         await pumpEventQueue();
 
-        // Synchronized v10 subscriber receives the exact same Uint8List references zero-copy.
+        // Synchronized v11 subscriber receives the exact same Uint8List references zero-copy.
         check(v10Received).length.equals(2);
         check(identical(v10Received[0], rawAnim)).isTrue();
         check(identical(v10Received[1], rawPlayback)).isTrue();
 
-        // Awaiting-keyframe v10 subscriber and v9 subscriber receive zero 0x1E frames.
+        // Synchronized legacy v10 subscriber also supports 0x1E KittyStateFrame
+        // (adapted to wire version 10), while awaiting-keyframe subscriber gets none.
         check(v10AwaitingReceived).isEmpty();
+        check(v9Received).length.equals(2);
+        check(v9Received[0][0]).equals(BufferFrameCodec.legacyProtocolVersion);
+
+        // However, v11-only format=24 RGB24 0x1E animation chunks are filtered
+        // strictly to v11+ subscribers and never delivered to v10 subscribers.
+        v10Received.clear();
+        v9Received.clear();
+        final rgb24 = Uint8List.fromList(const <int>[1, 2, 3, 4, 5, 6]);
+        final rawRgb24Anim = BufferFrameCodec.encode(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 42,
+              frameNumber: 2,
+              gapMs: 16,
+              pixelWidth: 2,
+              pixelHeight: 1,
+              gridCols: 1,
+              gridRows: 1,
+              format: 24,
+              totalDecodedBytes: rgb24.length,
+              totalWireBytes: rgb24.length,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: rgb24,
+            ),
+          ),
+        );
+        check(
+          registry.forwardCasterKittyStateBytes(caster, rawRgb24Anim),
+        ).isTrue();
+        await pumpEventQueue();
+        check(v10Received).length.equals(1);
+        check(identical(v10Received.single, rawRgb24Anim)).isTrue();
         check(v9Received).isEmpty();
 
         // Unsubscribing v10Client removes it from kittyStateSubscribers.
@@ -272,7 +307,7 @@ void main() {
             ),
         ];
         check(v9Messages.whereType<BufferSnapshotFrame>()).length.equals(1);
-        check(v9Messages.whereType<KittyStateFrame>()).isEmpty();
+        check(v9Messages.whereType<KittyStateFrame>()).length.equals(2);
         check(v9Messages.whereType<BellFrame>()).length.equals(1);
       },
     );
@@ -395,15 +430,33 @@ void main() {
         await pumpEventQueue();
         v10Raw.clear();
 
-        // v9 caster attempts to send a spoofed v9-tagged 0x1E frame.
-        final v10Frame = BufferFrameCodec.encode(
-          _samplePlaybackFrame(sessionId),
+        // Legacy v10 caster attempts to send a v11-only format=24 RGB24 0x1E frame.
+        final rgb24 = Uint8List.fromList(const <int>[1, 2, 3, 4, 5, 6]);
+        final v11RgbFrame = BufferFrameCodec.encode(
+          KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationFrameChunk(
+              imageId: 42,
+              frameNumber: 2,
+              gapMs: 16,
+              pixelWidth: 2,
+              pixelHeight: 1,
+              gridCols: 1,
+              gridRows: 1,
+              format: 24,
+              totalDecodedBytes: rgb24.length,
+              totalWireBytes: rgb24.length,
+              chunkIndex: 0,
+              chunkCount: 1,
+              data: rgb24,
+            ),
+          ),
         );
-        final spoofedV9Frame = Uint8List.fromList([
+        final spoofedV10RgbFrame = Uint8List.fromList([
           BufferFrameCodec.legacyProtocolVersion,
-          ...v10Frame.sublist(1),
+          ...v11RgbFrame.sublist(1),
         ]);
-        casterPipe.local.sink.add(spoofedV9Frame);
+        casterPipe.local.sink.add(spoofedV10RgbFrame);
         await pumpEventQueue();
 
         check(closeCodes).deepEquals([1008]);

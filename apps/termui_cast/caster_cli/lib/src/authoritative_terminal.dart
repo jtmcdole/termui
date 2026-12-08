@@ -124,6 +124,23 @@ final class AuthoritativeTerminal {
   void Function(String selection)? _prevOnClipboardReadBlocked;
   final _ShaderSyncState _shaderSync = _ShaderSyncState();
   final _KittyStateSync _kittyStateSync = _KittyStateSync();
+  bool _allowRgb24Kitty = false;
+
+  /// Whether the relay has negotiated protocol v11+ native `format=24` RGB24
+  /// Kitty transmission for all active subscribers.
+  bool get allowRgb24Kitty => _allowRgb24Kitty;
+
+  /// Updates whether `format=24` RGB24 Kitty frames may be emitted natively
+  /// (`true`) or must be expanded to v10-compatible `format=32` RGBA32
+  /// (`false`).
+  void setAllowRgb24Kitty(bool value) {
+    if (_allowRgb24Kitty == value) return;
+    _allowRgb24Kitty = value;
+    _kittyStateSync.allowRgb24Kitty = value;
+    _preparedChunkWire.clear();
+    _pendingKittyChunks.clear();
+    _skippedOversizedData.clear();
+  }
 
   late int _shadowCols;
   late int _shadowRows;
@@ -1173,11 +1190,14 @@ final class AuthoritativeTerminal {
     if (cached != null && identical(cached.data, data)) {
       return cached;
     }
-    final wireData = _normalizeWireKittyImage(data);
+    final wireData = _normalizeWireKittyImage(
+      data,
+      allowRgb24Kitty: _allowRgb24Kitty,
+    );
     final raw = wireData.rgbaPixels;
     var encoding = KittyChunkEncoding.raw;
     var wireBytes = raw;
-    if (wireData.format == 32) {
+    if (wireData.format == 32 || wireData.format == 24) {
       final compressed = BufferFrameCodec.compressKittyBytes(raw);
       if (compressed.length < raw.length) {
         encoding = KittyChunkEncoding.deflateRaw;
@@ -1261,7 +1281,10 @@ final class AuthoritativeTerminal {
     required int remainingBudget,
     required bool syncTracking,
   }) {
-    final wireData = _normalizeWireKittyImage(data);
+    final wireData = _normalizeWireKittyImage(
+      data,
+      allowRgb24Kitty: _allowRgb24Kitty,
+    );
     final wireBytes = KittyImagePayload.estimateWireBytes(wireData);
     if (wireBytes > _maxInlineImageBytes) {
       _stageKittyChunk(id, data);
@@ -1382,7 +1405,10 @@ final class AuthoritativeTerminal {
       final data = registry.lookupImage(id);
       if (data == null || identical(_syncedKittyData[id], data)) continue;
       if (!_acceptOrSkipKittyData(id, data)) continue;
-      final wireData = _normalizeWireKittyImage(data);
+      final wireData = _normalizeWireKittyImage(
+        data,
+        allowRgb24Kitty: _allowRgb24Kitty,
+      );
       final wireBytes = KittyImagePayload.estimateWireBytes(wireData);
       if (wireBytes > _maxInlineImageBytes) {
         final consumed = _stageChunkUpsert(
@@ -1447,7 +1473,9 @@ final class AuthoritativeTerminal {
     // completes; skip them quietly without caching or emitting a warning.
     if (data.rgbaPixels.isEmpty) return false;
     if (identical(_skippedOversizedData[id], data)) return false;
-    if (_canEncodeKittyImage(id, data)) return true;
+    if (_canEncodeKittyImage(id, data, allowRgb24Kitty: _allowRgb24Kitty)) {
+      return true;
+    }
     _skippedOversizedData[id] = data;
     _cancelKittyChunk(id);
     final wireBytes = KittyImagePayload.estimateWireBytes(data);
@@ -1468,7 +1496,11 @@ final class AuthoritativeTerminal {
     0x0A,
   ];
 
-  static bool _canEncodeKittyImage(int id, KittyImageData data) {
+  static bool _canEncodeKittyImage(
+    int id,
+    KittyImageData data, {
+    bool allowRgb24Kitty = false,
+  }) {
     if (id <= 0 || id > 0xFFFFFFFF) return false;
     final w = data.pixelWidth;
     final h = data.pixelHeight;
@@ -1492,17 +1524,24 @@ final class AuthoritativeTerminal {
     return switch (data.format) {
       24 =>
         byteLen == w * h * 3 &&
-            w * h * 4 <= BufferFrameCodec.maxKittyImageBytes,
+            (allowRgb24Kitty ||
+                w * h * 4 <= BufferFrameCodec.maxKittyImageBytes),
       32 => byteLen == w * h * 4,
       100 => _hasValidPngHeader(data.rgbaPixels, w, h),
       _ => false,
     };
   }
 
-  /// Normalizes `format=24` RGB24 images to `format=32` RGBA32 so wire v9/v10
-  /// relays and clients receive a supported pixel format.
-  static KittyImageData _normalizeWireKittyImage(KittyImageData data) {
-    if (data.format != KittyImageData.formatRgb24) return data;
+  /// Normalizes `format=24` RGB24 images to `format=32` RGBA32 when
+  /// [allowRgb24Kitty] is `false` so legacy v10 relays and clients receive a
+  /// supported pixel format.
+  static KittyImageData _normalizeWireKittyImage(
+    KittyImageData data, {
+    required bool allowRgb24Kitty,
+  }) {
+    if (allowRgb24Kitty || data.format != KittyImageData.formatRgb24) {
+      return data;
+    }
     final rgba = data.toRgba32Bytes();
     if (rgba == null) return data;
     return KittyImageData(
@@ -2193,6 +2232,7 @@ final class _ChunkedAnimationFrameOp extends _PendingKittyStateOp {
 }
 
 final class _KittyStateSync {
+  bool allowRgb24Kitty = false;
   int _lastRevision = -1;
   final Map<int, _SyncedAnimation> _syncedAnimations =
       <int, _SyncedAnimation>{};
@@ -2518,17 +2558,24 @@ final class _KittyStateSync {
     void Function(String message)? onLog,
   }) {
     final data = frame.imageData;
-    if (!AuthoritativeTerminal._canEncodeKittyImage(imageId, data)) {
+    if (!AuthoritativeTerminal._canEncodeKittyImage(
+      imageId,
+      data,
+      allowRgb24Kitty: allowRgb24Kitty,
+    )) {
       onLog?.call(
         'Skipping Kitty animation frame id=$imageId r=${frame.frameNumber}: exceeds 16 MiB limit or invalid payload',
       );
       return;
     }
-    final wireData = AuthoritativeTerminal._normalizeWireKittyImage(data);
+    final wireData = AuthoritativeTerminal._normalizeWireKittyImage(
+      data,
+      allowRgb24Kitty: allowRgb24Kitty,
+    );
     final raw = wireData.rgbaPixels;
     var encoding = KittyChunkEncoding.raw;
     var wireBytes = raw;
-    if (wireData.format == 32) {
+    if (wireData.format == 32 || wireData.format == 24) {
       final compressed = BufferFrameCodec.compressKittyBytes(raw);
       if (compressed.length < raw.length) {
         encoding = KittyChunkEncoding.deflateRaw;
