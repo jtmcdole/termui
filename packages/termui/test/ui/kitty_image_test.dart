@@ -732,5 +732,102 @@ void main() {
         );
       },
     );
+
+    test(
+      'KittyImageData.toRgba32Bytes returns null on overflowing pixel dimensions',
+      () {
+        final overflowRgb24 = KittyImageData(
+          imageId: 1,
+          pixelWidth: 0x100000000,
+          pixelHeight: 0x80000000,
+          rgbaPixels: Uint8List.fromList(const <int>[1, 2, 3]),
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        expect(overflowRgb24.toRgba32Bytes(), isNull);
+
+        final overflowRgba32 = KittyImageData(
+          imageId: 2,
+          pixelWidth: 0x40000000,
+          pixelHeight: 0x100000000,
+          rgbaPixels: Uint8List.fromList(const <int>[1, 2, 3, 4]),
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgba32,
+        );
+        expect(overflowRgba32.toRgba32Bytes(), isNull);
+      },
+    );
+
+    test(
+      'formatRgb24 toApcSequence(compress: true) emits f=24,o=z and Renderer re-emits on format change',
+      () {
+        final rgb = KittyImageData(
+          imageId: 90,
+          pixelWidth: 2,
+          pixelHeight: 1,
+          rgbaPixels: Uint8List.fromList(const <int>[10, 20, 30, 40, 50, 60]),
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        expect(rgb.toApcSequence(compress: true), contains('f=24,o=z'));
+
+        final rgba = KittyImageData(
+          imageId: 90,
+          pixelWidth: 2,
+          pixelHeight: 1,
+          rgbaPixels: Uint8List.fromList(const <int>[
+            10,
+            20,
+            30,
+            255,
+            40,
+            50,
+            60,
+            255,
+          ]),
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgba32,
+        );
+
+        final sink = StringBuffer();
+        final renderer = Renderer(2, 1);
+        final registry = KittyImageRegistry()..registerImage(rgb);
+        final buf1 = Buffer(2, 1)
+          ..registerKittyRegistry(const Rect(0, 0, 2, 1), registry)
+          ..setAttributes(
+            0,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000000 | 90,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+        renderer.render(buf1, sink);
+        expect(sink.toString(), contains('i=90'));
+        expect(sink.toString(), contains('f=24'));
+
+        // Re-uploading the same imageId and dimensions with a different format
+        // must emit a new APC sequence.
+        sink.clear();
+        registry.registerImage(rgba);
+        final buf2 = Buffer(2, 1)
+          ..registerKittyRegistry(const Rect(0, 0, 2, 1), registry)
+          ..setAttributes(
+            0,
+            0,
+            char: kittyPlaceholderCell(0, 0),
+            fg: 0xFF000000 | 90,
+            bg: 0xFF000000,
+            modifiers: Modifier.kittyPlaceholder,
+          );
+        renderer.render(buf2, sink);
+        expect(sink.toString(), contains('i=90'));
+        expect(sink.toString(), contains('f=32'));
+      },
+    );
   });
 }

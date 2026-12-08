@@ -1546,6 +1546,62 @@ void main() {
       final pngQuad = pngBatch.kittyQuads.single;
       expect(pngQuad.rawRgbaPixels, isNull);
       expect(pngQuad.cacheSlot, equals((registry, 9)));
+
+      // 5. RGB24 format (f=24) resolves rawRgbaPixels from kittyDecodedRgba.
+      final rgb24 = Uint8List.fromList(List<int>.filled(8 * 4 * 3, 120));
+      final expandedRgba = KittyImageData.expandRgb24ToRgba32(rgb24, 8 * 4);
+      final rgbData = KittyImageData(
+        imageId: 10,
+        pixelWidth: 8,
+        pixelHeight: 4,
+        rgbaPixels: rgb24,
+        gridCols: 2,
+        gridRows: 1,
+        format: KittyImageData.formatRgb24,
+      );
+      registry.registerImage(rgbData);
+      final rgbStaged = StagingBufferSet()
+        ..ensureGridCapacity(2, 2)
+        ..addFallbackCell(
+          char: kittyPlaceholderCell(0, 0),
+          gridCol: 0,
+          gridRow: 0,
+          modifiers: Modifier.kittyPlaceholder,
+          fgArgb: 0xFF000000 | 10,
+          bgArgb: 0xFF000000,
+          resolvedFg: 0xFF000000 | 10,
+          x: 0.0,
+          y: 0.0,
+          w: 10.0,
+          h: 20.0,
+        );
+      final rgbBuf = Buffer(2, 2)
+        ..registerKittyRegistry(const tui_geo.Rect(0, 0, 2, 2), registry);
+      final rgbBatch = GpuAtlasBatchBuilder().build(
+        staged: rgbStaged,
+        buffer: rgbBuf,
+        logicalSize: const ui.Size(20.0, 40.0),
+        devicePixelRatio: 1.0,
+        cellWidth: 10.0,
+        cellHeight: 20.0,
+        atlasPhysWidth: 128.0,
+        atlasPhysHeight: 128.0,
+        fgScaleBlock: 1.0,
+        overhangFgPhysical: 0.0,
+        overhangFgLogical: 0.0,
+        defaultBackgroundArgb: 0x00000000,
+        stagingGeneration: 2,
+        kittyImages: <KittyImageData, ui.Image>{rgbData: pngImg},
+        kittyImagesById: <(KittyImageRegistry, int), ui.Image>{
+          (registry, 10): pngImg,
+        },
+        kittyDecodedRgba: <KittyImageData, Uint8List>{rgbData: expandedRgba},
+      );
+      expect(rgbBatch.kittyQuads, hasLength(1));
+      expect(
+        identical(rgbBatch.kittyQuads.single.rawRgbaPixels, expandedRgba),
+        isTrue,
+      );
     });
   });
 }

@@ -2770,12 +2770,13 @@ final class KittyApcHandler {
 
   static bool _isValidRgbaFrameData(KittyImageData data) {
     if (data.pixelWidth <= 0 || data.pixelHeight <= 0) return false;
-    final totalPixels = data.pixelWidth * data.pixelHeight;
     if (data.format == KittyImageData.formatRgba32) {
-      return data.rgbaPixels.length >= totalPixels * 4;
+      return data.pixelWidth <=
+          (data.rgbaPixels.length ~/ 4) ~/ data.pixelHeight;
     }
     if (data.format == KittyImageData.formatRgb24) {
-      return data.rgbaPixels.length >= totalPixels * 3;
+      return data.pixelWidth <=
+          (data.rgbaPixels.length ~/ 3) ~/ data.pixelHeight;
     }
     return false;
   }

@@ -2609,5 +2609,82 @@ void _defineAuthoritativeTracerTests() {
         check(auth.hasPendingKittyChunks).isTrue();
       },
     );
+
+    test(
+      'normalizes format=24 RGB24 Kitty images to v10-compatible format=32 RGBA32 on inline and chunked wire frames',
+      () {
+        final rawVt = VirtualTerminal(width: 20, height: 10);
+        final auth = AuthoritativeTerminal.wrapping(
+          rawVt,
+          sessionId: const SessionId('kitty-rgb24-wire-compat'),
+        );
+        addTearDown(() {
+          auth.dispose();
+          rawVt.dispose();
+        });
+        final registry = rawVt.imageRegistry;
+
+        // 1. Small inline RGB24 image -> normalized to format=32 RGBA32 in
+        //    snapshot and accepted by v9/v10 codec.
+        final smallRgb24 = Uint8List.fromList(const <int>[
+          10, 20, 30, // px 0
+          40, 50, 60, // px 1
+        ]);
+        final smallData = KittyImageData(
+          imageId: 501,
+          pixelWidth: 2,
+          pixelHeight: 1,
+          rgbaPixels: smallRgb24,
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        registry.registerImage(smallData);
+        final snapshot = auth.takeSnapshot();
+        final inlineImage = snapshot.kittyImages!.single.toImageData();
+        check(inlineImage.format).equals(KittyImageData.formatRgba32);
+        check(
+          inlineImage.rgbaPixels,
+        ).deepEquals(const <int>[10, 20, 30, 255, 40, 50, 60, 255]);
+        // Encodes cleanly on both v10 and legacy v9 wire versions.
+        check(
+          BufferFrameCodec.encode(
+            BufferSnapshotFrame(snapshot: snapshot),
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        ).isNotEmpty();
+
+        // 2. Large chunked RGB24 image -> normalized to format=32 RGBA32 on
+        //    KittyImageChunkFrame.
+        const largeW = 1100;
+        const largeH = 1000;
+        final largeRgb24 = Uint8List(largeW * largeH * 3)
+          ..fillRange(0, largeW * largeH * 3, 42);
+        registry.registerImage(
+          KittyImageData(
+            imageId: 502,
+            pixelWidth: largeW,
+            pixelHeight: largeH,
+            rgbaPixels: largeRgb24,
+            gridCols: 4,
+            gridRows: 2,
+            format: KittyImageData.formatRgb24,
+          ),
+        );
+        rawVt.writeString('x');
+        auth.takeNextFrame();
+        check(auth.hasPendingKittyChunks).isTrue();
+        final chunk = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
+        check(chunk).isNotNull();
+        check(chunk!.format).equals(KittyImageData.formatRgba32);
+        check(chunk.totalDecodedBytes).equals(largeW * largeH * 4);
+        check(
+          BufferFrameCodec.encode(
+            chunk,
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          ),
+        ).isNotEmpty();
+      },
+    );
   });
 }

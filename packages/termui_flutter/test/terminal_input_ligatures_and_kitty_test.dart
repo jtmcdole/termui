@@ -1303,6 +1303,44 @@ void main() {
         );
         expect(windowsPainter.kittyImages[windowsData], isNotNull);
         expect(windowsPainter.kittyDecodedRgba[windowsData], hasLength(64));
+
+        // Same platform policy applies to formatRgb24 raw decoding: Linux
+        // skips retaining expandedRgba while Windows keeps it for host-visible
+        // GPU texture uploads.
+        final rgbBytes = Uint8List.fromList(
+          List<int>.generate(4 * 4 * 3, (i) => (i * 17) & 0xFF),
+        );
+        final linuxRgb = KittyImageData(
+          imageId: 21,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: rgbBytes,
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        final linuxRgbPainter = await decodeOnPlatform(
+          TargetPlatform.linux,
+          linuxRgb,
+        );
+        expect(linuxRgbPainter.kittyImages[linuxRgb], isNotNull);
+        expect(linuxRgbPainter.kittyDecodedRgba, isEmpty);
+
+        final windowsRgb = KittyImageData(
+          imageId: 22,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: rgbBytes,
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        final windowsRgbPainter = await decodeOnPlatform(
+          TargetPlatform.windows,
+          windowsRgb,
+        );
+        expect(windowsRgbPainter.kittyImages[windowsRgb], isNotNull);
+        expect(windowsRgbPainter.kittyDecodedRgba[windowsRgb], hasLength(64));
       },
     );
 
