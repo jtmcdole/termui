@@ -2341,5 +2341,163 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(recycle.length, equals(0));
       expect(recycle.totalBytes, equals(0));
     });
+
+    test('KittyTextureRecyclePool avoids FIFO quarantine livelock under multi-pane and >42.6 MiB panning', () {
+      // Case 1: two panning panes (2 retirements/frame, maxEntries: 4, safeFrameDelay: 3).
+      final multiPane = KittyTextureRecyclePool<String>(
+        safeFrameDelay: 3,
+        maxEntries: 4,
+        maxBytes: 128 * 1024 * 1024,
+      );
+      var multiPaneReused = 0;
+      for (var frame = 0; frame < 10; frame++) {
+        multiPane.advanceEpoch();
+        for (var pane = 0; pane < 2; pane++) {
+          if (multiPane.acquire(100, 100, isDevicePrivate: false) != null) {
+            multiPaneReused++;
+          }
+          multiPane.retire(
+            'pane-$pane-f$frame',
+            width: 100,
+            height: 100,
+            isDevicePrivate: false,
+          );
+        }
+      }
+      expect(multiPaneReused, greaterThan(0));
+
+      // Case 2: single 48 MiB (4096x3072) image (only 2 fit in 128 MiB, safeFrameDelay: 3).
+      final largeImage = KittyTextureRecyclePool<String>(
+        safeFrameDelay: 3,
+        maxEntries: 4,
+        maxBytes: 128 * 1024 * 1024,
+      );
+      var largeImageReused = 0;
+      for (var frame = 0; frame < 10; frame++) {
+        largeImage.advanceEpoch();
+        if (largeImage.acquire(4096, 3072, isDevicePrivate: false) != null) {
+          largeImageReused++;
+        }
+        largeImage.retire(
+          'large-f$frame',
+          width: 4096,
+          height: 3072,
+          isDevicePrivate: false,
+        );
+      }
+      expect(largeImageReused, greaterThan(0));
+
+      // Case 3: when quarantine alone cannot fit an incoming texture, ready
+      // entries are preserved intact rather than needlessly evicted.
+      final mixed = KittyTextureRecyclePool<String>(
+        safeFrameDelay: 2,
+        maxEntries: 3,
+        maxBytes: 64,
+      );
+      mixed.retire('ready-1', width: 2, height: 2, isDevicePrivate: false);
+      mixed.advanceEpoch();
+      mixed.advanceEpoch();
+      expect(mixed.readyCount, equals(1));
+      expect(mixed.quarantinedCount, equals(0));
+      // Add a 32-byte (4x2) quarantined texture; total is 48 bytes.
+      mixed.retire('quar-1', width: 4, height: 2, isDevicePrivate: false);
+      expect(mixed.quarantinedCount, equals(1));
+      expect(mixed.readyCount, equals(1));
+      // Incoming 48-byte (4x3) texture cannot fit alongside quar-1 (32+48 > 64),
+      // so it is dropped without evicting ready-1.
+      mixed.retire('too-big', width: 4, height: 3, isDevicePrivate: false);
+      expect(mixed.readyCount, equals(1));
+      expect(mixed.quarantinedCount, equals(1));
+      expect(mixed.acquire(2, 2, isDevicePrivate: false), equals('ready-1'));
+    });
+
+    test('KittyTextureRecyclePool safeFrameDelay 0, ready bounds eviction, and non-slot onEvict paths', () async {
+      Future<ui.Image> makeImg() async {
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawRect(
+          const ui.Rect.fromLTWH(0, 0, 2, 2),
+          ui.Paint()..color = const ui.Color(0xFFFFFFFF),
+        );
+        final picture = recorder.endRecording();
+        final img = await picture.toImage(2, 2);
+        picture.dispose();
+        addTearDown(img.dispose);
+        return img;
+      }
+
+      // safeFrameDelay: 0 promotes immediately and evicts oldest ready entry
+      // on maxEntries / maxBytes pressure.
+      final immediate = KittyTextureRecyclePool<String>(
+        safeFrameDelay: 0,
+        maxEntries: 2,
+        maxBytes: 32,
+      );
+      immediate.retire('t1', width: 2, height: 2, isDevicePrivate: false);
+      immediate.retire('t2', width: 2, height: 2, isDevicePrivate: false);
+      immediate.retire('t3', width: 2, height: 2, isDevicePrivate: false);
+      expect(immediate.quarantinedCount, equals(0));
+      expect(immediate.readyCount, equals(2));
+      expect(immediate.totalBytes, equals(32));
+      expect(immediate.acquire(2, 2, isDevicePrivate: false), equals('t2'));
+      expect(immediate.acquire(2, 2, isDevicePrivate: false), equals('t3'));
+      expect(immediate.totalBytes, equals(0));
+
+      // maxBytes eviction on ready list when maxEntries still has room.
+      final byteBounded = KittyTextureRecyclePool<String>(
+        safeFrameDelay: 0,
+        maxEntries: 4,
+        maxBytes: 32,
+      );
+      byteBounded.retire('b1', width: 2, height: 2, isDevicePrivate: false);
+      byteBounded.retire('b2', width: 2, height: 2, isDevicePrivate: false);
+      byteBounded.retire('b3', width: 4, height: 2, isDevicePrivate: false);
+      expect(byteBounded.readyCount, equals(1));
+      expect(byteBounded.totalBytes, equals(32));
+      expect(byteBounded.acquire(4, 2, isDevicePrivate: false), equals('b3'));
+
+      // KittyTextureUploadCache.onEvict on LRU eviction, updateLimits, and
+      // same-image texture replacement.
+      final evicted = <String>[];
+      final cache = KittyTextureUploadCache<String>(
+        initialCapacity: 2,
+        maxBytes: 32,
+        onEvict: evicted.add,
+      );
+      final img1 = await makeImg();
+      final img2 = await makeImg();
+      final img3 = await makeImg();
+      cache.store(img1, 'lru-1');
+      cache.store(img2, 'lru-2');
+      // Re-storing the exact same texture instance must not fire onEvict.
+      cache.store(img2, 'lru-2');
+      expect(evicted, isEmpty);
+      // Replacing a cached ui.Image with a different texture (e.g. async
+      // priming racing with sync upload) must fire onEvict for the old one.
+      cache.store(img2, 'lru-2-replaced');
+      expect(evicted, equals(<String>['lru-2']));
+      // LRU capacity eviction fires onEvict.
+      cache.store(img3, 'lru-3');
+      expect(evicted, equals(<String>['lru-2', 'lru-1']));
+      // Shrinking limits via updateLimits fires onEvict.
+      cache.updateLimits(initialCapacity: 1, maxBytes: 16);
+      expect(evicted, equals(<String>['lru-2', 'lru-1', 'lru-2-replaced']));
+    });
+
+    test('KittyTextureUploadCache preserves grown capacity on non-shrinking updateLimits', () {
+      final cache = KittyTextureUploadCache<String>(
+        initialCapacity: 4,
+        maxBytes: 1024,
+      );
+      cache.ensureCapacity(6);
+      final prevMaxImages = cache.capacity;
+      expect(prevMaxImages, equals(6));
+
+      const maxImages = 4;
+      const maxBytes = 2048;
+      cache.updateLimits(initialCapacity: maxImages, maxBytes: maxBytes);
+
+      expect(cache.capacity, equals(prevMaxImages));
+      expect(cache.capacity < prevMaxImages, isFalse);
+    });
   });
 }
