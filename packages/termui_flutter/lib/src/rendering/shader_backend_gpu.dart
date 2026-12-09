@@ -1372,15 +1372,15 @@ final class FlutterGpuShaderBackend
     final key = first.prevFrameKey;
     if (key == null || key.isEmpty) return fallbackPrefix;
     final handleId = first.handle.id;
+    if (handleId.isNotEmpty && key == handleId) return fallbackPrefix;
+    final regionSep = key.lastIndexOf(':region:');
+    if (regionSep > 0) return '$fallbackPrefix:${key.substring(0, regionSep)}';
     if (handleId.isNotEmpty) {
-      if (key == handleId) return fallbackPrefix;
       final suffix = ':$handleId';
       if (key.length > suffix.length && key.endsWith(suffix)) {
         return '$fallbackPrefix:${key.substring(0, key.length - suffix.length)}';
       }
     }
-    final regionSep = key.lastIndexOf(':region:');
-    if (regionSep > 0) return '$fallbackPrefix:${key.substring(0, regionSep)}';
     final sep = key.indexOf(':');
     if (sep > 0) return '$fallbackPrefix:${key.substring(0, sep)}';
     return fallbackPrefix;

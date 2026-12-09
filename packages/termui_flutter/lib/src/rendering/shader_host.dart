@@ -1418,11 +1418,12 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
         wallpaperImage: _effectiveWallpaper,
         watchdog: widget.watchdog,
       );
-      if (!mounted || !_hasCompiledBackgroundPasses || _isDirectModeActive) {
+      if (_discardStaleAsyncFallback(
+        controller,
+        paneKey,
+        hasActivePasses: _hasCompiledBackgroundPasses,
+      )) {
         nextImage?.dispose();
-        if (!mounted || _isDirectModeActive) {
-          _releaseBackendPane(controller, paneKey, fallbackOnly: mounted);
-        }
         return;
       }
       if (nextImage != null) {
@@ -1585,11 +1586,12 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       wallpaperImage: _effectiveWallpaper,
       watchdog: widget.watchdog,
     );
-    if (!mounted || !_hasCompiledForegroundPasses || _isDirectModeActive) {
+    if (_discardStaleAsyncFallback(
+      controller,
+      paneKey,
+      hasActivePasses: _hasCompiledForegroundPasses,
+    )) {
       nextImage?.dispose();
-      if (!mounted || _isDirectModeActive) {
-        _releaseBackendPane(controller, paneKey, fallbackOnly: mounted);
-      }
       return;
     }
     if (nextImage != null) {
@@ -2076,11 +2078,14 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
         _devicePixelRatio,
         _effectiveWallpaper,
       );
-      if (!mounted || _isDirectModeActive) {
+      if (_discardStaleAsyncFallback(
+        controller,
+        paneKey,
+        hasActivePasses: true,
+      )) {
         for (final item in rendered) {
           item.image.dispose();
         }
-        _releaseBackendPane(controller, paneKey, fallbackOnly: mounted);
         return;
       }
       _replaceFallbackRegionImages(rendered);
@@ -2184,6 +2189,22 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   void _releaseFallbackResources() {
     _releaseFallbackImages();
     _releaseBackendPane(widget.controller, widget.paneKey, fallbackOnly: true);
+  }
+
+  bool _discardStaleAsyncFallback(
+    TerminalShaderController? controller,
+    String? paneKey, {
+    required bool hasActivePasses,
+  }) {
+    final rebound =
+        !mounted ||
+        !identical(widget.controller, controller) ||
+        widget.paneKey != paneKey;
+    if (rebound || _isDirectModeActive) {
+      _releaseBackendPane(controller, paneKey, fallbackOnly: true);
+      return true;
+    }
+    return !hasActivePasses;
   }
 
   static void _releaseBackendPane(

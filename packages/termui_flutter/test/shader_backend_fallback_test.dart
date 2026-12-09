@@ -1358,6 +1358,40 @@ void main() {
               '${afterRecovery.backingTextureCount} backing textures)',
         );
         expect(afterRecovery.backingTextureCount, 3);
+
+        // Region fallback pass whose region id matches its shader handle id
+        // (`<paneKey>:region:glow` with handle.id == 'glow') must still map
+        // to `fg:<paneKey>` so releasePane clears it cleanly.
+        final regionHandle = await tester.runAsync(
+          () => harness.backend.compile('glow', BuiltinShaders.cursorGlowGlsl),
+        );
+        expect(regionHandle, isNotNull);
+        addTearDown(regionHandle!.dispose);
+        final regionImage = await tester.runAsync(
+          () => harness.backend.renderPassesAsync(
+            passes: <ShaderPassInvocation>[
+              (
+                handle: regionHandle,
+                uniforms: TerminalShaderUniforms(
+                  width: 32,
+                  height: 32,
+                  timeSeconds: 0.0,
+                  frameIndex: 0,
+                ),
+                prevFrameKey: '$colonPaneKey:region:glow',
+              ),
+            ],
+            physicalSize: const ui.Size(32, 32),
+            inputImage: harness.atlasImage,
+          ),
+        );
+        expect(regionImage, isNotNull);
+        regionImage!.dispose();
+        expect(harness.backend.readDiagnostics().surfaceCount, 2);
+
+        harness.backend.releasePane(colonPaneKey, fallbackOnly: true);
+        expect(harness.backend.readDiagnostics().surfaceCount, 1);
+        expect(harness.backend.readDiagnostics().backingTextureCount, 3);
       },
     );
 
@@ -1609,12 +1643,68 @@ void main() {
         (paneKey: 'pane-2', fallbackOnly: true),
       ]);
 
-      // Unmounting releases pane-2 on controllerB.
+      // In-flight async fallback completion after an in-place paneKey rebind
+      // while remaining in Canvas fallback discards stale output and releases
+      // the old pane's fallback ring with fallbackOnly: true.
+      final pendingRebindFg = Completer<ui.Image?>();
+      backendB.pendingAsyncCompleter = pendingRebindFg;
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-2',
+          canvasOnly: true,
+          activitySignal: 6,
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-3',
+          canvasOnly: true,
+          activitySignal: 7,
+        ),
+      );
+      await tester.pump();
+      backendB.releasedPanes.clear();
+
+      pendingRebindFg.complete(asyncImg.clone());
+      await tester.pump();
+      expect(backendB.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-2', fallbackOnly: true),
+      ]);
+
+      // Late async fallback completion after unmount uses fallbackOnly: true
+      // so a rapidly remounted host reusing the same paneKey is not evicted.
+      final pendingUnmountFg = Completer<ui.Image?>();
+      backendB.pendingAsyncCompleter = pendingUnmountFg;
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-3',
+          canvasOnly: true,
+          activitySignal: 8,
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
       backendB.releasedPanes.clear();
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       expect(backendB.releasedPanes, <({String paneKey, bool fallbackOnly})>[
-        (paneKey: 'pane-2', fallbackOnly: false),
+        (paneKey: 'pane-3', fallbackOnly: false),
+      ]);
+
+      backendB.releasedPanes.clear();
+      pendingUnmountFg.complete(asyncImg.clone());
+      await tester.pump();
+      expect(backendB.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-3', fallbackOnly: true),
       ]);
 
       // Null paneKey never invokes releasePane on unmount.
