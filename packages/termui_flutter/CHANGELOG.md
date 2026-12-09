@@ -1,3 +1,7 @@
+## 0.19.6
+
+ - **FIX**(termui_flutter): release per-pane GPU textures on unmount and fallback recovery (#637).
+
 ## 0.19.5
 
  - **FEAT**(fterm): support user-defined bundled, system, and Google fonts (#623).
