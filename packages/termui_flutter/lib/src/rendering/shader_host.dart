@@ -530,8 +530,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       if (_directFallbackActive &&
           _directFallbackReason == _DirectFallbackReason.dprMismatch &&
           _isAtlasDprMatched) {
-        _directFallbackActive = false;
-        _directFallbackReason = _DirectFallbackReason.none;
+        _exitDirectFallback();
       }
     }
     _tickerModeEnabled = nextTickerMode;
@@ -546,6 +545,13 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   @override
   void didUpdateWidget(TerminalShaderHost oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final oldPaneKey = oldWidget.paneKey;
+    if (oldPaneKey != null &&
+        oldPaneKey.isNotEmpty &&
+        (oldPaneKey != widget.paneKey ||
+            !identical(oldWidget.controller, widget.controller))) {
+      oldWidget.controller?.releasePane(oldPaneKey);
+    }
     _rebindListeners(oldWidget);
     if (!identical(oldWidget.watchdog, widget.watchdog)) {
       oldWidget.watchdog?.setActiveCustomShaders(
@@ -639,8 +645,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       dprChanged:
           oldWidget.atlasDevicePixelRatio != widget.atlasDevicePixelRatio,
     )) {
-      _directFallbackActive = false;
-      _directFallbackReason = _DirectFallbackReason.none;
+      _exitDirectFallback();
       return;
     }
     if (_directFallbackReason == _DirectFallbackReason.canvasOnly &&
@@ -749,8 +754,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
         (backendChanged ||
             (_directFallbackReason != _DirectFallbackReason.canvasOnly &&
                 _directFallbackReason != _DirectFallbackReason.runtimeError))) {
-      _directFallbackActive = false;
-      _directFallbackReason = _DirectFallbackReason.none;
+      _exitDirectFallback();
     }
     _syncWatchdogCustomShaders();
     _syncTicker();
@@ -1625,11 +1629,13 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     }
   }
 
-  void _replaceForegroundOutputImage(ui.Image? next) {
+  void _replaceForegroundOutputImage(ui.Image? next, {bool notify = true}) {
     if (identical(_foregroundOutputImage, next)) return;
     final previous = _foregroundOutputImage;
     _foregroundOutputImage = next;
-    _frameNotifier.notify();
+    if (notify) {
+      _frameNotifier.notify();
+    }
     if (previous != null) {
       _scheduleImageDisposal(previous);
     }
@@ -1670,6 +1676,10 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     widget.activityListenable?.removeListener(_onExternalActivity);
     widget.mouseLogicalListenable?.removeListener(_onMouseChanged);
     widget.watchdog?.setActiveCustomShaders(const <String>[], source: 'host');
+    final paneKey = widget.paneKey;
+    if (paneKey != null && paneKey.isNotEmpty) {
+      widget.controller?.releasePane(paneKey);
+    }
     _directPrepareGeneration++;
     _directPrepareInFlight = false;
     _lastDirectBackend = null;
@@ -1951,9 +1961,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     if (_directFallbackReason == _DirectFallbackReason.priming) {
       _directFallbackReason = _DirectFallbackReason.none;
       if (_directFallbackActive) {
-        setState(() {
-          _directFallbackActive = false;
-        });
+        setState(_exitDirectFallback);
       }
     }
     _frameNotifier.notify();
@@ -1983,6 +1991,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       setState(() {
         _directFallbackActive = true;
       });
+      _replaceDirectOutputImage(null);
       if (_hasActiveRegionSupport) {
         _regionFallbackDirty = true;
         _scheduleRegionFallbackRender();
@@ -2091,10 +2100,15 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     }
   }
 
-  void _replaceFallbackRegionImages(List<RenderedShaderRegionImage> next) {
+  void _replaceFallbackRegionImages(
+    List<RenderedShaderRegionImage> next, {
+    bool notify = true,
+  }) {
     final previous = _fallbackRegionImages;
     _fallbackRegionImages = next;
-    _frameNotifier.notify();
+    if (notify) {
+      _frameNotifier.notify();
+    }
     for (final old in previous) {
       _scheduleImageDisposal(old.image);
     }
@@ -2121,6 +2135,33 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     }
   }
 
+  void _exitDirectFallback() {
+    _directFallbackActive = false;
+    _directFallbackReason = _DirectFallbackReason.none;
+    _releaseFallbackResources();
+  }
+
+  void _releaseFallbackResources() {
+    _replaceBackgroundOutputImage(null, notify: false);
+    _replaceForegroundOutputImage(null, notify: false);
+    if (_fallbackRegionImages.isNotEmpty) {
+      _replaceFallbackRegionImages(
+        const <RenderedShaderRegionImage>[],
+        notify: false,
+      );
+    }
+    final capture = _cachedChildCapture;
+    if (capture != null) {
+      _cachedChildCapture = null;
+      _cachedChildPhysicalSize = Size.zero;
+      _scheduleImageDisposal(capture);
+    }
+    final paneKey = widget.paneKey;
+    if (paneKey != null && paneKey.isNotEmpty) {
+      widget.controller?.releasePane(paneKey, fallbackOnly: true);
+    }
+  }
+
   bool _probeCanvasOnlyRecovery({required bool callSetState}) {
     final provider = widget.directTerminalBatchProvider;
     final size = widget.directLogicalSize;
@@ -2128,13 +2169,9 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     final probe = provider(size, _devicePixelRatio);
     if (probe == null || probe.hasCanvasOnlyContent) return false;
     if (callSetState) {
-      setState(() {
-        _directFallbackActive = false;
-        _directFallbackReason = _DirectFallbackReason.none;
-      });
+      setState(_exitDirectFallback);
     } else {
-      _directFallbackActive = false;
-      _directFallbackReason = _DirectFallbackReason.none;
+      _exitDirectFallback();
     }
     _frameNotifier.notify();
     return true;

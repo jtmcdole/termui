@@ -559,7 +559,8 @@ final class FlutterGpuShaderBackend
         DirectTerminalShaderBackend,
         WatchdogBindableShaderBackend,
         DiagnosableShaderBackend,
-        KittyTextureCacheConfigurableBackend {
+        KittyTextureCacheConfigurableBackend,
+        PaneReleasableShaderBackend {
   static final Float32List _fullscreenTriangleVertices = Float32List.fromList(
     <double>[-1.0, -1.0, 3.0, -1.0, -1.0, 3.0],
   );
@@ -818,6 +819,30 @@ final class FlutterGpuShaderBackend
       initialCapacity: maxImages,
       maxBytes: maxBytes,
     );
+  }
+
+  @override
+  void releasePane(String paneKey, {bool fallbackOnly = false}) {
+    if (_disposed || paneKey.isEmpty) return;
+    final bgKey = 'bg:$paneKey';
+    final fgKey = 'fg:$paneKey';
+    _backgroundSurfacePool.remove(bgKey);
+    _backgroundRingPool.remove(bgKey);
+    _foregroundSurfacePool.remove(fgKey);
+    _foregroundRingPool.remove(fgKey);
+    _primedPanes.remove(bgKey);
+    _inFlightGate.removePane(bgKey);
+    if (fallbackOnly) return;
+
+    _directSurfacePool.remove(paneKey);
+    _directRingPool.remove(paneKey);
+    _directScenePool.remove(paneKey);
+    _cachedStaticLayers.remove(paneKey);
+    _paneUploadCaches.remove(paneKey);
+    _cachedRegionMasks.removeWhere((key, _) => key.$1 == paneKey);
+    _pingPongRegistry.removeByPrefix('$paneKey:');
+    _primedPanes.remove(paneKey);
+    _inFlightGate.removePane(paneKey);
   }
 
   @override

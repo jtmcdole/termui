@@ -145,6 +145,15 @@ final class TerminalShaderController extends ChangeNotifier {
     }
   }
 
+  /// Releases per-pane GPU render targets retained by the active backend for
+  /// [paneKey] when a pane unmounts or transitions out of Canvas fallback mode.
+  void releasePane(String paneKey, {bool fallbackOnly = false}) {
+    if (_disposed || paneKey.isEmpty) return;
+    if (_backend case final PaneReleasableShaderBackend releasable) {
+      releasable.releasePane(paneKey, fallbackOnly: fallbackOnly);
+    }
+  }
+
   /// Kind of the active shader backend (`flutterGpu`, `webGl2`, or `disabled`).
   ShaderBackendKind get backendKind => _backend.kind;
 

@@ -90,6 +90,18 @@ abstract interface class KittyTextureCacheConfigurableBackend {
   });
 }
 
+/// Optional capability implemented by GPU shader backends that retain per-pane
+/// render targets, static scene caches, or ping-pong framebuffers across
+/// frames.
+abstract interface class PaneReleasableShaderBackend {
+  /// Releases GPU render targets and per-pane caches associated with [paneKey].
+  ///
+  /// When [fallbackOnly] is `true`, only Canvas-fallback background/foreground
+  /// output rings are released while direct-render targets and static layers
+  /// remain cached for the active pane.
+  void releasePane(String paneKey, {bool fallbackOnly = false});
+}
+
 /// Opaque handle representing a compiled shader pipeline owned by a
 /// [TerminalShaderBackend].
 abstract interface class CompiledShaderHandle {
