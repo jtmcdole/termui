@@ -146,7 +146,11 @@ final class TerminalShaderController extends ChangeNotifier {
   }
 
   /// Releases per-pane GPU render targets retained by the active backend for
-  /// [paneKey] when a pane unmounts or transitions out of Canvas fallback mode.
+  /// [paneKey] when a pane unmounts or leaves Canvas fallback mode.
+  ///
+  /// When [fallbackOnly] is `true`, only Canvas-fallback background and
+  /// foreground rings are released while direct-render targets remain cached.
+  /// Calls with an empty [paneKey] or after [dispose] are ignored.
   void releasePane(String paneKey, {bool fallbackOnly = false}) {
     if (_disposed || paneKey.isEmpty) return;
     if (_backend case final PaneReleasableShaderBackend releasable) {
