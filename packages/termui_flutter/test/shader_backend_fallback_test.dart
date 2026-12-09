@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:termui_flutter/src/rendering/builtin_shaders.dart';
 import 'package:termui_flutter/src/rendering/gpu_atlas_batch.dart';
@@ -14,7 +16,120 @@ import 'package:termui_flutter/src/rendering/shader_backend.dart';
 import 'package:termui_flutter/src/rendering/shader_backend_disabled.dart';
 import 'package:termui_flutter/src/rendering/shader_backend_factory.dart';
 import 'package:termui_flutter/src/rendering/shader_backend_gpu.dart';
+import 'package:termui_flutter/src/rendering/shader_controller.dart';
+import 'package:termui_flutter/src/rendering/shader_host.dart';
 import 'package:termui_flutter/src/rendering/shader_spec.dart';
+
+final class _RecordingReleasableDirectBackend
+    implements DirectTerminalShaderBackend, PaneReleasableShaderBackend {
+  final List<({String paneKey, bool fallbackOnly})> releasedPanes =
+      <({String paneKey, bool fallbackOnly})>[];
+  bool disposed = false;
+  ui.Image? syncImage;
+  ui.Image? asyncImage;
+  ui.Image? directImage;
+  Completer<ui.Image?>? pendingAsyncCompleter;
+  int directRenderCount = 0;
+
+  @override
+  ShaderBackendKind get kind => ShaderBackendKind.flutterGpu;
+
+  @override
+  bool get supportsCustomGlsl => true;
+
+  @override
+  bool get supportsSyncBackground => true;
+
+  @override
+  bool get supportsDirectTerminalRender => true;
+
+  @override
+  Future<CompiledShaderHandle> compile(
+    String id,
+    String shadertoyGlsl, {
+    bool usesPrevFrame = false,
+  }) async => _StubHandle(id: id, usesPrevFrame: usesPrevFrame);
+
+  @override
+  Future<void> reload(
+    CompiledShaderHandle handle,
+    String shadertoyGlsl,
+  ) async {}
+
+  @override
+  Future<bool> prepareDirectResources({
+    required ui.Image atlasImage,
+    ui.Image? wallpaperImage,
+    Iterable<ui.Image> kittyImages = const <ui.Image>[],
+  }) async => true;
+
+  @override
+  ui.Image? renderTerminalFrameSync({
+    required List<ShaderPassInvocation> backgroundPasses,
+    required List<ShaderPassInvocation> foregroundPasses,
+    required ui.Size physicalSize,
+    required ui.Image atlasImage,
+    required GpuAtlasQuadBatch batch,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) {
+    directRenderCount++;
+    return directImage?.clone();
+  }
+
+  @override
+  ui.Image? renderBackgroundSync({
+    required List<ShaderPassInvocation> passes,
+    required ui.Size physicalSize,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) => syncImage?.clone();
+
+  @override
+  Future<ui.Image?> renderPassesAsync({
+    required List<ShaderPassInvocation> passes,
+    required ui.Size physicalSize,
+    ui.Image? inputImage,
+    ui.Image? wallpaperImage,
+    GpuFrameWatchdog? watchdog,
+  }) async {
+    final pending = pendingAsyncCompleter;
+    if (pending != null) {
+      pendingAsyncCompleter = null;
+      return pending.future;
+    }
+    return asyncImage?.clone();
+  }
+
+  @override
+  void releasePane(String paneKey, {bool fallbackOnly = false}) {
+    releasedPanes.add((paneKey: paneKey, fallbackOnly: fallbackOnly));
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+    syncImage?.dispose();
+    syncImage = null;
+    asyncImage?.dispose();
+    asyncImage = null;
+    directImage?.dispose();
+    directImage = null;
+  }
+}
+
+final class _StubHandle implements CompiledShaderHandle {
+  @override
+  final String id;
+
+  @override
+  final bool usesPrevFrame;
+
+  _StubHandle({required this.id, required this.usesPrevFrame});
+
+  @override
+  void dispose() {}
+}
 
 final class _FakeGpuBackend implements TerminalShaderBackend {
   bool disposed = false;
@@ -1046,6 +1161,561 @@ void main() {
       final diag = backend.readDiagnostics();
       expect(diag.surfaceCount, 1);
       expect(diag.backingTextureCount, 3);
+    });
+
+    Future<
+      ({
+        FlutterGpuShaderBackend backend,
+        TerminalShaderController controller,
+        ui.Image atlasImage,
+        TerminalShaderConfig config,
+        Widget Function(
+          String paneKey, {
+          required bool canvasOnly,
+          int activitySignal,
+        })
+        buildPane,
+        Future<void> Function(
+          bool Function(ShaderBackendDiagnostics diag) condition, {
+          required String description,
+        })
+        waitUntil,
+      })?
+    >
+    createGpuHostHarness(WidgetTester tester, String prefix) async {
+      final tempCache = Directory.systemTemp.createTempSync(prefix);
+      addTearDown(() => tempCache.deleteSync(recursive: true));
+
+      final compiler = gpu_compiler.ImpellercCompiler(
+        cacheDirectoryPath: tempCache.path,
+      );
+      if (!compiler.isAvailable) {
+        markTestSkipped('impellerc is unavailable');
+        return null;
+      }
+      final backend = FlutterGpuShaderBackend.tryCreate(compiler: compiler);
+      if (backend == null) {
+        markTestSkipped('Requires --enable-impeller --enable-flutter-gpu');
+        return null;
+      }
+      final controller = TerminalShaderController(backend: backend);
+      addTearDown(controller.dispose);
+
+      final atlasImage = await tester.runAsync(
+        () => _createSoftwareImage(width: 16, height: 16),
+      );
+      expect(atlasImage, isNotNull);
+      addTearDown(atlasImage!.dispose);
+
+      final config = TerminalShaderConfig(
+        enabled: true,
+        animationMode: ShaderAnimationMode.staticOnly,
+        backgroundPasses: <ShaderPassSpec>[
+          ShaderPassSpec(
+            id: 'bg:0:wave',
+            preset: TerminalShaderPreset.wallpaperWave,
+            stage: TerminalShaderStage.background,
+          ),
+        ],
+        foregroundPasses: <ShaderPassSpec>[
+          ShaderPassSpec(
+            id: 'fg:0:glow',
+            preset: TerminalShaderPreset.cursorGlow,
+            stage: TerminalShaderStage.foreground,
+          ),
+        ],
+      );
+
+      await tester.runAsync(() async {
+        await controller.syncConfig(config);
+        final ready = await backend.prepareDirectResources(
+          atlasImage: atlasImage,
+        );
+        expect(ready, isTrue);
+      });
+
+      final instanceData = Float32List.fromList(<double>[
+        0.0,
+        0.0,
+        64.0,
+        64.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        0.2,
+        0.4,
+        0.8,
+        1.0,
+        0.0,
+        0.0,
+        GpuAtlasQuadBatch.modeSolid,
+        0.0,
+      ]);
+
+      Widget buildPane(
+        String paneKey, {
+        required bool canvasOnly,
+        int activitySignal = 0,
+      }) => Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(
+            width: 64,
+            height: 64,
+            child: TerminalShaderHost(
+              key: ValueKey<String>(paneKey),
+              controller: controller,
+              config: config,
+              paneKey: paneKey,
+              activitySignal: activitySignal,
+              atlasImage: atlasImage,
+              atlasDevicePixelRatio: tester.view.devicePixelRatio,
+              directLogicalSize: const Size(64, 64),
+              directTerminalBatchProvider: (_, _) => GpuAtlasQuadBatch(
+                instanceData: instanceData,
+                instanceCount: 1,
+                bgEndInstanceIndex: 1,
+                italicStartInstanceIndex: 1,
+                kittyInsertInstanceIndex: 1,
+                generation: 1,
+                defaultBackgroundArgb: 0xFF3366CC,
+                kittyQuads: const <GpuKittyQuad>[],
+                hasCanvasOnlyContent: canvasOnly,
+                paneKey: paneKey,
+              ),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      );
+
+      Future<void> waitUntil(
+        bool Function(ShaderBackendDiagnostics diag) condition, {
+        required String description,
+      }) async {
+        final deadline = Stopwatch()..start();
+        while (!condition(backend.readDiagnostics()) &&
+            deadline.elapsed < const Duration(seconds: 5)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 1)),
+          );
+          await tester.pump();
+        }
+        expect(
+          condition(backend.readDiagnostics()),
+          isTrue,
+          reason: 'Timed out waiting for $description',
+        );
+      }
+
+      return (
+        backend: backend,
+        controller: controller,
+        atlasImage: atlasImage,
+        config: config,
+        buildPane: buildPane,
+        waitUntil: waitUntil,
+      );
+    }
+
+    testWidgets(
+      'recovering from Canvas fallback releases fallback bg/fg GPU rings '
+      'even when paneKey and pass IDs contain colons',
+      (tester) async {
+        final harness = await createGpuHostHarness(
+          tester,
+          'termui_gpu_pane_release_cache_',
+        );
+        if (harness == null) return;
+
+        const colonPaneKey = "[<'ssh:prod'>]";
+        await tester.pumpWidget(
+          harness.buildPane(colonPaneKey, canvasOnly: true, activitySignal: 1),
+        );
+        await tester.pump();
+        await harness.waitUntil(
+          (d) => d.surfaceCount >= 2 && d.inFlightFrames == 0,
+          description: 'fallback bg/fg GPU rings to render',
+        );
+
+        await tester.pumpWidget(
+          harness.buildPane(colonPaneKey, canvasOnly: false, activitySignal: 2),
+        );
+        await tester.pump();
+        await harness.waitUntil(
+          (d) => d.surfaceCount == 1 && d.inFlightFrames == 0,
+          description: 'direct GPU ring to render after fallback recovery',
+        );
+
+        final afterRecovery = harness.backend.readDiagnostics();
+        expect(
+          afterRecovery.surfaceCount,
+          1,
+          reason:
+              'Returning to direct mode must release fallback bg/fg rings '
+              '(got ${afterRecovery.surfaceCount} surfaces, '
+              '${afterRecovery.backingTextureCount} backing textures)',
+        );
+        expect(afterRecovery.backingTextureCount, 3);
+
+        // Region fallback pass whose region id matches its shader handle id
+        // (`<paneKey>:region:glow` with handle.id == 'glow') must still map
+        // to `fg:<paneKey>` so releasePane clears it cleanly.
+        final regionHandle = await tester.runAsync(
+          () => harness.backend.compile('glow', BuiltinShaders.cursorGlowGlsl),
+        );
+        expect(regionHandle, isNotNull);
+        addTearDown(regionHandle!.dispose);
+        final regionImage = await tester.runAsync(
+          () => harness.backend.renderPassesAsync(
+            passes: <ShaderPassInvocation>[
+              (
+                handle: regionHandle,
+                uniforms: TerminalShaderUniforms(
+                  width: 32,
+                  height: 32,
+                  timeSeconds: 0.0,
+                  frameIndex: 0,
+                ),
+                prevFrameKey: '$colonPaneKey:region:glow',
+              ),
+            ],
+            physicalSize: const ui.Size(32, 32),
+            inputImage: harness.atlasImage,
+          ),
+        );
+        expect(regionImage, isNotNull);
+        regionImage!.dispose();
+        expect(harness.backend.readDiagnostics().surfaceCount, 2);
+
+        harness.backend.releasePane(colonPaneKey, fallbackOnly: true);
+        expect(harness.backend.readDiagnostics().surfaceCount, 1);
+        expect(harness.backend.readDiagnostics().backingTextureCount, 3);
+      },
+    );
+
+    testWidgets(
+      'unmounting sequential TerminalShaderHost panes releases all GPU rings',
+      (tester) async {
+        final harness = await createGpuHostHarness(
+          tester,
+          'termui_gpu_pane_unmount_cache_',
+        );
+        if (harness == null) return;
+
+        for (final key in const <String>['pane-1', 'pane-2', 'pane-3']) {
+          await tester.pumpWidget(harness.buildPane(key, canvasOnly: false));
+          await tester.pump();
+          await harness.waitUntil(
+            (d) => d.surfaceCount == 1 && d.inFlightFrames == 0,
+            description: 'direct GPU ring for $key to settle',
+          );
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+
+        final afterUnmount = harness.backend.readDiagnostics();
+        expect(
+          afterUnmount.surfaceCount,
+          0,
+          reason:
+              'Unmounted panes must release all GPU surfaces '
+              '(leaked ${afterUnmount.surfaceCount} surfaces, '
+              '${afterUnmount.backingTextureCount} backing textures)',
+        );
+        expect(afterUnmount.backingTextureCount, 0);
+      },
+    );
+  });
+
+  group('PaneReleasableShaderBackend lifecycle', () {
+    test('TerminalShaderController forwards releasePane and ignores empty or '
+        'disposed calls', () {
+      final backend = _RecordingReleasableDirectBackend();
+      final controller = TerminalShaderController(backend: backend);
+
+      controller.releasePane('');
+      expect(backend.releasedPanes, isEmpty);
+
+      controller.releasePane('pane-a', fallbackOnly: true);
+      controller.releasePane('pane-a');
+      expect(backend.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-a', fallbackOnly: true),
+        (paneKey: 'pane-a', fallbackOnly: false),
+      ]);
+
+      controller.dispose();
+      controller.releasePane('pane-b');
+      expect(backend.releasedPanes, hasLength(2));
+    });
+
+    testWidgets('TerminalShaderHost releases pane on fallback recovery, paneKey/controller '
+        'rebind, and unmount', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final backendA = _RecordingReleasableDirectBackend();
+      final backendB = _RecordingReleasableDirectBackend();
+      final controllerA = TerminalShaderController(backend: backendA);
+      final controllerB = TerminalShaderController(backend: backendB);
+      addTearDown(controllerA.dispose);
+      addTearDown(controllerB.dispose);
+
+      final atlasImage = await tester.runAsync(
+        () => _createSoftwareImage(width: 8, height: 8),
+      );
+      final syncImg = await tester.runAsync(
+        () => _createSoftwareImage(width: 8, height: 8),
+      );
+      final asyncImg = await tester.runAsync(
+        () => _createSoftwareImage(width: 8, height: 8),
+      );
+      final directImg = await tester.runAsync(
+        () => _createSoftwareImage(width: 8, height: 8),
+      );
+      addTearDown(atlasImage!.dispose);
+      backendA
+        ..syncImage = syncImg
+        ..asyncImage = asyncImg
+        ..directImage = directImg;
+      backendB
+        ..syncImage = syncImg?.clone()
+        ..asyncImage = asyncImg?.clone()
+        ..directImage = directImg?.clone();
+
+      final config = TerminalShaderConfig(
+        enabled: true,
+        animationMode: ShaderAnimationMode.staticOnly,
+        backgroundPasses: <ShaderPassSpec>[
+          ShaderPassSpec(
+            id: 'bg:0:wave',
+            preset: TerminalShaderPreset.wallpaperWave,
+            stage: TerminalShaderStage.background,
+          ),
+        ],
+        foregroundPasses: <ShaderPassSpec>[
+          ShaderPassSpec(
+            id: 'fg:0:glow',
+            preset: TerminalShaderPreset.cursorGlow,
+            stage: TerminalShaderStage.foreground,
+          ),
+        ],
+      );
+      await controllerA.syncConfig(config);
+      await controllerB.syncConfig(config);
+
+      final instanceData = Float32List(GpuAtlasQuadBatch.floatsPerInstance);
+      Widget buildHost({
+        required TerminalShaderController controller,
+        required String? paneKey,
+        required bool canvasOnly,
+        int activitySignal = 0,
+      }) => Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(
+            width: 64,
+            height: 64,
+            child: TerminalShaderHost(
+              controller: controller,
+              config: config,
+              paneKey: paneKey,
+              activitySignal: activitySignal,
+              atlasImage: atlasImage,
+              atlasDevicePixelRatio: 1.0,
+              directLogicalSize: const Size(64, 64),
+              directTerminalBatchProvider: (_, _) => GpuAtlasQuadBatch(
+                instanceData: instanceData,
+                instanceCount: 1,
+                bgEndInstanceIndex: 1,
+                italicStartInstanceIndex: 1,
+                kittyInsertInstanceIndex: 1,
+                generation: 1,
+                defaultBackgroundArgb: 0xFF000000,
+                kittyQuads: const <GpuKittyQuad>[],
+                hasCanvasOnlyContent: canvasOnly,
+                paneKey: paneKey ?? '',
+              ),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      );
+
+      // Enter Canvas fallback on pane-1, then recover to direct mode.
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerA,
+          paneKey: 'pane-1',
+          canvasOnly: true,
+          activitySignal: 1,
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerA,
+          paneKey: 'pane-1',
+          canvasOnly: false,
+          activitySignal: 2,
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        backendA.releasedPanes,
+        contains((paneKey: 'pane-1', fallbackOnly: true)),
+      );
+
+      // Rebinding paneKey in place (same controller, same activitySignal)
+      // releases oldPaneKey and triggers a fresh direct render for the new key.
+      backendA.releasedPanes.clear();
+      final rendersBeforeKeyChange = backendA.directRenderCount;
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerA,
+          paneKey: 'pane-1b',
+          canvasOnly: false,
+          activitySignal: 2,
+        ),
+      );
+      await tester.pump();
+
+      expect(backendA.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-1', fallbackOnly: false),
+      ]);
+      expect(backendA.directRenderCount, greaterThan(rendersBeforeKeyChange));
+
+      // Rebinding to a new paneKey + controller releases the old pane on
+      // the old controller.
+      backendA.releasedPanes.clear();
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-2',
+          canvasOnly: false,
+          activitySignal: 3,
+        ),
+      );
+      await tester.pump();
+
+      expect(backendA.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-1b', fallbackOnly: false),
+      ]);
+
+      // In-flight async fallback completion after direct-mode recovery
+      // disposes the stale output and re-releases the fallback ring.
+      final pendingFg = Completer<ui.Image?>();
+      backendB.pendingAsyncCompleter = pendingFg;
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-2',
+          canvasOnly: true,
+          activitySignal: 4,
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      // Recover to direct mode while foreground async pass is still in flight.
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-2',
+          canvasOnly: false,
+          activitySignal: 5,
+        ),
+      );
+      await tester.pump();
+      backendB.releasedPanes.clear();
+
+      final lateImage = asyncImg!.clone();
+      pendingFg.complete(lateImage);
+      await tester.pump();
+
+      expect(backendB.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-2', fallbackOnly: true),
+      ]);
+
+      // In-flight async fallback completion after an in-place paneKey rebind
+      // while remaining in Canvas fallback discards stale output and releases
+      // the old pane's fallback ring with fallbackOnly: true.
+      final pendingRebindFg = Completer<ui.Image?>();
+      backendB.pendingAsyncCompleter = pendingRebindFg;
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-2',
+          canvasOnly: true,
+          activitySignal: 6,
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-3',
+          canvasOnly: true,
+          activitySignal: 7,
+        ),
+      );
+      await tester.pump();
+      backendB.releasedPanes.clear();
+
+      pendingRebindFg.complete(asyncImg.clone());
+      await tester.pump();
+      expect(backendB.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-2', fallbackOnly: true),
+      ]);
+
+      // Late async fallback completion after unmount uses fallbackOnly: true
+      // so a rapidly remounted host reusing the same paneKey is not evicted.
+      final pendingUnmountFg = Completer<ui.Image?>();
+      backendB.pendingAsyncCompleter = pendingUnmountFg;
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-3',
+          canvasOnly: true,
+          activitySignal: 8,
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      backendB.releasedPanes.clear();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(backendB.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-3', fallbackOnly: false),
+      ]);
+
+      backendB.releasedPanes.clear();
+      pendingUnmountFg.complete(asyncImg.clone());
+      await tester.pump();
+      expect(backendB.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-3', fallbackOnly: true),
+      ]);
+
+      // Null paneKey never invokes releasePane on unmount.
+      backendB.releasedPanes.clear();
+      await tester.pumpWidget(
+        buildHost(controller: controllerB, paneKey: null, canvasOnly: false),
+      );
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(backendB.releasedPanes, isEmpty);
     });
   });
 }

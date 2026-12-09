@@ -110,6 +110,7 @@ export 'src/rendering/shader_backend.dart'
         DiagnosableShaderBackend,
         DirectTerminalShaderBackend,
         KittyTextureCacheConfigurableBackend,
+        PaneReleasableShaderBackend,
         ShaderBackendDiagnostics,
         ShaderCompileException,
         ShaderDiagnostic,

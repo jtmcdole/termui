@@ -33,7 +33,8 @@ final class WebGl2ShaderBackend
         DirectTerminalShaderBackend,
         WatchdogBindableShaderBackend,
         DiagnosableShaderBackend,
-        KittyTextureCacheConfigurableBackend {
+        KittyTextureCacheConfigurableBackend,
+        PaneReleasableShaderBackend {
   static const int _uboBindingPoint = 0;
   static const int _maxParallelCompilePolls = 240;
 
@@ -1413,6 +1414,13 @@ final class WebGl2ShaderBackend
         ShaderPerfTrace.endSpan('WebGl2.atlasUpload', spanStart);
       }
     }
+  }
+
+  @override
+  void releasePane(String paneKey, {bool fallbackOnly = false}) {
+    if (_disposed || paneKey.isEmpty || fallbackOnly) return;
+    _prevFrameTargets.removeByPrefix('$paneKey:');
+    _regionTargets.removePane(paneKey);
   }
 
   @override
