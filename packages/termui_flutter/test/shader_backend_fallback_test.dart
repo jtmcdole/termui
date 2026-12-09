@@ -1162,6 +1162,11 @@ void main() {
           int activitySignal,
         })
         buildPane,
+        Future<void> Function(
+          bool Function(ShaderBackendDiagnostics diag) condition, {
+          required String description,
+        })
+        waitUntil,
       })?
     >
     createGpuHostHarness(WidgetTester tester, String prefix) async {
@@ -1272,12 +1277,32 @@ void main() {
         ),
       );
 
+      Future<void> waitUntil(
+        bool Function(ShaderBackendDiagnostics diag) condition, {
+        required String description,
+      }) async {
+        final deadline = Stopwatch()..start();
+        while (!condition(backend.readDiagnostics()) &&
+            deadline.elapsed < const Duration(seconds: 5)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 1)),
+          );
+          await tester.pump();
+        }
+        expect(
+          condition(backend.readDiagnostics()),
+          isTrue,
+          reason: 'Timed out waiting for $description',
+        );
+      }
+
       return (
         backend: backend,
         controller: controller,
         atlasImage: atlasImage,
         config: config,
         buildPane: buildPane,
+        waitUntil: waitUntil,
       );
     }
 
@@ -1293,23 +1318,20 @@ void main() {
         await tester.pumpWidget(
           harness.buildPane('pane-1', canvasOnly: true, activitySignal: 1),
         );
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 25)),
-        );
         await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        await harness.waitUntil(
+          (d) => d.surfaceCount >= 2 && d.inFlightFrames == 0,
+          description: 'fallback bg/fg GPU rings to render',
         );
-        await tester.pump();
 
         await tester.pumpWidget(
           harness.buildPane('pane-1', canvasOnly: false, activitySignal: 2),
         );
         await tester.pump();
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        await harness.waitUntil(
+          (d) => d.surfaceCount == 1 && d.inFlightFrames == 0,
+          description: 'direct GPU ring to render after fallback recovery',
         );
-        await tester.pump();
 
         final afterRecovery = harness.backend.readDiagnostics();
         expect(
@@ -1336,8 +1358,9 @@ void main() {
         for (final key in const <String>['pane-1', 'pane-2', 'pane-3']) {
           await tester.pumpWidget(harness.buildPane(key, canvasOnly: false));
           await tester.pump();
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          await harness.waitUntil(
+            (d) => d.surfaceCount == 1 && d.inFlightFrames == 0,
+            description: 'direct GPU ring for $key to settle',
           );
         }
         await tester.pumpWidget(const SizedBox.shrink());
