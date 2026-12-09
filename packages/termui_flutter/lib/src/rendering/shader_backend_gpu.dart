@@ -1367,13 +1367,22 @@ final class FlutterGpuShaderBackend
     List<ShaderPassInvocation> passes, {
     required String fallbackPrefix,
   }) {
-    if (passes.isNotEmpty) {
-      final key = passes.first.prevFrameKey;
-      if (key != null && key.isNotEmpty) {
-        final sep = key.indexOf(':');
-        if (sep > 0) return '$fallbackPrefix:${key.substring(0, sep)}';
+    if (passes.isEmpty) return fallbackPrefix;
+    final first = passes.first;
+    final key = first.prevFrameKey;
+    if (key == null || key.isEmpty) return fallbackPrefix;
+    final handleId = first.handle.id;
+    if (handleId.isNotEmpty) {
+      if (key == handleId) return fallbackPrefix;
+      final suffix = ':$handleId';
+      if (key.length > suffix.length && key.endsWith(suffix)) {
+        return '$fallbackPrefix:${key.substring(0, key.length - suffix.length)}';
       }
     }
+    final regionSep = key.lastIndexOf(':region:');
+    if (regionSep > 0) return '$fallbackPrefix:${key.substring(0, regionSep)}';
+    final sep = key.indexOf(':');
+    if (sep > 0) return '$fallbackPrefix:${key.substring(0, sep)}';
     return fallbackPrefix;
   }
 

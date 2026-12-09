@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -27,6 +28,8 @@ final class _RecordingReleasableDirectBackend
   ui.Image? syncImage;
   ui.Image? asyncImage;
   ui.Image? directImage;
+  Completer<ui.Image?>? pendingAsyncCompleter;
+  int directRenderCount = 0;
 
   @override
   ShaderBackendKind get kind => ShaderBackendKind.flutterGpu;
@@ -69,7 +72,10 @@ final class _RecordingReleasableDirectBackend
     required GpuAtlasQuadBatch batch,
     ui.Image? wallpaperImage,
     GpuFrameWatchdog? watchdog,
-  }) => directImage?.clone();
+  }) {
+    directRenderCount++;
+    return directImage?.clone();
+  }
 
   @override
   ui.Image? renderBackgroundSync({
@@ -86,7 +92,14 @@ final class _RecordingReleasableDirectBackend
     ui.Image? inputImage,
     ui.Image? wallpaperImage,
     GpuFrameWatchdog? watchdog,
-  }) async => asyncImage?.clone();
+  }) async {
+    final pending = pendingAsyncCompleter;
+    if (pending != null) {
+      pendingAsyncCompleter = null;
+      return pending.future;
+    }
+    return asyncImage?.clone();
+  }
 
   @override
   void releasePane(String paneKey, {bool fallbackOnly = false}) {
@@ -1199,14 +1212,14 @@ void main() {
         animationMode: ShaderAnimationMode.staticOnly,
         backgroundPasses: <ShaderPassSpec>[
           ShaderPassSpec(
-            id: 'bg-wave',
+            id: 'bg:0:wave',
             preset: TerminalShaderPreset.wallpaperWave,
             stage: TerminalShaderStage.background,
           ),
         ],
         foregroundPasses: <ShaderPassSpec>[
           ShaderPassSpec(
-            id: 'fg-glow',
+            id: 'fg:0:glow',
             preset: TerminalShaderPreset.cursorGlow,
             stage: TerminalShaderStage.foreground,
           ),
@@ -1307,7 +1320,8 @@ void main() {
     }
 
     testWidgets(
-      'recovering from Canvas fallback releases fallback bg/fg GPU rings',
+      'recovering from Canvas fallback releases fallback bg/fg GPU rings '
+      'even when paneKey and pass IDs contain colons',
       (tester) async {
         final harness = await createGpuHostHarness(
           tester,
@@ -1315,8 +1329,9 @@ void main() {
         );
         if (harness == null) return;
 
+        const colonPaneKey = "[<'ssh:prod'>]";
         await tester.pumpWidget(
-          harness.buildPane('pane-1', canvasOnly: true, activitySignal: 1),
+          harness.buildPane(colonPaneKey, canvasOnly: true, activitySignal: 1),
         );
         await tester.pump();
         await harness.waitUntil(
@@ -1325,7 +1340,7 @@ void main() {
         );
 
         await tester.pumpWidget(
-          harness.buildPane('pane-1', canvasOnly: false, activitySignal: 2),
+          harness.buildPane(colonPaneKey, canvasOnly: false, activitySignal: 2),
         );
         await tester.pump();
         await harness.waitUntil(
@@ -1440,14 +1455,14 @@ void main() {
         animationMode: ShaderAnimationMode.staticOnly,
         backgroundPasses: <ShaderPassSpec>[
           ShaderPassSpec(
-            id: 'bg-wave',
+            id: 'bg:0:wave',
             preset: TerminalShaderPreset.wallpaperWave,
             stage: TerminalShaderStage.background,
           ),
         ],
         foregroundPasses: <ShaderPassSpec>[
           ShaderPassSpec(
-            id: 'fg-glow',
+            id: 'fg:0:glow',
             preset: TerminalShaderPreset.cursorGlow,
             stage: TerminalShaderStage.foreground,
           ),
@@ -1522,6 +1537,25 @@ void main() {
         contains((paneKey: 'pane-1', fallbackOnly: true)),
       );
 
+      // Rebinding paneKey in place (same controller, same activitySignal)
+      // releases oldPaneKey and triggers a fresh direct render for the new key.
+      backendA.releasedPanes.clear();
+      final rendersBeforeKeyChange = backendA.directRenderCount;
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerA,
+          paneKey: 'pane-1b',
+          canvasOnly: false,
+          activitySignal: 2,
+        ),
+      );
+      await tester.pump();
+
+      expect(backendA.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-1', fallbackOnly: false),
+      ]);
+      expect(backendA.directRenderCount, greaterThan(rendersBeforeKeyChange));
+
       // Rebinding to a new paneKey + controller releases the old pane on
       // the old controller.
       backendA.releasedPanes.clear();
@@ -1536,10 +1570,47 @@ void main() {
       await tester.pump();
 
       expect(backendA.releasedPanes, <({String paneKey, bool fallbackOnly})>[
-        (paneKey: 'pane-1', fallbackOnly: false),
+        (paneKey: 'pane-1b', fallbackOnly: false),
+      ]);
+
+      // In-flight async fallback completion after direct-mode recovery
+      // disposes the stale output and re-releases the fallback ring.
+      final pendingFg = Completer<ui.Image?>();
+      backendB.pendingAsyncCompleter = pendingFg;
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-2',
+          canvasOnly: true,
+          activitySignal: 4,
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      // Recover to direct mode while foreground async pass is still in flight.
+      await tester.pumpWidget(
+        buildHost(
+          controller: controllerB,
+          paneKey: 'pane-2',
+          canvasOnly: false,
+          activitySignal: 5,
+        ),
+      );
+      await tester.pump();
+      backendB.releasedPanes.clear();
+
+      final lateImage = asyncImg!.clone();
+      pendingFg.complete(lateImage);
+      await tester.pump();
+
+      expect(backendB.releasedPanes, <({String paneKey, bool fallbackOnly})>[
+        (paneKey: 'pane-2', fallbackOnly: true),
       ]);
 
       // Unmounting releases pane-2 on controllerB.
+      backendB.releasedPanes.clear();
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       expect(backendB.releasedPanes, <({String paneKey, bool fallbackOnly})>[

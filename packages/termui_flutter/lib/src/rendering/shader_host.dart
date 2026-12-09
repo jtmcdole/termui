@@ -545,13 +545,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   @override
   void didUpdateWidget(TerminalShaderHost oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final oldPaneKey = oldWidget.paneKey;
-    if (oldPaneKey != null &&
-        oldPaneKey.isNotEmpty &&
-        (oldPaneKey != widget.paneKey ||
-            !identical(oldWidget.controller, widget.controller))) {
-      oldWidget.controller?.releasePane(oldPaneKey);
-    }
+    _handlePaneKeyOrControllerRebind(oldWidget);
     _rebindListeners(oldWidget);
     if (!identical(oldWidget.watchdog, widget.watchdog)) {
       oldWidget.watchdog?.setActiveCustomShaders(
@@ -1412,10 +1406,12 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       return;
     }
 
+    final controller = widget.controller;
+    final paneKey = widget.paneKey;
     _backgroundInFlight = true;
     _backgroundPending = false;
     try {
-      final nextImage = await widget.controller!.backend.renderPassesAsync(
+      final nextImage = await controller!.backend.renderPassesAsync(
         passes: invocations,
         physicalSize: physicalSize,
         inputImage: null,
@@ -1424,6 +1420,9 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       );
       if (!mounted || !_hasCompiledBackgroundPasses || _isDirectModeActive) {
         nextImage?.dispose();
+        if (!mounted || _isDirectModeActive) {
+          _releaseBackendPane(controller, paneKey, fallbackOnly: mounted);
+        }
         return;
       }
       if (nextImage != null) {
@@ -1577,7 +1576,9 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       return;
     }
 
-    final nextImage = await widget.controller!.backend.renderPassesAsync(
+    final controller = widget.controller;
+    final paneKey = widget.paneKey;
+    final nextImage = await controller!.backend.renderPassesAsync(
       passes: invocations,
       physicalSize: physicalSize,
       inputImage: _cachedChildCapture,
@@ -1586,6 +1587,9 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     );
     if (!mounted || !_hasCompiledForegroundPasses || _isDirectModeActive) {
       nextImage?.dispose();
+      if (!mounted || _isDirectModeActive) {
+        _releaseBackendPane(controller, paneKey, fallbackOnly: mounted);
+      }
       return;
     }
     if (nextImage != null) {
@@ -1676,10 +1680,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     widget.activityListenable?.removeListener(_onExternalActivity);
     widget.mouseLogicalListenable?.removeListener(_onMouseChanged);
     widget.watchdog?.setActiveCustomShaders(const <String>[], source: 'host');
-    final paneKey = widget.paneKey;
-    if (paneKey != null && paneKey.isNotEmpty) {
-      widget.controller?.releasePane(paneKey);
-    }
+    _releaseBackendPane(widget.controller, widget.paneKey);
     _directPrepareGeneration++;
     _directPrepareInFlight = false;
     _lastDirectBackend = null;
@@ -2061,11 +2062,13 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       return;
     }
 
+    final controller = widget.controller;
+    final paneKey = widget.paneKey;
     _regionFallbackInFlight = true;
     _regionFallbackPending = false;
     _regionFallbackDirty = false;
     try {
-      final backend = widget.controller!.backend;
+      final backend = controller!.backend;
       final rendered = await renderer(
         backend,
         passes,
@@ -2073,10 +2076,11 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
         _devicePixelRatio,
         _effectiveWallpaper,
       );
-      if (!mounted) {
+      if (!mounted || _isDirectModeActive) {
         for (final item in rendered) {
           item.image.dispose();
         }
+        _releaseBackendPane(controller, paneKey, fallbackOnly: mounted);
         return;
       }
       _replaceFallbackRegionImages(rendered);
@@ -2135,13 +2139,32 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     }
   }
 
+  void _handlePaneKeyOrControllerRebind(TerminalShaderHost oldWidget) {
+    final oldPaneKey = oldWidget.paneKey;
+    final paneKeyChanged = oldPaneKey != widget.paneKey;
+    final controllerChanged = !identical(
+      oldWidget.controller,
+      widget.controller,
+    );
+    if (paneKeyChanged || controllerChanged) {
+      _releaseBackendPane(oldWidget.controller, oldPaneKey);
+    }
+    if (!paneKeyChanged) return;
+    _replaceDirectOutputImage(null);
+    _releaseFallbackImages();
+    _backgroundDirty = true;
+    _childCaptureDirty = true;
+    _regionFallbackDirty = true;
+    _frameNotifier.notify();
+  }
+
   void _exitDirectFallback() {
     _directFallbackActive = false;
     _directFallbackReason = _DirectFallbackReason.none;
     _releaseFallbackResources();
   }
 
-  void _releaseFallbackResources() {
+  void _releaseFallbackImages() {
     _replaceBackgroundOutputImage(null, notify: false);
     _replaceForegroundOutputImage(null, notify: false);
     if (_fallbackRegionImages.isNotEmpty) {
@@ -2156,10 +2179,20 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       _cachedChildPhysicalSize = Size.zero;
       _scheduleImageDisposal(capture);
     }
-    final paneKey = widget.paneKey;
-    if (paneKey != null && paneKey.isNotEmpty) {
-      widget.controller?.releasePane(paneKey, fallbackOnly: true);
-    }
+  }
+
+  void _releaseFallbackResources() {
+    _releaseFallbackImages();
+    _releaseBackendPane(widget.controller, widget.paneKey, fallbackOnly: true);
+  }
+
+  static void _releaseBackendPane(
+    TerminalShaderController? controller,
+    String? paneKey, {
+    bool fallbackOnly = false,
+  }) {
+    if (paneKey == null || paneKey.isEmpty) return;
+    controller?.releasePane(paneKey, fallbackOnly: fallbackOnly);
   }
 
   bool _probeCanvasOnlyRecovery({required bool callSetState}) {
