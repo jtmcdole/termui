@@ -3,6 +3,27 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-09
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`termui_flutter` - `v0.19.6`](#termui_flutter---v0196)
+
+---
+
+#### `termui_flutter` - `v0.19.6`
+
+ - **FIX**(termui_flutter): release per-pane GPU textures on unmount and fallback recovery (#637).
+
+
 ## 2026-12-06
 
 ### Changes
