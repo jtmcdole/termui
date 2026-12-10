@@ -1,3 +1,5 @@
+## 0.11.2
+
 ## 0.11.1
 
  - **FEAT**(fterm): support user-defined bundled, system, and Google fonts (#623).
