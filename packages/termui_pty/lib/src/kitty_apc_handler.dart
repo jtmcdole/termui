@@ -226,6 +226,7 @@ final class _AsyncUploadEntry {
   final int token;
   final Object claimKey;
   KittyImageData? previousImage;
+  int previousImageToken;
   final KittyPlacement? previousPlacement;
   final int? previousMappedId;
   final int quiet;
@@ -245,6 +246,7 @@ final class _AsyncUploadEntry {
     required this.token,
     required this.claimKey,
     required this.previousImage,
+    required this.previousImageToken,
     required this.previousPlacement,
     required this.previousMappedId,
     required this.quiet,
@@ -255,10 +257,16 @@ final class _AsyncUploadEntry {
     if (_aborted || continuations.isEmpty) return;
     final copy = [...continuations];
     continuations.clear();
-    childSlots.clear();
-    for (final fn in copy) {
-      if (_aborted) return;
-      fn(rootSucceeded);
+    try {
+      for (final fn in copy) {
+        if (_aborted) return;
+        fn(rootSucceeded);
+      }
+    } finally {
+      for (final slot in childSlots) {
+        slot(const []);
+      }
+      childSlots.clear();
     }
   }
 
@@ -296,8 +304,11 @@ final class KittyApcHandler {
     0x0A,
   ];
 
+  final KittyImageRegistry _primaryRegistry;
+  KittyImageRegistry? _scratchRegistry;
+
   /// Scoped [KittyImageRegistry] owned by the enclosing [VirtualTerminal].
-  final KittyImageRegistry registry;
+  KittyImageRegistry get registry => _scratchRegistry ?? _primaryRegistry;
 
   /// Callback invoked to send terminal escape sequence replies to the client.
   final void Function(String reply)? onReply;
@@ -383,7 +394,7 @@ final class KittyApcHandler {
 
   /// Creates a [KittyApcHandler] bound to a scoped [registry].
   KittyApcHandler({
-    required this.registry,
+    required KittyImageRegistry registry,
     required this.onReply,
     required this.onPlaceVirtual,
     required this.cellPixelSize,
@@ -400,7 +411,8 @@ final class KittyApcHandler {
     this.asyncLocalMedia = false,
     this.onAsyncImageReady,
     this.reserveAsyncReplySlot,
-  }) : allowLocalShm = allowLocalShm ?? allowLocalMedia;
+  }) : _primaryRegistry = registry,
+       allowLocalShm = allowLocalShm ?? allowLocalMedia;
 
   /// Clears all pending chunked uploads, placements, and wipes [registry].
   void reset() {
@@ -411,10 +423,11 @@ final class KittyApcHandler {
     }
     _inFlightAsyncEntries.clear();
     _pendingAsyncUploads.clear();
+    _scratchRegistry = null;
     _resetEpoch++;
     _totalPendingBase64 = 0;
     _lastActiveUploadId = null;
-    registry.clearImages();
+    _primaryRegistry.clearImages();
   }
 
   /// Handles an APC payload starting with `G` or `_G`.
@@ -599,12 +612,18 @@ final class KittyApcHandler {
     return (replies) {
       if (completed) return;
       completed = true;
-      if (reserved != null) {
-        reserved(replies);
-        return;
-      }
-      for (final reply in replies) {
-        onReply?.call(reply);
+      final savedScratch = _scratchRegistry;
+      _scratchRegistry = null;
+      try {
+        if (reserved != null) {
+          reserved(replies);
+          return;
+        }
+        for (final reply in replies) {
+          onReply?.call(reply);
+        }
+      } finally {
+        _scratchRegistry = savedScratch;
       }
     };
   }
@@ -1187,7 +1206,11 @@ final class KittyApcHandler {
           final id = entry.pending.imageId;
           _materializePendingAsyncRoot(id);
           if (_inFlightAsyncEntries.contains(entry)) {
-            entry.continuations.add((_) => registry.removeAnimationFrames(id));
+            entry.continuations.add((rootSucceeded) {
+              if (rootSucceeded) {
+                registry.removeAnimationFrames(id);
+              }
+            });
           }
         }
       }
@@ -1676,6 +1699,9 @@ final class KittyApcHandler {
       return;
     }
     final token = _nextAsyncUploadToken++;
+    final previousImageToken = hasActivePlaceholder
+        ? priorEntry.previousImageToken
+        : token - 1;
     final claimKey = Object();
     final entry = _AsyncUploadEntry(
       pending: pending,
@@ -1685,6 +1711,7 @@ final class KittyApcHandler {
       token: token,
       claimKey: claimKey,
       previousImage: rollbackImage,
+      previousImageToken: previousImageToken,
       previousPlacement: previousPlacement,
       previousMappedId: previousMappedId,
       quiet: quiet,
@@ -1841,8 +1868,10 @@ final class KittyApcHandler {
     }
     if (!entry.deletedAfterStart) {
       if (_pendingAsyncUploads[imageId] case final nextEntry?
-          when identical(nextEntry.previousImage, entry.previousImage)) {
+          when entry.token < nextEntry.token &&
+              entry.token > nextEntry.previousImageToken) {
         nextEntry.previousImage = entry.placeholder.copyWith(rgbaPixels: bytes);
+        nextEntry.previousImageToken = entry.token;
       }
     }
     entry.completeReply(
@@ -1856,23 +1885,14 @@ final class KittyApcHandler {
     Uint8List bytes,
   ) {
     if (entry.continuations.isEmpty) return;
-    final imageId = entry.pending.imageId;
-    final savedImage = registry.lookupImage(imageId);
-    final savedHadAnim = registry.lookupAnimation(imageId) != null;
-    registry.registerImage(entry.placeholder.copyWith(rgbaPixels: bytes));
+    final scratch = KittyImageRegistry()
+      ..registerImage(entry.placeholder.copyWith(rgbaPixels: bytes));
+    final previousScratch = _scratchRegistry;
+    _scratchRegistry = scratch;
     try {
       entry.runContinuations(true);
     } finally {
-      if (!entry.isAborted) {
-        if (entry.deletedAfterStart && !savedHadAnim) {
-          registry.removeAnimationFrames(imageId);
-        }
-        if (savedImage != null) {
-          registry.registerImage(savedImage);
-        } else {
-          registry.unregisterImage(imageId);
-        }
-      }
+      _scratchRegistry = previousScratch;
     }
   }
 
@@ -1892,7 +1912,11 @@ final class KittyApcHandler {
         _payloadErrorMessage(error),
       ),
     );
+    final revBefore = registry.revision;
     entry.runContinuations(false);
+    if (!entry.isAborted && registry.revision != revBefore) {
+      onAsyncImageReady?.call();
+    }
   }
 
   bool _rollbackAsyncPlaceholder(
@@ -2425,6 +2449,7 @@ final class KittyApcHandler {
       imageId: imageId,
       explicitNumber: explicitNumber,
       placementId: placementId,
+      optimisticPlacement: placement,
       replyPrefix: replyPrefix,
       quiet: quiet,
     );
@@ -2435,6 +2460,7 @@ final class KittyApcHandler {
     required int imageId,
     required int explicitNumber,
     required int placementId,
+    required KittyPlacement optimisticPlacement,
     required String? replyPrefix,
     required int quiet,
   }) {
@@ -2452,6 +2478,7 @@ final class KittyApcHandler {
         control: control,
         explicitNumber: explicitNumber,
         placementId: placementId,
+        optimisticPlacement: optimisticPlacement,
         replyPrefix: replyPrefix,
         quiet: quiet,
         rootSucceeded: rootSucceeded,
@@ -2465,6 +2492,7 @@ final class KittyApcHandler {
     required Map<String, String> control,
     required int explicitNumber,
     required int placementId,
+    required KittyPlacement optimisticPlacement,
     required String? replyPrefix,
     required int quiet,
     required bool rootSucceeded,
@@ -2472,6 +2500,22 @@ final class KittyApcHandler {
     if (rootSucceeded || asyncEntry.previousImage != null) {
       placeSlot(_formatOkReplies(replyPrefix, quiet));
       return;
+    }
+    final imageId = asyncEntry.pending.imageId;
+    if (identical(
+      registry.lookupPlacement(imageId, placementId),
+      optimisticPlacement,
+    )) {
+      registry.removePlacement(imageId, placementId);
+      if (!optimisticPlacement.isVirtual &&
+          !optimisticPlacement.isRelative &&
+          optimisticPlacement.zIndex == 0) {
+        onClearPlacements?.call(
+          imageId,
+          placementId: placementId,
+          directOnly: true,
+        );
+      }
     }
     if (explicitNumber > 0) {
       final restoredId = _imageNumberToId[explicitNumber];

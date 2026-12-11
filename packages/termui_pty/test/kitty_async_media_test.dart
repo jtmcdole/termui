@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:termui/termui.dart' show KittyAnimationPlayback, KittyImageData;
+import 'package:termui/termui.dart'
+    show KittyAnimationPlayback, KittyImageData, KittyImageRegistry;
+import 'package:termui_pty/src/kitty_apc_handler.dart' show KittyApcHandler;
 import 'package:termui_pty/src/kitty_medium_io.dart'
     hide shutdownKittyMediaWorker;
 import 'package:termui_pty/src/kitty_medium_posix.dart';
@@ -1498,6 +1500,303 @@ void main() {
         );
         await dsrDone.future.timeout(const Duration(seconds: 5));
         expect(vt.imageRegistry.lookupAnimation(864), isNull);
+      },
+    );
+
+    test(
+      '3-way overlapping async uploads advance rollback baseline and preserve intervening sync commits',
+      () async {
+        await warmMediaWorker();
+        final f1 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-3way-a-$pid.rgba',
+        )..writeAsBytesSync(const [1, 2, 3, 255]);
+        final f2 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-3way-b-$pid.rgba',
+        )..writeAsBytesSync(const [4, 5, 6, 255]);
+        final f3 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-3way-c-$pid.rgba',
+        )..writeAsBytesSync(const [7, 8, 9, 255]);
+        final missing =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-3way-missing-$pid.rgba';
+        addTearDown(() {
+          for (final f in [f1, f2, f3]) {
+            if (f.existsSync()) f.deleteSync();
+          }
+        });
+
+        final replies = <String>[];
+        var dsrDone = Completer<void>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            replies.add(reply);
+            if (reply == '\x1b[0n' && !dsrDone.isCompleted) {
+              dsrDone.complete();
+            }
+          },
+        );
+        addTearDown(vt.dispose);
+
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=870,t=t;'
+          '${base64Encode(utf8.encode(f1.path))}\x1b\\'
+          '\x1b_Ga=t,f=32,s=1,v=1,i=870,t=t;'
+          '${base64Encode(utf8.encode(f2.path))}\x1b\\'
+          '\x1b_Ga=t,f=32,s=1,v=1,i=870,t=t;'
+          '${base64Encode(utf8.encode(missing))}\x1b\\'
+          '\x1b[5n',
+        );
+        await dsrDone.future.timeout(const Duration(seconds: 10));
+        expect(
+          vt.imageRegistry.lookupImage(870)?.rgbaPixels,
+          equals(const [4, 5, 6, 255]),
+        );
+
+        // An older async completion must not overwrite an intervening sync a=t
+        // rollback baseline on a subsequent failing async upload.
+        replies.clear();
+        dsrDone = Completer<void>();
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=871,t=t;'
+          '${base64Encode(utf8.encode(f3.path))}\x1b\\'
+          '\x1b_Ga=t,f=32,s=1,v=1,i=871;'
+          '${base64Encode(const [99, 88, 77, 255])}\x1b\\'
+          '\x1b_Ga=t,f=32,s=1,v=1,i=871,t=t;'
+          '${base64Encode(utf8.encode(missing))}\x1b\\'
+          '\x1b[5n',
+        );
+        await dsrDone.future.timeout(const Duration(seconds: 10));
+        expect(
+          vt.imageRegistry.lookupImage(871)?.rgbaPixels,
+          equals(const [99, 88, 77, 255]),
+        );
+      },
+    );
+
+    test(
+      'failed pipelined a=p after sync overwrite clears optimistic placement and notifies listeners',
+      () async {
+        await warmMediaWorker();
+        final missing =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-phantom-place-$pid.rgba';
+        final replies = <String>[];
+        final done = Completer<void>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            replies.add(reply);
+            if (reply == '\x1b[0n' && !done.isCompleted) {
+              done.complete();
+            }
+          },
+        );
+        addTearDown(vt.dispose);
+
+        var listenerNotifications = 0;
+        vt.addListener(() => listenerNotifications++);
+
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=900,t=t;'
+          '${base64Encode(utf8.encode(missing))}\x1b\\'
+          '\x1b_Ga=p,i=900,p=1,c=1,r=1;\x1b\\'
+          '\x1b_Ga=t,f=32,s=1,v=1,i=900;'
+          '${base64Encode(const [9, 8, 7, 255])}\x1b\\'
+          '\x1b[5n',
+        );
+        final notificationsAfterWrite = listenerNotifications;
+        await done.future.timeout(const Duration(seconds: 10));
+
+        expect(
+          replies,
+          equals([
+            '\x1b_Gi=900;ENOENT:file not found\x1b\\',
+            '\x1b_Gi=900,p=1;ENOENT:image not found\x1b\\',
+            '\x1b_Gi=900;OK\x1b\\',
+            '\x1b[0n',
+          ]),
+        );
+        expect(
+          vt.imageRegistry.lookupImage(900)?.rgbaPixels,
+          equals(const [9, 8, 7, 255]),
+        );
+        expect(vt.imageRegistry.lookupPlacement(900, 1), isNull);
+        expect(vt.buffer.getCharacter(0, 0), equals(' '));
+        expect(listenerNotifications, greaterThan(notificationsAfterWrite));
+      },
+    );
+
+    test(
+      'superseded async animation continuations run isolated and global a=d,d=f preserves post-delete animations',
+      () async {
+        await warmMediaWorker();
+        final oldFile1 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-iso1-$pid.rgba',
+        )..writeAsBytesSync(List<int>.filled(16, 0x33));
+        final oldFile2 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-iso2-$pid.rgba',
+        )..writeAsBytesSync(List<int>.filled(16, 0x44));
+        final oldFile3 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-iso3-$pid.rgba',
+        )..writeAsBytesSync(List<int>.filled(16, 0x55));
+        final missing =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-iso-missing-$pid.rgba';
+        addTearDown(() {
+          for (final f in [oldFile1, oldFile2, oldFile3]) {
+            if (f.existsSync()) f.deleteSync();
+          }
+        });
+
+        final replies = <String>[];
+        var dsrDone = Completer<void>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            replies.add(reply);
+            if (reply == '\x1b[0n' && !dsrDone.isCompleted) {
+              dsrDone.complete();
+            }
+          },
+        );
+        addTearDown(vt.dispose);
+
+        // 1. H3a: superseded 2x2 a=f after a=d,d=I must not collide with 1x1 animation.
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=921,t=t;'
+          '${base64Encode(utf8.encode(oldFile1.path))}\x1b\\',
+        );
+        await Future<void>.microtask(() {});
+        vt.writeString(
+          '\x1b_Ga=f,i=921,c=1,f=32,s=2,v=2;'
+          '${base64Encode(List<int>.filled(16, 0x44))}\x1b\\'
+          '\x1b_Ga=d,d=I,i=921;\x1b\\'
+          '\x1b_Ga=t,f=32,s=1,v=1,i=921;'
+          '${base64Encode(const [10, 20, 30, 255])}\x1b\\'
+          '\x1b_Ga=f,i=921,c=1,f=32,s=1,v=1;'
+          '${base64Encode(const [40, 50, 60, 255])}\x1b\\'
+          '\x1b[5n',
+        );
+        await dsrDone.future.timeout(const Duration(seconds: 10));
+        expect(replies[1], equals('\x1b_Gi=921,r=2;OK\x1b\\'));
+        expect(replies[3], equals('\x1b_Gi=921,r=2;OK\x1b\\'));
+        expect(vt.imageRegistry.lookupAnimation(921)?.frames.length, equals(2));
+
+        // 2. H3b: superseded 2x2 a=f after sync 1x1 + a=d,d=f must not resurrect 2x2 animation.
+        replies.clear();
+        dsrDone = Completer<void>();
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=920,t=t;'
+          '${base64Encode(utf8.encode(oldFile2.path))}\x1b\\',
+        );
+        await Future<void>.microtask(() {});
+        vt.writeString(
+          '\x1b_Ga=f,i=920,c=1,f=32,s=2,v=2;'
+          '${base64Encode(List<int>.filled(16, 0x77))}\x1b\\'
+          '\x1b_Ga=t,f=32,s=1,v=1,i=920;'
+          '${base64Encode(const [15, 25, 35, 255])}\x1b\\'
+          '\x1b_Ga=d,d=f,i=920;\x1b\\'
+          '\x1b[5n',
+        );
+        await dsrDone.future.timeout(const Duration(seconds: 10));
+        expect(vt.imageRegistry.lookupAnimation(920), isNull);
+        expect(
+          vt.imageRegistry.activeImageData(920)?.rgbaPixels,
+          equals(const [15, 25, 35, 255]),
+        );
+
+        // 3. H4 (error + ok): global a=d,d=f deferred on failing or superseded root
+        //    must not delete animations uploaded after a=d,d=f.
+        replies.clear();
+        dsrDone = Completer<void>();
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=931,t=t;'
+          '${base64Encode(utf8.encode(missing))}\x1b\\',
+        );
+        await Future<void>.microtask(() {});
+        vt.writeString(
+          '\x1b_Ga=d,d=f;\x1b\\'
+          '\x1b_Ga=t,f=32,s=1,v=1,i=931;'
+          '${base64Encode(const [10, 20, 30, 255])}\x1b\\'
+          '\x1b_Ga=f,i=931,c=1,f=32,s=1,v=1;'
+          '${base64Encode(const [40, 50, 60, 255])}\x1b\\'
+          '\x1b[5n',
+        );
+        await dsrDone.future.timeout(const Duration(seconds: 10));
+        expect(vt.imageRegistry.lookupAnimation(931)?.frames.length, equals(2));
+
+        replies.clear();
+        dsrDone = Completer<void>();
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=2,v=2,i=930,t=t;'
+          '${base64Encode(utf8.encode(oldFile3.path))}\x1b\\',
+        );
+        await Future<void>.microtask(() {});
+        vt.writeString(
+          '\x1b_Ga=d,d=f;\x1b\\'
+          '\x1b_Ga=t,f=32,s=1,v=1,i=930;'
+          '${base64Encode(const [12, 22, 32, 255])}\x1b\\'
+          '\x1b_Ga=f,i=930,c=1,f=32,s=1,v=1;'
+          '${base64Encode(const [42, 52, 62, 255])}\x1b\\'
+          '\x1b[5n',
+        );
+        await dsrDone.future.timeout(const Duration(seconds: 10));
+        expect(vt.imageRegistry.lookupAnimation(930)?.frames.length, equals(2));
+      },
+    );
+
+    test(
+      're-entrant handler.reset() during continuation 1 completes remaining childSlots and clears scratch state',
+      () async {
+        await warmMediaWorker();
+        final okFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-reent-reset-$pid.rgba',
+        )..writeAsBytesSync(const [1, 2, 3, 255]);
+        addTearDown(() {
+          if (okFile.existsSync()) okFile.deleteSync();
+        });
+
+        final slots = <Completer<List<String>>>[];
+        final slotCompleted = <bool>[];
+        late KittyApcHandler handler;
+        handler = KittyApcHandler(
+          registry: KittyImageRegistry(),
+          onReply: (_) {},
+          onPlaceVirtual: (_, _, _, _, _) {},
+          cellPixelSize: () => (8, 16),
+          allowLocalMedia: true,
+          asyncLocalMedia: true,
+          reserveAsyncReplySlot: () {
+            final idx = slotCompleted.length;
+            slotCompleted.add(false);
+            final c = Completer<List<String>>();
+            slots.add(c);
+            return (replies) {
+              if (slotCompleted[idx]) return;
+              slotCompleted[idx] = true;
+              c.complete(replies);
+              if (idx == 1) handler.reset();
+            };
+          },
+        );
+        addTearDown(handler.reset);
+
+        handler.handleApc(
+          'Ga=t,f=32,s=1,v=1,i=940,t=t;${base64Encode(utf8.encode(okFile.path))}',
+        );
+        handler.handleApc('Ga=p,i=940,p=1,c=1,r=1;');
+        handler.handleApc('Ga=p,i=940,p=2,c=1,r=1;');
+
+        await slots[1].future.timeout(const Duration(seconds: 10));
+        expect(slotCompleted, equals([true, true, true]));
+        expect(await slots[2].future, isEmpty);
       },
     );
   });
