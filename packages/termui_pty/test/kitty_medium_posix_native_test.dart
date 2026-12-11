@@ -1,9 +1,92 @@
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:termui_pty/src/kitty_medium.dart';
 import 'package:termui_pty/src/kitty_medium_posix.dart';
 import 'package:test/test.dart';
+
+T _withFakePosixBindings<T>(
+  T Function(PosixFileBindings bindings, Pointer<Int32> fakeErrno) body, {
+  int Function(
+    Pointer<Int32> fakeErrno,
+    Pointer<Uint8> path,
+    int oflag,
+    int mode,
+  )?
+  open,
+  int Function(
+    Pointer<Int32> fakeErrno,
+    int dirFd,
+    Pointer<Uint8> path,
+    int oflag,
+    int mode,
+  )?
+  openat,
+  int Function(Pointer<Int32> fakeErrno, int fd)? close,
+  Pointer<Uint8> Function(
+    Pointer<Int32> fakeErrno,
+    Pointer<Uint8> Function(int) alloc,
+    int size,
+  )?
+  malloc,
+  void Function(Pointer<Int32> fakeErrno, Pointer<Uint8> ptr)? free,
+}) {
+  final base = PosixFileBindings.loadSystem()!;
+  final rawErrno = base.malloc(4);
+  if (rawErrno == nullptr) {
+    throw StateError('Failed to allocate fakeErrno');
+  }
+  final fakeErrno = rawErrno.cast<Int32>()..value = 0;
+  final bindings = base.copyWith(
+    open: open == null
+        ? (p, f, m) {
+            final fd = base.open(p, f, m);
+            if (fd < 0) fakeErrno.value = base.errnoPtr().value;
+            return fd;
+          }
+        : (p, f, m) => open(fakeErrno, p, f, m),
+    openat: openat == null
+        ? (d, p, f, m) {
+            final fd = base.openat(d, p, f, m);
+            if (fd < 0) fakeErrno.value = base.errnoPtr().value;
+            return fd;
+          }
+        : (d, p, f, m) => openat(fakeErrno, d, p, f, m),
+    close: close == null
+        ? (fd) {
+            final rc = base.close(fd);
+            if (rc < 0) fakeErrno.value = base.errnoPtr().value;
+            return rc;
+          }
+        : (fd) => close(fakeErrno, fd),
+    malloc: malloc == null
+        ? (size) {
+            final ptr = base.malloc(size);
+            if (ptr == nullptr) fakeErrno.value = base.errnoPtr().value;
+            return ptr;
+          }
+        : (size) => malloc(fakeErrno, base.malloc, size),
+    free: (ptr) {
+      base.free(ptr);
+      free?.call(fakeErrno, ptr);
+    },
+    errnoPtr: () => fakeErrno,
+  );
+  var isAsync = false;
+  try {
+    final result = body(bindings, fakeErrno);
+    if (result is Future<Object?>) {
+      isAsync = true;
+      return result.whenComplete(() => base.free(rawErrno)) as T;
+    }
+    return result;
+  } finally {
+    if (!isAsync) {
+      base.free(rawErrno);
+    }
+  }
+}
 
 void main() {
   group('POSIX native buffer adoption', () {
@@ -109,7 +192,8 @@ void main() {
         expect(adoptPosixNativeBuffer(0, 0), isEmpty);
         expect(emptyFile.existsSync(), isFalse);
 
-        // 6. Adopting a non-zero address with length <= 0 frees it safely.
+        // 6. Adopting a non-zero address with length <= 0 or freeing via
+        //    freePosixNativeBuffer releases it safely.
         final f3 = File('${tempDir.path}/tty-graphics-protocol-zero.rgba')
           ..writeAsBytesSync(const <int>[9, 8, 7, 6]);
         final out3 = readPosixKittyFileToNative(
@@ -143,6 +227,306 @@ void main() {
         expect(negMaxOut.buffer, isNull);
         expect(negMaxOut.error, isA<KittyMediumReadInvalid>());
         expect(f4.existsSync(), isTrue);
+
+        // 8. Fake free() clobbering errno must not disturb pread or native free.
+        final f5 = File('${tempDir.path}/tty-graphics-protocol-free.rgba')
+          ..writeAsBytesSync(const <int>[1, 3, 5, 7]);
+        var freedCount = 0;
+        _withFakePosixBindings<void>(
+          (bindings, _) {
+            final out4 = readPosixKittyFileToNative(
+              rootDir: tempDir.path,
+              relativeSegments: const <String>[],
+              leafName: 'tty-graphics-protocol-free.rgba',
+              maxBytes: 1024,
+              bindings: bindings,
+            );
+            expect(out4.error, isNull);
+            freePosixNativeBuffer(0, bindings: bindings);
+            freePosixNativeBuffer(out4.buffer!.address, bindings: bindings);
+          },
+          free: (errno, _) {
+            freedCount++;
+            errno.value = 4; // EINTR left in fakeErrno must not disturb pread
+          },
+        );
+        expect(freedCount, greaterThanOrEqualTo(3));
+        expect(f5.existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'readRegularFileSafe captures ENOENT before free clobbers errno across sync, async, and real open',
+      () async {
+        final systemBindings = PosixFileBindings.loadSystem()!;
+        final unchangedCopy = systemBindings.copyWith();
+        expect(identical(unchangedCopy.open, systemBindings.open), isTrue);
+        expect(identical(unchangedCopy.openat, systemBindings.openat), isTrue);
+        expect(identical(unchangedCopy.close, systemBindings.close), isTrue);
+
+        final existingReg = File('${tempDir.path}/existing_reg.rgba')
+          ..writeAsBytesSync(const <int>[10, 20, 30, 40]);
+        final regOk = _withFakePosixBindings<KittyMediumReadResult>(
+          (bindings, _) => readRegularFileSafe(
+            path: existingReg.path,
+            maxBytes: 1024,
+            bindings: bindings,
+          ),
+          free: (errno, _) {
+            errno.value = 4; // EINTR in fakeErrno before _preadIntoUint8List
+          },
+        );
+        expect(regOk, isA<KittyMediumReadOk>());
+        expect(
+          (regOk as KittyMediumReadOk).bytes,
+          equals(const <int>[10, 20, 30, 40]),
+        );
+
+        // 1. Unmocked real OS open() on missing file + clobbering free().
+        final realNotFound = _withFakePosixBindings<KittyMediumReadResult>(
+          (bindings, _) => readRegularFileSafe(
+            path: '${tempDir.path}/missing_real.rgba',
+            maxBytes: 1024,
+            bindings: bindings,
+          ),
+          free: (errno, _) {
+            errno.value = 22; // EINVAL simulated clobber after real ENOENT
+          },
+        );
+        expect(realNotFound, isA<KittyMediumReadNotFound>());
+
+        // 2. Async callback preserves fakeErrno lifetime across await boundaries.
+        final asyncNotFound =
+            await _withFakePosixBindings<Future<KittyMediumReadResult>>(
+              (bindings, _) async {
+                await Future<void>.value();
+                return readRegularFileSafe(
+                  path: '${tempDir.path}/missing_async.rgba',
+                  maxBytes: 1024,
+                  bindings: bindings,
+                );
+              },
+              free: (errno, _) {
+                errno.value = 22;
+              },
+            );
+        expect(asyncNotFound, isA<KittyMediumReadNotFound>());
+
+        // 3. Non-ENOENT open errors map to Invalid without retrying, even if free clobbers with ENOENT.
+        var deniedCalls = 0;
+        final permissionDenied = _withFakePosixBindings<KittyMediumReadResult>(
+          (bindings, _) => readRegularFileSafe(
+            path: '${tempDir.path}/denied.rgba',
+            maxBytes: 1024,
+            bindings: bindings,
+          ),
+          open: (errno, _, _, _) {
+            deniedCalls++;
+            errno.value = 13; // EACCES
+            return -1;
+          },
+          free: (errno, _) {
+            errno.value = 2; // Must not read clobbered ENOENT either.
+          },
+        );
+        expect(permissionDenied, isA<KittyMediumReadInvalid>());
+        expect(deniedCalls, equals(1));
+
+        // 4. Transient Dart VM JIT/GC safepoint clobbers (EINVAL / EAGAIN) retry and recover ENOENT,
+        //    while persistent EINVAL caps at 3 attempts and maps to Invalid.
+        var transientCalls = 0;
+        final recovered = _withFakePosixBindings<KittyMediumReadResult>(
+          (bindings, _) => readRegularFileSafe(
+            path: '${tempDir.path}/transient.rgba',
+            maxBytes: 1024,
+            bindings: bindings,
+          ),
+          open: (errno, _, _, _) {
+            errno.value = ++transientCalls == 1
+                ? 22 // EINVAL from cold JIT mprotect / GC madvise
+                : 2; // ENOENT on warm retry
+            return -1;
+          },
+        );
+        expect(recovered, isA<KittyMediumReadNotFound>());
+        expect(transientCalls, equals(2));
+
+        var persistentCalls = 0;
+        final persistentInvalid = _withFakePosixBindings<KittyMediumReadResult>(
+          (bindings, _) => readRegularFileSafe(
+            path: '${tempDir.path}/persistent_einval.rgba',
+            maxBytes: 1024,
+            bindings: bindings,
+          ),
+          open: (errno, _, _, _) {
+            persistentCalls++;
+            errno.value = 22;
+            return -1;
+          },
+        );
+        expect(persistentInvalid, isA<KittyMediumReadInvalid>());
+        expect(persistentCalls, equals(3));
+      },
+    );
+
+    test(
+      '_openDirectoryWalk captures ENOENT before free and close clobber errno and rejects malloc failures',
+      () {
+        // 1. Unmocked real OS open/openat on missing root and nested segment + clobbering free.
+        final rootMissing = _withFakePosixBindings<KittyMediumReadResult>(
+          (bindings, _) => readPosixKittyFile(
+            rootDir: '${tempDir.path}/missing-root',
+            relativeSegments: const <String>['sub'],
+            leafName: 'tty-graphics-protocol-a.rgba',
+            maxBytes: 1024,
+            bindings: bindings,
+          ),
+          free: (errno, _) {
+            errno.value = 22; // EINVAL
+          },
+        );
+        expect(rootMissing, isA<KittyMediumReadNotFound>());
+
+        final nativeSubMissing = _withFakePosixBindings<PosixNativeReadOutcome>(
+          (bindings, _) => readPosixKittyFileToNative(
+            rootDir: tempDir.path,
+            relativeSegments: const <String>['missing-real-sub'],
+            leafName: 'tty-graphics-protocol-native.rgba',
+            maxBytes: 1024,
+            bindings: bindings,
+          ),
+          free: (errno, _) {
+            errno.value = 22;
+          },
+        );
+        expect(nativeSubMissing.buffer, isNull);
+        expect(nativeSubMissing.error, isA<KittyMediumReadNotFound>());
+
+        // 2. Multi-segment openat fails with ENOENT while both free and close overwrite errno.
+        final closedFds = <int>[];
+        var openAtCount = 0;
+        final segmentMissing = _withFakePosixBindings<KittyMediumReadResult>(
+          (bindings, _) => readPosixKittyFile(
+            rootDir: tempDir.path,
+            relativeSegments: const <String>['existing-sub', 'missing-sub'],
+            leafName: 'tty-graphics-protocol-b.rgba',
+            maxBytes: 1024,
+            bindings: bindings,
+          ),
+          open: (_, _, _, _) => 100,
+          openat: (errno, _, _, _, _) {
+            if (++openAtCount == 1) return 102;
+            errno.value = 2; // ENOENT
+            return -1;
+          },
+          free: (errno, _) {
+            errno.value = 12; // ENOMEM
+          },
+          close: (errno, fd) {
+            closedFds.add(fd);
+            errno.value = 9; // EBADF
+            return 0;
+          },
+        );
+        expect(segmentMissing, isA<KittyMediumReadNotFound>());
+        expect(closedFds, equals(const <int>[100, 102]));
+
+        // 3. malloc failure must not spoof stale ENOENT on root, segment, or unlinkPosixKittyFile.
+        final mallocRootFail = _withFakePosixBindings<KittyMediumReadResult>((
+          bindings,
+          errno,
+        ) {
+          errno.value = 2; // Stale ENOENT from prior operation
+          return readPosixKittyFile(
+            rootDir: tempDir.path,
+            relativeSegments: const <String>['sub'],
+            leafName: 'tty-graphics-protocol-c.rgba',
+            maxBytes: 1024,
+            bindings: bindings,
+          );
+        }, malloc: (_, _, _) => nullptr);
+        expect(mallocRootFail, isA<KittyMediumReadInvalid>());
+
+        final baseBindings = PosixFileBindings.loadSystem()!;
+        final unlinkTarget = File(
+          '${tempDir.path}/tty-graphics-protocol-u.rgba',
+        )..writeAsBytesSync(const <int>[1, 2, 3, 4]);
+        var unlinkOpens = 0;
+        final unlinked = _withFakePosixBindings<bool>(
+          (bindings, _) => unlinkPosixKittyFile(
+            rootDir: tempDir.path,
+            relativeSegments: const <String>[],
+            leafName: 'tty-graphics-protocol-u.rgba',
+            minBytes: 4,
+            bindings: bindings,
+          ),
+          open: (errno, path, flags, mode) {
+            if (++unlinkOpens == 1) {
+              errno.value = 11; // EAGAIN transient clobber on attempt 1
+              return -1;
+            }
+            final fd = baseBindings.open(path, flags, mode);
+            if (fd < 0) errno.value = baseBindings.errnoPtr().value;
+            return fd;
+          },
+          free: (errno, _) {
+            errno.value = 22;
+          },
+        );
+        expect(unlinked, isTrue);
+        expect(unlinkOpens, equals(2));
+        expect(unlinkTarget.existsSync(), isFalse);
+
+        var allocCount = 0;
+        final segClosed = <int>[];
+        final mallocSegFail = _withFakePosixBindings<KittyMediumReadResult>(
+          (bindings, _) => readPosixKittyFile(
+            rootDir: tempDir.path,
+            relativeSegments: const <String>['sub'],
+            leafName: 'tty-graphics-protocol-d.rgba',
+            maxBytes: 1024,
+            bindings: bindings,
+          ),
+          open: (_, _, _, _) => 101,
+          free: (errno, _) {
+            errno.value = 2; // Keep stale ENOENT live after rootPtr free
+          },
+          malloc: (_, alloc, size) => ++allocCount == 1 ? alloc(size) : nullptr,
+          close: (errno, fd) {
+            segClosed.add(fd);
+            errno.value = 2;
+            return 0;
+          },
+        );
+        expect(mallocSegFail, isA<KittyMediumReadInvalid>());
+        expect(segClosed, equals(const <int>[101]));
+
+        var leafAttempts = 0;
+        final leafMissing = _withFakePosixBindings<KittyMediumReadResult>(
+          (bindings, _) => readPosixKittyFile(
+            rootDir: tempDir.path,
+            relativeSegments: const <String>[],
+            leafName: 'tty-graphics-protocol-leaf-missing.rgba',
+            maxBytes: 1024,
+            bindings: bindings,
+          ),
+          openat: (errno, _, _, _, _) => switch (++leafAttempts) {
+            1 => -1, // Pre-zeroed errno == 0 retries even after free sets 13
+            2 => () {
+              errno.value = 4; // EINTR retries
+              return -1;
+            }(),
+            _ => () {
+              errno.value = 2; // ENOENT captured before free/close cleanup
+              return -1;
+            }(),
+          },
+          free: (errno, _) {
+            errno.value = 13; // Non-transient EACCES clobber during cleanup
+          },
+        );
+        expect(leafMissing, isA<KittyMediumReadNotFound>());
+        expect(leafAttempts, equals(3));
       },
     );
   }, skip: Platform.isWindows ? 'POSIX-only native buffer adoption' : null);
