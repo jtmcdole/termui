@@ -1232,6 +1232,16 @@ final class KittyTextureRecyclePool<T extends Object> {
     }
     _maxEntries = maxEntries;
     _maxBytes = maxBytes;
+    _ready.removeWhere((entry) {
+      if (entry.bytes <= _maxBytes) return false;
+      _totalBytes = math.max(0, _totalBytes - entry.bytes);
+      return true;
+    });
+    _quarantine.removeWhere((entry) {
+      if (entry.bytes <= _maxBytes) return false;
+      _totalBytes = math.max(0, _totalBytes - entry.bytes);
+      return true;
+    });
     while ((_quarantine.length + _ready.length > _maxEntries ||
             _totalBytes > _maxBytes) &&
         (_ready.isNotEmpty || _quarantine.isNotEmpty)) {

@@ -2802,9 +2802,38 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       pool.advanceEpoch();
       expect(pool.acquire(4, 2, isDevicePrivate: false), equals('larger'));
       expect(pool.totalBytes, equals(0));
+
+      // Shrinking maxBytes drops individually oversized entries (both in
+      // _quarantine and later in _ready) before FIFO-evicting smaller fitting
+      // ready entries.
+      pool.retire('ready-small', width: 2, height: 2, isDevicePrivate: false);
+      pool.advanceEpoch();
+      pool.advanceEpoch();
+      pool.retire('quar-huge', width: 4, height: 3, isDevicePrivate: false);
+      expect(pool.readyCount, equals(1));
+      expect(pool.quarantinedCount, equals(1));
+      expect(pool.totalBytes, equals(64));
+
+      pool.updateLimits(maxEntries: 4, maxBytes: 32);
+      expect(pool.readyCount, equals(1));
+      expect(pool.quarantinedCount, equals(0));
+      expect(pool.totalBytes, equals(16));
+
+      pool.updateLimits(maxEntries: 4, maxBytes: 64);
+      pool.retire('ready-huge', width: 4, height: 3, isDevicePrivate: false);
+      pool.advanceEpoch();
+      pool.advanceEpoch();
+      expect(pool.readyCount, equals(2));
+      expect(pool.totalBytes, equals(64));
+
+      pool.updateLimits(maxEntries: 4, maxBytes: 32);
+      expect(pool.readyCount, equals(1));
+      expect(pool.totalBytes, equals(16));
+      expect(pool.acquire(2, 2, isDevicePrivate: false), equals('ready-small'));
+      expect(pool.acquire(4, 3, isDevicePrivate: false), isNull);
     });
 
-    test('KittyTextureUploadCache.updateLimits synchronizes companion recycle pools with overflow-safe budgets across shrink epochs', () {
+    test('FlutterGpuShaderBackend.syncKittyCacheAndRecyclePools synchronizes companion recycle pools with overflow-safe budgets across shrink epochs', () {
       // Bounds validation and overflow-safe budget derivation.
       expect(
         () => FlutterGpuShaderBackend.computeKittyRecyclePoolLimits(
@@ -2875,8 +2904,6 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       final uploadCache = KittyTextureUploadCache<String>(
         initialCapacity: 8,
         maxBytes: 128,
-        kittyRecyclePool: kittyPool,
-        rgb24StagingRecyclePool: stagingPool,
         onEvict: (tex) {
           final meta = destMeta[tex];
           if (meta == null) return;
@@ -2910,11 +2937,23 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
       // Invalid limits throw before mutating any pool or cache state.
       expect(
-        () => uploadCache.updateLimits(initialCapacity: 0, maxBytes: 64),
+        () => FlutterGpuShaderBackend.syncKittyCacheAndRecyclePools(
+          uploadCache: uploadCache,
+          kittyRecyclePool: kittyPool,
+          rgb24StagingRecyclePool: stagingPool,
+          maxImages: 0,
+          maxBytes: 64,
+        ),
         throwsRangeError,
       );
       expect(
-        () => uploadCache.updateLimits(initialCapacity: 4, maxBytes: 0),
+        () => FlutterGpuShaderBackend.syncKittyCacheAndRecyclePools(
+          uploadCache: uploadCache,
+          kittyRecyclePool: kittyPool,
+          rgb24StagingRecyclePool: stagingPool,
+          maxImages: 4,
+          maxBytes: 0,
+        ),
         throwsRangeError,
       );
       expect(uploadCache.length, equals(3));
@@ -2927,7 +2966,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       // - 'oversized-evicted' (48B > 32B) is rejected without evicting 'ready-dst'
       // - 'fitting-evicted' (16B) retires into quarantine alongside 'ready-dst' (16B)
       // - 'ready-stg' (16B <= 24B) survives in stagingPool
-      uploadCache.updateLimits(initialCapacity: 2, maxBytes: 64);
+      FlutterGpuShaderBackend.syncKittyCacheAndRecyclePools(
+        uploadCache: uploadCache,
+        kittyRecyclePool: kittyPool,
+        rgb24StagingRecyclePool: stagingPool,
+        maxImages: 2,
+        maxBytes: 64,
+      );
       expect(uploadCache.length, equals(1));
       expect(kittyPool.maxEntries, equals(2));
       expect(kittyPool.maxBytes, equals(32));
@@ -2937,6 +2982,22 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(kittyPool.quarantinedCount, equals(1));
       expect(kittyPool.totalBytes, equals(32));
       expect(stagingPool.readyCount, equals(1));
+
+      // Even if uploadCache already matches (maxImages, maxBytes), mismatched
+      // pool bounds still synchronize cleanly.
+      kittyPool.updateLimits(maxEntries: 4, maxBytes: 128);
+      stagingPool.updateLimits(maxEntries: 4, maxBytes: 96);
+      FlutterGpuShaderBackend.syncKittyCacheAndRecyclePools(
+        uploadCache: uploadCache,
+        kittyRecyclePool: kittyPool,
+        rgb24StagingRecyclePool: stagingPool,
+        maxImages: 2,
+        maxBytes: 64,
+      );
+      expect(kittyPool.maxEntries, equals(2));
+      expect(kittyPool.maxBytes, equals(32));
+      expect(stagingPool.maxEntries, equals(2));
+      expect(stagingPool.maxBytes, equals(24));
 
       // Both surviving ready textures are immediately reusable on this frame.
       expect(
