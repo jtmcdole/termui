@@ -4132,24 +4132,18 @@ bool _hasInlineRgb24InBufferTail(
   required bool isSnapshot,
   required int totalCells,
 }) {
+  final bool hasRgb24;
   if (isSnapshot) {
     tail._skipCellSpan(totalCells);
-    return _hasRgb24InKittyTrailerList(tail, tail.readUint16());
+    hasRgb24 = _skipSnapshotKittyTrailer(tail);
+  } else {
+    _skipDeltaRuns(tail, totalCells);
+    hasRgb24 = _skipDeltaKittyTrailer(tail);
   }
-  _skipDeltaRuns(tail, totalCells);
-  tail.readUint8();
-  final removalCount = tail.readUint16();
-  tail.skip(removalCount * 4);
-  return _hasRgb24InKittyTrailerList(tail, tail.readUint16());
-}
-
-bool _hasRgb24InKittyTrailerList(_FrameReader tail, int count) {
-  for (var i = 0; i < count; i++) {
-    final header = tail._readValidatedKittyHeader();
-    if (header.format == 24) return true;
-    tail.skip(header.byteLen);
+  if (!tail.isAtEnd) {
+    throw const ProtocolFormatException('Trailing bytes after frame body');
   }
-  return false;
+  return hasRgb24;
 }
 
 void _validateKittyPayloadFormatBytes(
@@ -4225,14 +4219,16 @@ void _writeSnapshotKittyTrailer(
   }
 }
 
-void _skipSnapshotKittyTrailer(_FrameReader tail) {
+bool _skipSnapshotKittyTrailer(_FrameReader tail) {
   final count = tail.readUint16();
   if (count > _maxKittyImagesPerFrame) {
     throw ProtocolFormatException('Snapshot kittyImages count $count > cap');
   }
+  var hasRgb24 = false;
   for (var i = 0; i < count; i++) {
-    tail._skipKittyPayload();
+    if (tail._skipKittyPayload()) hasRgb24 = true;
   }
+  return hasRgb24;
 }
 
 List<KittyImagePayload>? _readSnapshotKittyTrailer(_FrameReader tail) {
@@ -4266,7 +4262,7 @@ void _writeDeltaKittyTrailer(_FrameWriter tail, BufferDelta delta) {
   }
 }
 
-void _skipDeltaKittyTrailer(_FrameReader tail) {
+bool _skipDeltaKittyTrailer(_FrameReader tail) {
   final rawClear = tail.readUint8();
   if (rawClear != 0 && rawClear != 1) {
     throw ProtocolFormatException(
@@ -4290,9 +4286,11 @@ void _skipDeltaKittyTrailer(_FrameReader tail) {
       'Delta kittyUpserts count $upsertCount > cap',
     );
   }
+  var hasRgb24 = false;
   for (var i = 0; i < upsertCount; i++) {
-    tail._skipKittyPayload();
+    if (tail._skipKittyPayload()) hasRgb24 = true;
   }
+  return hasRgb24;
 }
 
 ({
@@ -5574,7 +5572,7 @@ final class _FrameReader {
     return text;
   }
 
-  void _skipKittyPayload() {
+  bool _skipKittyPayload() {
     final header = _readValidatedKittyHeader();
     _require(header.byteLen);
     if (header.format == 100) {
@@ -5587,6 +5585,7 @@ final class _FrameReader {
       );
     }
     _offset += header.byteLen;
+    return header.format == 24;
   }
 
   KittyImagePayload readKittyPayload() {
