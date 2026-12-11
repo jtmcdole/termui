@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:termui/termui.dart' show KittyImageData;
 
 import 'kitty_medium.dart';
+import 'kitty_medium_posix.dart' show runPosixOpenWithErrno;
 
 const int _oRdOnly = 0;
 const int _enoent = 2;
@@ -210,12 +211,16 @@ KittyMediumReadResult readMacosPosixShm(
     namePtr.asTypedList(nameBytes.length).setAll(0, nameBytes);
     namePtr[nameBytes.length] = 0;
 
-    final fd = lib.shmOpen(namePtr, _oRdOnly, 0);
-    if (fd < 0) {
-      return lib.errnoPtr().value == _enoent
+    final opened = runPosixOpenWithErrno(
+      lib.errnoPtr,
+      () => lib.shmOpen(namePtr, _oRdOnly, 0),
+    );
+    if (opened.fd < 0) {
+      return opened.errno == _enoent
           ? const KittyMediumReadNotFound()
           : const KittyMediumReadInvalid();
     }
+    final fd = opened.fd;
     try {
       final fileLen = _readMacosOwnedFdSize(lib, fd);
       if (fileLen == null) return const KittyMediumReadInvalid();
