@@ -522,12 +522,11 @@ final class SessionRegistry {
     )) {
       return false;
     }
-    final rgb24Only = BufferFrameCodec.isRgb24KittyChunkOrStateFrame(rawFrame);
-    _fanOutSynchronizedFrame(
-      session,
-      rawFrame,
-      targets: rgb24Only ? session.rgb24KittySubscribers : null,
-    );
+    if (BufferFrameCodec.isRgb24KittyChunkOrStateFrame(rawFrame)) {
+      _fanOutRgb24OnlyFrame(session, rawFrame);
+    } else {
+      _fanOutSynchronizedFrame(session, rawFrame);
+    }
     if (session.pendingControlSync) {
       _syncCasterControl(session);
     }
@@ -547,14 +546,15 @@ final class SessionRegistry {
     )) {
       return false;
     }
-    final rgb24Only = BufferFrameCodec.isRgb24KittyChunkOrStateFrame(rawFrame);
-    _fanOutSynchronizedFrame(
-      session,
-      rawFrame,
-      targets: rgb24Only
-          ? session.rgb24KittySubscribers
-          : session.kittyStateSubscribers,
-    );
+    if (BufferFrameCodec.isRgb24KittyChunkOrStateFrame(rawFrame)) {
+      _fanOutRgb24OnlyFrame(session, rawFrame);
+    } else {
+      _fanOutSynchronizedFrame(
+        session,
+        rawFrame,
+        targets: session.kittyStateSubscribers,
+      );
+    }
     if (session.pendingControlSync) {
       _syncCasterControl(session);
     }
@@ -1329,6 +1329,9 @@ final class SessionRegistry {
     int rows,
     Uint8List rawFrame,
   ) {
+    final rgb24Only =
+        session.rgb24KittySubscribers.length < session.subscribers.length &&
+        BufferFrameCodec.hasInlineRgb24Kitty(rawFrame);
     final dimsChanged = session.cols != cols || session.rows != rows;
     session.cols = cols;
     session.rows = rows;
@@ -1345,9 +1348,6 @@ final class SessionRegistry {
         session.lastSeq == seq &&
         session.awaitingKeyframe.isNotEmpty;
     session.lastSeq = seq;
-    final rgb24Only =
-        session.rgb24KittySubscribers.length < session.subscribers.length &&
-        BufferFrameCodec.hasInlineRgb24Kitty(rawFrame);
     final targets = _selectSnapshotTargets(
       session,
       unicastOnly: unicastOnly,
@@ -1384,14 +1384,18 @@ final class SessionRegistry {
   }
 
   void _forwardDelta(_LiveSession session, int seq, Uint8List rawFrame) {
-    session.lastSeq = seq;
     final rgb24Only =
         session.rgb24KittySubscribers.length < session.subscribers.length &&
         BufferFrameCodec.hasInlineRgb24Kitty(rawFrame);
+    session.lastSeq = seq;
     if (!rgb24Only) {
       _fanOutSynchronizedFrame(session, rawFrame);
       return;
     }
+    _fanOutRgb24OnlyFrame(session, rawFrame);
+  }
+
+  void _fanOutRgb24OnlyFrame(_LiveSession session, Uint8List rawFrame) {
     final shouldRequestKeyframe = session.awaitingKeyframe.isEmpty;
     var downgradedLegacy = false;
     for (final subscriber in session.subscribers) {

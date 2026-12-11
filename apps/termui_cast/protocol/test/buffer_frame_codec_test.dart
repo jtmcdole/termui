@@ -1741,6 +1741,64 @@ void main() {
         check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbDeltaWire)).isTrue();
         check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbChunkWire)).isFalse();
 
+        final truncatedRgbDelta = v11RgbDeltaWire.sublist(
+          0,
+          v11RgbDeltaWire.length - rgb24.length,
+        );
+        check(
+          () => BufferFrameCodec.decode(truncatedRgbDelta),
+        ).throws<ProtocolFormatException>();
+        check(
+          () => BufferFrameCodec.hasInlineRgb24Kitty(truncatedRgbDelta),
+        ).throws<ProtocolFormatException>();
+
+        final twoUpsertRgbDelta = BufferFrameCodec.encode(
+          BufferDeltaFrame(
+            delta: BufferDelta(
+              sessionId: sessionId,
+              seq: 4,
+              baseSeq: 3,
+              cols: 1,
+              rows: 1,
+              cursor: CursorState.origin,
+              modes: TerminalModes.defaults,
+              runs: const <CellRun>[],
+              kittyRemovals: const <int>[],
+              kittyUpserts: <KittyImagePayload>[
+                KittyImagePayload(
+                  imageId: 408,
+                  pixelWidth: 2,
+                  pixelHeight: 2,
+                  gridCols: 1,
+                  gridRows: 1,
+                  format: 24,
+                  bytes: rgb24,
+                ),
+                KittyImagePayload(
+                  imageId: 409,
+                  pixelWidth: 2,
+                  pixelHeight: 2,
+                  gridCols: 1,
+                  gridRows: 1,
+                  format: 32,
+                  bytes: Uint8List(16),
+                ),
+              ],
+            ),
+          ),
+        );
+        check(
+          () => BufferFrameCodec.hasInlineRgb24Kitty(
+            twoUpsertRgbDelta.sublist(0, twoUpsertRgbDelta.length - 8),
+          ),
+        ).throws<ProtocolFormatException>();
+
+        check(
+          () => BufferFrameCodec.hasInlineRgb24Kitty(
+            Uint8List.fromList(<int>[...v11RgbDeltaWire, 0]),
+          ),
+        ).throws<ProtocolFormatException>();
+
         // Default RegisterSessionFrame resumeToken is 16 zero bytes.
         final defaultReg = RegisterSessionFrame(
           sessionId: sessionId,

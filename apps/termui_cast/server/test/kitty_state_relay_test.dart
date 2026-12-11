@@ -170,8 +170,9 @@ void main() {
         check(v9Received).length.equals(2);
         check(v9Received[0][0]).equals(BufferFrameCodec.legacyProtocolVersion);
 
-        // However, v11-only format=24 RGB24 0x1E animation chunks are filtered
-        // strictly to v11+ subscribers and never delivered to v10 subscribers.
+        // However, v11-only format=24 RGB24 0x1E animation chunks and 0x1D
+        // image chunks are filtered strictly to v11+ subscribers and downgrade
+        // synchronized v10 subscribers to awaitingKeyframe.
         v10Received.clear();
         v9Received.clear();
         final rgb24 = Uint8List.fromList(const <int>[1, 2, 3, 4, 5, 6]);
@@ -225,10 +226,44 @@ void main() {
         check(identical(v10Received[1], rawRgb24Chunk)).isTrue();
         check(v9Received).isEmpty();
 
-        // Inline format=24 0x0A delta in a mixed v11+v10 session delivers only
-        // to v11 subscribers and downgrades synchronized v10 subscribers to
-        // awaitingKeyframe (requesting an RGBA32 keyframe) without sending
-        // corrupt wire-v10 format=24 bytes.
+        // Because v9Client was downgraded to awaitingKeyframe, a follow-up text
+        // delta does not reach v9Client until a snapshot re-hydrates it.
+        v10Received.clear();
+        check(
+          registry.forwardCasterBufferBytes(
+            caster,
+            BufferFrameCodec.encode(
+              BufferDeltaFrame(
+                delta: BufferDelta(
+                  sessionId: sessionId,
+                  seq: 2,
+                  baseSeq: 1,
+                  cols: 4,
+                  rows: 2,
+                  cursor: CursorState.origin,
+                  modes: TerminalModes.defaults,
+                  runs: const <CellRun>[],
+                ),
+              ),
+            ),
+          ),
+        ).isTrue();
+        await pumpEventQueue();
+        check(v10Received).length.equals(1);
+        check(v9Received).isEmpty();
+
+        // Re-hydrate the v10 subscriber with a blank snapshot, then verify an
+        // inline format=24 0x0A delta also delivers only to v11 subscribers and
+        // downgrades synchronized v10 subscribers back to awaitingKeyframe.
+        registry.forwardCasterBufferBytes(
+          caster,
+          BufferFrameCodec.encode(
+            BufferSnapshotFrame(snapshot: _blankSnapshot(sessionId, 3)),
+          ),
+        );
+        await pumpEventQueue();
+        check(v9Received).length.equals(1);
+
         registry.unsubscribeClient(v10Awaiting, sessionId);
         await pumpEventQueue();
         v10Received.clear();
@@ -243,8 +278,8 @@ void main() {
           BufferDeltaFrame(
             delta: BufferDelta(
               sessionId: sessionId,
-              seq: 2,
-              baseSeq: 1,
+              seq: 4,
+              baseSeq: 3,
               cols: 4,
               rows: 2,
               cursor: CursorState.origin,
@@ -279,7 +314,7 @@ void main() {
           BufferSnapshotFrame(
             snapshot: BufferSnapshot.fromBuffer(
               sessionId: sessionId,
-              seq: 3,
+              seq: 5,
               buffer: Buffer.blank(4, 2),
               cursor: CursorState.origin,
               modes: TerminalModes.defaults,
@@ -309,7 +344,7 @@ void main() {
           BufferSnapshotFrame(
             snapshot: BufferSnapshot.fromBuffer(
               sessionId: sessionId,
-              seq: 4,
+              seq: 6,
               buffer: Buffer.blank(4, 2),
               cursor: CursorState.origin,
               modes: TerminalModes.defaults,
@@ -749,6 +784,287 @@ void main() {
         await pumpEventQueue();
         check(slowFrames).length.equals(1);
         check(identical(slowFrames.single, stateBytes)).isTrue();
+      },
+    );
+
+    test(
+      'format=24 0x1D chunks downgrade synchronized v10 peers hydrated by text snapshots',
+      () async {
+        const sessionId = SessionId('kitty-rgb24-chunk-downgrade');
+        final casterOut = StreamController<Uint8List>.broadcast();
+        final v11Out = StreamController<Uint8List>.broadcast();
+        final v10Out = StreamController<Uint8List>.broadcast();
+        final casterControl = <CastMessage>[];
+        final v11Received = <Uint8List>[];
+        final v10Received = <Uint8List>[];
+        addTearDown(() async {
+          await registry.close();
+          await casterOut.close();
+          await v11Out.close();
+          await v10Out.close();
+        });
+        addTearDown(
+          casterOut.stream
+              .listen((raw) => casterControl.add(BufferFrameCodec.decode(raw)))
+              .cancel,
+        );
+        addTearDown(v11Out.stream.listen(v11Received.add).cancel);
+        addTearDown(v10Out.stream.listen(v10Received.add).cancel);
+
+        final caster = registry.registerCasterPeer(sink: casterOut.sink);
+        registry.registerSession(
+          caster,
+          const RegisterSessionFrame(
+            sessionId: sessionId,
+            title: 'chunk-downgrade',
+            cols: 4,
+            rows: 2,
+          ),
+        );
+        final v11Client = registry.registerClientPeer(sink: v11Out.sink);
+        final v10Client = registry.registerClientPeer(
+          sink: v10Out.sink,
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+        );
+        registry.subscribeClient(
+          v11Client,
+          const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+        );
+        registry.subscribeClient(
+          v10Client,
+          const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+        );
+        await pumpEventQueue();
+        v11Received.clear();
+        v10Received.clear();
+        casterControl.clear();
+
+        // Hydrate both subscribers with an ordinary text-only snapshot.
+        registry.forwardCasterBufferBytes(
+          caster,
+          BufferFrameCodec.encode(
+            BufferSnapshotFrame(snapshot: _blankSnapshot(sessionId, 1)),
+          ),
+        );
+        await pumpEventQueue();
+        check(v11Received).length.equals(1);
+        check(v10Received).length.equals(1);
+
+        v11Received.clear();
+        v10Received.clear();
+        casterControl.clear();
+
+        final rgb24 = Uint8List.fromList(const <int>[10, 20, 30]);
+        final rawRgb24Chunk = BufferFrameCodec.encode(
+          KittyImageChunkFrame(
+            sessionId: sessionId,
+            imageId: 88,
+            version: 1,
+            pixelWidth: 1,
+            pixelHeight: 1,
+            gridCols: 1,
+            gridRows: 1,
+            format: 24,
+            encoding: .raw,
+            totalDecodedBytes: rgb24.length,
+            totalWireBytes: rgb24.length,
+            chunkIndex: 0,
+            chunkCount: 1,
+            data: rgb24,
+          ),
+        );
+        check(
+          registry.forwardCasterKittyChunkBytes(caster, rawRgb24Chunk),
+        ).isTrue();
+        await pumpEventQueue();
+
+        check(v11Received).length.equals(1);
+        check(identical(v11Received.single, rawRgb24Chunk)).isTrue();
+        check(v10Received).isEmpty();
+        check(casterControl.whereType<RequestKeyframeFrame>()).isNotEmpty();
+
+        // Follow-up text delta goes only to v11 while v10 awaits keyframe.
+        v11Received.clear();
+        registry.forwardCasterBufferBytes(
+          caster,
+          BufferFrameCodec.encode(
+            BufferDeltaFrame(
+              delta: BufferDelta(
+                sessionId: sessionId,
+                seq: 2,
+                baseSeq: 1,
+                cols: 4,
+                rows: 2,
+                cursor: CursorState.origin,
+                modes: TerminalModes.defaults,
+                runs: const <CellRun>[],
+              ),
+            ),
+          ),
+        );
+        await pumpEventQueue();
+        check(v11Received).length.equals(1);
+        check(v10Received).isEmpty();
+
+        // Subsequent snapshot re-hydrates v10 cleanly.
+        registry.forwardCasterBufferBytes(
+          caster,
+          BufferFrameCodec.encode(
+            BufferSnapshotFrame(snapshot: _blankSnapshot(sessionId, 3)),
+          ),
+        );
+        await pumpEventQueue();
+        check(v10Received).length.equals(1);
+      },
+    );
+
+    test(
+      'corrupt v11 snapshot or delta in mixed session throws before mutating session state',
+      () async {
+        const sessionId = SessionId('corrupt-mixed-guard');
+        final casterOut = StreamController<Uint8List>.broadcast();
+        final v11Out = StreamController<Uint8List>.broadcast();
+        final v10Out = StreamController<Uint8List>.broadcast();
+        final v11Received = <Uint8List>[];
+        final v10Received = <Uint8List>[];
+        addTearDown(() async {
+          await registry.close();
+          await casterOut.close();
+          await v11Out.close();
+          await v10Out.close();
+        });
+        addTearDown(v11Out.stream.listen(v11Received.add).cancel);
+        addTearDown(v10Out.stream.listen(v10Received.add).cancel);
+
+        final caster = registry.registerCasterPeer(sink: casterOut.sink);
+        registry.registerSession(
+          caster,
+          const RegisterSessionFrame(
+            sessionId: sessionId,
+            title: 'corrupt-guard',
+            cols: 4,
+            rows: 2,
+          ),
+        );
+        final v11Client = registry.registerClientPeer(sink: v11Out.sink);
+        final v10Client = registry.registerClientPeer(
+          sink: v10Out.sink,
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+        );
+        registry.subscribeClient(
+          v11Client,
+          const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+        );
+        registry.subscribeClient(
+          v10Client,
+          const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
+        );
+        await pumpEventQueue();
+
+        registry.forwardCasterBufferBytes(
+          caster,
+          BufferFrameCodec.encode(
+            BufferSnapshotFrame(snapshot: _blankSnapshot(sessionId, 1)),
+          ),
+        );
+        await pumpEventQueue();
+        v11Received.clear();
+        v10Received.clear();
+
+        final largeRgba = Uint8List.fromList(
+          List<int>.generate(1024, (i) => (i * 17) & 0xFF),
+        );
+        final validBigSnap = BufferFrameCodec.encode(
+          BufferSnapshotFrame(
+            snapshot: BufferSnapshot.fromBuffer(
+              sessionId: sessionId,
+              seq: 50,
+              buffer: Buffer.blank(99, 77),
+              cursor: CursorState.origin,
+              modes: TerminalModes.defaults,
+              kittyImages: <KittyImagePayload>[
+                KittyImagePayload(
+                  imageId: 901,
+                  pixelWidth: 16,
+                  pixelHeight: 16,
+                  gridCols: 4,
+                  gridRows: 2,
+                  format: 32,
+                  bytes: largeRgba,
+                ),
+              ],
+            ),
+          ),
+        );
+        final corruptSnap = validBigSnap.sublist(0, validBigSnap.length - 8);
+        check(
+          () => registry.forwardCasterBufferBytes(caster, corruptSnap),
+        ).throws<FormatException>();
+
+        final sessionAfterCorruptSnap = registry.sessions.single;
+        check(sessionAfterCorruptSnap.cols).equals(4);
+        check(sessionAfterCorruptSnap.rows).equals(2);
+        await pumpEventQueue();
+        check(v11Received).isEmpty();
+        check(v10Received).isEmpty();
+
+        final validBigDelta = BufferFrameCodec.encode(
+          BufferDeltaFrame(
+            delta: BufferDelta(
+              sessionId: sessionId,
+              seq: 51,
+              baseSeq: 1,
+              cols: 4,
+              rows: 2,
+              cursor: CursorState.origin,
+              modes: TerminalModes.defaults,
+              runs: const <CellRun>[],
+              kittyUpserts: <KittyImagePayload>[
+                KittyImagePayload(
+                  imageId: 902,
+                  pixelWidth: 16,
+                  pixelHeight: 16,
+                  gridCols: 4,
+                  gridRows: 2,
+                  format: 32,
+                  bytes: largeRgba,
+                ),
+              ],
+            ),
+          ),
+        );
+        final corruptDelta = validBigDelta.sublist(0, validBigDelta.length - 8);
+        check(
+          () => registry.forwardCasterBufferBytes(caster, corruptDelta),
+        ).throws<FormatException>();
+
+        await pumpEventQueue();
+        check(v11Received).isEmpty();
+        check(v10Received).isEmpty();
+
+        // Subsequent valid delta from seq=1 succeeds and reaches both peers.
+        check(
+          registry.forwardCasterBufferBytes(
+            caster,
+            BufferFrameCodec.encode(
+              BufferDeltaFrame(
+                delta: BufferDelta(
+                  sessionId: sessionId,
+                  seq: 2,
+                  baseSeq: 1,
+                  cols: 4,
+                  rows: 2,
+                  cursor: CursorState.origin,
+                  modes: TerminalModes.defaults,
+                  runs: const <CellRun>[],
+                ),
+              ),
+            ),
+          ),
+        ).isTrue();
+        await pumpEventQueue();
+        check(v11Received).length.equals(1);
+        check(v10Received).length.equals(1);
       },
     );
   });
