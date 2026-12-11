@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
@@ -221,10 +222,7 @@ void _defineIoShaderProfileStoreTests() {
       setUp(() async {
         tempDir = await Directory.systemTemp.createTemp('fterm_shader_store_');
         shadersDir = Directory(p.join(tempDir.path, 'shaders'));
-        store = io_store.IoShaderProfileStore(
-          shadersDir,
-          watchDebounce: const Duration(milliseconds: 400),
-        );
+        store = io_store.IoShaderProfileStore(shadersDir);
       });
 
       tearDown(() async {
@@ -359,44 +357,97 @@ void _defineIoShaderProfileStoreTests() {
         },
       );
 
-      test('coalesces rapid .glsl modifications into one debounced ShaderDirectoryChange', () async {
-        await shadersDir.create(recursive: true);
-        final events = <ShaderDirectoryChange>[];
-        final firstEvent = Completer<ShaderDirectoryChange>();
+      test('coalesces rapid .glsl/.frag modifications and moves into one debounced ShaderDirectoryChange', () async {
+        late io_store.IoShaderProfileStore fakeStore;
+        fakeAsync((async) {
+          final watchController =
+              StreamController<
+                ({String path, String? destination})
+              >.broadcast();
+          addTearDown(watchController.close);
+          fakeStore = io_store.IoShaderProfileStore(
+            shadersDir,
+            watchDebounce: const Duration(milliseconds: 150),
+            watchDirectory: (_) => watchController.stream,
+          );
+          final events = <ShaderDirectoryChange>[];
+          final errors = <Object>[];
+          final sub = fakeStore.watchShaderDirectory().listen(
+            events.add,
+            onError: errors.add,
+          );
+          addTearDown(sub.cancel);
 
-        final sub = store.watchShaderDirectory().listen((change) {
-          events.add(change);
+          final shaderPath = p.join(shadersDir.path, 'live.glsl');
+          final ignoredPath = p.join(shadersDir.path, 'ignore.txt');
+          final movedFragPath = p.join(shadersDir.path, 'moved.frag');
+
+          watchController.addError(StateError('watch failure'));
+          async.flushMicrotasks();
+          expect(errors, hasLength(1));
+
+          watchController.add((path: ignoredPath, destination: null));
+          watchController.add((path: shaderPath, destination: null));
+          async.elapse(const Duration(milliseconds: 100));
+          watchController.add((path: shaderPath, destination: null));
+          async.elapse(const Duration(milliseconds: 100));
+          watchController.add((path: ignoredPath, destination: movedFragPath));
+          async.elapse(const Duration(milliseconds: 149));
+          expect(events, isEmpty);
+
+          async.elapse(const Duration(milliseconds: 1));
+          expect(events, hasLength(1));
+          expect(
+            events.single.paths,
+            equals(<String>[shaderPath, movedFragPath]),
+          );
+          expect(events.single.timestamp.isUtc, isTrue);
+
+          async.elapse(const Duration(milliseconds: 300));
+          expect(events, hasLength(1));
+
+          fakeStore.dispose();
+          async.flushMicrotasks();
+        });
+        expect(await fakeStore.watchShaderDirectory().toList(), isEmpty);
+      });
+
+      test('observes live .glsl writes through real Directory.watch', () async {
+        final osStore = io_store.IoShaderProfileStore(
+          shadersDir,
+          watchDebounce: const Duration(milliseconds: 20),
+        );
+        addTearDown(osStore.dispose);
+        await shadersDir.create(recursive: true);
+        final firstEvent = Completer<ShaderDirectoryChange>();
+        final sub = osStore.watchShaderDirectory().listen((change) {
           if (!firstEvent.isCompleted) {
             firstEvent.complete(change);
           }
         });
         addTearDown(sub.cancel);
 
-        // Give the OS directory watcher enough margin to attach on loaded CI.
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-
-        final shaderFile = File(p.join(shadersDir.path, 'live.glsl'));
-        final ignoredFile = File(p.join(shadersDir.path, 'ignore.txt'));
-        await ignoredFile.writeAsString('not a shader');
-        await shaderFile.writeAsString('// v1');
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        await shaderFile.writeAsString('// v2');
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-        await shaderFile.writeAsString('// v3');
+        final shaderFile = File(p.join(shadersDir.path, 'live_os.glsl'));
+        var seq = 0;
+        // Write less frequently than watchDebounce so the debounce timer fires.
+        final writerTimer = Timer.periodic(const Duration(milliseconds: 80), (
+          _,
+        ) {
+          if (firstEvent.isCompleted) return;
+          shaderFile.writeAsStringSync('// v${++seq}');
+        });
+        addTearDown(writerTimer.cancel);
 
         final received = await firstEvent.future.timeout(
-          const Duration(seconds: 3),
+          const Duration(seconds: 5),
         );
-        expect(received.paths, equals(<String>[shaderFile.path]));
+        writerTimer.cancel();
+        expect(received.paths, contains(shaderFile.path));
         expect(received.timestamp.isUtc, isTrue);
 
-        // Wait slightly beyond another debounce window to verify coalescing.
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        expect(events.length, equals(1));
-
         await sub.cancel();
-        store.dispose();
-        expect(await store.watchShaderDirectory().toList(), isEmpty);
+        osStore.dispose();
+        expect(await osStore.watchShaderDirectory().toList(), isEmpty);
       });
     },
   );
