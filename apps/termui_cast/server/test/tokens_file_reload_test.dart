@@ -1829,11 +1829,15 @@ casters:
         final caster = await connectCastWebSocket(server.casterUri);
         addTearDown(() => caster.sink.close());
         final casterAuthed = Completer<void>();
+        final casterRegistered = Completer<void>();
         final casterDone = Completer<void>();
         final casterSub = caster.stream.listen((b) {
-          if (!casterAuthed.isCompleted &&
-              BufferFrameCodec.decode(b) is AuthAcceptedFrame) {
+          final frame = BufferFrameCodec.decode(b);
+          if (!casterAuthed.isCompleted && frame is AuthAcceptedFrame) {
             casterAuthed.complete();
+          } else if (!casterRegistered.isCompleted &&
+              frame is SubscriberCountFrame) {
+            casterRegistered.complete();
           }
         }, onDone: casterDone.complete);
         addTearDown(casterSub.cancel);
@@ -1854,7 +1858,7 @@ casters:
             ),
           ),
         );
-        await pumpEventQueue();
+        await casterRegistered.future.timeout(const Duration(seconds: 2));
         check(server.registry.sessions).length.equals(1);
 
         // tokensWatcher.close() throws from failingSignalStream's cancel(),

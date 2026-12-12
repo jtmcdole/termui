@@ -108,6 +108,10 @@ final class IoShaderProfileStore implements ShaderProfileStore {
   /// Debounce interval applied to filesystem watch events.
   final Duration watchDebounce;
 
+  /// Optional watch event stream override for deterministic testing.
+  final Stream<({String path, String? destination})> Function(Directory)?
+  watchDirectory;
+
   final Set<_DirectoryWatchSession> _activeWatchers =
       <_DirectoryWatchSession>{};
   bool _disposed = false;
@@ -116,6 +120,7 @@ final class IoShaderProfileStore implements ShaderProfileStore {
   IoShaderProfileStore(
     this.shadersDirectory, {
     this.watchDebounce = defaultShaderWatchDebounce,
+    this.watchDirectory,
   });
 
   @override
@@ -237,6 +242,7 @@ final class IoShaderProfileStore implements ShaderProfileStore {
       directory: shadersDirectory,
       debounce: watchDebounce,
       ensureDirectory: _ensureShadersDirectoryAsync,
+      watchDirectory: watchDirectory,
       onClosed: () => _activeWatchers.remove(session),
     );
     _activeWatchers.add(session);
@@ -345,6 +351,8 @@ final class _DirectoryWatchSession {
   final Directory directory;
   final Duration debounce;
   final Future<void> Function() ensureDirectory;
+  final Stream<({String path, String? destination})> Function(Directory)?
+  watchDirectory;
   final void Function() onClosed;
 
   late final StreamController<ShaderDirectoryChange> _controller =
@@ -353,7 +361,7 @@ final class _DirectoryWatchSession {
         onCancel: close,
       );
 
-  StreamSubscription<FileSystemEvent>? _subscription;
+  StreamSubscription<({String path, String? destination})>? _subscription;
   Timer? _debounceTimer;
   final Set<String> _pendingPaths = <String>{};
   bool _closed = false;
@@ -362,26 +370,45 @@ final class _DirectoryWatchSession {
     required this.directory,
     required this.debounce,
     required this.ensureDirectory,
+    required this.watchDirectory,
     required this.onClosed,
   });
 
   Stream<ShaderDirectoryChange> get stream => _controller.stream;
 
   void _start() {
+    if (watchDirectory case final override?) {
+      _attachWatchStream(override(directory));
+      return;
+    }
     unawaited(_startAsync());
+  }
+
+  void _attachWatchStream(Stream<({String path, String? destination})> stream) {
+    _subscription = stream.listen(
+      _handleEvent,
+      onError: (Object error, StackTrace stackTrace) {
+        if (!_closed && !_controller.isClosed) {
+          _controller.addError(error, stackTrace);
+        }
+      },
+    );
   }
 
   Future<void> _startAsync() async {
     try {
       await ensureDirectory();
       if (_closed) return;
-      _subscription = directory.watch().listen(
-        _handleEvent,
-        onError: (Object error, StackTrace stackTrace) {
-          if (!_closed && !_controller.isClosed) {
-            _controller.addError(error, stackTrace);
-          }
-        },
+      _attachWatchStream(
+        directory.watch().map(
+          (event) => (
+            path: event.path,
+            destination: switch (event) {
+              FileSystemMoveEvent(:final destination) => destination,
+              _ => null,
+            },
+          ),
+        ),
       );
     } on Object catch (error, stackTrace) {
       if (!_closed && !_controller.isClosed) {
@@ -391,15 +418,15 @@ final class _DirectoryWatchSession {
     }
   }
 
-  void _handleEvent(FileSystemEvent event) {
+  void _handleEvent(({String path, String? destination}) event) {
     if (_closed) return;
     var matched = false;
     if (isSupportedShaderFilename(event.path)) {
       _pendingPaths.add(event.path);
       matched = true;
     }
-    if (event case FileSystemMoveEvent(:final String? destination)
-        when destination != null && isSupportedShaderFilename(destination)) {
+    if (event.destination case final destination?
+        when isSupportedShaderFilename(destination)) {
       _pendingPaths.add(destination);
       matched = true;
     }
