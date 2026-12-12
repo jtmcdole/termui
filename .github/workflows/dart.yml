@@ -39,6 +39,7 @@ jobs:
             pubspec.lock
             analysis_options.yaml
             .github/actions/detect-changes/
+            .github/actions/provide-windows-unzip/
             .github/actions/setup-soloud/
             .github/workflows/dart.yml
             packages/
@@ -67,7 +68,7 @@ jobs:
         shell: pwsh
         run: |
           Add-MpPreference -ExclusionPath "D:\"
-          Add-MpPreference -ExclusionProcess "tar.exe", "unzip.exe", "zstd.exe", "dart.exe", "flutter_tester.exe", "cl.exe", "link.exe"
+          Add-MpPreference -ExclusionProcess "7z.exe", "tar.exe", "unzip.exe", "zstd.exe", "dart.exe", "flutter_tester.exe", "cl.exe", "link.exe"
 
       - name: Install ALSA library (Linux)
         if: matrix.os == 'ubuntu-latest'
@@ -98,6 +99,10 @@ jobs:
           $pubspec = [regex]::Replace($pubspec, '(?m)^\s*-\s+(packages/(termui_flutter|termui_audio_flutter|termui_audio/example|termui_tinpot/example)(/[^\r\n]*)?|apps/[^\r\n]*)\r?\n', '')
           Set-Content -Path pubspec.yaml -Value $pubspec -NoNewline
           dart pub get
+
+      - name: Provide unzip on Windows (Flutter lane)
+        if: matrix.suite == 'flutter' && runner.os == 'Windows'
+        uses: ./.github/actions/provide-windows-unzip
 
       - name: Set up Flutter (Flutter lane)
         if: matrix.suite == 'flutter'

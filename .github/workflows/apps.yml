@@ -39,6 +39,7 @@ jobs:
             pubspec.lock
             analysis_options.yaml
             .github/actions/detect-changes/
+            .github/actions/provide-windows-unzip/
             .github/actions/setup-flutter-linux-arm64/
             .github/actions/setup-soloud/
             .github/workflows/apps.yml
@@ -83,13 +84,17 @@ jobs:
         shell: pwsh
         run: |
           Add-MpPreference -ExclusionPath "D:\"
-          Add-MpPreference -ExclusionProcess "tar.exe", "unzip.exe", "zstd.exe", "dart.exe", "flutter_tester.exe", "cl.exe", "link.exe", "OpenConsole.exe"
+          Add-MpPreference -ExclusionProcess "7z.exe", "tar.exe", "unzip.exe", "zstd.exe", "dart.exe", "flutter_tester.exe", "cl.exe", "link.exe", "OpenConsole.exe"
 
       - name: Install ALSA library (Linux)
         if: runner.os == 'Linux' && matrix.suite == 'fterm'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev
+
+      - name: Provide unzip on Windows
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/provide-windows-unzip
 
       - name: Set up Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
