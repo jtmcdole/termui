@@ -11,6 +11,9 @@ import 'kitty_medium.dart';
 const int _oRdOnly = 0;
 const int _enoent = 2;
 const int _eintr = 4;
+const int _eagainLinux = 11;
+const int _einval = 22;
+const int _eagainMacos = 35;
 const int _sIfmt = 0xF000;
 const int _sIfreg = 0x8000;
 
@@ -137,11 +140,25 @@ final class _PosixAbi {
 
 typedef _PosixStatInfo = ({int dev, int ino, int mode, int uid, int size});
 
-final class _PosixFileBindings {
-  final _PosixAbi abi;
-  final _OpenDart open;
-  final _OpenAtDart openat;
+/// Resolved `libc` / `libSystem` FFI bindings for POSIX Kitty media operations.
+///
+/// Use [PosixFileBindings.loadSystem] for the cached host bindings, or pass a
+/// derived instance from [copyWith] to `bindings:` parameters in unit tests to
+/// inject deterministic syscall or `errno` faults without mutating global state.
+final class PosixFileBindings {
+  final _PosixAbi _abi;
+
+  /// `open(path, oflag, mode)` binding.
+  final int Function(Pointer<Uint8> path, int oflag, int mode) open;
+
+  /// `openat(dirFd, path, oflag, mode)` binding.
+  final int Function(int dirFd, Pointer<Uint8> path, int oflag, int mode)
+  openat;
+
+  /// `fstat(fd, buf)` binding.
   final int Function(int fd, Pointer<Uint8> buf) fstat;
+
+  /// `fstatat(dirFd, name, buf, flags)` binding.
   final int Function(
     int dirFd,
     Pointer<Uint8> name,
@@ -149,16 +166,30 @@ final class _PosixFileBindings {
     int flags,
   )
   fstatat;
-  final _UnlinkAtDart unlinkat;
-  final _CloseDart close;
-  final _GetEuidDart geteuid;
-  final _MallocDart malloc;
-  final _FreeDart free;
-  final Pointer<NativeFinalizerFunction> freePtr;
-  final _ErrnoDart errnoPtr;
 
-  _PosixFileBindings._({
-    required this.abi,
+  /// `unlinkat(dirFd, name, flags)` binding.
+  final int Function(int dirFd, Pointer<Uint8> name, int flags) unlinkat;
+
+  /// `close(fd)` binding.
+  final int Function(int fd) close;
+
+  /// `geteuid()` binding.
+  final int Function() geteuid;
+
+  /// `malloc(size)` binding.
+  final Pointer<Uint8> Function(int size) malloc;
+
+  /// `free(ptr)` binding.
+  final void Function(Pointer<Uint8> ptr) free;
+
+  /// Native function pointer to `free` for `NativeFinalizer` attachment.
+  final Pointer<NativeFinalizerFunction> freePtr;
+
+  /// `__errno_location()` (Linux) or `__error()` (macOS) binding.
+  final Pointer<Int32> Function() errnoPtr;
+
+  PosixFileBindings._({
+    required _PosixAbi abi,
     required this.open,
     required this.openat,
     required this.fstat,
@@ -170,15 +201,15 @@ final class _PosixFileBindings {
     required this.free,
     required this.freePtr,
     required this.errnoPtr,
-  });
+  }) : _abi = abi;
 
-  factory _PosixFileBindings(DynamicLibrary lib, _PosixAbi abi) {
+  factory PosixFileBindings._fromLibrary(DynamicLibrary lib, _PosixAbi abi) {
     final isMacosX64 = Abi.current() == Abi.macosX64;
     final fstatFn = _resolveFstat(lib, abi, isMacosX64: isMacosX64);
     final fstatatFn = _resolveFstatAt(lib, abi, isMacosX64: isMacosX64);
     final errnoSym = Platform.isMacOS ? '__error' : '__errno_location';
 
-    return _PosixFileBindings._(
+    return PosixFileBindings._(
       abi: abi,
       open: lib.lookupFunction<_OpenNative, _OpenDart>('open', isLeaf: true),
       openat: lib.lookupFunction<_OpenAtNative, _OpenAtDart>(
@@ -250,11 +281,44 @@ final class _PosixFileBindings {
     return (dirFd, name, buf, flags) =>
         fxstatat(abi.linuxStatVer, dirFd, name, buf, flags);
   }
+
+  /// Loads and caches the host OS POSIX FFI bindings, or returns `null` on
+  /// unsupported platforms (such as Windows).
+  static PosixFileBindings? loadSystem() => _loadPosixBindings();
+
+  /// Returns a derived [PosixFileBindings] with selected hooks replaced for
+  /// isolated unit tests.
+  ///
+  /// Any non-null pointer returned by a custom [malloc] hook used with
+  /// [readPosixKittyFileToNative] must remain compatible with system `free`
+  /// ([freePtr]) when passed to [freePosixNativeBuffer] or
+  /// [adoptPosixNativeBuffer].
+  PosixFileBindings copyWith({
+    int Function(Pointer<Uint8> path, int oflag, int mode)? open,
+    int Function(int dirFd, Pointer<Uint8> path, int oflag, int mode)? openat,
+    int Function(int fd)? close,
+    Pointer<Uint8> Function(int size)? malloc,
+    void Function(Pointer<Uint8> ptr)? free,
+    Pointer<Int32> Function()? errnoPtr,
+  }) => PosixFileBindings._(
+    abi: _abi,
+    open: open ?? this.open,
+    openat: openat ?? this.openat,
+    fstat: fstat,
+    fstatat: fstatat,
+    unlinkat: unlinkat,
+    close: close ?? this.close,
+    geteuid: geteuid,
+    malloc: malloc ?? this.malloc,
+    free: free ?? this.free,
+    freePtr: freePtr,
+    errnoPtr: errnoPtr ?? this.errnoPtr,
+  );
 }
 
-_PosixFileBindings? _cachedPosixBindings;
+PosixFileBindings? _cachedPosixBindings;
 
-_PosixFileBindings? _loadPosixBindings() {
+PosixFileBindings? _loadPosixBindings() {
   if (_cachedPosixBindings case final existing?) return existing;
   final abi = _PosixAbi.current();
   if (abi == null) return null;
@@ -263,7 +327,7 @@ _PosixFileBindings? _loadPosixBindings() {
       : const ['libc.so.6'];
   for (final name in candidates) {
     try {
-      return _cachedPosixBindings = _PosixFileBindings(
+      return _cachedPosixBindings = PosixFileBindings._fromLibrary(
         DynamicLibrary.open(name),
         abi,
       );
@@ -272,7 +336,7 @@ _PosixFileBindings? _loadPosixBindings() {
     }
   }
   try {
-    return _cachedPosixBindings = _PosixFileBindings(
+    return _cachedPosixBindings = PosixFileBindings._fromLibrary(
       DynamicLibrary.process(),
       abi,
     );
@@ -281,7 +345,7 @@ _PosixFileBindings? _loadPosixBindings() {
   }
 }
 
-Pointer<Uint8> _allocCString(_PosixFileBindings lib, String value) {
+Pointer<Uint8> _allocCString(PosixFileBindings lib, String value) {
   final bytes = utf8.encode(value);
   final ptr = lib.malloc(bytes.length + 1);
   if (ptr == nullptr) return nullptr;
@@ -304,87 +368,132 @@ _PosixStatInfo _decodeStatBuf(_PosixAbi abi, Pointer<Uint8> buf) {
   return (dev: dev, ino: ino, mode: mode, uid: uid, size: size);
 }
 
-_PosixStatInfo? _statFd(_PosixFileBindings lib, int fd) {
-  final buf = lib.malloc(lib.abi.statBytes);
+_PosixStatInfo? _statFd(PosixFileBindings lib, int fd) {
+  final buf = lib.malloc(lib._abi.statBytes);
   if (buf == nullptr) return null;
   try {
     if (lib.fstat(fd, buf) != 0) return null;
-    return _decodeStatBuf(lib.abi, buf);
+    return _decodeStatBuf(lib._abi, buf);
   } finally {
     lib.free(buf);
   }
 }
 
 _PosixStatInfo? _statAtNoFollow(
-  _PosixFileBindings lib,
+  PosixFileBindings lib,
   int dirFd,
   Pointer<Uint8> leafPtr,
 ) {
-  final buf = lib.malloc(lib.abi.statBytes);
+  final buf = lib.malloc(lib._abi.statBytes);
   if (buf == nullptr) return null;
   try {
-    if (lib.fstatat(dirFd, leafPtr, buf, lib.abi.atSymlinkNofollow) != 0) {
+    if (lib.fstatat(dirFd, leafPtr, buf, lib._abi.atSymlinkNofollow) != 0) {
       return null;
     }
-    return _decodeStatBuf(lib.abi, buf);
+    return _decodeStatBuf(lib._abi, buf);
   } finally {
     lib.free(buf);
   }
 }
 
-int _openDirectoryWalk(
-  _PosixFileBindings lib,
+bool _isTransientVmClobberErrno(int err) =>
+    err == 0 ||
+    err == _eintr ||
+    err == _eagainLinux ||
+    err == _einval ||
+    err == _eagainMacos;
+
+/// Runs a read-only [doOpen] (`open`, `openat`, or `shm_open`) call and
+/// captures `errno` before any cleanup `free` or `close` call runs.
+///
+/// Pre-resolves [errnoPtr] and warms the `Pointer<Int32>.value` getter and
+/// setter before invoking [doOpen], and retries up to twice if a Dart VM
+/// lazy-JIT compilation (`mprotect`/`madvise` -> `EINVAL`) or multi-isolate GC
+/// safepoint (`futex` -> `EAGAIN`) overwrites thread-local `errno` between the
+/// leaf FFI return and the `errno` load.
+({int fd, int errno}) runPosixOpenWithErrno(
+  Pointer<Int32> Function() errnoPtr,
+  int Function() doOpen,
+) {
+  final errnoSlot = errnoPtr();
+  var lastErr = 0;
+  for (var attempt = 0; attempt < 3; attempt++) {
+    errnoSlot.value = errnoSlot.value & 0;
+    final fd = doOpen();
+    if (fd >= 0) return (fd: fd, errno: 0);
+    lastErr = errnoSlot.value;
+    if (!_isTransientVmClobberErrno(lastErr)) {
+      return (fd: -1, errno: lastErr);
+    }
+  }
+  return (fd: -1, errno: lastErr);
+}
+
+({int fd, int errno}) _openDirectoryWalk(
+  PosixFileBindings lib,
   String rootDir,
   List<String> relativeSegments,
 ) {
   final rootPtr = _allocCString(lib, rootDir);
-  if (rootPtr == nullptr) return -1;
-  int dirFd;
+  if (rootPtr == nullptr) return (fd: -1, errno: 0);
+  final ({int fd, int errno}) initial;
   try {
-    dirFd = lib.open(
-      rootPtr,
-      _oRdOnly | lib.abi.oDirectory | lib.abi.oCloexec,
-      0,
+    initial = runPosixOpenWithErrno(
+      lib.errnoPtr,
+      () => lib.open(
+        rootPtr,
+        _oRdOnly | lib._abi.oDirectory | lib._abi.oCloexec,
+        0,
+      ),
     );
   } finally {
     lib.free(rootPtr);
   }
-  if (dirFd < 0) return -1;
+  if (initial.fd < 0) return initial;
 
+  var dirFd = initial.fd;
   for (final segment in relativeSegments) {
     final segPtr = _allocCString(lib, segment);
     if (segPtr == nullptr) {
       lib.close(dirFd);
-      return -1;
+      return (fd: -1, errno: 0);
     }
-    final int nextFd;
+    final ({int fd, int errno}) next;
     try {
-      nextFd = lib.openat(
-        dirFd,
-        segPtr,
-        _oRdOnly | lib.abi.oDirectory | lib.abi.oNofollow | lib.abi.oCloexec,
-        0,
+      next = runPosixOpenWithErrno(
+        lib.errnoPtr,
+        () => lib.openat(
+          dirFd,
+          segPtr,
+          _oRdOnly |
+              lib._abi.oDirectory |
+              lib._abi.oNofollow |
+              lib._abi.oCloexec,
+          0,
+        ),
       );
     } finally {
       lib.free(segPtr);
     }
     lib.close(dirFd);
-    if (nextFd < 0) return -1;
-    dirFd = nextFd;
+    if (next.fd < 0) return next;
+    dirFd = next.fd;
   }
-  return dirFd;
+  return (fd: dirFd, errno: 0);
 }
 
 int _preadIntoUint8List(
-  _PosixFileBindings lib,
+  PosixFileBindings lib,
   int fd,
   Uint8List out,
   int readLen,
   int offset,
 ) {
+  final errnoSlot = (_loadPosixBindings() ?? lib).errnoPtr();
   var totalRead = 0;
   while (totalRead < readLen) {
     final remaining = readLen - totalRead;
+    errnoSlot.value = errnoSlot.value & 0;
     final chunk = totalRead == 0
         ? _nativePread(fd, out.address, remaining, offset)
         : _nativePread(
@@ -395,7 +504,7 @@ int _preadIntoUint8List(
           );
     if (chunk == 0) break;
     if (chunk < 0) {
-      if (lib.errnoPtr().value == _eintr) continue;
+      if (errnoSlot.value == _eintr) continue;
       return -1;
     }
     totalRead += chunk;
@@ -404,7 +513,7 @@ int _preadIntoUint8List(
 }
 
 KittyMediumReadResult _preadSlice(
-  _PosixFileBindings lib,
+  PosixFileBindings lib,
   int fd, {
   required int fileLen,
   required int maxBytes,
@@ -427,7 +536,7 @@ KittyMediumReadResult _preadSlice(
 }
 
 void _unlinkIfSameInode(
-  _PosixFileBindings lib,
+  PosixFileBindings lib,
   int dirFd,
   Pointer<Uint8> leafPtr,
   _PosixStatInfo expected,
@@ -441,7 +550,7 @@ void _unlinkIfSameInode(
 }
 
 KittyMediumReadResult _readValidatedPosixFd(
-  _PosixFileBindings lib, {
+  PosixFileBindings lib, {
   required int dirFd,
   required int fileFd,
   required Pointer<Uint8> leafPtr,
@@ -479,20 +588,22 @@ T _withOpenedPosixKittyFile<T>({
   required String leafName,
   required T Function(KittyMediumReadResult error) onError,
   required T Function(
-    _PosixFileBindings lib,
+    PosixFileBindings lib,
     int dirFd,
     int fileFd,
     Pointer<Uint8> leafPtr,
   )
   onOpen,
+  PosixFileBindings? bindings,
 }) {
-  final lib = _loadPosixBindings();
+  final lib = bindings ?? PosixFileBindings.loadSystem();
   if (lib == null) return onError(const KittyMediumReadUnsupported());
 
-  final dirFd = _openDirectoryWalk(lib, rootDir, relativeSegments);
+  final walk = _openDirectoryWalk(lib, rootDir, relativeSegments);
+  final dirFd = walk.fd;
   if (dirFd < 0) {
     return onError(
-      lib.errnoPtr().value == _enoent
+      walk.errno == _enoent
           ? const KittyMediumReadNotFound()
           : const KittyMediumReadInvalid(),
     );
@@ -504,19 +615,23 @@ T _withOpenedPosixKittyFile<T>({
     return onError(const KittyMediumReadInvalid());
   }
   try {
-    final fileFd = lib.openat(
-      dirFd,
-      leafPtr,
-      _oRdOnly | lib.abi.oNofollow | lib.abi.oNonblock | lib.abi.oCloexec,
-      0,
+    final opened = runPosixOpenWithErrno(
+      lib.errnoPtr,
+      () => lib.openat(
+        dirFd,
+        leafPtr,
+        _oRdOnly | lib._abi.oNofollow | lib._abi.oNonblock | lib._abi.oCloexec,
+        0,
+      ),
     );
-    if (fileFd < 0) {
+    if (opened.fd < 0) {
       return onError(
-        lib.errnoPtr().value == _enoent
+        opened.errno == _enoent
             ? const KittyMediumReadNotFound()
             : const KittyMediumReadInvalid(),
       );
     }
+    final fileFd = opened.fd;
     try {
       return onOpen(lib, dirFd, fileFd, leafPtr);
     } finally {
@@ -545,10 +660,12 @@ KittyMediumReadResult readPosixKittyFile({
   int? size,
   bool unlink = true,
   bool Function(Uint8List bytes)? shouldUnlink,
+  PosixFileBindings? bindings,
 }) => _withOpenedPosixKittyFile<KittyMediumReadResult>(
   rootDir: rootDir,
   relativeSegments: relativeSegments,
   leafName: leafName,
+  bindings: bindings,
   onError: (error) => error,
   onOpen: (lib, dirFd, fileFd, leafPtr) => _readValidatedPosixFd(
     lib,
@@ -573,10 +690,11 @@ bool unlinkPosixKittyFile({
   int? size,
   int minBytes = 0,
   int maxBytes = KittyImageData.maxRgbaBytes,
+  PosixFileBindings? bindings,
 }) {
-  final lib = _loadPosixBindings();
+  final lib = bindings ?? PosixFileBindings.loadSystem();
   if (lib == null) return false;
-  final dirFd = _openDirectoryWalk(lib, rootDir, relativeSegments);
+  final dirFd = _openDirectoryWalk(lib, rootDir, relativeSegments).fd;
   if (dirFd < 0) return false;
   final leafPtr = _allocCString(lib, leafName);
   if (leafPtr == nullptr) {
@@ -616,9 +734,9 @@ typedef PosixNativeReadOutcome = ({
 });
 
 /// Frees a native buffer previously allocated by [readPosixKittyFileToNative].
-void freePosixNativeBuffer(int address) {
+void freePosixNativeBuffer(int address, {PosixFileBindings? bindings}) {
   if (address == 0) return;
-  final lib = _loadPosixBindings();
+  final lib = bindings ?? _loadPosixBindings();
   lib?.free(Pointer<Uint8>.fromAddress(address));
 }
 
@@ -637,14 +755,16 @@ Uint8List adoptPosixNativeBuffer(int address, int length) {
 }
 
 int _preadIntoPointer(
-  _PosixFileBindings lib,
+  PosixFileBindings lib,
   int fileFd,
   Pointer<Uint8> dst,
   int readLen,
   int offset,
 ) {
+  final errnoSlot = (_loadPosixBindings() ?? lib).errnoPtr();
   var totalRead = 0;
   while (totalRead < readLen) {
+    errnoSlot.value = errnoSlot.value & 0;
     final chunk = _nativePread(
       fileFd,
       Pointer<Uint8>.fromAddress(dst.address + totalRead),
@@ -653,7 +773,7 @@ int _preadIntoPointer(
     );
     if (chunk == 0) break;
     if (chunk < 0) {
-      if (lib.errnoPtr().value == _eintr) continue;
+      if (errnoSlot.value == _eintr) continue;
       return -1;
     }
     totalRead += chunk;
@@ -676,10 +796,12 @@ PosixNativeReadOutcome readPosixKittyFileToNative({
   int? size,
   int minBytes = 0,
   bool unlink = true,
+  PosixFileBindings? bindings,
 }) => _withOpenedPosixKittyFile<PosixNativeReadOutcome>(
   rootDir: rootDir,
   relativeSegments: relativeSegments,
   leafName: leafName,
+  bindings: bindings,
   onError: (error) => (buffer: null, error: error),
   onOpen: (lib, dirFd, fileFd, leafPtr) => _readValidatedPosixFdToNative(
     lib,
@@ -724,7 +846,7 @@ PosixNativeReadOutcome readPosixKittyFileToNative({
 }
 
 PosixNativeReadOutcome _readValidatedPosixFdToNative(
-  _PosixFileBindings lib, {
+  PosixFileBindings lib, {
   required int dirFd,
   required int fileFd,
   required Pointer<Uint8> leafPtr,
@@ -791,27 +913,32 @@ KittyMediumReadResult readRegularFileSafe({
   required int maxBytes,
   int offset = 0,
   int? size,
+  PosixFileBindings? bindings,
 }) {
-  final lib = _loadPosixBindings();
+  final lib = bindings ?? PosixFileBindings.loadSystem();
   if (lib == null) return const KittyMediumReadUnsupported();
 
   final pathPtr = _allocCString(lib, path);
   if (pathPtr == nullptr) return const KittyMediumReadInvalid();
-  final int fileFd;
+  final ({int fd, int errno}) opened;
   try {
-    fileFd = lib.open(
-      pathPtr,
-      _oRdOnly | lib.abi.oNofollow | lib.abi.oNonblock | lib.abi.oCloexec,
-      0,
+    opened = runPosixOpenWithErrno(
+      lib.errnoPtr,
+      () => lib.open(
+        pathPtr,
+        _oRdOnly | lib._abi.oNofollow | lib._abi.oNonblock | lib._abi.oCloexec,
+        0,
+      ),
     );
   } finally {
     lib.free(pathPtr);
   }
-  if (fileFd < 0) {
-    return lib.errnoPtr().value == _enoent
+  if (opened.fd < 0) {
+    return opened.errno == _enoent
         ? const KittyMediumReadNotFound()
         : const KittyMediumReadInvalid();
   }
+  final fileFd = opened.fd;
   try {
     final stat = _statFd(lib, fileFd);
     if (stat == null ||
