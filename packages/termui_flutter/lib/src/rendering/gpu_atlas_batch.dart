@@ -68,8 +68,14 @@ final class GpuKittyQuad {
   /// Explicit source pixel height when [image] is `null`.
   final int? pixelHeight;
 
-  /// Optional identity key for GPU texture caches when [image] is `null`
-  /// (typically the backing [KittyImageData] instance).
+  /// Optional lightweight identity key for GPU texture caches when [image] is
+  /// `null`.
+  ///
+  /// Prefer a lightweight token (for example, an [Expando]-associated [Object]
+  /// per [KittyImageData]) rather than passing the [KittyImageData] or its raw
+  /// pixel buffer directly, so downstream GPU texture caches do not pin
+  /// [KittyImageData.rgbaPixels] after eviction or deletion from
+  /// [KittyImageRegistry].
   final Object? rawPixelCacheKey;
 
   /// Optional immutable key with stable value equality (`==` and `hashCode`)
@@ -137,6 +143,12 @@ final class GpuKittyQuad {
                  pixelWidth > 0 &&
                  pixelHeight != null &&
                  pixelHeight > 0),
+       ),
+       assert(
+         rawPixelFormat == KittyImageData.formatRgba32 ||
+             rawPixelFormat == KittyImageData.formatRgb24,
+         'rawPixelFormat must be KittyImageData.formatRgba32 or '
+         'KittyImageData.formatRgb24',
        );
 }
 

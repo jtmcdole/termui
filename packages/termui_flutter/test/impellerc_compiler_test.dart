@@ -2413,29 +2413,25 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         isNull,
       );
 
-      // Non-RGBA32/non-RGB24 rawPixelFormat (such as formatPng = 100) must be rejected.
-      final pngQuad = GpuKittyQuad(
-        rawRgbaPixels: Uint8List(4 * 2 * 4),
-        rawPixelFormat: 100,
-        pixelWidth: 4,
-        pixelHeight: 2,
-        rawPixelCacheKey: Object(),
-        dstX: 0,
-        dstY: 0,
-        dstWidth: 4,
-        dstHeight: 2,
-        u0: 0,
-        v0: 0,
-        u1: 1,
-        v1: 1,
-      );
+      // Non-RGBA32/non-RGB24 rawPixelFormat (such as formatPng = 100) must be
+      // rejected at GpuKittyQuad construction in debug builds.
       expect(
-        cpuCache.resolveQuads(
-          <GpuKittyQuad>[pngQuad],
-          uploadRawRgba: (_, _, _) => 'unexpected',
-          uploadRawRgb24: (_, _, _) => 'unexpected',
+        () => GpuKittyQuad(
+          rawRgbaPixels: Uint8List(4 * 2 * 4),
+          rawPixelFormat: 100,
+          pixelWidth: 4,
+          pixelHeight: 2,
+          rawPixelCacheKey: Object(),
+          dstX: 0,
+          dstY: 0,
+          dstWidth: 4,
+          dstHeight: 2,
+          u0: 0,
+          v0: 0,
+          u1: 1,
+          v1: 1,
         ),
-        isNull,
+        throwsAssertionError,
       );
     });
 
