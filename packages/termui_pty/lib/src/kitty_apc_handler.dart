@@ -214,6 +214,73 @@ final class _PendingUpload {
   });
 }
 
+/// Completes a FIFO terminal reply slot reserved when an asynchronous Kitty
+/// Graphics operation begins.
+typedef KittyAsyncReplyCompleter = void Function(List<String> replies);
+
+final class _AsyncUploadEntry {
+  final _PendingUpload pending;
+  final Uint8List encodedPathBytes;
+  final KittyImageData placeholder;
+  final KittyPlacement? optimisticPlacement;
+  final int token;
+  final Object claimKey;
+  KittyImageData? previousImage;
+  int previousImageToken;
+  final KittyPlacement? previousPlacement;
+  final int? previousMappedId;
+  final int quiet;
+  final KittyAsyncReplyCompleter completeReply;
+  final List<void Function(bool rootSucceeded)> continuations = [];
+  final List<KittyAsyncReplyCompleter> childSlots = [];
+  bool deletedAfterStart = false;
+  bool _aborted = false;
+
+  bool get isAborted => _aborted;
+
+  _AsyncUploadEntry({
+    required this.pending,
+    required this.encodedPathBytes,
+    required this.placeholder,
+    required this.optimisticPlacement,
+    required this.token,
+    required this.claimKey,
+    required this.previousImage,
+    required this.previousImageToken,
+    required this.previousPlacement,
+    required this.previousMappedId,
+    required this.quiet,
+    required this.completeReply,
+  });
+
+  void runContinuations(bool rootSucceeded) {
+    if (_aborted || continuations.isEmpty) return;
+    final copy = [...continuations];
+    continuations.clear();
+    try {
+      for (final fn in copy) {
+        if (_aborted) return;
+        fn(rootSucceeded);
+      }
+    } finally {
+      for (final slot in childSlots) {
+        slot(const []);
+      }
+      childSlots.clear();
+    }
+  }
+
+  void abortAllSlots() {
+    _aborted = true;
+    continuations.clear();
+    completeReply(const []);
+    for (final slot in childSlots) {
+      slot(const []);
+    }
+    childSlots.clear();
+  }
+}
+
 /// Handles Kitty Graphics `APC` commands (`ESC _ G ... ST`) for [VirtualTerminal].
 final class KittyApcHandler {
   static const int _maxConcurrentUploads = 16;
@@ -237,8 +304,11 @@ final class KittyApcHandler {
     0x0A,
   ];
 
+  final KittyImageRegistry _primaryRegistry;
+  KittyImageRegistry? _scratchRegistry;
+
   /// Scoped [KittyImageRegistry] owned by the enclosing [VirtualTerminal].
-  final KittyImageRegistry registry;
+  KittyImageRegistry get registry => _scratchRegistry ?? _primaryRegistry;
 
   /// Callback invoked to send terminal escape sequence replies to the client.
   final void Function(String reply)? onReply;
@@ -305,22 +375,16 @@ final class KittyApcHandler {
   /// and updates [registry].
   final void Function()? onAsyncImageReady;
 
+  /// Optional factory that reserves a FIFO terminal reply slot when an
+  /// asynchronous local Kitty operation starts so subsequent terminal replies
+  /// (`CSI 6 n`, `CSI c`, `APC G`, etc.) stay ordered behind it.
+  final KittyAsyncReplyCompleter? Function()? reserveAsyncReplySlot;
+
   final Map<int, _PendingUpload> _pendingUploads = {};
   final Map<int, int> _imageNumberToId = {};
-  final Map<
-    int,
-    ({
-      _PendingUpload pending,
-      Uint8List encodedPathBytes,
-      int token,
-      Object claimKey,
-      KittyImageData? previousImage,
-      KittyPlacement? previousPlacement,
-      int? previousMappedId,
-      int quiet,
-    })
-  >
-  _pendingAsyncUploads = {};
+  final Map<int, _AsyncUploadEntry> _pendingAsyncUploads = {};
+  final Set<_AsyncUploadEntry> _inFlightAsyncEntries = Set.identity();
+  void Function(String reply)? _activeReplySink;
   int _resetEpoch = 0;
   int _nextAsyncUploadToken = 1;
   int _totalPendingBase64 = 0;
@@ -330,7 +394,7 @@ final class KittyApcHandler {
 
   /// Creates a [KittyApcHandler] bound to a scoped [registry].
   KittyApcHandler({
-    required this.registry,
+    required KittyImageRegistry registry,
     required this.onReply,
     required this.onPlaceVirtual,
     required this.cellPixelSize,
@@ -346,17 +410,24 @@ final class KittyApcHandler {
     this.allowLocalFiles = false,
     this.asyncLocalMedia = false,
     this.onAsyncImageReady,
-  }) : allowLocalShm = allowLocalShm ?? allowLocalMedia;
+    this.reserveAsyncReplySlot,
+  }) : _primaryRegistry = registry,
+       allowLocalShm = allowLocalShm ?? allowLocalMedia;
 
   /// Clears all pending chunked uploads, placements, and wipes [registry].
   void reset() {
     _pendingUploads.clear();
     _imageNumberToId.clear();
+    for (final entry in _inFlightAsyncEntries) {
+      entry.abortAllSlots();
+    }
+    _inFlightAsyncEntries.clear();
     _pendingAsyncUploads.clear();
+    _scratchRegistry = null;
     _resetEpoch++;
     _totalPendingBase64 = 0;
     _lastActiveUploadId = null;
-    registry.clearImages();
+    _primaryRegistry.clearImages();
   }
 
   /// Handles an APC payload starting with `G` or `_G`.
@@ -530,15 +601,70 @@ final class KittyApcHandler {
     return id == 0 ? 0x80000001 : id;
   }
 
+  void _emitApcReply(String reply) {
+    final sink = _activeReplySink ?? onReply;
+    sink?.call(reply);
+  }
+
+  KittyAsyncReplyCompleter _reserveReplySlot() {
+    final reserved = reserveAsyncReplySlot?.call();
+    var completed = false;
+    return (replies) {
+      if (completed) return;
+      completed = true;
+      final savedScratch = _scratchRegistry;
+      _scratchRegistry = null;
+      try {
+        if (reserved != null) {
+          reserved(replies);
+          return;
+        }
+        for (final reply in replies) {
+          onReply?.call(reply);
+        }
+      } finally {
+        _scratchRegistry = savedScratch;
+      }
+    };
+  }
+
+  void _runWithReplySlot(
+    KittyAsyncReplyCompleter slot,
+    void Function() action,
+  ) {
+    final collected = <String>[];
+    final prevSink = _activeReplySink;
+    _activeReplySink = collected.add;
+    try {
+      action();
+    } finally {
+      _activeReplySink = prevSink;
+      slot(collected);
+    }
+  }
+
+  static List<String> _formatOkReplies(String? replyPrefix, int quiet) =>
+      (quiet == 0 && replyPrefix != null)
+      ? ['\x1b_G$replyPrefix;OK\x1b\\']
+      : const [];
+
+  static List<String> _formatErrorReplies(
+    String? replyPrefix,
+    int quiet,
+    String errorMessage,
+  ) => (quiet < 2 && replyPrefix != null)
+      ? ['\x1b_G$replyPrefix;$errorMessage\x1b\\']
+      : const [];
+
   void _replyOk(String? replyPrefix, int quiet) {
     if (quiet == 0 && replyPrefix != null) {
-      onReply?.call('\x1b_G$replyPrefix;OK\x1b\\');
+      _emitApcReply('\x1b_G$replyPrefix;OK\x1b\\');
     }
   }
 
   void _replyError(String? replyPrefix, int quiet, String errorMessage) {
     if (quiet < 2 && replyPrefix != null) {
-      onReply?.call('\x1b_G$replyPrefix;$errorMessage\x1b\\');
+      _emitApcReply('\x1b_G$replyPrefix;$errorMessage\x1b\\');
     }
   }
 
@@ -800,14 +926,15 @@ final class KittyApcHandler {
     };
   }
 
+  static String _payloadErrorMessage(Object error) => switch (error) {
+    _MediumNotFoundException() => 'ENOENT:file not found',
+    _UnsupportedMediumException() => 'EINVAL:unsupported transmission medium',
+    _PayloadTooLargeException() => 'EFBIG:payload too large',
+    _ => 'EINVAL:invalid payload',
+  };
+
   void _replyPayloadError(String? replyPrefix, int quiet, Object error) {
-    final message = switch (error) {
-      _MediumNotFoundException() => 'ENOENT:file not found',
-      _UnsupportedMediumException() => 'EINVAL:unsupported transmission medium',
-      _PayloadTooLargeException() => 'EFBIG:payload too large',
-      _ => 'EINVAL:invalid payload',
-    };
-    _replyError(replyPrefix, quiet, message);
+    _replyError(replyPrefix, quiet, _payloadErrorMessage(error));
   }
 
   void _verifyQueryBytes(
@@ -887,12 +1014,17 @@ final class KittyApcHandler {
     return affectedImages;
   }
 
+  void _markAsyncUploadDeleted(int imageId) {
+    final entry = _pendingAsyncUploads.remove(imageId);
+    entry?.deletedAfterStart = true;
+  }
+
   void _evictImagesWithoutPlacements(Iterable<int> imageIds) {
     for (final id in imageIds) {
       if (_hasRemainingPlacements(id)) continue;
       registry.unregisterImage(id);
       _removePendingUpload(id);
-      _pendingAsyncUploads.remove(id);
+      _markAsyncUploadDeleted(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
     }
   }
@@ -935,6 +1067,9 @@ final class KittyApcHandler {
   void _evictUnreferencedImages({required bool hasVirtual}) {
     if (!hasVirtual && !registry.hasPlacements) {
       registry.clearImages();
+      for (final entry in _pendingAsyncUploads.values) {
+        entry.deletedAfterStart = true;
+      }
       _pendingAsyncUploads.clear();
       _imageNumberToId.clear();
       return;
@@ -945,7 +1080,7 @@ final class KittyApcHandler {
     ];
     for (final id in toEvict) {
       registry.unregisterImage(id);
-      _pendingAsyncUploads.remove(id);
+      _markAsyncUploadDeleted(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
     }
   }
@@ -1059,17 +1194,39 @@ final class KittyApcHandler {
     }
   }
 
-  void _deleteAnimationFrames(Map<String, String> control) {
+  void _deleteAnimationFrames(
+    Map<String, String> control, {
+    bool allowDefer = true,
+  }) {
     final explicitId = _parsePositiveId(control['i']);
     final explicitNumber = _parsePositiveId(control['I']);
     if (!control.containsKey('i') && !control.containsKey('I')) {
+      if (allowDefer) {
+        for (final entry in [..._inFlightAsyncEntries]) {
+          final id = entry.pending.imageId;
+          _materializePendingAsyncRoot(id);
+          if (_inFlightAsyncEntries.contains(entry)) {
+            entry.continuations.add((rootSucceeded) {
+              if (rootSucceeded) {
+                registry.removeAnimationFrames(id);
+              }
+            });
+          }
+        }
+      }
       registry.clearAnimations();
       return;
     }
     final targetId = _resolveTargetImageId(explicitId, explicitNumber);
-    if (targetId > 0) {
-      registry.removeAnimationFrames(targetId);
+    if (targetId <= 0) return;
+    if (_materializeOrDeferRoot(
+      targetId,
+      allowDefer: allowDefer,
+      retry: () => _deleteAnimationFrames(control, allowDefer: false),
+    )) {
+      return;
     }
+    registry.removeAnimationFrames(targetId);
   }
 
   void _handleDelete(Map<String, String> control) {
@@ -1542,29 +1699,60 @@ final class KittyApcHandler {
       return;
     }
     final token = _nextAsyncUploadToken++;
+    final previousImageToken = hasActivePlaceholder
+        ? priorEntry.previousImageToken
+        : token - 1;
     final claimKey = Object();
-    _pendingAsyncUploads[pending.imageId] = (
+    final entry = _AsyncUploadEntry(
       pending: pending,
       encodedPathBytes: encodedPathBytes,
+      placeholder: placeholder,
+      optimisticPlacement: _lookupOptimisticPlacement(pending),
       token: token,
       claimKey: claimKey,
       previousImage: rollbackImage,
+      previousImageToken: previousImageToken,
       previousPlacement: previousPlacement,
       previousMappedId: previousMappedId,
       quiet: quiet,
+      completeReply: _reserveReplySlot(),
     );
-    unawaited(
-      _completeAsyncLocalUpload(
-        pending: pending,
-        encodedPathBytes: encodedPathBytes,
-        token: token,
-        claimKey: claimKey,
-        previousImage: rollbackImage,
-        previousPlacement: previousPlacement,
-        previousMappedId: previousMappedId,
-        quiet: quiet,
-      ),
-    );
+    _pendingAsyncUploads[pending.imageId] = entry;
+    _inFlightAsyncEntries.add(entry);
+    unawaited(_completeAsyncLocalUpload(entry));
+  }
+
+  KittyPlacement? _lookupOptimisticPlacement(_PendingUpload pending) =>
+      (pending.action == 'T' || pending.virtual)
+      ? registry.lookupPlacement(pending.imageId, pending.placementId)
+      : null;
+
+  _AsyncUploadEntry? _activeAsyncEntry(int imageId) {
+    if (_pendingAsyncUploads[imageId] case final entry?) {
+      if (_isAsyncUploadActive(imageId, entry.token)) return entry;
+      _clearAsyncTokenIfMatches(imageId, entry.token);
+    }
+    return null;
+  }
+
+  bool _deferBehindInFlightRoot(int imageId, void Function() op) {
+    if (_activeAsyncEntry(imageId) case final entry?) {
+      final slot = _reserveReplySlot();
+      entry.childSlots.add(slot);
+      entry.continuations.add((_) => _runWithReplySlot(slot, op));
+      return true;
+    }
+    return false;
+  }
+
+  bool _materializeOrDeferRoot(
+    int imageId, {
+    required bool allowDefer,
+    required void Function() retry,
+  }) {
+    if (!allowDefer || imageId <= 0) return false;
+    _materializePendingAsyncRoot(imageId);
+    return _deferBehindInFlightRoot(imageId, retry);
   }
 
   bool _isAsyncUploadActive(int imageId, int token) {
@@ -1580,59 +1768,29 @@ final class KittyApcHandler {
   }
 
   void _materializePendingAsyncRoot(int imageId) {
-    final meta = _pendingAsyncUploads[imageId];
-    if (meta == null) return;
-    if (!_isAsyncUploadActive(imageId, meta.token)) {
-      _clearAsyncTokenIfMatches(imageId, meta.token);
+    final meta = _activeAsyncEntry(imageId);
+    if (meta == null || !claimQueuedPlatformKittyMediumRead(meta.claimKey)) {
       return;
     }
-    final claimed = claimQueuedPlatformKittyMediumRead(meta.claimKey);
-    if (!claimed && meta.pending.medium != 'f') return;
     try {
       final built = _decodeAndBuildImageDataWithBytes(
         meta.pending,
         meta.encodedPathBytes,
       );
-      _clearAsyncTokenIfMatches(imageId, meta.token);
-      final current = registry.lookupImage(imageId);
-      if (current != null) {
-        registry.registerImage(
-          current.copyWith(
-            rgbaPixels: built.rgbaPixels,
-            format: built.format,
-            version: current.version + 1,
-          ),
-        );
-        onAsyncImageReady?.call();
-        _replyOk(meta.pending.replyPrefix, meta.quiet);
-      }
+      _finishAsyncUploadOk(meta, built.rgbaPixels, format: built.format);
     } on Exception catch (e) {
-      _rollbackAndReplyAsyncError(
-        meta.pending,
-        meta.token,
-        previousImage: meta.previousImage,
-        previousPlacement: meta.previousPlacement,
-        previousMappedId: meta.previousMappedId,
-        quiet: meta.quiet,
-        error: e,
-      );
+      _finishAsyncUploadError(meta, e);
+    } finally {
+      _inFlightAsyncEntries.remove(meta);
     }
   }
 
-  Future<void> _completeAsyncLocalUpload({
-    required _PendingUpload pending,
-    required Uint8List encodedPathBytes,
-    required int token,
-    required Object claimKey,
-    required KittyImageData? previousImage,
-    required KittyPlacement? previousPlacement,
-    required int? previousMappedId,
-    required int quiet,
-  }) async {
+  Future<void> _completeAsyncLocalUpload(_AsyncUploadEntry entry) async {
+    final pending = entry.pending;
     final resetEpoch = _resetEpoch;
     final result = await readPlatformKittyMediumAsync(
       pending.medium,
-      encodedPathBytes,
+      entry.encodedPathBytes,
       maxBytes: _maxInflatedBytes,
       offset: pending.dataOffset,
       size: pending.dataSize,
@@ -1641,106 +1799,130 @@ final class KittyApcHandler {
       format: pending.format,
       expectedWidth: pending.width,
       expectedHeight: pending.height,
-      isStillNeeded: () => _isAsyncUploadActive(pending.imageId, token),
+      isStillNeeded: entry.quiet >= 2
+          ? () =>
+                entry.continuations.isNotEmpty ||
+                _isAsyncUploadActive(pending.imageId, entry.token)
+          : null,
       isAllowed: () => _isMediumAllowed(pending.medium),
-      claimKey: claimKey,
+      claimKey: entry.claimKey,
     );
-    if (resetEpoch != _resetEpoch) return;
-    switch (result) {
-      case KittyMediumReadCancelled():
-        _clearAsyncTokenIfMatches(pending.imageId, token);
-      case KittyMediumReadOk(:final bytes):
-        if (!_isMediumAllowed(pending.medium)) {
-          _rollbackAndReplyAsyncError(
-            pending,
-            token,
-            previousImage: previousImage,
-            previousPlacement: previousPlacement,
-            previousMappedId: previousMappedId,
-            quiet: quiet,
-            error: const _UnsupportedMediumException(),
-          );
-          return;
-        }
-        final active = _isAsyncUploadActive(pending.imageId, token);
-        _clearAsyncTokenIfMatches(pending.imageId, token);
-        if (active) {
-          final current = registry.lookupImage(pending.imageId)!;
-          final updated = current.copyWith(
-            rgbaPixels: bytes,
-            version: current.version + 1,
-          );
-          registry.registerImage(updated);
-          onAsyncImageReady?.call();
-          _replyOk(pending.replyPrefix, quiet);
-        }
-      case KittyMediumReadNotFound():
-        _rollbackAndReplyAsyncError(
-          pending,
-          token,
-          previousImage: previousImage,
-          previousPlacement: previousPlacement,
-          previousMappedId: previousMappedId,
-          quiet: quiet,
-          error: const _MediumNotFoundException(),
-        );
-      case KittyMediumReadTooLarge():
-        _rollbackAndReplyAsyncError(
-          pending,
-          token,
-          previousImage: previousImage,
-          previousPlacement: previousPlacement,
-          previousMappedId: previousMappedId,
-          quiet: quiet,
-          error: const _PayloadTooLargeException(),
-        );
-      case KittyMediumReadUnsupported():
-        _rollbackAndReplyAsyncError(
-          pending,
-          token,
-          previousImage: previousImage,
-          previousPlacement: previousPlacement,
-          previousMappedId: previousMappedId,
-          quiet: quiet,
-          error: const _UnsupportedMediumException(),
-        );
-      case KittyMediumReadInvalid():
-        _rollbackAndReplyAsyncError(
-          pending,
-          token,
-          previousImage: previousImage,
-          previousPlacement: previousPlacement,
-          previousMappedId: previousMappedId,
-          quiet: quiet,
-          error: const _InvalidPayloadException(),
-        );
+    if (resetEpoch != _resetEpoch || !_inFlightAsyncEntries.contains(entry)) {
+      return;
+    }
+    try {
+      switch (result) {
+        case KittyMediumReadCancelled():
+          _clearAsyncTokenIfMatches(pending.imageId, entry.token);
+          entry.completeReply(const []);
+          entry.runContinuations(false);
+        case KittyMediumReadOk(:final bytes):
+          if (!_isMediumAllowed(pending.medium)) {
+            _finishAsyncUploadError(entry, const _UnsupportedMediumException());
+            return;
+          }
+          _finishAsyncUploadOk(entry, bytes);
+        case KittyMediumReadNotFound() ||
+            KittyMediumReadTooLarge() ||
+            KittyMediumReadUnsupported() ||
+            KittyMediumReadInvalid():
+          _finishAsyncUploadError(entry, switch (result) {
+            KittyMediumReadNotFound() => const _MediumNotFoundException(),
+            KittyMediumReadTooLarge() => const _PayloadTooLargeException(),
+            KittyMediumReadUnsupported() => const _UnsupportedMediumException(),
+            _ => const _InvalidPayloadException(),
+          });
+      }
+    } finally {
+      _inFlightAsyncEntries.remove(entry);
     }
   }
 
-  void _rollbackAndReplyAsyncError(
-    _PendingUpload pending,
-    int token, {
-    required KittyImageData? previousImage,
-    required KittyPlacement? previousPlacement,
-    required int? previousMappedId,
-    required int quiet,
-    required Exception error,
+  void _finishAsyncUploadOk(
+    _AsyncUploadEntry entry,
+    Uint8List bytes, {
+    int? format,
   }) {
-    final rolledBack = _rollbackAsyncPlaceholder(
-      pending,
-      token,
-      previousImage: previousImage,
-      previousPlacement: previousPlacement,
-      previousMappedId: previousMappedId,
+    final imageId = entry.pending.imageId;
+    final active = _isAsyncUploadActive(imageId, entry.token);
+    _clearAsyncTokenIfMatches(imageId, entry.token);
+    if (active) {
+      final current = registry.lookupImage(imageId)!;
+      registry.registerImage(
+        current.copyWith(
+          rgbaPixels: bytes,
+          format: format,
+          version: current.version + 1,
+        ),
+      );
+      onAsyncImageReady?.call();
+      entry.completeReply(
+        _formatOkReplies(entry.pending.replyPrefix, entry.quiet),
+      );
+      final revBefore = registry.revision;
+      entry.runContinuations(true);
+      if (!entry.isAborted && registry.revision != revBefore) {
+        onAsyncImageReady?.call();
+      }
+      return;
+    }
+    if (!entry.deletedAfterStart) {
+      if (_pendingAsyncUploads[imageId] case final nextEntry?
+          when entry.token < nextEntry.token &&
+              entry.token > nextEntry.previousImageToken) {
+        nextEntry.previousImage = entry.placeholder.copyWith(rgbaPixels: bytes);
+        nextEntry.previousImageToken = entry.token;
+      }
+    }
+    entry.completeReply(
+      _formatOkReplies(entry.pending.replyPrefix, entry.quiet),
     );
-    if (rolledBack) {
-      _replyPayloadError(pending.replyPrefix, quiet, error);
+    _runInactiveAsyncContinuations(entry, bytes);
+  }
+
+  void _runInactiveAsyncContinuations(
+    _AsyncUploadEntry entry,
+    Uint8List bytes,
+  ) {
+    if (entry.continuations.isEmpty) return;
+    final scratch = KittyImageRegistry()
+      ..registerImage(entry.placeholder.copyWith(rgbaPixels: bytes));
+    final previousScratch = _scratchRegistry;
+    _scratchRegistry = scratch;
+    try {
+      entry.runContinuations(true);
+    } finally {
+      _scratchRegistry = previousScratch;
+    }
+  }
+
+  void _finishAsyncUploadError(_AsyncUploadEntry entry, Exception error) {
+    _rollbackAsyncPlaceholder(
+      entry.pending,
+      entry.token,
+      optimisticPlacement: entry.optimisticPlacement,
+      previousImage: entry.previousImage,
+      previousPlacement: entry.previousPlacement,
+      previousMappedId: entry.previousMappedId,
+    );
+    entry.completeReply(
+      _formatErrorReplies(
+        entry.pending.replyPrefix,
+        entry.quiet,
+        _payloadErrorMessage(error),
+      ),
+    );
+    final revBefore = registry.revision;
+    entry.runContinuations(false);
+    if (!entry.isAborted && registry.revision != revBefore) {
+      onAsyncImageReady?.call();
     }
   }
 
   bool _rollbackAsyncPlaceholder(
     _PendingUpload pending,
     int token, {
+    required KittyPlacement? optimisticPlacement,
     required KittyImageData? previousImage,
     required KittyPlacement? previousPlacement,
     required int? previousMappedId,
@@ -1759,7 +1941,11 @@ final class KittyApcHandler {
     }
     registry.registerImage(previousImage);
     if (pending.action == 'T' || pending.virtual) {
-      _restorePreviousPlacement(pending, previousPlacement);
+      _restorePreviousPlacement(
+        pending,
+        optimisticPlacement: optimisticPlacement,
+        previousPlacement: previousPlacement,
+      );
     }
     _restoreImageNumberMapping(pending, previousMappedId);
     onAsyncImageReady?.call();
@@ -1767,10 +1953,13 @@ final class KittyApcHandler {
   }
 
   void _restorePreviousPlacement(
-    _PendingUpload pending,
-    KittyPlacement? previousPlacement,
-  ) {
+    _PendingUpload pending, {
+    required KittyPlacement? optimisticPlacement,
+    required KittyPlacement? previousPlacement,
+  }) {
     final imageId = pending.imageId;
+    final current = registry.lookupPlacement(imageId, pending.placementId);
+    if (!identical(current, optimisticPlacement)) return;
     registry.removePlacement(imageId, pending.placementId);
     if (pending.action == 'T' && !pending.virtual) {
       onClearPlacements?.call(
@@ -2255,7 +2444,98 @@ final class KittyApcHandler {
       );
     }
     _applyPlacement(placement, advanceCursor: advanceCursor);
-    _replyOk(replyPrefix, quiet);
+    _completePlaceReply(
+      control: control,
+      imageId: imageId,
+      explicitNumber: explicitNumber,
+      placementId: placementId,
+      optimisticPlacement: placement,
+      replyPrefix: replyPrefix,
+      quiet: quiet,
+    );
+  }
+
+  void _completePlaceReply({
+    required Map<String, String> control,
+    required int imageId,
+    required int explicitNumber,
+    required int placementId,
+    required KittyPlacement optimisticPlacement,
+    required String? replyPrefix,
+    required int quiet,
+  }) {
+    final asyncEntry = _activeAsyncEntry(imageId);
+    if (asyncEntry == null) {
+      _replyOk(replyPrefix, quiet);
+      return;
+    }
+    final placeSlot = _reserveReplySlot();
+    asyncEntry.childSlots.add(placeSlot);
+    asyncEntry.continuations.add(
+      (rootSucceeded) => _resolveDeferredPlaceReply(
+        placeSlot: placeSlot,
+        asyncEntry: asyncEntry,
+        control: control,
+        explicitNumber: explicitNumber,
+        placementId: placementId,
+        optimisticPlacement: optimisticPlacement,
+        replyPrefix: replyPrefix,
+        quiet: quiet,
+        rootSucceeded: rootSucceeded,
+      ),
+    );
+  }
+
+  void _resolveDeferredPlaceReply({
+    required KittyAsyncReplyCompleter placeSlot,
+    required _AsyncUploadEntry asyncEntry,
+    required Map<String, String> control,
+    required int explicitNumber,
+    required int placementId,
+    required KittyPlacement optimisticPlacement,
+    required String? replyPrefix,
+    required int quiet,
+    required bool rootSucceeded,
+  }) {
+    if (rootSucceeded || asyncEntry.previousImage != null) {
+      placeSlot(_formatOkReplies(replyPrefix, quiet));
+      return;
+    }
+    final imageId = asyncEntry.pending.imageId;
+    if (identical(
+      registry.lookupPlacement(imageId, placementId),
+      optimisticPlacement,
+    )) {
+      registry.removePlacement(imageId, placementId);
+      if (!optimisticPlacement.isVirtual &&
+          !optimisticPlacement.isRelative &&
+          optimisticPlacement.zIndex == 0) {
+        onClearPlacements?.call(
+          imageId,
+          placementId: placementId,
+          directOnly: true,
+        );
+      }
+    }
+    if (explicitNumber > 0) {
+      final restoredId = _imageNumberToId[explicitNumber];
+      if (restoredId != null && registry.lookupImage(restoredId) != null) {
+        _runWithReplySlot(placeSlot, () => _handlePlace(control, quiet));
+        return;
+      }
+      final errPrefix = _resolveReplyPrefix(
+        0,
+        explicitNumber,
+        placementId: placementId,
+      );
+      placeSlot(
+        _formatErrorReplies(errPrefix, quiet, 'ENOENT:image not found'),
+      );
+      return;
+    }
+    placeSlot(
+      _formatErrorReplies(replyPrefix, quiet, 'ENOENT:image not found'),
+    );
   }
 
   KittyAnimationFrame? _lookupAnimationFrame(int imageId, int frameNumber) {
@@ -2585,7 +2865,22 @@ final class KittyApcHandler {
     );
   }
 
-  void _finalizeAnimationFrame(_PendingUpload pending, int quiet) {
+  (int imageId, String? replyPrefix) _resolveAnimationFrameTarget(
+    _PendingUpload pending,
+  ) {
+    if (registry.lookupImage(pending.imageId) != null ||
+        pending.explicitNumber <= 0) {
+      return (pending.imageId, pending.replyPrefix);
+    }
+    final mapped = _imageNumberToId[pending.explicitNumber] ?? 0;
+    return (mapped, _resolveReplyPrefix(mapped, pending.explicitNumber));
+  }
+
+  void _finalizeAnimationFrame(
+    _PendingUpload pending,
+    int quiet, {
+    bool allowDefer = true,
+  }) {
     if (pending.validationError != null) {
       _replyError(pending.replyPrefix, quiet, pending.validationError!);
       return;
@@ -2594,10 +2889,17 @@ final class KittyApcHandler {
       _replyError(pending.replyPrefix, quiet, 'EFBIG:payload too large');
       return;
     }
-    _materializePendingAsyncRoot(pending.imageId);
-    final root = registry.lookupImage(pending.imageId);
+    if (_materializeOrDeferRoot(
+      pending.imageId,
+      allowDefer: allowDefer,
+      retry: () => _finalizeAnimationFrame(pending, quiet, allowDefer: false),
+    )) {
+      return;
+    }
+    final (targetImageId, replyPrefix) = _resolveAnimationFrameTarget(pending);
+    final root = targetImageId > 0 ? registry.lookupImage(targetImageId) : null;
     if (root == null) {
-      _replyError(pending.replyPrefix, quiet, 'ENOENT:image not found');
+      _replyError(replyPrefix, quiet, 'ENOENT:image not found');
       return;
     }
     final params =
@@ -2612,30 +2914,26 @@ final class KittyApcHandler {
           gapMs: null,
         );
     final baseFrame = params.baseFrame > 0
-        ? _lookupAnimationFrame(pending.imageId, params.baseFrame)
+        ? _lookupAnimationFrame(targetImageId, params.baseFrame)
         : null;
     if (params.baseFrame > 0 && baseFrame == null) {
-      _replyError(pending.replyPrefix, quiet, 'ENOENT:base frame not found');
+      _replyError(replyPrefix, quiet, 'ENOENT:base frame not found');
       return;
     }
     final targetNum = params.targetFrame > 0
         ? params.targetFrame
-        : _resolveNextFrameNumber(pending.imageId);
-    final existingTarget = _lookupAnimationFrame(pending.imageId, targetNum);
+        : _resolveNextFrameNumber(targetImageId);
+    final existingTarget = _lookupAnimationFrame(targetImageId, targetNum);
     final precheckBytes = pending.format == 100
         ? 0
         : root.pixelWidth * root.pixelHeight * 4;
     if (_exceedsAnimationBudget(
-      imageId: pending.imageId,
+      imageId: targetImageId,
       targetNum: targetNum,
       projectedBytes: precheckBytes,
       existingTarget: existingTarget,
     )) {
-      _replyError(
-        pending.replyPrefix,
-        quiet,
-        'EFBIG:animation frame limit exceeded',
-      );
+      _replyError(replyPrefix, quiet, 'EFBIG:animation frame limit exceeded');
       return;
     }
 
@@ -2649,11 +2947,7 @@ final class KittyApcHandler {
         targetNum: targetNum,
       );
       if (frameData == null) {
-        _replyError(
-          pending.replyPrefix,
-          quiet,
-          'EFBIG:animation frame limit exceeded',
-        );
+        _replyError(replyPrefix, quiet, 'EFBIG:animation frame limit exceeded');
         return;
       }
       final frame = KittyAnimationFrame(
@@ -2661,20 +2955,14 @@ final class KittyApcHandler {
         imageData: frameData,
         gapMs: params.gapMs ?? existingTarget?.gapMs ?? 0,
       );
-      if (!registry.registerAnimationFrame(pending.imageId, frame)) {
-        _replyError(
-          pending.replyPrefix,
-          quiet,
-          'EFBIG:animation frame limit exceeded',
-        );
+      if (!registry.registerAnimationFrame(targetImageId, frame)) {
+        _replyError(replyPrefix, quiet, 'EFBIG:animation frame limit exceeded');
         return;
       }
-      final okPrefix = pending.replyPrefix != null
-          ? '${pending.replyPrefix},r=$targetNum'
-          : null;
+      final okPrefix = replyPrefix != null ? '$replyPrefix,r=$targetNum' : null;
       _replyOk(okPrefix, quiet);
     } on Exception catch (e) {
-      _replyPayloadError(pending.replyPrefix, quiet, e);
+      _replyPayloadError(replyPrefix, quiet, e);
     }
   }
 
@@ -2713,7 +3001,11 @@ final class KittyApcHandler {
     return null;
   }
 
-  void _handleAnimationControl(Map<String, String> control, int quiet) {
+  void _handleAnimationControl(
+    Map<String, String> control,
+    int quiet, {
+    bool allowDefer = true,
+  }) {
     final explicitId = _parsePositiveId(control['i']);
     final explicitNumber = _parsePositiveId(control['I']);
     if (explicitId > 0 && explicitNumber > 0) {
@@ -2726,7 +3018,13 @@ final class KittyApcHandler {
     }
     final imageId = _resolveTargetImageId(explicitId, explicitNumber);
     final replyPrefix = _resolveReplyPrefix(imageId, explicitNumber);
-    if (imageId > 0) _materializePendingAsyncRoot(imageId);
+    if (_materializeOrDeferRoot(
+      imageId,
+      allowDefer: allowDefer,
+      retry: () => _handleAnimationControl(control, quiet, allowDefer: false),
+    )) {
+      return;
+    }
     if (imageId <= 0 || registry.lookupImage(imageId) == null) {
       _replyError(replyPrefix, quiet, 'ENOENT:image not found');
       return;
@@ -2867,7 +3165,11 @@ final class KittyApcHandler {
     );
   }
 
-  void _handleAnimationCompose(Map<String, String> control, int quiet) {
+  void _handleAnimationCompose(
+    Map<String, String> control,
+    int quiet, {
+    bool allowDefer = true,
+  }) {
     final explicitId = _parsePositiveId(control['i']);
     final explicitNumber = _parsePositiveId(control['I']);
     if (explicitId > 0 && explicitNumber > 0) {
@@ -2880,7 +3182,13 @@ final class KittyApcHandler {
     }
     final imageId = _resolveTargetImageId(explicitId, explicitNumber);
     final replyPrefix = _resolveReplyPrefix(imageId, explicitNumber);
-    if (imageId > 0) _materializePendingAsyncRoot(imageId);
+    if (_materializeOrDeferRoot(
+      imageId,
+      allowDefer: allowDefer,
+      retry: () => _handleAnimationCompose(control, quiet, allowDefer: false),
+    )) {
+      return;
+    }
     if (imageId <= 0 || registry.lookupImage(imageId) == null) {
       _replyError(replyPrefix, quiet, 'ENOENT:image not found');
       return;
