@@ -721,6 +721,11 @@ final class TerminalSurfaceState extends State<TerminalSurface>
   int get debugKittyFallbackRawRgb24Count =>
       _kittyCache.fallbackRawRgb24ByRegistry.length;
 
+  /// Number of registries tracked for revision-based Kitty cache pruning
+  /// (for tests).
+  @visibleForTesting
+  int get debugKittyTrackedRegistryCount => _kittyCache.trackedRegistryCount;
+
   MouseCursor get _effectiveCursor =>
       (_builtinLinkOpenEnabled &&
           _hoveredLink != null &&
@@ -3984,13 +3989,40 @@ final class _KittyGpuImageCache {
 
   static int _rawRgb24ByteSize(KittyImageData data) => data.rgbaPixels.length;
 
+  int get trackedRegistryCount => _lastPrunedRevision.length;
+
   bool _skipRawRgb24Decode = false;
+
+  void _subtractRawRgb24Bytes(KittyImageData removed) {
+    final bytes = _rawRgb24ByteSize(removed);
+    _cachedRawRgb24Bytes = _cachedRawRgb24Bytes > bytes
+        ? _cachedRawRgb24Bytes - bytes
+        : 0;
+  }
+
+  Set<KittyImageRegistry> _decodedTrackedRegistries() =>
+      Set<KittyImageRegistry>.identity()
+        ..addAll(_registryByData.values)
+        ..addAll(fallbackImagesByRegistry.keys);
+
+  void _pruneRevisionIfUntracked(KittyImageRegistry registry) {
+    if (!fallbackImagesByRegistry.containsKey(registry) &&
+        !fallbackRawRgb24ByRegistry.containsKey(registry) &&
+        !_hasRawRgb24ForRegistry(registry) &&
+        !_registryByData.values.any((owner) => identical(owner, registry))) {
+      _lastPrunedRevision.remove(registry);
+    }
+  }
 
   void setSkipRawRgb24Decode(bool value) {
     if (_skipRawRgb24Decode && !value) {
       rawRgb24ById.clear();
       fallbackRawRgb24ByRegistry.clear();
       _cachedRawRgb24Bytes = 0;
+      if (_lastPrunedRevision.isNotEmpty) {
+        final retained = _decodedTrackedRegistries();
+        _lastPrunedRevision.removeWhere((reg, _) => !retained.contains(reg));
+      }
     }
     _skipRawRgb24Decode = value;
   }
@@ -4000,16 +4032,40 @@ final class _KittyGpuImageCache {
     final evicted = rawRgb24ById.keys.first;
     final removed = rawRgb24ById.remove(evicted);
     if (removed != null) {
-      final bytes = _rawRgb24ByteSize(removed);
-      _cachedRawRgb24Bytes = _cachedRawRgb24Bytes > bytes
-          ? _cachedRawRgb24Bytes - bytes
-          : 0;
+      _subtractRawRgb24Bytes(removed);
     }
     final reg = evicted.$1;
     if (!_hasRawRgb24ForRegistry(reg)) {
       fallbackRawRgb24ByRegistry.remove(reg);
-      if (!fallbackImagesByRegistry.containsKey(reg) &&
-          !_registryByData.values.any((owner) => identical(owner, reg))) {
+      _pruneRevisionIfUntracked(reg);
+    }
+  }
+
+  void _pruneDetachedRawRgb24Registries(Buffer buffer) {
+    if (rawRgb24ById.isEmpty && fallbackRawRgb24ByRegistry.isEmpty) return;
+    final attached = Set<KittyImageRegistry>.identity()
+      ..add(KittyImageRegistry.global);
+    for (final entry in buffer.scopedKittyRegistries) {
+      attached.add(entry.registry);
+    }
+    Set<KittyImageRegistry>? detached;
+    rawRgb24ById.removeWhere((slot, data) {
+      final reg = slot.$1;
+      if (attached.contains(reg)) return false;
+      _subtractRawRgb24Bytes(data);
+      (detached ??= Set<KittyImageRegistry>.identity()).add(reg);
+      return true;
+    });
+    fallbackRawRgb24ByRegistry.removeWhere((reg, _) {
+      if (attached.contains(reg)) return false;
+      (detached ??= Set<KittyImageRegistry>.identity()).add(reg);
+      return true;
+    });
+    final detachedRegistries = detached;
+    if (detachedRegistries == null || _lastPrunedRevision.isEmpty) return;
+    final retained = _decodedTrackedRegistries();
+    for (final reg in detachedRegistries) {
+      if (!retained.contains(reg)) {
         _lastPrunedRevision.remove(reg);
       }
     }
@@ -4017,6 +4073,7 @@ final class _KittyGpuImageCache {
 
   void ensureForBuffer(Buffer buffer, {bool skipRawRgb24Decode = false}) {
     setSkipRawRgb24Decode(skipRawRgb24Decode);
+    _pruneDetachedRawRgb24Registries(buffer);
     _pruneUnregisteredImages();
     _ensureRegistriesPlacementsAndAnimations(buffer);
     if (!buffer.hasKittyImages) return;
@@ -4207,10 +4264,7 @@ final class _KittyGpuImageCache {
         final slot = (registry, data.imageId);
         final prev = rawRgb24ById.remove(slot);
         if (prev != null) {
-          final prevBytes = _rawRgb24ByteSize(prev);
-          _cachedRawRgb24Bytes = _cachedRawRgb24Bytes > prevBytes
-              ? _cachedRawRgb24Bytes - prevBytes
-              : 0;
+          _subtractRawRgb24Bytes(prev);
         }
         final incomingBytes = _rawRgb24ByteSize(data);
         while (rawRgb24ById.isNotEmpty &&
@@ -4319,9 +4373,13 @@ final class _KittyGpuImageCache {
     final clearedRaw = fallbackRawRgb24ByRegistry.remove(registry) != null;
     final prev = fallbackImagesByRegistry.remove(registry);
     fallbackRgbaByRegistry.remove(registry);
-    if (prev == null) return clearedRaw;
-    _scheduleImageDisposal(prev);
-    return true;
+    if (prev != null) {
+      _scheduleImageDisposal(prev);
+    }
+    if (clearedRaw || prev != null) {
+      _pruneRevisionIfUntracked(registry);
+    }
+    return clearedRaw || prev != null;
   }
 
   static Uint8List? _rgbaBytesForFallback(
@@ -4443,12 +4501,8 @@ final class _KittyGpuImageCache {
     final evicted = images.remove(key);
     decodedRgbaPixels.remove(key);
     final owner = _registryByData.remove(key);
-    if (owner != null &&
-        !fallbackImagesByRegistry.containsKey(owner) &&
-        !fallbackRawRgb24ByRegistry.containsKey(owner) &&
-        !_hasRawRgb24ForRegistry(owner) &&
-        !_registryByData.values.any((reg) => identical(reg, owner))) {
-      _lastPrunedRevision.remove(owner);
+    if (owner != null) {
+      _pruneRevisionIfUntracked(owner);
     }
     if (evicted == null) return;
     _cachedGpuBytes = math.max(0, _cachedGpuBytes - _imageByteSize(evicted));
@@ -4504,10 +4558,7 @@ final class _KittyGpuImageCache {
     for (final slot in staleSlots) {
       final removed = rawRgb24ById.remove(slot);
       if (removed != null) {
-        final bytes = _rawRgb24ByteSize(removed);
-        _cachedRawRgb24Bytes = _cachedRawRgb24Bytes > bytes
-            ? _cachedRawRgb24Bytes - bytes
-            : 0;
+        _subtractRawRgb24Bytes(removed);
       }
     }
     return remaining;

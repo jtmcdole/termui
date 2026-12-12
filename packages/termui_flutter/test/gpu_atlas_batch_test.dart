@@ -1694,5 +1694,37 @@ void main() {
         isTrue,
       );
     });
+
+    test(
+      'GpuKittyQuad asserts rawPixelFormat is formatRgba32 or formatRgb24',
+      () {
+        GpuKittyQuad buildQuad(int format) => GpuKittyQuad(
+          rawRgbaPixels: Uint8List(2 * 2 * 4),
+          rawPixelFormat: format,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          rawPixelCacheKey: Object(),
+          dstX: 0,
+          dstY: 0,
+          dstWidth: 2,
+          dstHeight: 2,
+          u0: 0,
+          v0: 0,
+          u1: 1,
+          v1: 1,
+        );
+
+        expect(
+          buildQuad(KittyImageData.formatRgba32).rawPixelFormat,
+          equals(KittyImageData.formatRgba32),
+        );
+        expect(
+          buildQuad(KittyImageData.formatRgb24).rawPixelFormat,
+          equals(KittyImageData.formatRgb24),
+        );
+        expect(() => buildQuad(KittyImageData.formatPng), throwsAssertionError);
+        expect(() => buildQuad(99), throwsAssertionError);
+      },
+    );
   });
 }
