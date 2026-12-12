@@ -162,6 +162,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Configure Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "D:\"
+          Add-MpPreference -ExclusionProcess "7z.exe", "tar.exe", "unzip.exe", "zstd.exe", "dart.exe", "flutter_tester.exe", "cl.exe", "link.exe", "OpenConsole.exe"
+
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -179,12 +186,20 @@ jobs:
           BUILD_DESKTOP: ${{ matrix.build_desktop }}
           TARGET: ${{ matrix.target }}
 
+      - name: Provide unzip on Windows
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/provide-windows-unzip
+
       - name: Set up Flutter
         if: matrix.target != 'linux-arm64'
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
           cache: true
+          pub-cache: false
+          cache-path: ${{ runner.os == 'Windows' && 'D:/flutter-sdk/:channel:-:version:-:arch:' || '' }}
+          cache-key: ${{ runner.os == 'Windows' && 'flutter-:os:-:channel:-:version:-:arch:-:hash:-d1' || '' }}
+          pub-cache-path: ${{ runner.os == 'Windows' && 'D:/pub-cache' || 'default' }}
 
       - name: Set up Flutter (linux-arm64)
         if: matrix.target == 'linux-arm64'

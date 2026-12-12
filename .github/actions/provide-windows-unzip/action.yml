@@ -1,0 +1,95 @@
+name: Provide unzip on Windows
+description: >-
+  Installs a 7-Zip-backed unzip shim on Windows runners when unzip is missing
+  from PATH (workaround for actions/runner-images#15504 / subosito/flutter-action#408)
+
+runs:
+  using: composite
+  steps:
+    - name: Provide unzip shim via 7-Zip
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if command -v unzip >/dev/null 2>&1; then
+          exit 0
+        fi
+        shim_dir="${RUNNER_TEMP:?RUNNER_TEMP must be set}/unzip-shim"
+        mkdir -p "$shim_dir"
+        cat > "$shim_dir/unzip" <<'EOF'
+        #!/usr/bin/env bash
+        # Handles the call subosito/flutter-action makes: unzip -q -o <archive> -d <dir>
+        set -euo pipefail
+        dest=.
+        archive=
+        end_opts=false
+        while [ $# -gt 0 ]; do
+          if [ "$end_opts" = false ]; then
+            case "$1" in
+              -d)
+                if [ $# -lt 2 ]; then
+                  echo "unzip shim: -d requires a directory argument" >&2
+                  exit 2
+                fi
+                dest="$2"
+                shift 2
+                continue
+                ;;
+              -d?*)
+                dest="${1#-d}"
+                shift
+                continue
+                ;;
+              -q|-qq|-o|-qo|-oq)
+                shift
+                continue
+                ;;
+              --)
+                end_opts=true
+                shift
+                continue
+                ;;
+              -*)
+                echo "unzip shim: unsupported option: $1" >&2
+                exit 2
+                ;;
+            esac
+          fi
+          if [ -z "$archive" ]; then
+            archive="$1"
+            shift
+          else
+            echo "unzip shim: member filters are not supported: $1" >&2
+            exit 2
+          fi
+        done
+        if [ -z "$archive" ]; then
+          echo "unzip shim: missing archive operand" >&2
+          exit 2
+        fi
+        if sevenzip=$(command -v 7z 2>/dev/null); then
+          :
+        elif [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+          sevenzip="/c/Program Files/7-Zip/7z.exe"
+        else
+          echo "unzip shim: 7z executable not found" >&2
+          exit 127
+        fi
+        mkdir -p "$dest"
+        if command -v cygpath >/dev/null 2>&1; then
+          dest=$(cygpath -w "$dest")
+          archive=$(cygpath -w "$archive")
+        fi
+        "$sevenzip" x -y -bd -o"$dest" "$archive" >/dev/null
+        EOF
+        chmod +x "$shim_dir/unzip"
+        bash_bin="${BASH:-$(command -v bash)}"
+        if command -v cygpath >/dev/null 2>&1; then
+          bash_bin=$(cygpath -w "$bash_bin")
+        fi
+        printf '@echo off\r\n"%s" "%%~dp0unzip" %%*\r\nexit /b %%ERRORLEVEL%%\r\n' "$bash_bin" > "$shim_dir/unzip.cmd"
+        if command -v cygpath >/dev/null 2>&1; then
+          cygpath -w "$shim_dir" >> "$GITHUB_PATH"
+        else
+          echo "$shim_dir" >> "$GITHUB_PATH"
+        fi
