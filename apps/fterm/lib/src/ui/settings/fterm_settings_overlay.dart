@@ -71,6 +71,8 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
   final Set<String> _collapsedPanels = <String>{
     ...SettingsCatalog.defaultCollapsedPanels,
   };
+  final Map<String, GlobalKey> _panelAnchorKeys = <String, GlobalKey>{};
+  String? _pendingScrollPanelId;
   String _searchQuery = '';
   bool _confirmingReset = false;
   String? _statusFeedback;
@@ -102,6 +104,7 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
         widget.workspace.lastSettingsSection;
     _activeSection = _resolveSection(initial);
     widget.workspace.rememberSettingsSection(_activeSection);
+    _scheduleScrollToPanel(widget.workspace.consumeRequestedSettingsPanelId());
     widget.workspace.chromeNotifier.addListener(_onWorkspaceChromeChanged);
   }
 
@@ -130,13 +133,43 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
 
   void _consumeRequestedSection() {
     final requested = widget.workspace.consumeRequestedSettingsSection();
-    if (requested == null) return;
-    _activeSection = _resolveSection(requested);
-    widget.workspace.rememberSettingsSection(_activeSection);
-    if (_searchQuery.isNotEmpty) {
-      _searchCtrl.clear();
-      _searchQuery = '';
+    final requestedPanel = widget.workspace.consumeRequestedSettingsPanelId();
+    if (requested != null) {
+      _activeSection = _resolveSection(requested);
+      widget.workspace.rememberSettingsSection(_activeSection);
+      if (_searchQuery.isNotEmpty) {
+        _searchCtrl.clear();
+        _searchQuery = '';
+      }
     }
+    _scheduleScrollToPanel(requestedPanel);
+  }
+
+  GlobalKey _anchorKeyForPanel(String panelId) => _panelAnchorKeys.putIfAbsent(
+    panelId,
+    () => GlobalKey(debugLabel: 'settings-anchor-$panelId'),
+  );
+
+  void _scheduleScrollToPanel(String? panelId) {
+    if (panelId == null || panelId.isEmpty) return;
+    _collapsedPanels.remove(panelId);
+    _pendingScrollPanelId = panelId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final targetId = _pendingScrollPanelId;
+      if (targetId == null) return;
+      final anchorCtx = _panelAnchorKeys[targetId]?.currentContext;
+      if (anchorCtx == null) return;
+      _pendingScrollPanelId = null;
+      unawaited(
+        Scrollable.ensureVisible(
+          anchorCtx,
+          alignment: 0.0,
+          duration: const Duration(milliseconds: 150),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    });
   }
 
   void _onWorkspaceChromeChanged() {
@@ -348,6 +381,7 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
                                     filter: SettingsPanelFilter(
                                       isPanelExpanded: _isPanelExpanded,
                                       onTogglePanel: _togglePanel,
+                                      panelAnchorKey: _anchorKeyForPanel,
                                     ),
                                   ),
                           ),
@@ -503,10 +537,11 @@ final class _SettingsSearchResultsBody extends StatelessWidget {
                 style: TextStyle(color: palette.muted, fontSize: 12),
               ),
               const SizedBox(height: 10),
-              OutlinedButton(
-                key: const ValueKey('settings-search-clear-empty'),
+              BlenderButton(
+                buttonKey: const ValueKey('settings-search-clear-empty'),
+                label: 'Clear Search',
+                palette: palette,
                 onPressed: onClearSearch,
-                child: const Text('Clear Search'),
               ),
             ],
           ),
@@ -718,19 +753,19 @@ final class _ResetConfirmBanner extends StatelessWidget {
           runSpacing: 4,
           crossAxisAlignment: .center,
           children: [
-            TextButton(
-              key: const ValueKey('settings-reset-cancel'),
+            BlenderButton(
+              buttonKey: const ValueKey('settings-reset-cancel'),
+              label: 'Cancel',
+              variant: .ghost,
+              palette: palette,
               onPressed: onCancel,
-              child: const Text('Cancel'),
             ),
-            FilledButton(
-              key: const ValueKey('settings-reset-confirm'),
+            BlenderButton(
+              buttonKey: const ValueKey('settings-reset-confirm'),
+              label: 'Reset All',
+              variant: .danger,
+              palette: palette,
               onPressed: onConfirm,
-              style: FilledButton.styleFrom(
-                backgroundColor: palette.danger,
-                foregroundColor: settingsContrastingOnColor(palette.danger),
-              ),
-              child: const Text('Reset All'),
             ),
           ],
         ),
@@ -773,22 +808,26 @@ final class _SettingsFooterBar extends StatelessWidget {
           runSpacing: 6,
           crossAxisAlignment: .center,
           children: [
-            OutlinedButton.icon(
-              key: const ValueKey('settings-open-about'),
+            BlenderButton(
+              buttonKey: const ValueKey('settings-open-about'),
               onPressed: () => workspace.setOverlay(.about),
-              icon: const Icon(Icons.info_outline, size: 14),
-              label: const Text('About'),
+              icon: Icons.info_outline,
+              label: 'About',
+              palette: palette,
             ),
-            OutlinedButton.icon(
-              key: const ValueKey('settings-open-connect'),
+            BlenderButton(
+              buttonKey: const ValueKey('settings-open-connect'),
               onPressed: () => workspace.setOverlay(.connect),
-              icon: const Icon(Icons.cloud_outlined, size: 14),
-              label: const Text('Relay Connection…'),
+              icon: Icons.cloud_outlined,
+              label: 'Relay Connection…',
+              palette: palette,
             ),
-            FilledButton(
-              key: const ValueKey('settings-done'),
+            BlenderButton(
+              buttonKey: const ValueKey('settings-done'),
               onPressed: workspace.dismissOverlay,
-              child: const Text('Done'),
+              label: 'Done',
+              variant: .primary,
+              palette: palette,
             ),
           ],
         ),
