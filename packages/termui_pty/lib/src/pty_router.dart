@@ -854,6 +854,12 @@ final class PtyRouterSession {
     }
   }
 
+  /// Updates the primary-screen scrollback line limit on [terminal].
+  void setMaxScrollbackLines(int maxLines) {
+    if (_disposed) return;
+    terminal.setMaxScrollbackLines(maxLines);
+  }
+
   /// Reads up to [count] primary-screen scrollback lines starting at [startLine].
   List<ScrollbackLine?> readScrollbackSlice(int startLine, int count) {
     final sb = terminal.scrollback;

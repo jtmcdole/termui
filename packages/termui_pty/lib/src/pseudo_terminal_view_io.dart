@@ -21,6 +21,9 @@ class PseudoTerminalView extends StatefulWidget {
   /// Optional callback invoked when the underlying PTY process exits.
   final void Function(int exitCode)? onExit;
 
+  /// Maximum number of retained primary-screen scrollback lines (`0` disables retention).
+  final int maxScrollbackLines;
+
   /// Creates a PseudoTerminalView that wires a [VirtualTerminal] to [pty].
   const PseudoTerminalView({
     super.key,
@@ -29,6 +32,7 @@ class PseudoTerminalView extends StatefulWidget {
     this.defaultForeground,
     this.focusNode,
     this.onExit,
+    this.maxScrollbackLines = 0,
   });
 
   @override
@@ -91,6 +95,7 @@ class _PseudoTerminalViewState extends State<PseudoTerminalView> {
     _terminal = VirtualTerminal(
       width: 80,
       height: 24,
+      maxScrollbackLines: widget.maxScrollbackLines,
       transparentBackground: widget.transparentBackground,
       defaultForeground: widget.defaultForeground,
       onReply: (reply) {
@@ -108,6 +113,9 @@ class _PseudoTerminalViewState extends State<PseudoTerminalView> {
         _focusNode.dispose();
       }
       _bindFocusNode(widget.focusNode);
+    }
+    if (widget.maxScrollbackLines != oldWidget.maxScrollbackLines) {
+      _terminal.setMaxScrollbackLines(widget.maxScrollbackLines);
     }
     if (widget.pty != oldWidget.pty) {
       _outSubscription?.cancel();

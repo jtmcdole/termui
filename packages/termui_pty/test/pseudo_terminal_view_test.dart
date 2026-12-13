@@ -201,6 +201,97 @@ void main() {
       });
     },
   );
+
+  test(
+    'PseudoTerminalView configures and updates maxScrollbackLines via didUpdateWidget',
+    () {
+      final tester = TerminalTester();
+
+      tester.run(() async {
+        final pty = MockPty();
+        late void Function(int) setScrollback;
+
+        await tester.pumpWidget(
+          _ScrollbackHost(
+            pty: pty,
+            initialMaxScrollbackLines: 10,
+            onReady: (updater) => setScrollback = updater,
+          ),
+        );
+        await tester.pump();
+
+        for (var i = 0; i < 30; i++) {
+          pty.simulateOutput('line-$i\r\n');
+        }
+        await tester.pump();
+
+        final termView = tester.rootElement!
+            .findDescendantWidget<TerminalView>();
+        expect(termView, isNotNull);
+        expect(termView!.terminal.scrollback.maxLines, equals(10));
+        expect(termView.terminal.scrollback.retainedLines, greaterThan(3));
+
+        setScrollback(2);
+        await tester.pump();
+
+        expect(termView.terminal.scrollback.maxLines, equals(2));
+        expect(termView.terminal.scrollback.retainedLines, equals(2));
+
+        await tester.pumpWidget(const SizedBox());
+      });
+    },
+  );
+}
+
+extension on Element {
+  T? findDescendantWidget<T extends Widget>() {
+    if (widget is T) return widget as T;
+    T? match;
+    visitChildren((child) {
+      match ??= child.findDescendantWidget<T>();
+    });
+    return match;
+  }
+}
+
+class _ScrollbackHost extends StatefulWidget {
+  final PseudoTerminal pty;
+  final int initialMaxScrollbackLines;
+  final void Function(void Function(int) updater) onReady;
+
+  const _ScrollbackHost({
+    required this.pty,
+    required this.initialMaxScrollbackLines,
+    required this.onReady,
+  });
+
+  @override
+  State<_ScrollbackHost> createState() => _ScrollbackHostState();
+}
+
+class _ScrollbackHostState extends State<_ScrollbackHost> {
+  late int _maxScrollbackLines = widget.initialMaxScrollbackLines;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.onReady((next) {
+      if (!mounted) return;
+      setState(() => _maxScrollbackLines = next);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 20,
+      height: 3,
+      child: PseudoTerminalView(
+        pty: widget.pty,
+        maxScrollbackLines: _maxScrollbackLines,
+      ),
+    );
+  }
 }
 
 class _PtyHostSwitcher extends StatefulWidget {
