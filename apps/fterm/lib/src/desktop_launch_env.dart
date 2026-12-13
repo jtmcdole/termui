@@ -101,6 +101,14 @@ final class DesktopLaunchOverrides {
   /// `FTERM_AUTOMATION_TOKEN` (never accepted as a CLI flag).
   final String? automationTokenOverride;
 
+  /// Optional primary-screen scrollback line limit override (`0..100000`)
+  /// resolved from `--scrollback-lines`, `FTERM_SCROLLBACK_LINES`, or
+  /// `TERMUI_CAST_SCROLLBACK_LINES`.
+  final int? scrollbackLines;
+
+  /// Optional `--scrollback-lines` value explicitly passed on the CLI.
+  final int? cliScrollbackLines;
+
   /// Creates an immutable set of desktop launch overrides.
   const DesktopLaunchOverrides({
     this.serverUrl,
@@ -129,6 +137,8 @@ final class DesktopLaunchOverrides {
     this.automationAllowPty = false,
     this.automationPort,
     this.automationTokenOverride,
+    this.scrollbackLines,
+    this.cliScrollbackLines,
   });
 
   /// Effective custom PEM CA certificate path override (`--tls-ca` over
@@ -153,6 +163,10 @@ final class DesktopLaunchOverrides {
     if (cliIapKeyFile case final kf?) ...['--iap-key-file', kf],
     if (cliGcloudPath case final gp?) ...['--gcloud-path', gp],
     if (cliTlsCaPath case final ca?) ...['--tls-ca', ca],
+    if (cliScrollbackLines case final lines?) ...[
+      '--scrollback-lines',
+      '$lines',
+    ],
   ]);
 }
 
@@ -226,6 +240,11 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
     hasCliPort: cli.hasAutomationPort,
     cliPortRaw: cli.automationPort,
   );
+  final scrollback = _resolveScrollbackLines(
+    hasCliScrollbackLines: cli.hasScrollbackLines,
+    cliScrollbackLinesRaw: cli.scrollbackLines,
+    environment: environment,
+  );
   final automationTokenOverride = _nonEmptyTrimmed(
     environment['FTERM_AUTOMATION_TOKEN'],
   );
@@ -270,7 +289,58 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
     automationAllowPty: cli.automationAllowPty,
     automationPort: automationPort,
     automationTokenOverride: automationTokenOverride,
+    scrollbackLines: scrollback.effective,
+    cliScrollbackLines: scrollback.cli,
   );
+}
+
+({int? effective, int? cli}) _resolveScrollbackLines({
+  required bool hasCliScrollbackLines,
+  required String? cliScrollbackLinesRaw,
+  required Map<String, String> environment,
+}) {
+  if (hasCliScrollbackLines) {
+    final parsed = _parseScrollbackLines(
+      cliScrollbackLinesRaw,
+      source: '--scrollback-lines',
+    );
+    return (effective: parsed, cli: parsed);
+  }
+  final ftermEnv = _nonEmptyTrimmed(environment['FTERM_SCROLLBACK_LINES']);
+  if (ftermEnv != null) {
+    return (
+      effective: _parseScrollbackLines(
+        ftermEnv,
+        source: 'FTERM_SCROLLBACK_LINES',
+      ),
+      cli: null,
+    );
+  }
+  final castEnv = _nonEmptyTrimmed(environment['TERMUI_CAST_SCROLLBACK_LINES']);
+  if (castEnv != null) {
+    return (
+      effective: _parseScrollbackLines(
+        castEnv,
+        source: 'TERMUI_CAST_SCROLLBACK_LINES',
+      ),
+      cli: null,
+    );
+  }
+  return (effective: null, cli: null);
+}
+
+int _parseScrollbackLines(String? raw, {required String source}) {
+  final trimmed = _nonEmptyTrimmed(raw);
+  final parsed = trimmed == null ? null : int.tryParse(trimmed);
+  if (parsed == null ||
+      parsed < 0 ||
+      parsed > BufferFrameCodec.maxScrollbackLinesLimit) {
+    throw FormatException(
+      'Invalid scrollback line count for $source (expected '
+      '0..${BufferFrameCodec.maxScrollbackLinesLimit}): "$raw".',
+    );
+  }
+  return parsed;
 }
 
 int? _resolveAutomationPort({
@@ -421,7 +491,8 @@ CastLaunchConfig resolveCastLaunchConfig({
       !hasTlsCaOverride &&
       relaunchArgs.isEmpty &&
       !hasTraceConfig &&
-      !overrides.hasAutomationConfig) {
+      !overrides.hasAutomationConfig &&
+      overrides.scrollbackLines == null) {
     return baseConfig;
   }
   return CastLaunchConfig(
@@ -443,6 +514,7 @@ CastLaunchConfig resolveCastLaunchConfig({
     automationAllowPty: overrides.automationAllowPty,
     automationPort: overrides.automationPort,
     automationTokenOverride: overrides.automationTokenOverride,
+    scrollbackLines: overrides.scrollbackLines,
   );
 }
 
@@ -638,6 +710,8 @@ final class _ParsedCliFlags {
   final bool automationAllowPty;
   final String? automationPort;
   final bool hasAutomationPort;
+  final String? scrollbackLines;
+  final bool hasScrollbackLines;
 
   const _ParsedCliFlags({
     required this.serverUrl,
@@ -666,6 +740,8 @@ final class _ParsedCliFlags {
     required this.automationAllowPty,
     required this.automationPort,
     required this.hasAutomationPort,
+    required this.scrollbackLines,
+    required this.hasScrollbackLines,
   });
 }
 
@@ -682,6 +758,7 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
   String? traceOut;
   String? traceSeconds;
   String? automationPort;
+  String? scrollbackLines;
   var hasToken = false;
   var hasTokenFile = false;
   var hasCasterToken = false;
@@ -696,6 +773,7 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
   var automationDriver = false;
   var automationAllowPty = false;
   var hasAutomationPort = false;
+  var hasScrollbackLines = false;
   for (var i = 0; i < args.length; i++) {
     final current = args[i];
     if (current == '--') break;
@@ -748,6 +826,9 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
       case '--automation-port':
         automationPort = readValue();
         hasAutomationPort = true;
+      case '--scrollback-lines':
+        scrollbackLines = readValue();
+        hasScrollbackLines = true;
       case '--automation-token':
         throw const FormatException(
           '--automation-token is not supported on the command line; '
@@ -782,6 +863,8 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
     automationAllowPty: automationAllowPty,
     automationPort: automationPort,
     hasAutomationPort: hasAutomationPort,
+    scrollbackLines: scrollbackLines,
+    hasScrollbackLines: hasScrollbackLines,
   );
 }
 

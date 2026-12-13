@@ -395,6 +395,7 @@ void main() {
 
         expect(env.workspace.activeOverlay, equals(FtermOverlay.whatsNew));
         expect(find.text("What's New in v0.3.0"), findsOneWidget);
+        expect(find.text('Configurable Scrollback Length'), findsOneWidget);
         expect(
           find.text('Custom Tab Colors & Auto-Color Tracking'),
           findsOneWidget,

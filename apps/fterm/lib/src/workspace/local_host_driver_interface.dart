@@ -225,6 +225,15 @@ abstract interface class TlsShareConfigurablePaneHost implements LocalPaneHost {
   void setShareTlsCaPath(String? tlsCaPath);
 }
 
+/// Opt-in [LocalPaneHost] capability allowing live runtime updates to primary
+/// scrollback line retention capacity.
+abstract interface class ScrollbackConfigurablePaneHost
+    implements LocalPaneHost {
+  /// Updates the maximum number of primary-screen scrollback lines retained by
+  /// this local shell pane.
+  void setMaxScrollbackLines(int maxLines);
+}
+
 /// Platform seam spawning local interactive shells and optional relay shares.
 abstract interface class LocalHostDriver {
   /// Whether this host supports spawning local native PTY shells (`true` on

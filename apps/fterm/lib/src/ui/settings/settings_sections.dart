@@ -1486,12 +1486,14 @@ final class SettingsSystemSection extends StatelessWidget {
       'system-kitty-gpu-cache-images',
     );
     final showKittyGpuCacheMiB = filter.showItem('system-kitty-gpu-cache-mib');
+    final showScrollbackLines = filter.showItem('system-scrollback-lines');
 
     return SettingsSpacedColumn(
       children: [
         if (filter.showPanel('system-graphics') &&
             (showPerfHud ||
                 showGpuDriver ||
+                showScrollbackLines ||
                 showKittyGpuCacheImages ||
                 showKittyGpuCacheMiB))
           _SystemGraphicsPanel(
@@ -1501,6 +1503,7 @@ final class SettingsSystemSection extends StatelessWidget {
             filter: filter,
             showPerfHud: showPerfHud,
             showGpuDriver: showGpuDriver,
+            showScrollbackLines: showScrollbackLines,
             showKittyGpuCacheImages: showKittyGpuCacheImages,
             showKittyGpuCacheMiB: showKittyGpuCacheMiB,
           ),
@@ -1534,6 +1537,7 @@ final class _SystemGraphicsPanel extends StatelessWidget {
   final SettingsPanelFilter filter;
   final bool showPerfHud;
   final bool showGpuDriver;
+  final bool showScrollbackLines;
   final bool showKittyGpuCacheImages;
   final bool showKittyGpuCacheMiB;
 
@@ -1544,6 +1548,7 @@ final class _SystemGraphicsPanel extends StatelessWidget {
     required this.filter,
     required this.showPerfHud,
     required this.showGpuDriver,
+    required this.showScrollbackLines,
     required this.showKittyGpuCacheImages,
     required this.showKittyGpuCacheMiB,
   });
@@ -1571,6 +1576,24 @@ final class _SystemGraphicsPanel extends StatelessWidget {
             palette: palette,
             capabilities: capabilities,
           ),
+        if (showScrollbackLines) ...[
+          _ScrollbackLinesSliderRow(workspace: workspace, palette: palette),
+          Text(
+            capabilities.hasLocalDesktopShell
+                ? 'Applies live to local shell retention and remote client '
+                      'scrollback cache. Remote session history is controlled '
+                      'by termui_cast --scrollback-lines; new remote shells '
+                      'spawned over authenticated wss:// relays request this '
+                      'limit.'
+                : 'Applies live to the remote client scrollback cache. '
+                      'Remote session history is controlled by '
+                      'termui_cast --scrollback-lines; new remote shells '
+                      'spawned over authenticated wss:// relays request this '
+                      'limit.',
+            key: const ValueKey('settings-scrollback-lines-hint'),
+            style: TextStyle(color: palette.muted, fontSize: 11),
+          ),
+        ],
         if (showKittyGpuCacheImages)
           _renderSettingRow(
             'system-kitty-gpu-cache-images',
@@ -1762,6 +1785,221 @@ final class _ActiveSessionRestartConfirm extends StatelessWidget {
         text,
         Wrap(alignment: .end, spacing: 8, children: [cancelBtn, confirmBtn]),
       ],
+    );
+  }
+}
+
+final class _ScrollbackLinesSliderRow extends StatefulWidget {
+  final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
+
+  const _ScrollbackLinesSliderRow({
+    required this.workspace,
+    required this.palette,
+  });
+
+  @override
+  State<_ScrollbackLinesSliderRow> createState() =>
+      _ScrollbackLinesSliderRowState();
+}
+
+final class _ScrollbackLinesSliderRowState
+    extends State<_ScrollbackLinesSliderRow> {
+  static const int _sliderStep = 1000;
+
+  late final TextEditingController _controller;
+  late final FocusNode _focusNode;
+  late int _lastSyncedLines;
+  late double _sliderValue;
+  bool _isDragging = false;
+  bool _dirty = false;
+  String? _validationError;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastSyncedLines = widget.workspace.effectiveScrollbackLines;
+    _sliderValue = _lastSyncedLines.toDouble();
+    _controller = TextEditingController(text: '$_lastSyncedLines');
+    _focusNode = FocusNode()..addListener(_handleFocusChange);
+  }
+
+  @override
+  void didUpdateWidget(_ScrollbackLinesSliderRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_isDragging) return;
+    final current = widget.workspace.effectiveScrollbackLines;
+    if (current != _lastSyncedLines) {
+      _lastSyncedLines = current;
+      _sliderValue = current.toDouble();
+      if (_controller.text.trim() != '$current') {
+        _controller.text = '$current';
+      }
+      _dirty = false;
+      _validationError = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode
+      ..removeListener(_handleFocusChange)
+      ..dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _handleFocusChange() {
+    if (_focusNode.hasFocus || !_dirty) return;
+    final parsed = _parseValidLines(_controller.text);
+    if (parsed != null) {
+      _commitValue(parsed);
+    }
+  }
+
+  static int? _parseValidLines(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final parsed = int.tryParse(trimmed);
+    if (parsed == null ||
+        parsed < FtermPreferences.minScrollbackLines ||
+        parsed > FtermPreferences.maxScrollbackLines) {
+      return null;
+    }
+    return parsed;
+  }
+
+  void _onSliderChanged(double value) {
+    final rounded = value.round().clamp(
+      FtermPreferences.minScrollbackLines,
+      FtermPreferences.maxScrollbackLines,
+    );
+    setState(() {
+      _isDragging = true;
+      _dirty = false;
+      _sliderValue = rounded.toDouble();
+      _validationError = null;
+      _controller.text = '$rounded';
+    });
+  }
+
+  void _onSliderChangeEnd(double value) {
+    final rounded = value.round().clamp(
+      FtermPreferences.minScrollbackLines,
+      FtermPreferences.maxScrollbackLines,
+    );
+    _isDragging = false;
+    _commitValue(rounded);
+  }
+
+  void _onTextChanged(String raw) {
+    final parsed = _parseValidLines(raw);
+    final nextError = parsed == null
+        ? 'Enter an integer between ${FtermPreferences.minScrollbackLines} '
+              'and ${FtermPreferences.maxScrollbackLines}.'
+        : null;
+    setState(() {
+      _dirty = true;
+      _validationError = nextError;
+      if (parsed != null) {
+        _sliderValue = parsed.toDouble();
+      }
+    });
+  }
+
+  void _commitInput() {
+    final parsed = _parseValidLines(_controller.text);
+    if (parsed == null) {
+      setState(
+        () => _validationError =
+            'Enter an integer between ${FtermPreferences.minScrollbackLines} '
+            'and ${FtermPreferences.maxScrollbackLines}.',
+      );
+      return;
+    }
+    _commitValue(parsed);
+  }
+
+  void _commitValue(int lines) {
+    setState(() {
+      _dirty = false;
+      _validationError = null;
+      _lastSyncedLines = lines;
+      _sliderValue = lines.toDouble();
+      if (_controller.text.trim() != '$lines') {
+        _controller.text = '$lines';
+      }
+    });
+    widget.workspace.setScrollbackLines(lines);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final min = FtermPreferences.minScrollbackLines.toDouble();
+    final max = FtermPreferences.maxScrollbackLines.toDouble();
+    final divisions =
+        (FtermPreferences.maxScrollbackLines -
+            FtermPreferences.minScrollbackLines) ~/
+        _sliderStep;
+    return BlenderPropertyRow(
+      label: 'Scrollback Lines',
+      palette: widget.palette,
+      control: Row(
+        children: [
+          Expanded(
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 4,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                activeTrackColor: widget.palette.accent,
+                inactiveTrackColor: widget.palette.surface,
+                thumbColor: widget.palette.foreground,
+              ),
+              child: Slider(
+                key: const ValueKey('settings-scrollback-lines-slider'),
+                value: _sliderValue.clamp(min, max),
+                min: min,
+                max: max,
+                divisions: divisions,
+                onChanged: _onSliderChanged,
+                onChangeEnd: _onSliderChangeEnd,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 82,
+            child: TextField(
+              key: const ValueKey('settings-scrollback-lines-input'),
+              controller: _controller,
+              focusNode: _focusNode,
+              keyboardType: .number,
+              textAlign: .right,
+              style: TextStyle(
+                color: widget.palette.foreground,
+                fontSize: 11.5,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+              decoration: blenderInputDecoration(
+                palette: widget.palette,
+                hintText:
+                    '${FtermPreferences.minScrollbackLines}–'
+                    '${FtermPreferences.maxScrollbackLines}',
+              ),
+              onChanged: _onTextChanged,
+              onSubmitted: (_) => _commitInput(),
+            ),
+          ),
+        ],
+      ),
+      hint: _validationError == null
+          ? null
+          : Text(
+              _validationError!,
+              key: const ValueKey('settings-scrollback-lines-error'),
+              style: TextStyle(color: widget.palette.danger, fontSize: 10.5),
+            ),
     );
   }
 }

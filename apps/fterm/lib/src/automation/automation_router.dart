@@ -921,6 +921,7 @@ final class AutomationRouter {
       loginShell: preserveDefaultShell ? prefs.loginShell : false,
       workingDirectory: req.cwd,
       colorScheme: _workspace.activeTerminalTheme.brightness,
+      maxScrollbackLines: _workspace.effectiveScrollbackLines,
       allowLocalKittyMedia: prefs.kittyTempFileMedium,
       allowLocalKittyFiles: prefs.kittyFileMedium,
       allowLocalKittyShm: prefs.kittySharedMemoryMedium,

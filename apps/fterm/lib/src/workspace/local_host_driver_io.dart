@@ -405,7 +405,8 @@ final class _IoLocalPaneHost
         PromptIndexedPaneHost,
         KittyMediaConfigurablePaneHost,
         ClipboardConfigurablePaneHost,
-        TlsShareConfigurablePaneHost {
+        TlsShareConfigurablePaneHost,
+        ScrollbackConfigurablePaneHost {
   @override
   final String id;
   final String _executableName;
@@ -472,6 +473,10 @@ final class _IoLocalPaneHost
       title: safeTitle,
       initialCols: port.cols.clamp(1, 400),
       initialRows: port.rows.clamp(1, 200),
+      maxScrollbackLines: _session.terminal.scrollback.maxLines.clamp(
+        0,
+        CasterConfig.maxScrollbackLinesLimit,
+      ),
       tlsConfig: tlsConfig,
       uploadDirPath: uploadDirPath,
       command: <String>[_executableName],
@@ -633,6 +638,12 @@ final class _IoLocalPaneHost
     if (_disposed) return;
     final trimmed = tlsCaPath?.trim();
     _tlsCaPath = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+  }
+
+  @override
+  void setMaxScrollbackLines(int maxLines) {
+    if (_disposed) return;
+    _session.setMaxScrollbackLines(maxLines);
   }
 
   @override
