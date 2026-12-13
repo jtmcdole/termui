@@ -399,9 +399,8 @@ _PosixStatInfo? _statAtNoFollow(
 bool _isTransientVmClobberErrno(int err) =>
     err == 0 ||
     err == _eintr ||
-    err == _eagainLinux ||
     err == _einval ||
-    err == _eagainMacos;
+    err == (Platform.isMacOS ? _eagainMacos : _eagainLinux);
 
 /// Runs a read-only [doOpen] (`open`, `openat`, or `shm_open`) call and
 /// captures `errno` before any cleanup `free` or `close` call runs.
@@ -482,14 +481,10 @@ bool _isTransientVmClobberErrno(int err) =>
   return (fd: dirFd, errno: 0);
 }
 
-int _preadIntoUint8List(
-  PosixFileBindings lib,
-  int fd,
-  Uint8List out,
-  int readLen,
-  int offset,
-) {
-  final errnoSlot = (_loadPosixBindings() ?? lib).errnoPtr();
+int _preadIntoUint8List(int fd, Uint8List out, int readLen, int offset) {
+  // _nativePread is a real libc syscall that writes to real OS errno, not
+  // injected test bindings.
+  final errnoSlot = _loadPosixBindings()!.errnoPtr();
   var totalRead = 0;
   while (totalRead < readLen) {
     final remaining = readLen - totalRead;
@@ -513,7 +508,6 @@ int _preadIntoUint8List(
 }
 
 KittyMediumReadResult _preadSlice(
-  PosixFileBindings lib,
   int fd, {
   required int fileLen,
   required int maxBytes,
@@ -528,7 +522,7 @@ KittyMediumReadResult _preadSlice(
   if (readLen == 0) return KittyMediumReadOk(Uint8List(0));
 
   final out = Uint8List(readLen);
-  final totalRead = _preadIntoUint8List(lib, fd, out, readLen, offset);
+  final totalRead = _preadIntoUint8List(fd, out, readLen, offset);
   if (totalRead < 0) return const KittyMediumReadInvalid();
   return KittyMediumReadOk(
     totalRead == readLen ? out : out.sublist(0, totalRead),
@@ -567,7 +561,6 @@ KittyMediumReadResult _readValidatedPosixFd(
     return const KittyMediumReadInvalid();
   }
   final result = _preadSlice(
-    lib,
     fileFd,
     fileLen: stat.size,
     maxBytes: maxBytes,
@@ -754,14 +747,10 @@ Uint8List adoptPosixNativeBuffer(int address, int length) {
   return ptr.asTypedList(length, finalizer: lib.freePtr);
 }
 
-int _preadIntoPointer(
-  PosixFileBindings lib,
-  int fileFd,
-  Pointer<Uint8> dst,
-  int readLen,
-  int offset,
-) {
-  final errnoSlot = (_loadPosixBindings() ?? lib).errnoPtr();
+int _preadIntoPointer(int fileFd, Pointer<Uint8> dst, int readLen, int offset) {
+  // _nativePread is a real libc syscall that writes to real OS errno, not
+  // injected test bindings.
+  final errnoSlot = _loadPosixBindings()!.errnoPtr();
   var totalRead = 0;
   while (totalRead < readLen) {
     errnoSlot.value = errnoSlot.value & 0;
@@ -883,7 +872,7 @@ PosixNativeReadOutcome _readValidatedPosixFdToNative(
   }
   var transferred = false;
   try {
-    final totalRead = _preadIntoPointer(lib, fileFd, ptr, targetLen, offset);
+    final totalRead = _preadIntoPointer(fileFd, ptr, targetLen, offset);
     if (totalRead < 0 || totalRead < minBytes) {
       return (buffer: null, error: const KittyMediumReadInvalid());
     }
@@ -951,7 +940,6 @@ KittyMediumReadResult readRegularFileSafe({
       return const KittyMediumReadTooLarge();
     }
     return _preadSlice(
-      lib,
       fileFd,
       fileLen: stat.size,
       maxBytes: maxBytes,
