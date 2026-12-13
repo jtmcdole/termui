@@ -3,6 +3,60 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-13
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`termui` - `v0.24.0`](#termui---v0240)
+ - [`termui_flutter` - `v0.20.0`](#termui_flutter---v0200)
+ - [`termui_pty` - `v0.18.0`](#termui_pty---v0180)
+
+Packages with other changes:
+
+ - [`termui_recorder` - `v0.10.19`](#termui_recorder---v01019)
+ - [`termui_test` - `v0.4.19`](#termui_test---v0419)
+ - [`termui_hotreload` - `v0.6.45`](#termui_hotreload---v0645)
+ - [`termui_tinpot` - `v0.5.17`](#termui_tinpot---v0517)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_recorder` - `v0.10.19`
+ - `termui_test` - `v0.4.19`
+ - `termui_hotreload` - `v0.6.45`
+ - `termui_tinpot` - `v0.5.17`
+
+---
+
+#### `termui` - `v0.24.0`
+
+ - **FIX**(kitty): address PR #628 review feedback for RGB24 passthrough.
+ - **BREAKING** **PERF**(kitty): preserve raw format=24 RGB24 pixel buffers end-to-end.
+
+#### `termui_flutter` - `v0.20.0`
+
+ - **PERF**(termui_flutter): recycle evicted Kitty GPU textures via frame-quarantined pool.
+ - **FIX**(termui_flutter): decouple pool sync into FlutterGpuShaderBackend and drop oversized entries first.
+ - **FIX**(termui_flutter): preserve fitting recycled textures on shrink and test pool sync.
+ - **FIX**(termui_flutter): address PR #629 review feedback for direct GPU RGB24 unpack.
+ - **FIX**(kitty): address PR #628 review feedback for RGB24 passthrough.
+ - **FIX**(termui_flutter): prevent recycle pool livelock and fix cache eviction callbacks.
+ - **FEAT**(termui_flutter): sync KittyTextureRecyclePool limits with Kitty GPU cache budget.
+ - **BREAKING** **PERF**(flutter_gpu): unpack Kitty RGB24 frames directly on GPU without ui.Image decode.
+ - **BREAKING** **PERF**(kitty): preserve raw format=24 RGB24 pixel buffers end-to-end.
+
+#### `termui_pty` - `v0.18.0`
+
+ - **FIX**(kitty): address PR #628 review feedback for RGB24 passthrough.
+ - **BREAKING** **PERF**(kitty): preserve raw format=24 RGB24 pixel buffers end-to-end.
+ - **BREAKING** **FIX**(termui_pty): serialize terminal replies behind async local Kitty reads (#631).
+
+
 ## 2026-12-10
 
 ### Changes

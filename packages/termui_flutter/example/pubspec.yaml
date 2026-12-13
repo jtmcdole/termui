@@ -37,11 +37,11 @@ dependencies:
   material_ui: ^1.3.0
 
   file: ^7.0.0
-  termui: ^0.23.2
-  termui_flutter: ^0.19.6
+  termui: ^0.24.0
+  termui_flutter: ^0.20.0
   termui_shared_examples: any
-  termui_recorder: ^0.10.18
-  termui_pty: ^0.17.4
+  termui_recorder: ^0.10.19
+  termui_pty: ^0.18.0
   pty2: ^0.10.3
   core_bus: ^1.0.1
   clock: ^1.1.2
@@ -55,7 +55,7 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
 
-  termui_test: ^0.4.18
+  termui_test: ^0.4.19
 
   # The "flutter_lints" package below contains a set of recommended lints to
   # encourage good coding practices. The lint set provided by the package is
