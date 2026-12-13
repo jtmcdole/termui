@@ -21,6 +21,7 @@ import 'settings_storage_stub.dart'
     if (dart.library.io) 'settings_storage_io.dart'
     as impl;
 import 'workspace/split_tree_model.dart';
+import 'workspace/tab_color_palette.dart';
 
 /// Storage key used to persist [CastWorkspaceSettings] on Web and desktop.
 const String castSettingsStorageKey = 'termui_cast.settings.v1';
@@ -608,6 +609,24 @@ final class FtermPreferences {
   /// User-configured custom default desktop window bounds in logical pixels.
   final WindowGeometry? customWindowGeometry;
 
+  final TabColorPalette? _tabColorPalette;
+
+  /// Global opacity multiplier applied to colored tab backgrounds in `[0.0, 1.0]`.
+  final double tabColorOpacity;
+
+  final TabAutoColorRules? _tabAutoColorRules;
+
+  /// Policy controlling when [tabAutoColorRules] evaluate against tab titles.
+  final TabAutoColorMode tabAutoColorMode;
+
+  /// Effective customizable tab color palette (defaults to CharmTone starters).
+  TabColorPalette get tabColorPalette =>
+      _tabColorPalette ?? TabColorPalette.defaults;
+
+  /// Ordered tab-title auto-coloring rules (`PATTERN=COLOR_OR_NAME`).
+  TabAutoColorRules get tabAutoColorRules =>
+      _tabAutoColorRules ?? TabAutoColorRules.empty;
+
   /// Creates immutable [FtermPreferences].
   const FtermPreferences({
     this.audioMuted = false,
@@ -652,6 +671,10 @@ final class FtermPreferences {
     this.windowStartupPolicy = .rememberLast,
     this.lastWindowGeometry,
     this.customWindowGeometry,
+    this._tabColorPalette,
+    this.tabColorOpacity = 1.0,
+    this._tabAutoColorRules,
+    this.tabAutoColorMode = .live,
   });
 
   /// Returns [fontSize] (or [fallback] when unset), clamped to
@@ -740,6 +763,12 @@ final class FtermPreferences {
     bool clearLastWindowGeometry = false,
     WindowGeometry? customWindowGeometry,
     bool clearCustomWindowGeometry = false,
+    TabColorPalette? tabColorPalette,
+    bool clearTabColorPalette = false,
+    double? tabColorOpacity,
+    TabAutoColorRules? tabAutoColorRules,
+    bool clearTabAutoColorRules = false,
+    TabAutoColorMode? tabAutoColorMode,
   }) {
     final nextFontFamily = _resolveOptionalField<String>(
       clear: clearFontFamily,
@@ -856,6 +885,18 @@ final class FtermPreferences {
         next: customWindowGeometry ?? this.customWindowGeometry,
         normalize: _normalizeWindowGeometry,
       ),
+      tabColorPalette: _normalizeTabColorPalette(
+        clearTabColorPalette ? null : (tabColorPalette ?? _tabColorPalette),
+      ),
+      tabColorOpacity: _normalizeOpacity(
+        tabColorOpacity ?? this.tabColorOpacity,
+      ),
+      tabAutoColorRules: _normalizeTabAutoColorRules(
+        clearTabAutoColorRules
+            ? null
+            : (tabAutoColorRules ?? _tabAutoColorRules),
+      ),
+      tabAutoColorMode: tabAutoColorMode ?? this.tabAutoColorMode,
     );
   }
 
@@ -987,8 +1028,43 @@ final class FtermPreferences {
       customWindowGeometry: WindowGeometry.tryFromJson(
         decoded['customWindowGeometry'],
       ),
+      tabColorPalette: _parseTabColorPalette(decoded['tabColorPalette']),
+      tabColorOpacity: _parseTabColorOpacity(decoded['tabColorOpacity']),
+      tabAutoColorRules: _parseTabAutoColorRules(decoded['tabAutoColorRules']),
+      tabAutoColorMode: TabAutoColorMode.fromWireName(
+        decoded['tabAutoColorMode'],
+      ),
     );
   }
+
+  static TabColorPalette? _normalizeTabColorPalette(TabColorPalette? value) {
+    if (value == null || value.isEmpty || value == TabColorPalette.defaults) {
+      return null;
+    }
+    return value;
+  }
+
+  static TabColorPalette? _parseTabColorPalette(Object? raw) {
+    if (raw == null) return null;
+    return _normalizeTabColorPalette(TabColorPalette.fromJson(raw));
+  }
+
+  static TabAutoColorRules? _normalizeTabAutoColorRules(
+    TabAutoColorRules? value,
+  ) => (value == null || value.isEmpty) ? null : value;
+
+  static TabAutoColorRules? _parseTabAutoColorRules(Object? raw) {
+    if (raw == null) return null;
+    return _normalizeTabAutoColorRules(TabAutoColorRules.fromJson(raw));
+  }
+
+  static double _parseTabColorOpacity(Object? raw) => switch (raw) {
+    final num value when value.isFinite => _normalizeOpacity(value.toDouble()),
+    _ => 1.0,
+  };
+
+  static double _normalizeOpacity(double value) =>
+      value.isFinite ? value.clamp(0.0, 1.0).toDouble() : 1.0;
 
   static WindowGeometry? _normalizeWindowGeometry(WindowGeometry? value) =>
       value != null && value.isValid ? value : null;
@@ -1184,8 +1260,20 @@ final class FtermPreferences {
         'windowStartupPolicy': windowStartupPolicy.wireName,
       'lastWindowGeometry': ?lastWindowGeometry?.toJson(),
       'customWindowGeometry': ?customWindowGeometry?.toJson(),
+      ..._tabColorJsonEntries(),
     });
   }
+
+  Map<String, Object?> _tabColorJsonEntries() => <String, Object?>{
+    if (tabColorPalette != TabColorPalette.defaults)
+      'tabColorPalette': tabColorPalette.toJsonMap(),
+    if (tabColorOpacity < 1.0)
+      'tabColorOpacity': _normalizeOpacity(tabColorOpacity),
+    if (!tabAutoColorRules.isEmpty)
+      'tabAutoColorRules': tabAutoColorRules.toJsonMap(),
+    if (tabAutoColorMode != TabAutoColorMode.live)
+      'tabAutoColorMode': tabAutoColorMode.wireName,
+  };
 
   @override
   bool operator ==(Object other) =>
@@ -1232,7 +1320,11 @@ final class FtermPreferences {
           other.localClipboardRead == localClipboardRead &&
           other.windowStartupPolicy == windowStartupPolicy &&
           other.lastWindowGeometry == lastWindowGeometry &&
-          other.customWindowGeometry == customWindowGeometry;
+          other.customWindowGeometry == customWindowGeometry &&
+          other.tabColorPalette == tabColorPalette &&
+          other.tabColorOpacity == tabColorOpacity &&
+          other.tabAutoColorRules == tabAutoColorRules &&
+          other.tabAutoColorMode == tabAutoColorMode;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -1278,6 +1370,10 @@ final class FtermPreferences {
     windowStartupPolicy,
     lastWindowGeometry,
     customWindowGeometry,
+    tabColorPalette,
+    tabColorOpacity,
+    tabAutoColorRules,
+    tabAutoColorMode,
   ]);
 }
 
@@ -1670,11 +1766,23 @@ final class WebTabResumeState {
   /// Optional user-pinned custom tab title.
   final String? pinnedTitle;
 
+  /// Optional palette color / group name assigned to this tab.
+  final String? colorName;
+
+  /// Optional fallback or direct packed ARGB color assigned to this tab.
+  final int? customColorArgb;
+
+  /// Whether the user explicitly cleared this tab's color to suppress auto-color.
+  final bool colorExplicitlyCleared;
+
   /// Creates an immutable [WebTabResumeState].
   const WebTabResumeState({
     required this.root,
     this.focusedLeafIndex = 0,
     this.pinnedTitle,
+    this.colorName,
+    this.customColorArgb,
+    this.colorExplicitlyCleared = false,
   });
 
   /// Ordered remote session identifiers referenced by this tab's leaf panes.
@@ -1694,10 +1802,21 @@ final class WebTabResumeState {
     final pinned = pinnedRaw is String && pinnedRaw.trim().isNotEmpty
         ? pinnedRaw.trim()
         : null;
+    final colorNameRaw = raw['colorName'];
+    final colorName = colorNameRaw is String
+        ? TabColorPalette.normalizeName(colorNameRaw)
+        : null;
+    final customColorRaw = raw['customColor'];
+    final customColorArgb = customColorRaw is String
+        ? TabColorPalette.tryParseHexColor(customColorRaw)
+        : null;
     return WebTabResumeState(
       root: root,
       focusedLeafIndex: focusIdx,
       pinnedTitle: pinned,
+      colorName: colorName,
+      customColorArgb: customColorArgb,
+      colorExplicitlyCleared: raw['colorExplicitlyCleared'] == true,
     );
   }
 
@@ -1706,6 +1825,10 @@ final class WebTabResumeState {
     'root': root.toJsonMap(),
     if (focusedLeafIndex != 0) 'focusedLeafIndex': focusedLeafIndex,
     'pinnedTitle': ?pinnedTitle,
+    'colorName': ?colorName,
+    if (customColorArgb case final argb?)
+      'customColor': TabColorPalette.formatHexColor(argb),
+    if (colorExplicitlyCleared) 'colorExplicitlyCleared': true,
   };
 
   @override
@@ -1714,10 +1837,20 @@ final class WebTabResumeState {
       other is WebTabResumeState &&
           other.root == root &&
           other.focusedLeafIndex == focusedLeafIndex &&
-          other.pinnedTitle == pinnedTitle;
+          other.pinnedTitle == pinnedTitle &&
+          other.colorName == colorName &&
+          other.customColorArgb == customColorArgb &&
+          other.colorExplicitlyCleared == colorExplicitlyCleared;
 
   @override
-  int get hashCode => Object.hash(root, focusedLeafIndex, pinnedTitle);
+  int get hashCode => Object.hash(
+    root,
+    focusedLeafIndex,
+    pinnedTitle,
+    colorName,
+    customColorArgb,
+    colorExplicitlyCleared,
+  );
 }
 
 /// Tab-scoped snapshot of open remote sessions, split trees, active tab, and

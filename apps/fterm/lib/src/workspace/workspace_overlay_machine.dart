@@ -60,6 +60,8 @@ final class WorkspaceOverlayMachine {
   FtermOverlay _activeOverlay = FtermOverlay.none;
   FtermSettingsSection _lastSettingsSection = FtermSettingsSection.interface;
   FtermSettingsSection? _requestedSettingsSection;
+  String? _requestedSettingsPanelId;
+  String? _requestedAutoColorTitle;
   String? _requestedCommandPaletteInput;
   final List<String> _recentCommandIds = <String>[];
   List<DroppedFileSource> _pendingUploadFiles = const <DroppedFileSource>[];
@@ -123,15 +125,20 @@ final class WorkspaceOverlayMachine {
     return true;
   }
 
-  /// Opens [FtermOverlay.settings] focused on [initialSection], or updates the
-  /// pending section request when Settings is already open.
+  /// Opens [FtermOverlay.settings] focused on [initialSection], optional
+  /// [initialPanelId], and optional [initialAutoColorTitle] (to open the
+  /// Auto-Color Rule modal pre-filled with a tab's title).
   ///
   /// Returns `false` if already disposed; otherwise returns `true`.
   bool openSettings({
     FtermSettingsSection initialSection = FtermSettingsSection.interface,
+    String? initialPanelId,
+    String? initialAutoColorTitle,
   }) {
     if (_disposed) return false;
     _requestedSettingsSection = initialSection;
+    _requestedSettingsPanelId = initialPanelId;
+    _requestedAutoColorTitle = initialAutoColorTitle;
     _lastSettingsSection = initialSection;
     open(FtermOverlay.settings);
     return true;
@@ -150,6 +157,24 @@ final class WorkspaceOverlayMachine {
     if (_disposed) return null;
     final requested = _requestedSettingsSection;
     _requestedSettingsSection = null;
+    return requested;
+  }
+
+  /// Returns and clears the most recent panel ID requested via [openSettings],
+  /// or `null` when none is pending or the machine is disposed.
+  String? consumeRequestedSettingsPanelId() {
+    if (_disposed) return null;
+    final requested = _requestedSettingsPanelId;
+    _requestedSettingsPanelId = null;
+    return requested;
+  }
+
+  /// Returns and clears the pending tab title requested to open the Auto-Color
+  /// Rule dialog via [openSettings], or `null` when none is pending.
+  String? consumeRequestedAutoColorTitle() {
+    if (_disposed) return null;
+    final requested = _requestedAutoColorTitle;
+    _requestedAutoColorTitle = null;
     return requested;
   }
 
