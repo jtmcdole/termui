@@ -1514,36 +1514,37 @@ void main() {
     );
 
     test(
-      'protocol v11 validates resumeToken, SessionCloseReason, RenameSessionFrame, RGB24 gating, and hostile titles',
+      'protocol v12 validates resumeToken, SessionCloseReason, RenameSessionFrame, RGB24 gating, and hostile titles',
       () {
-        check(BufferFrameCodec.protocolVersion).equals(11);
-        check(BufferFrameCodec.legacyProtocolVersion).equals(10);
+        check(BufferFrameCodec.protocolVersion).equals(12);
+        check(BufferFrameCodec.legacyProtocolVersion).equals(11);
         check(BufferFrameCodec.shaderProtocolVersion).equals(9);
         check(BufferFrameCodec.kittyStateProtocolVersion).equals(10);
         check(BufferFrameCodec.rgb24KittyProtocolVersion).equals(11);
+        check(BufferFrameCodec.spawnScrollbackProtocolVersion).equals(12);
         const sessionId = SessionId('sess-v3');
 
-        // SubscriberCountFrame round-trips allowRgb24Kitty on v11 and omits
-        // the flags byte on legacy v10.
-        final v11SubCount = BufferFrameCodec.encode(
+        // SubscriberCountFrame round-trips allowRgb24Kitty on both v12 and
+        // legacy v11, while dropped v10 is rejected.
+        final v12SubCount = BufferFrameCodec.encode(
           const SubscriberCountFrame(
             sessionId: sessionId,
             subscriberCount: 2,
             allowRgb24Kitty: true,
           ),
         );
-        final decodedV11SubCount =
-            BufferFrameCodec.decode(v11SubCount) as SubscriberCountFrame;
-        check(decodedV11SubCount.subscriberCount).equals(2);
-        check(decodedV11SubCount.allowRgb24Kitty).isTrue;
+        final decodedV12SubCount =
+            BufferFrameCodec.decode(v12SubCount) as SubscriberCountFrame;
+        check(decodedV12SubCount.subscriberCount).equals(2);
+        check(decodedV12SubCount.allowRgb24Kitty).isTrue;
 
-        final badSubFlags = Uint8List.fromList([...v11SubCount]);
+        final badSubFlags = Uint8List.fromList([...v12SubCount]);
         badSubFlags[badSubFlags.length - 1] = 0x02;
         check(
           () => BufferFrameCodec.decode(badSubFlags),
         ).throws<ProtocolFormatException>();
 
-        final v10SubCount = BufferFrameCodec.encode(
+        final v11SubCount = BufferFrameCodec.encode(
           const SubscriberCountFrame(
             sessionId: sessionId,
             subscriberCount: 2,
@@ -1551,15 +1552,16 @@ void main() {
           ),
           protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
-        check(v10SubCount.length).equals(v11SubCount.length - 1);
-        final decodedV10SubCount =
-            BufferFrameCodec.decode(v10SubCount) as SubscriberCountFrame;
-        check(decodedV10SubCount.subscriberCount).equals(2);
-        check(decodedV10SubCount.allowRgb24Kitty).isFalse;
+        check(v11SubCount.length).equals(v12SubCount.length);
+        check(v11SubCount[0]).equals(11);
+        final decodedV11SubCount =
+            BufferFrameCodec.decode(v11SubCount) as SubscriberCountFrame;
+        check(decodedV11SubCount.subscriberCount).equals(2);
+        check(decodedV11SubCount.allowRgb24Kitty).isTrue;
 
-        // format=24 RGB24 Kitty payloads round-trip on v11 and are rejected on
-        // legacy v10 across inline snapshots, 0x1B chunks, and 0x1E animation
-        // frame chunks.
+        // format=24 RGB24 Kitty payloads round-trip on v12 and legacy v11
+        // across inline snapshots, 0x1B chunks, and 0x1E animation frame
+        // chunks, while dropped v10 is rejected.
         final rgb24 = Uint8List.fromList(const <int>[
           10, 20, 30, 40, 50, 60, //
           70, 80, 90, 100, 110, 120,
@@ -1578,41 +1580,55 @@ void main() {
           chunkCount: 1,
           data: rgb24,
         );
-        final v11RgbChunkWire = BufferFrameCodec.encode(rgbChunk);
+        final v12RgbChunkWire = BufferFrameCodec.encode(rgbChunk);
         check(
           BufferFrameCodec.inspectRelayKittyChunkFrame(
-            v11RgbChunkWire,
+            v12RgbChunkWire,
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.protocolVersion,
           ),
         ).isTrue;
         check(
-          BufferFrameCodec.isRgb24KittyChunkOrStateFrame(v11RgbChunkWire),
+          BufferFrameCodec.isRgb24KittyChunkOrStateFrame(v12RgbChunkWire),
         ).isTrue;
         final decodedRgbChunk =
-            BufferFrameCodec.decode(v11RgbChunkWire) as KittyImageChunkFrame;
+            BufferFrameCodec.decode(v12RgbChunkWire) as KittyImageChunkFrame;
         check(decodedRgbChunk.format).equals(24);
         check(decodedRgbChunk.data).deepEquals(rgb24);
 
+        final v11RgbChunkWire = BufferFrameCodec.encode(
+          rgbChunk,
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+        );
+        check(v11RgbChunkWire[0]).equals(11);
         check(
-          () => BufferFrameCodec.encode(
-            rgbChunk,
-            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          BufferFrameCodec.inspectRelayKittyChunkFrame(
+            v11RgbChunkWire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
-        ).throws<ProtocolFormatException>();
+        ).isTrue;
+        check(
+          BufferFrameCodec.isRgb24KittyChunkOrStateFrame(v11RgbChunkWire),
+        ).isTrue;
+        check(
+          (BufferFrameCodec.decode(v11RgbChunkWire) as KittyImageChunkFrame)
+              .format,
+        ).equals(24);
+
         final spoofedV10RgbChunk = Uint8List.fromList([
-          BufferFrameCodec.legacyProtocolVersion,
-          ...v11RgbChunkWire.sublist(1),
+          10,
+          ...v12RgbChunkWire.sublist(1),
         ]);
         check(
           () => BufferFrameCodec.decode(spoofedV10RgbChunk),
-        ).throws<ProtocolFormatException>();
+        ).throws<UnsupportedProtocolVersionException>();
         check(
-          () => BufferFrameCodec.inspectRelayKittyChunkFrame(
+          BufferFrameCodec.inspectRelayKittyChunkFrame(
             spoofedV10RgbChunk,
             expectedSession: sessionId,
           ),
-        ).throws<ProtocolFormatException>();
+        ).isFalse;
 
         final rgbAnim = KittyStateFrame(
           sessionId: sessionId,
@@ -1632,23 +1648,26 @@ void main() {
             data: rgb24,
           ),
         );
-        final v11RgbAnimWire = BufferFrameCodec.encode(rgbAnim);
+        final v12RgbAnimWire = BufferFrameCodec.encode(rgbAnim);
         check(
           BufferFrameCodec.inspectRelayKittyStateFrame(
-            v11RgbAnimWire,
+            v12RgbAnimWire,
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.protocolVersion,
           ),
         ).isTrue;
         check(
+          BufferFrameCodec.isRgb24KittyChunkOrStateFrame(v12RgbAnimWire),
+        ).isTrue;
+        final v11RgbAnimWire = BufferFrameCodec.encode(
+          rgbAnim,
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+        );
+        check(v11RgbAnimWire[0]).equals(11);
+        check(
           BufferFrameCodec.isRgb24KittyChunkOrStateFrame(v11RgbAnimWire),
         ).isTrue;
-        check(
-          () => BufferFrameCodec.encode(
-            rgbAnim,
-            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
-          ),
-        ).throws<ProtocolFormatException>();
+        check(BufferFrameCodec.decode(v11RgbAnimWire)).isA<KittyStateFrame>();
 
         final rgbSnap = BufferSnapshotFrame(
           snapshot: BufferSnapshot(
@@ -1673,17 +1692,24 @@ void main() {
             ],
           ),
         );
-        final v11RgbSnapWire = BufferFrameCodec.encode(rgbSnap);
-        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbSnapWire)).isTrue;
+        final v12RgbSnapWire = BufferFrameCodec.encode(rgbSnap);
+        check(BufferFrameCodec.hasInlineRgb24Kitty(v12RgbSnapWire)).isTrue;
         final decodedRgbSnap =
-            BufferFrameCodec.decode(v11RgbSnapWire) as BufferSnapshotFrame;
+            BufferFrameCodec.decode(v12RgbSnapWire) as BufferSnapshotFrame;
         check(decodedRgbSnap.snapshot.kittyImages!.single.format).equals(24);
+        final v11RgbSnapWire = BufferFrameCodec.encode(
+          rgbSnap,
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+        );
+        check(v11RgbSnapWire[0]).equals(11);
+        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbSnapWire)).isTrue;
         check(
-          () => BufferFrameCodec.encode(
-            rgbSnap,
-            protocolVersion: BufferFrameCodec.legacyProtocolVersion,
-          ),
-        ).throws<ProtocolFormatException>();
+          (BufferFrameCodec.decode(v11RgbSnapWire) as BufferSnapshotFrame)
+              .snapshot
+              .kittyImages!
+              .single
+              .format,
+        ).equals(24);
 
         final rgbaSnapWire = BufferFrameCodec.encode(
           BufferSnapshotFrame(

@@ -98,14 +98,15 @@ void main() {
             ),
         );
 
-        // 3. Server v12 sends an ErrorFrame with an empty message -> no trailing colon.
+        // 3. Server newer than current wire version sends an ErrorFrame with an empty message -> no trailing colon.
+        const futureVersion = _currentWireVersion + 1;
         await transport.connect();
-        final v12EmptyError = _encodeErrorWithVersion(
-          12,
+        final futureEmptyError = _encodeErrorWithVersion(
+          futureVersion,
           code: 'bad_auth',
           message: '   ',
         );
-        channels.last.local.sink.add(v12EmptyError);
+        channels.last.local.sink.add(futureEmptyError);
         await Future<void>.delayed(Duration.zero);
 
         check(disconnects).equals(3);
@@ -116,7 +117,7 @@ void main() {
               (e) => e.code,
             ).equals(WsClientTransport.protocolMismatchErrorCode)
             ..has('message', (e) => e.message).equals(
-              'Relay protocol mismatch (server v12, '
+              'Relay protocol mismatch (server v$futureVersion, '
               'client v$_currentWireVersion).',
             ),
         );

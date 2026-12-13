@@ -138,11 +138,27 @@ void main() {
 
         await pumpEventQueue();
 
-        check(v10CasterOnFrames.single).deepEquals([11, 0x02, 0x00, 0x01]);
-        check(v9CasterOnFrames.single).deepEquals([10, 0x02, 0x00, 0x01]);
-        check(v9ClientOnFrames.first).deepEquals([10, 0x02, 0x01, 0x01]);
-        check(v10ClientOffFrames.first).deepEquals([11, 0x02, 0x01]);
-        check(v9CasterDisabledFrames.single).deepEquals([10, 0x02, 0x00]);
+        check(
+          v10CasterOnFrames.single,
+        ).deepEquals([BufferFrameCodec.protocolVersion, 0x02, 0x00, 0x01]);
+        check(v9CasterOnFrames.single).deepEquals([
+          BufferFrameCodec.legacyProtocolVersion,
+          0x02,
+          0x00,
+          0x01,
+        ]);
+        check(v9ClientOnFrames.first).deepEquals([
+          BufferFrameCodec.legacyProtocolVersion,
+          0x02,
+          0x01,
+          0x01,
+        ]);
+        check(
+          v10ClientOffFrames.first,
+        ).deepEquals([BufferFrameCodec.protocolVersion, 0x02, 0x01]);
+        check(
+          v9CasterDisabledFrames.single,
+        ).deepEquals([BufferFrameCodec.legacyProtocolVersion, 0x02, 0x00]);
       },
     );
 
@@ -207,8 +223,10 @@ void main() {
         );
         await pumpEventQueue();
 
-        // Client receives v11 AuthAcceptedFrame + v11 SessionDirectoryFrame with allowSpawn=true.
-        check(clientRaw.first).deepEquals([11, 0x02, 0x01, 0x01]);
+        // Client receives current-version AuthAcceptedFrame + SessionDirectoryFrame with allowSpawn=true.
+        check(
+          clientRaw.first,
+        ).deepEquals([BufferFrameCodec.protocolVersion, 0x02, 0x01, 0x01]);
         final initialDir = clientRaw
             .map(
               (b) => BufferFrameCodec.decode(
@@ -732,13 +750,13 @@ void main() {
         check(
           () => registry.registerCasterPeer(
             sink: dummyOut.sink,
-            protocolVersion: 9,
+            protocolVersion: BufferFrameCodec.legacyProtocolVersion - 1,
           ),
         ).throws<UnsupportedProtocolVersionException>();
         check(
           () => registry.registerClientPeer(
             sink: dummyOut.sink,
-            protocolVersion: 12,
+            protocolVersion: BufferFrameCodec.protocolVersion + 1,
           ),
         ).throws<UnsupportedProtocolVersionException>();
       },

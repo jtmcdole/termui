@@ -404,7 +404,7 @@ chmod 600 ~/.config/termui_cast/caster.token
 ```
 
 > [!CAUTION]
-> Never combine `--trust-proxy-client-auth` with direct network access to port `8420`. Make sure your reverse proxy strips any client-supplied copy of the header named in `--require-client-auth-header` before forwarding traffic. `termui_cast_server` rejects `--trust-proxy-client-auth` if you also set `--client-token*` or `--insecure-no-auth`.
+> Never combine `--trust-proxy-client-auth` with direct network access to port `8420`. Make sure your reverse proxy strips any client-supplied copy of the header named in `--require-client-auth-header` and overwrites `X-Forwarded-Proto` at the edge before forwarding traffic (the relay checks `X-Forwarded-Proto: https` under `--trust-proxy-client-auth` and Cloud Run `K_SERVICE` before permitting viewer scrollback overrides on remote spawns). `termui_cast_server` rejects `--trust-proxy-client-auth` if you also set `--client-token*` or `--insecure-no-auth`.
 
 ### Optional Non-Root Subpath Hosting (`--base-path`)
 

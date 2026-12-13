@@ -170,9 +170,9 @@ void main() {
         check(v9Received).length.equals(2);
         check(v9Received[0][0]).equals(BufferFrameCodec.legacyProtocolVersion);
 
-        // However, v11-only format=24 RGB24 0x1E animation chunks and 0x1D
-        // image chunks are filtered strictly to v11+ subscribers and downgrade
-        // synchronized v10 subscribers to awaitingKeyframe.
+        // Both current v12 and legacy v11 support format=24 RGB24 0x1E animation
+        // chunks and 0x1B image chunks: v12 gets zero-copy references, while
+        // legacy v11 receives wire-adapted frames without being downgraded.
         v10Received.clear();
         v9Received.clear();
         final rgb24 = Uint8List.fromList(const <int>[1, 2, 3, 4, 5, 6]);
@@ -224,11 +224,31 @@ void main() {
         check(v10Received).length.equals(2);
         check(identical(v10Received[0], rawRgb24Anim)).isTrue;
         check(identical(v10Received[1], rawRgb24Chunk)).isTrue;
-        check(v9Received).isEmpty;
+        check(v9Received).length.equals(2);
+        check(v9Received[0][0]).equals(BufferFrameCodec.legacyProtocolVersion);
+        check(v9Received[1][0]).equals(BufferFrameCodec.legacyProtocolVersion);
+        final decodedLegacyAnim =
+            BufferFrameCodec.decode(
+                  v9Received[0],
+                  expectedProtocolVersion:
+                      BufferFrameCodec.legacyProtocolVersion,
+                )
+                as KittyStateFrame;
+        check(
+          (decodedLegacyAnim.payload as CastKittyAnimationFrameChunk).format,
+        ).equals(24);
+        final decodedLegacyChunk =
+            BufferFrameCodec.decode(
+                  v9Received[1],
+                  expectedProtocolVersion:
+                      BufferFrameCodec.legacyProtocolVersion,
+                )
+                as KittyImageChunkFrame;
+        check(decodedLegacyChunk.format).equals(24);
 
-        // Because v9Client was downgraded to awaitingKeyframe, a follow-up text
-        // delta does not reach v9Client until a snapshot re-hydrates it.
+        // Both v12 and legacy v11 subscribers remain synchronized for follow-up deltas.
         v10Received.clear();
+        v9Received.clear();
         check(
           registry.forwardCasterBufferBytes(
             caster,
@@ -250,20 +270,9 @@ void main() {
         ).isTrue;
         await pumpEventQueue();
         check(v10Received).length.equals(1);
-        check(v9Received).isEmpty;
-
-        // Re-hydrate the v10 subscriber with a blank snapshot, then verify an
-        // inline format=24 0x0A delta also delivers only to v11 subscribers and
-        // downgrades synchronized v10 subscribers back to awaitingKeyframe.
-        registry.forwardCasterBufferBytes(
-          caster,
-          BufferFrameCodec.encode(
-            BufferSnapshotFrame(snapshot: _blankSnapshot(sessionId, 3)),
-          ),
-        );
-        await pumpEventQueue();
         check(v9Received).length.equals(1);
 
+        // Inline format=24 0x0A delta and 0x09 snapshot adapt cleanly to legacy v11.
         registry.unsubscribeClient(v10Awaiting, sessionId);
         await pumpEventQueue();
         v10Received.clear();
@@ -278,8 +287,8 @@ void main() {
           BufferDeltaFrame(
             delta: BufferDelta(
               sessionId: sessionId,
-              seq: 4,
-              baseSeq: 3,
+              seq: 3,
+              baseSeq: 2,
               cols: 4,
               rows: 2,
               cursor: CursorState.origin,
@@ -304,17 +313,24 @@ void main() {
         ).isTrue;
         await pumpEventQueue();
         check(v10Received).length.equals(1);
-        check(v9Received).isEmpty;
-        check(casterControl.whereType<RequestKeyframeFrame>()).isNotEmpty;
+        check(v9Received).length.equals(1);
+        final decodedLegacyDelta =
+            BufferFrameCodec.decode(
+                  v9Received.single,
+                  expectedProtocolVersion:
+                      BufferFrameCodec.legacyProtocolVersion,
+                )
+                as BufferDeltaFrame;
+        check(decodedLegacyDelta.delta.kittyUpserts!.single.format).equals(24);
+        check(casterControl.whereType<RequestKeyframeFrame>()).isEmpty;
 
-        // An in-flight format=24 0x09 snapshot also skips awaiting v10 peers
-        // until an RGBA32 snapshot arrives.
         v10Received.clear();
+        v9Received.clear();
         final rawInlineRgb24Snap = BufferFrameCodec.encode(
           BufferSnapshotFrame(
             snapshot: BufferSnapshot.fromBuffer(
               sessionId: sessionId,
-              seq: 5,
+              seq: 4,
               buffer: Buffer.blank(4, 2),
               cursor: CursorState.origin,
               modes: TerminalModes.defaults,
@@ -337,14 +353,25 @@ void main() {
         ).isTrue;
         await pumpEventQueue();
         check(v10Received).length.equals(1);
-        check(v9Received).isEmpty;
+        check(v9Received).length.equals(1);
+        final decodedLegacyRgbSnap =
+            BufferFrameCodec.decode(
+                  v9Received.single,
+                  expectedProtocolVersion:
+                      BufferFrameCodec.legacyProtocolVersion,
+                )
+                as BufferSnapshotFrame;
+        check(
+          decodedLegacyRgbSnap.snapshot.kittyImages!.single.format,
+        ).equals(24);
 
-        // Subsequent RGBA32 snapshot hydrates the awaiting v10 subscriber cleanly.
+        // Subsequent RGBA32 snapshot also adapts cleanly to legacy v11.
+        v9Received.clear();
         final rawRgbaSnap = BufferFrameCodec.encode(
           BufferSnapshotFrame(
             snapshot: BufferSnapshot.fromBuffer(
               sessionId: sessionId,
-              seq: 6,
+              seq: 5,
               buffer: Buffer.blank(4, 2),
               cursor: CursorState.origin,
               modes: TerminalModes.defaults,
@@ -368,25 +395,27 @@ void main() {
         check(registry.forwardCasterBufferBytes(caster, rawRgbaSnap)).isTrue;
         await pumpEventQueue();
         check(v9Received).length.equals(1);
-        final decodedV10Snap =
+        final decodedLegacyRgbaSnap =
             BufferFrameCodec.decode(
                   v9Received.single,
                   expectedProtocolVersion:
                       BufferFrameCodec.legacyProtocolVersion,
                 )
                 as BufferSnapshotFrame;
-        check(decodedV10Snap.snapshot.kittyImages!.single.format).equals(32);
+        check(
+          decodedLegacyRgbaSnap.snapshot.kittyImages!.single.format,
+        ).equals(32);
 
-        // SubscriberCountFrame.allowRgb24Kitty flips true when v10 leaves and
-        // back to false when a v10 peer subscribes.
+        // SubscriberCountFrame.allowRgb24Kitty remains true for both v12 and v11
+        // peers and flips false when all subscribers disconnect.
         casterControl.clear();
         registry.unsubscribeClient(v9Client, sessionId);
         await pumpEventQueue();
-        final upgradedCount = casterControl
+        final oneSubCount = casterControl
             .whereType<SubscriberCountFrame>()
             .last;
-        check(upgradedCount.subscriberCount).equals(1);
-        check(upgradedCount.allowRgb24Kitty).isTrue;
+        check(oneSubCount.subscriberCount).equals(1);
+        check(oneSubCount.allowRgb24Kitty).isTrue;
 
         casterControl.clear();
         registry.subscribeClient(
@@ -394,11 +423,11 @@ void main() {
           const SubscribeSessionFrame(sessionId: sessionId, cols: 4, rows: 2),
         );
         await pumpEventQueue();
-        final downgradedCount = casterControl
+        final twoSubCount = casterControl
             .whereType<SubscriberCountFrame>()
             .last;
-        check(downgradedCount.subscriberCount).equals(2);
-        check(downgradedCount.allowRgb24Kitty).isFalse;
+        check(twoSubCount.subscriberCount).equals(2);
+        check(twoSubCount.allowRgb24Kitty).isTrue;
 
         // Unsubscribing v10Client removes it from kittyStateSubscribers.
         registry.unsubscribeClient(v10Client, sessionId);
@@ -627,7 +656,7 @@ void main() {
         await pumpEventQueue();
         v10Raw.clear();
 
-        // Legacy v10 caster attempts to send a v11-only format=24 RGB24 0x1E frame.
+        // Legacy v11 caster validly forwards a format=24 RGB24 0x1E frame to v12 client.
         final rgb24 = Uint8List.fromList(const <int>[1, 2, 3, 4, 5, 6]);
         final v11RgbFrame = BufferFrameCodec.encode(
           KittyStateFrame(
@@ -648,12 +677,32 @@ void main() {
               data: rgb24,
             ),
           ),
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
-        final spoofedV10RgbFrame = Uint8List.fromList([
-          BufferFrameCodec.legacyProtocolVersion,
-          ...v11RgbFrame.sublist(1),
-        ]);
-        casterPipe.local.sink.add(spoofedV10RgbFrame);
+        casterPipe.local.sink.add(v11RgbFrame);
+        await pumpEventQueue();
+
+        check(closeCodes).isEmpty;
+        final forwardedKitty = [
+          for (final raw in v10Raw)
+            BufferFrameCodec.decode(
+              raw,
+              expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+            ),
+        ].whereType<KittyStateFrame>();
+        check(forwardedKitty).length.equals(1);
+        check(
+          (forwardedKitty.single.payload as CastKittyAnimationFrameChunk)
+              .format,
+        ).equals(24);
+
+        // Sending a malformed 0x1E frame (corrupted format byte) from legacy v11
+        // caster still closes with 1008 and never forwards it.
+        v10Raw.clear();
+        final malformedV11Frame = Uint8List.fromList(v11RgbFrame);
+        final formatOffset = malformedV11Frame.lastIndexOf(24);
+        malformedV11Frame[formatOffset] = 99;
+        casterPipe.local.sink.add(malformedV11Frame);
         await pumpEventQueue();
 
         check(closeCodes).deepEquals([1008]);
@@ -880,11 +929,23 @@ void main() {
 
         check(v11Received).length.equals(1);
         check(identical(v11Received.single, rawRgb24Chunk)).isTrue;
-        check(v10Received).isEmpty;
-        check(casterControl.whereType<RequestKeyframeFrame>()).isNotEmpty;
+        check(v10Received).length.equals(1);
+        check(
+          v10Received.single[0],
+        ).equals(BufferFrameCodec.legacyProtocolVersion);
+        final decodedLegacyChunk =
+            BufferFrameCodec.decode(
+                  v10Received.single,
+                  expectedProtocolVersion:
+                      BufferFrameCodec.legacyProtocolVersion,
+                )
+                as KittyImageChunkFrame;
+        check(decodedLegacyChunk.format).equals(24);
+        check(casterControl.whereType<RequestKeyframeFrame>()).isEmpty;
 
-        // Follow-up text delta goes only to v11 while v10 awaits keyframe.
+        // Follow-up text delta reaches both v12 and legacy v11 subscribers.
         v11Received.clear();
+        v10Received.clear();
         registry.forwardCasterBufferBytes(
           caster,
           BufferFrameCodec.encode(
@@ -904,9 +965,10 @@ void main() {
         );
         await pumpEventQueue();
         check(v11Received).length.equals(1);
-        check(v10Received).isEmpty;
+        check(v10Received).length.equals(1);
 
-        // Subsequent snapshot re-hydrates v10 cleanly.
+        // Subsequent snapshot reaches both cleanly as well.
+        v10Received.clear();
         registry.forwardCasterBufferBytes(
           caster,
           BufferFrameCodec.encode(
@@ -996,7 +1058,12 @@ void main() {
             ),
           ),
         );
-        final corruptSnap = validBigSnap.sublist(0, validBigSnap.length - 8);
+        // Corrupt the compression flag byte right after the snapshot header:
+        // ver(1)+tag(1)+sidLen(2)+sid(19)+seq(8)+cols(2)+rows(2)+cursorModes(7)+scrollback(20)+wrapped((77+7)~/8=10) = 72.
+        final snapCompFlagOffset =
+            2 + 2 + sessionId.value.length + 8 + 4 + 7 + 20 + ((77 + 7) ~/ 8);
+        final corruptSnap = Uint8List.fromList(validBigSnap)
+          ..[snapCompFlagOffset] = 0xFF;
         check(
           () => registry.forwardCasterBufferBytes(caster, corruptSnap),
         ).throws<FormatException>();
@@ -1033,7 +1100,18 @@ void main() {
             ),
           ),
         );
-        final corruptDelta = validBigDelta.sublist(0, validBigDelta.length - 8);
+        final deltaCompFlagOffset =
+            2 +
+            2 +
+            sessionId.value.length +
+            8 +
+            8 +
+            4 +
+            7 +
+            20 +
+            ((2 + 7) ~/ 8);
+        final corruptDelta = Uint8List.fromList(validBigDelta)
+          ..[deltaCompFlagOffset] = 0xFF;
         check(
           () => registry.forwardCasterBufferBytes(caster, corruptDelta),
         ).throws<FormatException>();

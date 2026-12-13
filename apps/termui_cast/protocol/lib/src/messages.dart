@@ -36,8 +36,15 @@ final class AuthAcceptedFrame extends CastMessage {
   /// Whether the relay supports capability-negotiated `0x1C` [ShaderFrame] messages.
   final bool shaderFrames;
 
+  /// Whether the relay supports protocol v12+ [SpawnSessionFrame.maxScrollbackLines] overrides.
+  final bool allowScrollbackOverride;
+
   /// Creates an authentication acceptance frame.
-  const AuthAcceptedFrame({required this.role, this.shaderFrames = false});
+  const AuthAcceptedFrame({
+    required this.role,
+    this.shaderFrames = false,
+    this.allowScrollbackOverride = false,
+  });
 }
 
 /// Caster registration announcing a live PTY session to the relay server.
@@ -579,8 +586,12 @@ final class SpawnSessionFrame extends CastMessage {
   /// Existing live session whose owning caster should spawn a new shell PTY.
   final SessionId sessionId;
 
+  /// Optional per-session scrollback line limit (`0..BufferFrameCodec.maxScrollbackLinesLimit`),
+  /// negotiated on protocol v12+ when [AuthAcceptedFrame.allowScrollbackOverride] is `true`.
+  final int? maxScrollbackLines;
+
   /// Creates a remote shell spawn request frame.
-  const SpawnSessionFrame({required this.sessionId});
+  const SpawnSessionFrame({required this.sessionId, this.maxScrollbackLines});
 }
 
 /// Synchronized Kitty Graphics animation and placement state frame (`0x1E`).

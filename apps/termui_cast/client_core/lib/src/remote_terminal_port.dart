@@ -197,7 +197,9 @@ final class RemoteTerminalPort implements TerminalPort {
   final Map<int, ScrollbackLine> _decodedScrollbackCache =
       <int, ScrollbackLine>{};
   int _decodedCacheClearSeq = -1;
+  int _decodedCacheEpoch = -1;
   int _decodedCacheWidth = -1;
+  int _decodedCacheOldestLine = 0;
 
   /// Policy governing inbound remote `OSC 52` clipboard writes on this port.
   Osc52ClipboardPolicy clipboardPolicy = .allowFocused;
@@ -475,33 +477,84 @@ final class RemoteTerminalPort implements TerminalPort {
     if (!_disposed && _slot.state == .synchronized) {
       _slot.prefetchScrollbackForRange(startLine, startLine + count);
     }
-    final fallbackWidth = max(1, cols);
-    final clearSeq = _slot.scrollbackCache.clearSeq;
-    if (_decodedCacheClearSeq != clearSeq ||
-        _decodedCacheWidth != fallbackWidth) {
+    final cache = _slot.scrollbackCache;
+    final maxCached = cache.maxCachedRows;
+    if (maxCached <= 0) {
       _decodedScrollbackCache.clear();
-      _decodedCacheClearSeq = clearSeq;
-      _decodedCacheWidth = fallbackWidth;
-    } else if (_decodedScrollbackCache.length >
-        ScrollbackPageCache.maxCachedRows) {
-      _decodedScrollbackCache.clear();
+      return List<ScrollbackLine?>.filled(count, null, growable: false);
     }
+    final fallbackWidth = max(1, cols);
+    final oldestLine = cache.oldestLine;
+    final totalLines = cache.totalLines;
+    final decodedCap = min(maxCached, ScrollbackPageCache.defaultMaxCachedRows);
+    _syncDecodedScrollbackCache(
+      clearSeq: cache.clearSeq,
+      invalidationEpoch: cache.invalidationEpoch,
+      fallbackWidth: fallbackWidth,
+      oldestLine: oldestLine,
+      decodedCap: decodedCap,
+    );
     final result = List<ScrollbackLine?>.filled(count, null, growable: false);
     for (var i = 0; i < count; i++) {
       final lineIdx = startLine + i;
-      final cached = _decodedScrollbackCache[lineIdx];
+      if (lineIdx < oldestLine || lineIdx >= totalLines) continue;
+      final cached = _decodedScrollbackCache.remove(lineIdx);
       if (cached != null) {
+        _decodedScrollbackCache[lineIdx] = cached;
+        cache.rowAt(lineIdx);
         result[i] = cached;
         continue;
       }
-      final encoded = _slot.scrollbackCache.rowAt(lineIdx);
+      final encoded = cache.rowAt(lineIdx);
       if (encoded != null) {
         final decoded = _decodeScrollbackRow(encoded, fallbackWidth);
+        if (_decodedScrollbackCache.length >= decodedCap &&
+            _decodedScrollbackCache.isNotEmpty) {
+          _decodedScrollbackCache.remove(_decodedScrollbackCache.keys.first);
+        }
         _decodedScrollbackCache[lineIdx] = decoded;
         result[i] = decoded;
       }
     }
     return result;
+  }
+
+  void _syncDecodedScrollbackCache({
+    required int clearSeq,
+    required int invalidationEpoch,
+    required int fallbackWidth,
+    required int oldestLine,
+    required int decodedCap,
+  }) {
+    if (_decodedCacheClearSeq != clearSeq ||
+        _decodedCacheEpoch != invalidationEpoch ||
+        _decodedCacheWidth != fallbackWidth ||
+        oldestLine < _decodedCacheOldestLine ||
+        _decodedScrollbackCache.length > decodedCap) {
+      _decodedScrollbackCache.clear();
+      _decodedCacheClearSeq = clearSeq;
+      _decodedCacheEpoch = invalidationEpoch;
+      _decodedCacheWidth = fallbackWidth;
+      _decodedCacheOldestLine = oldestLine;
+      return;
+    }
+    if (oldestLine > _decodedCacheOldestLine) {
+      _decodedScrollbackCache.removeWhere((line, _) => line < oldestLine);
+      _decodedCacheOldestLine = oldestLine;
+    }
+  }
+
+  /// Clears cached decoded [ScrollbackLine] entries when the cache exceeds the
+  /// slot's configured row limit or when scrollback caching is disabled (`0`).
+  @internal
+  void trimDecodedScrollbackCache() {
+    final decodedCap = min(
+      _slot.scrollbackCache.maxCachedRows,
+      ScrollbackPageCache.defaultMaxCachedRows,
+    );
+    if (decodedCap <= 0 || _decodedScrollbackCache.length > decodedCap) {
+      _decodedScrollbackCache.clear();
+    }
   }
 
   @override
