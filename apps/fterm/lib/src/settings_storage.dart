@@ -462,6 +462,15 @@ final class FtermPreferences {
   /// Maximum user-configurable Kitty GPU image cache memory budget in MiB.
   static const int maxKittyGpuCacheMiB = 1024;
 
+  /// Default primary-screen scrollback line capacity (`5000`).
+  static const int defaultScrollbackLines = 5000;
+
+  /// Minimum user-configurable scrollback line capacity (`0`, disabled).
+  static const int minScrollbackLines = 0;
+
+  /// Maximum user-configurable scrollback line capacity (`100000`).
+  static const int maxScrollbackLines = 100000;
+
   /// Default value for [FtermPreferences].
   static const FtermPreferences defaults = FtermPreferences();
 
@@ -592,6 +601,11 @@ final class FtermPreferences {
   /// MiB, clamped to `[minKittyGpuCacheMiB, maxKittyGpuCacheMiB]`.
   final int kittyGpuCacheMiB;
 
+  /// Maximum primary-screen scrollback lines retained by local shells and
+  /// remote client page caches, clamped to
+  /// `[minScrollbackLines, maxScrollbackLines]`.
+  final int scrollbackLines;
+
   /// Whether focused local desktop shells may write to the system clipboard
   /// via `OSC 52` or `OSC 5522`.
   final bool localClipboardWrite;
@@ -666,6 +680,7 @@ final class FtermPreferences {
     this.kittySharedMemoryMedium = true,
     this.kittyGpuCacheImages = defaultKittyGpuCacheImages,
     this.kittyGpuCacheMiB = defaultKittyGpuCacheMiB,
+    this.scrollbackLines = defaultScrollbackLines,
     this.localClipboardWrite = true,
     this.localClipboardRead = false,
     this.windowStartupPolicy = .rememberLast,
@@ -696,6 +711,11 @@ final class FtermPreferences {
       kittyGpuCacheMiB.clamp(minKittyGpuCacheMiB, maxKittyGpuCacheMiB) *
       1024 *
       1024;
+
+  /// Effective scrollback line capacity clamped to
+  /// `[minScrollbackLines, maxScrollbackLines]`.
+  int get effectiveScrollbackLines =>
+      scrollbackLines.clamp(minScrollbackLines, maxScrollbackLines);
 
   /// Resolves the logical [WindowGeometry] to apply at desktop startup under
   /// [windowStartupPolicy], or `null` when OS defaults should be kept.
@@ -756,6 +776,7 @@ final class FtermPreferences {
     bool? kittySharedMemoryMedium,
     int? kittyGpuCacheImages,
     int? kittyGpuCacheMiB,
+    int? scrollbackLines,
     bool? localClipboardWrite,
     bool? localClipboardRead,
     WindowStartupPolicy? windowStartupPolicy,
@@ -871,6 +892,10 @@ final class FtermPreferences {
       kittyGpuCacheMiB: (kittyGpuCacheMiB ?? this.kittyGpuCacheMiB).clamp(
         minKittyGpuCacheMiB,
         maxKittyGpuCacheMiB,
+      ),
+      scrollbackLines: (scrollbackLines ?? this.scrollbackLines).clamp(
+        minScrollbackLines,
+        maxScrollbackLines,
       ),
       localClipboardWrite: localClipboardWrite ?? this.localClipboardWrite,
       localClipboardRead: localClipboardRead ?? this.localClipboardRead,
@@ -1010,6 +1035,12 @@ final class FtermPreferences {
         fallback: defaultKittyGpuCacheMiB,
         min: minKittyGpuCacheMiB,
         max: maxKittyGpuCacheMiB,
+      ),
+      scrollbackLines: _parseClampedInt(
+        decoded['scrollbackLines'],
+        fallback: defaultScrollbackLines,
+        min: minScrollbackLines,
+        max: maxScrollbackLines,
       ),
       localClipboardWrite: _parseBool(
         decoded['localClipboardWrite'],
@@ -1254,6 +1285,8 @@ final class FtermPreferences {
           minKittyGpuCacheMiB,
           maxKittyGpuCacheMiB,
         ),
+      if (effectiveScrollbackLines != defaultScrollbackLines)
+        'scrollbackLines': effectiveScrollbackLines,
       'localClipboardWrite': localClipboardWrite,
       'localClipboardRead': localClipboardRead,
       if (windowStartupPolicy != WindowStartupPolicy.rememberLast)
@@ -1316,6 +1349,7 @@ final class FtermPreferences {
           other.kittySharedMemoryMedium == kittySharedMemoryMedium &&
           other.kittyGpuCacheImages == kittyGpuCacheImages &&
           other.kittyGpuCacheMiB == kittyGpuCacheMiB &&
+          other.scrollbackLines == scrollbackLines &&
           other.localClipboardWrite == localClipboardWrite &&
           other.localClipboardRead == localClipboardRead &&
           other.windowStartupPolicy == windowStartupPolicy &&
@@ -1365,6 +1399,7 @@ final class FtermPreferences {
     kittySharedMemoryMedium,
     kittyGpuCacheImages,
     kittyGpuCacheMiB,
+    scrollbackLines,
     localClipboardWrite,
     localClipboardRead,
     windowStartupPolicy,

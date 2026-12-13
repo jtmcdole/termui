@@ -1486,12 +1486,18 @@ final class SettingsSystemSection extends StatelessWidget {
       'system-kitty-gpu-cache-images',
     );
     final showKittyGpuCacheMiB = filter.showItem('system-kitty-gpu-cache-mib');
+    final showScrollbackLines = filter.showItem('system-scrollback-lines');
+    final showScrollbackLinesCustom = filter.showItem(
+      'system-scrollback-lines-custom',
+    );
 
     return SettingsSpacedColumn(
       children: [
         if (filter.showPanel('system-graphics') &&
             (showPerfHud ||
                 showGpuDriver ||
+                showScrollbackLines ||
+                showScrollbackLinesCustom ||
                 showKittyGpuCacheImages ||
                 showKittyGpuCacheMiB))
           _SystemGraphicsPanel(
@@ -1501,6 +1507,8 @@ final class SettingsSystemSection extends StatelessWidget {
             filter: filter,
             showPerfHud: showPerfHud,
             showGpuDriver: showGpuDriver,
+            showScrollbackLines: showScrollbackLines,
+            showScrollbackLinesCustom: showScrollbackLinesCustom,
             showKittyGpuCacheImages: showKittyGpuCacheImages,
             showKittyGpuCacheMiB: showKittyGpuCacheMiB,
           ),
@@ -1534,6 +1542,8 @@ final class _SystemGraphicsPanel extends StatelessWidget {
   final SettingsPanelFilter filter;
   final bool showPerfHud;
   final bool showGpuDriver;
+  final bool showScrollbackLines;
+  final bool showScrollbackLinesCustom;
   final bool showKittyGpuCacheImages;
   final bool showKittyGpuCacheMiB;
 
@@ -1544,6 +1554,8 @@ final class _SystemGraphicsPanel extends StatelessWidget {
     required this.filter,
     required this.showPerfHud,
     required this.showGpuDriver,
+    required this.showScrollbackLines,
+    required this.showScrollbackLinesCustom,
     required this.showKittyGpuCacheImages,
     required this.showKittyGpuCacheMiB,
   });
@@ -1570,6 +1582,31 @@ final class _SystemGraphicsPanel extends StatelessWidget {
             workspace: workspace,
             palette: palette,
             capabilities: capabilities,
+          ),
+        if (showScrollbackLines)
+          _renderSettingRow(
+            'system-scrollback-lines',
+            workspace: workspace,
+            palette: palette,
+            capabilities: capabilities,
+          ),
+        if (showScrollbackLinesCustom)
+          _ScrollbackLinesCustomRow(workspace: workspace, palette: palette),
+        if (showScrollbackLines || showScrollbackLinesCustom)
+          Text(
+            capabilities.hasLocalDesktopShell
+                ? 'Applies live to local shell retention and remote client '
+                      'scrollback cache. Remote session history is controlled '
+                      'by termui_cast --scrollback-lines; new remote shells '
+                      'spawned over authenticated wss:// relays request this '
+                      'limit.'
+                : 'Applies live to the remote client scrollback cache. '
+                      'Remote session history is controlled by '
+                      'termui_cast --scrollback-lines; new remote shells '
+                      'spawned over authenticated wss:// relays request this '
+                      'limit.',
+            key: const ValueKey('settings-scrollback-lines-hint'),
+            style: TextStyle(color: palette.muted, fontSize: 11),
           ),
         if (showKittyGpuCacheImages)
           _renderSettingRow(
@@ -1764,6 +1801,136 @@ final class _ActiveSessionRestartConfirm extends StatelessWidget {
       ],
     );
   }
+}
+
+final class _ScrollbackLinesCustomRow extends StatefulWidget {
+  final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
+
+  const _ScrollbackLinesCustomRow({
+    required this.workspace,
+    required this.palette,
+  });
+
+  @override
+  State<_ScrollbackLinesCustomRow> createState() =>
+      _ScrollbackLinesCustomRowState();
+}
+
+final class _ScrollbackLinesCustomRowState
+    extends State<_ScrollbackLinesCustomRow> {
+  late final TextEditingController _controller;
+  late int _lastSyncedLines;
+  String? _validationError;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastSyncedLines = widget.workspace.effectiveScrollbackLines;
+    _controller = TextEditingController(text: '$_lastSyncedLines');
+  }
+
+  @override
+  void didUpdateWidget(_ScrollbackLinesCustomRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final current = widget.workspace.effectiveScrollbackLines;
+    if (current != _lastSyncedLines) {
+      _lastSyncedLines = current;
+      if (_controller.text.trim() != '$current') {
+        _controller.text = '$current';
+      }
+      _validationError = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  static int? _parseValidLines(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final parsed = int.tryParse(trimmed);
+    if (parsed == null ||
+        parsed < FtermPreferences.minScrollbackLines ||
+        parsed > FtermPreferences.maxScrollbackLines) {
+      return null;
+    }
+    return parsed;
+  }
+
+  void _validateInput(String raw) {
+    final nextError = _parseValidLines(raw) == null
+        ? 'Enter an integer between ${FtermPreferences.minScrollbackLines} '
+              'and ${FtermPreferences.maxScrollbackLines}.'
+        : null;
+    if (nextError != _validationError) {
+      setState(() => _validationError = nextError);
+    }
+  }
+
+  void _commitInput() {
+    final parsed = _parseValidLines(_controller.text);
+    if (parsed == null) {
+      setState(
+        () => _validationError =
+            'Enter an integer between ${FtermPreferences.minScrollbackLines} '
+            'and ${FtermPreferences.maxScrollbackLines}.',
+      );
+      return;
+    }
+    if (_validationError != null) {
+      setState(() => _validationError = null);
+    }
+    _lastSyncedLines = parsed;
+    if (parsed != widget.workspace.effectiveScrollbackLines) {
+      widget.workspace.setScrollbackLines(parsed);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => BlenderPropertyRow(
+    label: 'Custom Lines',
+    palette: widget.palette,
+    control: Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: .center,
+      children: [
+        SizedBox(
+          width: 120,
+          child: TextField(
+            key: const ValueKey('settings-scrollback-lines-input'),
+            controller: _controller,
+            keyboardType: .number,
+            style: TextStyle(color: widget.palette.foreground, fontSize: 11.5),
+            decoration: blenderInputDecoration(
+              palette: widget.palette,
+              hintText:
+                  '${FtermPreferences.minScrollbackLines}–'
+                  '${FtermPreferences.maxScrollbackLines}',
+            ),
+            onChanged: _validateInput,
+            onSubmitted: (_) => _commitInput(),
+          ),
+        ),
+        OutlinedButton(
+          key: const ValueKey('settings-scrollback-lines-apply'),
+          onPressed: _commitInput,
+          child: const Text('Apply'),
+        ),
+      ],
+    ),
+    hint: _validationError == null
+        ? null
+        : Text(
+            _validationError!,
+            key: const ValueKey('settings-scrollback-lines-error'),
+            style: TextStyle(color: widget.palette.danger, fontSize: 10.5),
+          ),
+  );
 }
 
 final class _GpuDriverPreferenceRow extends StatefulWidget {

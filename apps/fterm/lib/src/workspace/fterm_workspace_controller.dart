@@ -366,6 +366,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   CastWorkspaceSettings _workspaceSettings;
   FtermPreferences _preferences;
+  int? _sessionScrollbackOverride;
   RelayCredentials _relayCredentials;
   tui.TerminalBrightness _platformBrightness;
   TerminalColorResolver _colorResolver;
@@ -533,6 +534,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
        _platformBrightness = initialBrightness,
        _workspaceSettings = initialSettings,
        _preferences = initialPreferences,
+       _sessionScrollbackOverride = launchConfig.scrollbackLines?.clamp(
+         FtermPreferences.minScrollbackLines,
+         FtermPreferences.maxScrollbackLines,
+       ),
        _windowBridge =
            automationWindowBridge ?? const UnsupportedAutomationWindowBridge(),
        _lastRestoredWindowGeometry = initialPreferences.lastWindowGeometry
@@ -572,6 +577,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       onAutoRecoveryExhausted: _notifyChromeChanged,
     );
     _syncKittyGpuCacheLimits();
+    _syncScrollbackLimits();
     _relayConnection = RelayConnectionMachine(
       initialWebResumeReconciled:
           localHostDriver.isSupported || initialWebResumeSnapshot.isEmpty,
@@ -1538,7 +1544,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
     SessionId sourceSessionId, {
     ({SplitAxis axis, String targetPaneId})? splitTarget,
   }) {
-    if (_disposed || !repository.requestSpawnSession(sourceSessionId)) {
+    if (_disposed ||
+        !repository.requestSpawnSession(
+          sourceSessionId,
+          maxScrollbackLines: effectiveScrollbackLines,
+        )) {
       return false;
     }
     late final _PendingRemoteSpawn pending;
@@ -4447,6 +4457,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     final fontChanged =
         _preferences.fontFamily != next.fontFamily ||
         _preferences.fontSource != next.fontSource;
+    if (next.scrollbackLines != _preferences.scrollbackLines) {
+      _sessionScrollbackOverride = null;
+    }
     _preferences = next;
     audioController
       ..setMuted(next.audioMuted)
@@ -4454,6 +4467,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _syncClipboardPolicies();
     _syncKittyLocalMediaPolicies();
     _syncKittyGpuCacheLimits();
+    _syncScrollbackLimits();
     if (fontChanged &&
         (fontCatalog.resolvedTerminalFont.displayFamily !=
                 next.effectiveFontFamily ||
@@ -4471,6 +4485,42 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       maxImages: _preferences.effectiveKittyGpuCacheImages,
       maxBytes: _preferences.effectiveKittyGpuCacheBytes,
     );
+  }
+
+  /// Effective primary-screen scrollback line capacity applied to local shells,
+  /// remote client page caches, and eligible remote shell spawns.
+  int get effectiveScrollbackLines =>
+      _sessionScrollbackOverride ?? _preferences.effectiveScrollbackLines;
+
+  /// Updates the persisted scrollback line capacity (clamped to
+  /// `[FtermPreferences.minScrollbackLines, FtermPreferences.maxScrollbackLines]`),
+  /// clearing any startup CLI/environment override and live-syncing open panes.
+  void setScrollbackLines(int lines) {
+    if (_disposed) return;
+    final clamped = lines.clamp(
+      FtermPreferences.minScrollbackLines,
+      FtermPreferences.maxScrollbackLines,
+    );
+    final hadOverride = _sessionScrollbackOverride != null;
+    _sessionScrollbackOverride = null;
+    if (_preferences.scrollbackLines == clamped) {
+      if (hadOverride) {
+        _syncScrollbackLimits();
+        _notifyChromeChanged();
+      }
+      return;
+    }
+    updatePreferences(_preferences.copyWith(scrollbackLines: clamped));
+  }
+
+  void _syncScrollbackLimits() {
+    final maxLines = effectiveScrollbackLines;
+    repository.setMaxScrollbackCachedRows(maxLines);
+    for (final pane in _panes.values) {
+      if (pane.localHost case final ScrollbackConfigurablePaneHost host) {
+        host.setMaxScrollbackLines(maxLines);
+      }
+    }
   }
 
   /// Sets the persisted base terminal font size to [size], clamped to
@@ -4712,6 +4762,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         loginShell: _preferences.loginShell,
         workingDirectory: workingDirectory,
         colorScheme: _platformBrightness,
+        maxScrollbackLines: effectiveScrollbackLines,
         allowLocalKittyMedia: _preferences.kittyTempFileMedium,
         allowLocalKittyFiles: _preferences.kittyFileMedium,
         allowLocalKittyShm: _preferences.kittySharedMemoryMedium,
@@ -4754,6 +4805,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       cachedReleaseTags: _preferences.cachedReleaseTags,
     );
     _lastRestoredWindowGeometry = null;
+    _sessionScrollbackOverride = null;
     _settingsSaver.save(_workspaceSettings);
     _settingsSaver.savePreferences(_preferences);
     _settingsSaver.flush();
@@ -4786,6 +4838,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _syncClipboardPolicies();
     _syncKittyLocalMediaPolicies();
     _syncKittyGpuCacheLimits();
+    _syncScrollbackLimits();
     _syncPaneCliShaderPolicies();
     _syncLatchedAutoColors();
     _fontSelectionSeq++;

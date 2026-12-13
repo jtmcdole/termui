@@ -412,6 +412,51 @@ const List<FtermEnumOption<GpuDriverPreference>> _gpuDriverOptions =
       ),
     ];
 
+const List<FtermEnumOption<int>> _scrollbackLinesOptions = [
+  .new(
+    idSuffix: '0',
+    value: 0,
+    label: 'Off',
+    settingsKey: ValueKey('settings-scrollback-lines-0'),
+    extraKeywords: 'off disabled zero 0',
+  ),
+  .new(
+    idSuffix: '1000',
+    value: 1000,
+    label: '1K',
+    settingsKey: ValueKey('settings-scrollback-lines-1000'),
+    extraKeywords: '1k 1000',
+  ),
+  .new(
+    idSuffix: '5000',
+    value: 5000,
+    label: '5K',
+    settingsKey: ValueKey('settings-scrollback-lines-5000'),
+    extraKeywords: '5k 5000 default',
+  ),
+  .new(
+    idSuffix: '10000',
+    value: 10000,
+    label: '10K',
+    settingsKey: ValueKey('settings-scrollback-lines-10000'),
+    extraKeywords: '10k 10000',
+  ),
+  .new(
+    idSuffix: '50000',
+    value: 50000,
+    label: '50K',
+    settingsKey: ValueKey('settings-scrollback-lines-50000'),
+    extraKeywords: '50k 50000',
+  ),
+  .new(
+    idSuffix: '100000',
+    value: 100000,
+    label: '100K',
+    settingsKey: ValueKey('settings-scrollback-lines-100000'),
+    extraKeywords: '100k 100000 max',
+  ),
+];
+
 // ---------------------------------------------------------------------------
 // Interface settings
 // ---------------------------------------------------------------------------
@@ -1208,6 +1253,40 @@ final FtermEnumSettingDescriptor<GpuDriverPreference> _systemGpuDriver =
       write: (ws, pref) => ws.setGpuDriverPreference(pref),
     );
 
+final FtermEnumSettingDescriptor<int> _systemScrollbackLines = .new(
+  id: 'system-scrollback-lines',
+  paletteIdPrefix: 'system.scrollback_lines',
+  section: .system,
+  panelId: 'system-graphics',
+  panelTitle: 'Graphics & Performance',
+  settingsLabel: 'Scrollback Lines',
+  renderStyle: .segmented,
+  paletteCategory: 'System',
+  paletteTitlePrefix: 'Scrollback Lines',
+  keywords:
+      'scrollback history buffer lines memory retention cache 0 1000 '
+      '5000 10000 50000 100000',
+  icon: Icons.history,
+  visibility: .always,
+  optionsBuilder: (_) => _scrollbackLinesOptions,
+  read: (ws) => ws.effectiveScrollbackLines,
+  write: (ws, lines) => ws.setScrollbackLines(lines),
+);
+
+const FtermCustomSettingDescriptor _systemScrollbackLinesCustom = .new(
+  id: 'system-scrollback-lines-custom',
+  section: .system,
+  panelId: 'system-graphics',
+  panelTitle: 'Graphics & Performance',
+  title: 'Custom Scrollback Lines',
+  keywords:
+      'scrollback history buffer custom numeric line count 0 100000 '
+      'limit memory',
+  visibility: .always,
+  paletteExcludedReason:
+      'Custom numeric scrollback line count edited inline in Settings.',
+);
+
 bool _isPosixDesktop(FtermCapabilityContext ctx) =>
     ctx.isLinuxDesktop || ctx.isMacOsDesktop;
 
@@ -1573,6 +1652,8 @@ final List<FtermDescriptor> allSettingDescriptors =
       // System
       _systemPerfHud,
       _systemGpuDriver,
+      _systemScrollbackLines,
+      _systemScrollbackLinesCustom,
       _systemKittyTempFile,
       _systemKittyFileMedium,
       _systemKittySharedMemory,
@@ -1656,6 +1737,7 @@ final List<FtermDescriptor> paletteSettingsEnumDescriptors =
       _keyboardMetaPolicy,
       _shellPreset,
       _systemGpuDriver,
+      _systemScrollbackLines,
     ]);
 
 final Map<String, FtermDescriptor> _settingDescriptorsById =
