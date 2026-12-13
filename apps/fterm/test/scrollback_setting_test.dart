@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
+import 'package:fterm/src/automation/automation_models.dart';
+import 'package:fterm/src/automation/automation_router.dart';
 import 'package:fterm/src/commands/fterm_capability_context.dart';
 import 'package:fterm/src/commands/settings_descriptors.dart';
 import 'package:fterm/src/desktop_launch_env.dart';
@@ -571,6 +573,93 @@ void main() {
       final windowZero = host.port.scrollbackWindow;
       expect(windowZero.totalLines - windowZero.oldestLine, equals(0));
       expect(pane.scrollOffsetLines, equals(0));
+
+      // Sharing a local pane clamps out-of-range live session scrollback cleanly
+      // into CasterConfig without throwing ArgumentError.
+      router.sessions.values.single.setMaxScrollbackLines(250000);
+      final ch = StreamChannelController<Uint8List>();
+      final registered = Completer<RegisterSessionFrame>();
+      final sub = ch.foreign.stream.listen((raw) {
+        final msg = BufferFrameCodec.decode(raw);
+        if (msg is AuthFrame) {
+          ch.foreign.sink.add(
+            BufferFrameCodec.encode(const AuthAcceptedFrame(role: .caster)),
+          );
+        } else if (msg is RegisterSessionFrame && !registered.isCompleted) {
+          registered.complete(msg);
+        }
+      });
+      addTearDown(() async {
+        await host.stopShare();
+        await sub.cancel();
+        unawaited(ch.foreign.sink.close());
+      });
+      await host.startShare(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+        casterToken: 'caster-tok',
+        title: 'shared-shell',
+        channelOpener: () async => ch.local,
+      );
+      final reg = await registered.future.timeout(const Duration(seconds: 3));
+      expect(reg.title, equals('shared-shell'));
+    });
+
+    test('reloadSettingsFromStorage clears session override only when stored scrollbackLines changes on disk', () async {
+      final storage = _MemStorage();
+      final ws = _buildWorkspace(
+        storage: storage,
+        driver: _FakeLocalDriver(),
+        launchConfig: CastLaunchConfig(
+          serverUri: Uri.parse('wss://relay.example/v1/client'),
+          token: 'secret',
+          scrollbackLines: 25000,
+        ),
+      );
+      addTearDown(ws.dispose);
+      expect(ws.effectiveScrollbackLines, equals(25000));
+
+      // Disk edit to unrelated preference keeps session override active.
+      saveStoredPreferences(
+        storage,
+        const FtermPreferences(audioMuted: true, scrollbackLines: 5000),
+      );
+      expect(ws.reloadSettingsFromStorage(), isTrue);
+      expect(ws.effectiveScrollbackLines, equals(25000));
+
+      // Disk edit to scrollbackLines clears session override and applies new value.
+      saveStoredPreferences(
+        storage,
+        const FtermPreferences(audioMuted: true, scrollbackLines: 18000),
+      );
+      expect(ws.reloadSettingsFromStorage(), isTrue);
+      expect(ws.effectiveScrollbackLines, equals(18000));
+      expect(ws.repository.maxScrollbackCachedRows, equals(18000));
+    });
+
+    test('AutomationRouter POST /v1/tabs/spawn forwards effectiveScrollbackLines into LocalShellConfig', () async {
+      final driver = _FakeLocalDriver();
+      final ws = _buildWorkspace(storage: _MemStorage(), driver: driver);
+      addTearDown(() async {
+        await ws.dispose();
+        await driver.dispose();
+      });
+      ws.setScrollbackLines(33000);
+
+      final router = AutomationRouter(
+        workspace: ws,
+        windowBridge: const UnsupportedAutomationWindowBridge(),
+        readPointerDispatcher: () => null,
+        awaitFrameSettle: () async {},
+      );
+      final res = await router.handleRequest(
+        const AutomationHttpRequest(
+          method: 'POST',
+          path: '/v1/tabs/spawn',
+          body: <String, Object?>{'cwd': '/tmp'},
+        ),
+      );
+      expect(res.statusCode, equals(200));
+      expect(driver.openedConfigs.single.maxScrollbackLines, equals(33000));
     });
 
     test('forwards effectiveScrollbackLines on wss:// remote spawn only when relay advertises allowScrollbackOverride', () async {
@@ -896,6 +985,42 @@ void main() {
         await cmd50k.onExecute!();
         expect(ws.effectiveScrollbackLines, equals(50000));
         expect(ws.repository.maxScrollbackCachedRows, equals(50000));
+      },
+    );
+
+    testWidgets(
+      'clicking Apply persists an active CLI/env startup scrollback override into storage',
+      (tester) async {
+        final storage = _MemStorage();
+        final ws = _buildWorkspace(
+          storage: storage,
+          driver: _FakeLocalDriver(),
+          launchConfig: CastLaunchConfig(
+            serverUri: Uri.parse('wss://relay.example/v1/client'),
+            token: 'secret',
+            scrollbackLines: 25000,
+          ),
+        );
+        addTearDown(ws.dispose);
+        expect(ws.effectiveScrollbackLines, equals(25000));
+        expect(ws.preferences.scrollbackLines, equals(5000));
+
+        await pumpSystemSection(tester, ws: ws, isWeb: false);
+        final applyButton = find.byKey(
+          const ValueKey('settings-scrollback-lines-apply'),
+        );
+        await tester.ensureVisible(applyButton);
+        await tester.tap(applyButton);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+
+        expect(ws.preferences.scrollbackLines, equals(25000));
+        final reloaded = _buildWorkspace(
+          storage: storage,
+          driver: _FakeLocalDriver(),
+        );
+        addTearDown(reloaded.dispose);
+        expect(reloaded.effectiveScrollbackLines, equals(25000));
       },
     );
   });

@@ -4781,7 +4781,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       _storage,
       defaultDockPosition: _workspaceSettings.dockPosition,
     );
+    final previousScrollback = _preferences.scrollbackLines;
     _preferences = loadStoredPreferences(_storage);
+    if (_preferences.scrollbackLines != previousScrollback) {
+      _sessionScrollbackOverride = null;
+    }
     _lastRestoredWindowGeometry = _preferences.lastWindowGeometry?.copyWith(
       maximized: false,
     );
@@ -5009,6 +5013,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
               : null,
           canRead: () => _canPaneReadClipboard(paneId),
         );
+    }
+    if (localHost case final ScrollbackConfigurablePaneHost scrollHost) {
+      scrollHost.setMaxScrollbackLines(effectiveScrollbackLines);
     }
     final isLocalPane = localHost != null;
     final pane = FtermPaneController(

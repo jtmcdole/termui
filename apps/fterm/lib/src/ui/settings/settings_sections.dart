@@ -1885,9 +1885,7 @@ final class _ScrollbackLinesCustomRowState
       setState(() => _validationError = null);
     }
     _lastSyncedLines = parsed;
-    if (parsed != widget.workspace.effectiveScrollbackLines) {
-      widget.workspace.setScrollbackLines(parsed);
-    }
+    widget.workspace.setScrollbackLines(parsed);
   }
 
   @override

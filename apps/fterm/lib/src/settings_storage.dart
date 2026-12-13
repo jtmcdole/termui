@@ -4,7 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart'
-    show EnvironmentOverrides;
+    show BufferFrameCodec, EnvironmentOverrides;
 import 'package:termui_flutter/termui_flutter.dart'
     show
         ShaderAnimationMode,
@@ -469,7 +469,8 @@ final class FtermPreferences {
   static const int minScrollbackLines = 0;
 
   /// Maximum user-configurable scrollback line capacity (`100000`).
-  static const int maxScrollbackLines = 100000;
+  static const int maxScrollbackLines =
+      BufferFrameCodec.maxScrollbackLinesLimit;
 
   /// Default value for [FtermPreferences].
   static const FtermPreferences defaults = FtermPreferences();
