@@ -396,19 +396,19 @@ void main() {
         expect(env.workspace.activeOverlay, equals(FtermOverlay.whatsNew));
         expect(find.text("What's New in v0.3.0"), findsOneWidget);
         expect(
+          find.text('Custom Tab Colors & Auto-Color Tracking'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Zero-Decode Kitty RGB24 & GPU Texture Recycling'),
+          findsOneWidget,
+        );
+        expect(
           find.text('Custom Bundled, System & Google Fonts'),
           findsOneWidget,
         );
         expect(
           find.text('In-App TLS, Custom CA Trust & Live Tokens'),
-          findsOneWidget,
-        );
-        expect(
-          find.text('Linux Desktop Integration, Remote Shells & 16 MP Kitty'),
-          findsOneWidget,
-        );
-        expect(
-          find.text('Companion Binary Upgrades & Downloads'),
           findsOneWidget,
         );
         expect(find.text('VS Code-Style Command Palette'), findsOneWidget);
