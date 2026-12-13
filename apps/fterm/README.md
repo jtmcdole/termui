@@ -197,9 +197,9 @@ Releases use a two-step GitHub Actions pipeline powered by Melos and **GitHub Im
 
 1. If workspace libraries under `packages/` have unreleased changes that `fterm` depends on, run **[Prepare release](../../.github/workflows/release-prepare.yml)** first so Melos versions and tags those packages.
 2. Run **[Prepare fterm release](../../.github/workflows/release-fterm-prepare.yml)** (`Actions -> Prepare fterm release -> Run workflow`):
-   - For a pre-release, set `prerelease: true` (automatic `-dev.N` bump) or pass `manual_version: X.Y.Z-rc.N` with `prerelease: false` (`manual_version` and `prerelease` cannot be combined).
-   - To graduate a pre-release to stable, set `graduate: true` (`prerelease: false`, `manual_version: ''`) to promote `-dev.N` / `-rc.N` to `X.Y.Z`.
-   - For a standard release, leave all inputs at defaults so Melos bumps from Conventional Commits and opens (or updates) a `chore(fterm-release): release fterm vX.Y.Z` pull request against `main`.
+   - For a pre-release, select `mode: prerelease` (automatic `-dev.N` bump) or pass `manual_version: X.Y.Z-rc.N` with `mode: standard` (`manual_version` is only supported in `standard` mode).
+   - To graduate a pre-release to stable, select `mode: graduate` (`manual_version: ''`) to promote `-dev.N` / `-rc.N` to `X.Y.Z`.
+   - For a standard release, leave `mode: standard` and `manual_version: ''` so Melos bumps from Conventional Commits and opens (or updates) a `chore(fterm-release): release fterm vX.Y.Z` pull request against `main`.
 3. Review and merge that pull request into `main`. **[Release fterm](../../.github/workflows/release-fterm.yml)** builds the `macos-arm64`, `linux-x64`, `linux-arm64`, and `windows-x64` archives with `--build-name` (Linux archives are built on `ubuntu-24.04` / `ubuntu-24.04-arm`, requiring glibc 2.39+), uploads them to a draft release, and promotes `--draft=false` so GitHub locks the `fterm-vX.Y.Z` tag and `sha256:` asset digests as immutable. Note that `fterm`'s auto-updater requires `immutable: true` and rejects releases published before repository immutability was enabled (`<= v0.2.2`).
 
 You can also trigger **[Release fterm](../../.github/workflows/release-fterm.yml)** manually via `workflow_dispatch` to cut a draft release or override the version string.
