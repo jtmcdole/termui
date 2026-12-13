@@ -99,9 +99,11 @@ final class CastClientRepository {
   int _priorRxBytes = 0;
   int _priorTxBytes = 0;
   int _nextPortId = 1;
+  int _maxScrollbackCachedRows;
   bool _authenticatedOnTransport = false;
   bool _hasReceivedDirectory = false;
   bool _relaySupportsShaderFrames = false;
+  bool _relayAllowsScrollbackOverride = false;
   bool _fatalAuthError = false;
   bool _protocolMismatchBackoff = false;
   bool _disposed = false;
@@ -121,6 +123,7 @@ final class CastClientRepository {
     Duration protocolMismatchMinDelay = defaultProtocolMismatchMinDelay,
     Duration protocolMismatchMaxDelay = defaultProtocolMismatchMaxDelay,
     Duration scrollbackRequestTimeout = ScrollbackPageCache.requestTimeout,
+    int maxScrollbackCachedRows = ScrollbackPageCache.defaultMaxCachedRows,
   }) : _transport = transport,
        _transportFactory = transportFactory,
        _ownsBus = bus == null,
@@ -131,7 +134,11 @@ final class CastClientRepository {
        _maxReconnectDelay = maxReconnectDelay,
        _protocolMismatchMinDelay = protocolMismatchMinDelay,
        _protocolMismatchMaxDelay = protocolMismatchMaxDelay,
-       _scrollbackRequestTimeout = scrollbackRequestTimeout;
+       _scrollbackRequestTimeout = scrollbackRequestTimeout,
+       _maxScrollbackCachedRows = maxScrollbackCachedRows.clamp(
+         0,
+         BufferFrameCodec.maxScrollbackLinesLimit,
+       );
 
   /// Broadcast stream of inbound [BellFrame] events across subscribed sessions.
   Stream<BellFrame> get bellFrames => _bellFrames.stream;
@@ -163,6 +170,34 @@ final class CastClientRepository {
   /// Whether automatic reconnect is active (enabled and not halted by an auth error).
   bool get willAutoReconnect =>
       enableReconnect && !_fatalAuthError && !_disposed;
+
+  /// Maximum number of primary-screen scrollback rows cached per session
+  /// (`0..BufferFrameCodec.maxScrollbackLinesLimit`).
+  int get maxScrollbackCachedRows => _maxScrollbackCachedRows;
+
+  /// Whether this connection may attach a `maxScrollbackLines` override to
+  /// [SpawnSessionFrame] requests (requires an authenticated `wss://`
+  /// connection and relay advertisement of
+  /// [AuthAcceptedFrame.allowScrollbackOverride]).
+  bool get canOverrideRemoteSpawnScrollback =>
+      _authenticatedOnTransport &&
+      _relayAllowsScrollbackOverride &&
+      _transport.serverUri.scheme == 'wss';
+
+  /// Updates the per-session scrollback cache row limit for all attached and
+  /// future [SessionSlot]s, evicting excess cached pages and trimming decoded
+  /// scrollback caches immediately.
+  void setMaxScrollbackCachedRows(int maxRows) {
+    final next = maxRows.clamp(0, BufferFrameCodec.maxScrollbackLinesLimit);
+    if (next == _maxScrollbackCachedRows) return;
+    _maxScrollbackCachedRows = next;
+    for (final group in _attachedPortGroups.values) {
+      group.slot.setMaxScrollbackCachedRows(next);
+      for (final port in group.ports) {
+        port.trimDecodedScrollbackCache();
+      }
+    }
+  }
 
   /// Connects [transport] and begins publishing frames onto [bus].
   ///
@@ -268,24 +303,30 @@ final class CastClientRepository {
 
   void _onTransportMessage(CastMessage message) {
     if (_disposed) return;
-    if (message case AuthAcceptedFrame(:final shaderFrames)) {
+    if (message case AuthAcceptedFrame(
+      :final shaderFrames,
+      :final allowScrollbackOverride,
+    )) {
       _reconnectAttempt = 0;
       _fatalAuthError = false;
       _protocolMismatchBackoff = false;
       _authenticatedOnTransport = true;
       _relaySupportsShaderFrames = shaderFrames;
+      _relayAllowsScrollbackOverride = allowScrollbackOverride;
     } else if (message case ErrorFrame(:final code, :final message)) {
       if (isFatalAuthErrorCode(code)) {
         _fatalAuthError = true;
         _protocolMismatchBackoff = false;
         _authenticatedOnTransport = false;
         _relaySupportsShaderFrames = false;
+        _relayAllowsScrollbackOverride = false;
         _reconnectTimer?.cancel();
         _reconnectTimer = null;
       } else if (code == WsClientTransport.protocolMismatchErrorCode) {
         _protocolMismatchBackoff = true;
         _authenticatedOnTransport = false;
         _relaySupportsShaderFrames = false;
+        _relayAllowsScrollbackOverride = false;
         onConnectError?.call(ProtocolFormatException(message));
       }
     }
@@ -497,7 +538,11 @@ final class CastClientRepository {
   /// received a [SessionDirectoryFrame] for the current connection, and
   /// [sessionId] appears in that directory with [SessionSummary.allowSpawn]
   /// enabled. Returns `false` without sending any frame otherwise.
-  bool requestSpawnSession(SessionId sessionId) {
+  ///
+  /// When [maxScrollbackLines] is provided and [canOverrideRemoteSpawnScrollback]
+  /// is `true`, attaches the clamped scrollback override (`0..100000`) to the
+  /// outgoing [SpawnSessionFrame]; otherwise omits the override.
+  bool requestSpawnSession(SessionId sessionId, {int? maxScrollbackLines}) {
     if (_disposed ||
         !_authenticatedOnTransport ||
         !_hasReceivedDirectory ||
@@ -505,7 +550,16 @@ final class CastClientRepository {
         !(_latestDirectorySummaries[sessionId]?.allowSpawn ?? false)) {
       return false;
     }
-    _transport.send(SpawnSessionFrame(sessionId: sessionId));
+    final overrideLines =
+        maxScrollbackLines != null && canOverrideRemoteSpawnScrollback
+        ? maxScrollbackLines.clamp(0, BufferFrameCodec.maxScrollbackLinesLimit)
+        : null;
+    _transport.send(
+      SpawnSessionFrame(
+        sessionId: sessionId,
+        maxScrollbackLines: overrideLines,
+      ),
+    );
     return true;
   }
 
@@ -553,6 +607,7 @@ final class CastClientRepository {
       id: sessionId,
       clock: _clock,
       requestTimeout: _scrollbackRequestTimeout,
+      maxScrollbackCachedRows: _maxScrollbackCachedRows,
       onVisualChange: () => _dispatchVisualChange(group),
       onClearSelection: () => group.slot.selectionController.clearSelection(),
       onRequestKeyframe: () => requestKeyframe(sessionId),
@@ -660,6 +715,7 @@ final class CastClientRepository {
     _authenticatedOnTransport = false;
     _hasReceivedDirectory = false;
     _relaySupportsShaderFrames = false;
+    _relayAllowsScrollbackOverride = false;
     for (final group in _attachedPortGroups.values) {
       group.subscribedOnTransport = false;
       group.subscribedWithShaderFrames = false;

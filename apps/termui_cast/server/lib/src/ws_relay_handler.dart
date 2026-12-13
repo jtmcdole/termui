@@ -36,6 +36,9 @@ final class WsRelayHandler {
   /// Whether this relay advertises and forwards capability-negotiated `0x1C` shader frames.
   final bool enableShaderFrames;
 
+  /// Whether `/v1/client` trusts upstream perimeter authentication in place of a bearer token.
+  final bool trustProxyClientAuth;
+
   /// Optional diagnostic log callback for defensive error reporting.
   final void Function(String message)? onLog;
 
@@ -50,6 +53,7 @@ final class WsRelayHandler {
     this.maxPendingAuth = defaultMaxPendingAuth,
     this.maxTotalPeers = defaultMaxTotalPeers,
     this.enableShaderFrames = true,
+    this.trustProxyClientAuth = false,
     this.onLog,
   }) : _authenticator = authenticator;
 
@@ -90,11 +94,20 @@ final class WsRelayHandler {
   }
 
   /// Attaches an incoming client viewer binary frame channel.
+  ///
+  /// [isTransportSecure] indicates whether the WebSocket arrived over TLS
+  /// (either in-app `wss://` or a trusted HTTPS reverse proxy).
   void attachClientChannel(
     StreamChannel<Uint8List> channel, {
     Future<void> Function(int code, String reason)? closeWithCode,
+    bool isTransportSecure = false,
   }) {
-    _attachPeer(role: .client, channel: channel, closeWithCode: closeWithCode);
+    _attachPeer(
+      role: .client,
+      channel: channel,
+      closeWithCode: closeWithCode,
+      isTransportSecure: isTransportSecure,
+    );
   }
 
   /// Replaces the active bearer-token policy with [next] and immediately
@@ -124,6 +137,7 @@ final class WsRelayHandler {
     required CastRole role,
     required StreamChannel<Uint8List> channel,
     required Future<void> Function(int code, String reason)? closeWithCode,
+    bool isTransportSecure = false,
   }) {
     _evictOldestPendingAuthIfNeeded();
     late final _RelayPeerSession session;
@@ -135,6 +149,8 @@ final class WsRelayHandler {
       getAuthenticator: () => _authenticator,
       authTimeout: authTimeout,
       enableShaderFrames: enableShaderFrames,
+      trustProxyClientAuth: trustProxyClientAuth,
+      isTransportSecure: isTransportSecure,
       onLog: onLog,
       onTerminated: () => _sessions.remove(session),
     );
@@ -167,6 +183,8 @@ final class _RelayPeerSession {
   final TokenAuthenticator Function() getAuthenticator;
   final Duration authTimeout;
   final bool enableShaderFrames;
+  final bool trustProxyClientAuth;
+  final bool isTransportSecure;
   final void Function(String message)? onLog;
   final void Function() onTerminated;
 
@@ -192,6 +210,8 @@ final class _RelayPeerSession {
     required this.getAuthenticator,
     required this.authTimeout,
     required this.enableShaderFrames,
+    required this.trustProxyClientAuth,
+    required this.isTransportSecure,
     required this.onLog,
     required this.onTerminated,
   });
@@ -274,11 +294,11 @@ final class _RelayPeerSession {
         _peerProtocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
         enableShaderFrames &&
         _peerSupportsShaderFrames;
-    final accepted = AuthAcceptedFrame(
-      role: role,
-      shaderFrames: negotiatedShaderFrames,
-    );
     if (role == .caster) {
+      final accepted = AuthAcceptedFrame(
+        role: role,
+        shaderFrames: negotiatedShaderFrames,
+      );
       _casterPeer = registry.registerCasterPeer(
         sink: channel.sink,
         closeWithCode: closeWithCode,
@@ -286,12 +306,27 @@ final class _RelayPeerSession {
         supportsShaderFrames: negotiatedShaderFrames,
       )..sendMessage(accepted);
     } else {
+      final isPeerAuthenticated =
+          (_authMatch != null && !_authMatch!.isUnrestricted) ||
+          trustProxyClientAuth;
+      final canOverrideSpawnScrollback =
+          isTransportSecure && isPeerAuthenticated;
+      final negotiatedScrollbackOverride =
+          _peerProtocolVersion >=
+              BufferFrameCodec.spawnScrollbackProtocolVersion &&
+          canOverrideSpawnScrollback;
+      final accepted = AuthAcceptedFrame(
+        role: role,
+        shaderFrames: negotiatedShaderFrames,
+        allowScrollbackOverride: negotiatedScrollbackOverride,
+      );
       _clientPeer =
           registry.registerClientPeer(
               sink: channel.sink,
               closeWithCode: closeWithCode,
               protocolVersion: _peerProtocolVersion,
               supportsShaderFrames: negotiatedShaderFrames,
+              canOverrideSpawnScrollback: canOverrideSpawnScrollback,
             )
             ..sendMessage(accepted)
             ..sendMessage(SessionDirectoryFrame(sessions: registry.sessions));

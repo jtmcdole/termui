@@ -17,8 +17,8 @@ final class ScrollbackPageCache {
   /// Number of virtual scrollback lines per cached page (`128`).
   static const int pageSize = ScrollbackChunkFrame.maxChunkRows;
 
-  /// Maximum number of scrollback rows retained per session (`2048`).
-  static const int maxCachedRows = 2048;
+  /// Default maximum number of scrollback rows retained per session (`2048`).
+  static const int defaultMaxCachedRows = 2048;
 
   /// Maximum concurrent in-flight [RequestScrollbackFrame]s per session.
   static const int maxInFlight = 2;
@@ -36,18 +36,40 @@ final class ScrollbackPageCache {
   int _totalLines = 0;
   int _nextRequestId = 1;
   int _cachedRowCount = 0;
+  int _maxCachedRows;
 
   final LinkedHashMap<int, Map<int, EncodedScrollbackRow>> _pages =
       LinkedHashMap<int, Map<int, EncodedScrollbackRow>>();
   final Map<int, _PendingScrollbackFetch> _inFlight = {};
 
-  /// Creates a page cache using [clock] and [requestTimeout] for in-flight
-  /// request timeouts.
+  /// Creates a page cache using [clock], [requestTimeout], and [maxCachedRows]
+  /// (clamped to `0..BufferFrameCodec.maxScrollbackLinesLimit`).
   ScrollbackPageCache({
     Clock? clock,
     Duration requestTimeout = ScrollbackPageCache.requestTimeout,
+    int maxCachedRows = defaultMaxCachedRows,
   }) : _clock = clock ?? _zoneClock,
-       _requestTimeout = requestTimeout;
+       _requestTimeout = requestTimeout,
+       _maxCachedRows = maxCachedRows.clamp(
+         0,
+         BufferFrameCodec.maxScrollbackLinesLimit,
+       );
+
+  /// Maximum number of scrollback rows retained by this cache (`0..100000`).
+  int get maxCachedRows => _maxCachedRows;
+
+  /// Updates the maximum number of retained scrollback rows (clamped to
+  /// `0..BufferFrameCodec.maxScrollbackLinesLimit`) and immediately evicts
+  /// the oldest LRU pages if the cache exceeds the new limit.
+  void setMaxCachedRows(int value) {
+    final next = value.clamp(0, BufferFrameCodec.maxScrollbackLinesLimit);
+    if (next == _maxCachedRows) return;
+    _maxCachedRows = next;
+    if (next == 0) {
+      _inFlight.clear();
+    }
+    _evictOldestPagesIfNeeded();
+  }
 
   /// Current authoritative `clearSeq` generation of cached rows.
   int get clearSeq => _clearSeq;
@@ -157,9 +179,18 @@ final class ScrollbackPageCache {
   bool ingestChunk(ScrollbackChunkFrame chunk) {
     final pending = _inFlight.remove(chunk.requestId);
     if (chunk.clearSeq != _clearSeq) return false;
+    var advancedOldest = false;
     if (pending != null && chunk.startLine > pending.startLine) {
+      final prevOldest = _oldestLine;
       _oldestLine = max(_oldestLine, chunk.startLine);
-      _pruneEvictedLines();
+      if (_oldestLine > prevOldest) {
+        _pruneEvictedLines();
+        advancedOldest = true;
+      }
+    }
+    if (_maxCachedRows == 0) {
+      _evictOldestPagesIfNeeded();
+      return advancedOldest;
     }
     for (var i = 0; i < chunk.rows.length; i++) {
       final line = chunk.startLine + i;
@@ -179,11 +210,15 @@ final class ScrollbackPageCache {
   }) {
     final now = _clock.now();
     _inFlight.removeWhere((_, req) => !now.isBefore(req.expiresAt));
-    if (_inFlight.length >= maxInFlight) return const [];
-    final clampedStart = max(_oldestLine, startLine);
+    if (_maxCachedRows == 0 || _inFlight.length >= maxInFlight) return const [];
     final clampedEnd = min(_totalLines, endLine);
+    final clampedStart = max(
+      max(_oldestLine, startLine),
+      clampedEnd - _maxCachedRows,
+    );
     if (clampedStart >= clampedEnd) return const [];
 
+    final chunkCap = min(pageSize, _maxCachedRows);
     final frames = <RequestScrollbackFrame>[];
     var cursor = clampedStart;
     while (cursor < clampedEnd && _inFlight.length < maxInFlight) {
@@ -192,7 +227,7 @@ final class ScrollbackPageCache {
         continue;
       }
       final gapStart = cursor;
-      final limit = min(clampedEnd, gapStart + pageSize);
+      final limit = min(clampedEnd, gapStart + chunkCap);
       while (cursor < limit && !_isCoveredOrInFlight(cursor)) {
         cursor++;
       }
@@ -278,10 +313,25 @@ final class ScrollbackPageCache {
   }
 
   void _evictOldestPagesIfNeeded() {
-    while (_cachedRowCount > maxCachedRows && _pages.isNotEmpty) {
+    if (_maxCachedRows <= 0) {
+      _pages.clear();
+      _cachedRowCount = 0;
+      return;
+    }
+    while (_cachedRowCount > _maxCachedRows && _pages.isNotEmpty) {
       final oldestKey = _pages.keys.first;
-      final removed = _pages.remove(oldestKey);
-      if (removed != null) _cachedRowCount -= removed.length;
+      final oldestPage = _pages[oldestKey]!;
+      final excess = _cachedRowCount - _maxCachedRows;
+      if (oldestPage.length <= excess) {
+        _pages.remove(oldestKey);
+        _cachedRowCount -= oldestPage.length;
+      } else {
+        final sortedRows = oldestPage.keys.toList(growable: false)..sort();
+        for (var i = 0; i < excess; i++) {
+          oldestPage.remove(sortedRows[i]);
+        }
+        _cachedRowCount -= excess;
+      }
     }
   }
 }

@@ -154,6 +154,7 @@ final class SessionRegistry {
     Future<void> Function(int code, String reason)? closeWithCode,
     int protocolVersion = BufferFrameCodec.protocolVersion,
     bool? supportsShaderFrames,
+    bool canOverrideSpawnScrollback = false,
   }) {
     if (!BufferFrameCodec.isSupportedProtocolVersion(protocolVersion)) {
       throw UnsupportedProtocolVersionException(protocolVersion);
@@ -173,6 +174,7 @@ final class SessionRegistry {
       pump,
       protocolVersion: protocolVersion,
       supportsShaderFrames: resolvedShaderFrames,
+      canOverrideSpawnScrollback: canOverrideSpawnScrollback,
     );
     _clients.add(peer);
     pump.start();
@@ -393,7 +395,15 @@ final class SessionRegistry {
     }
     if (!_rejectIfCasterPressured(client, session, 'spawn')) return false;
     if (!_consumeSpawnQuotaOrReject(client)) return false;
-    session.caster.sendMessage(frame);
+    final shouldStripScrollback =
+        frame.maxScrollbackLines != null &&
+        (!client.canOverrideSpawnScrollback ||
+            session.caster.protocolVersion <
+                BufferFrameCodec.spawnScrollbackProtocolVersion);
+    final forwardedFrame = shouldStripScrollback
+        ? SpawnSessionFrame(sessionId: frame.sessionId)
+        : frame;
+    session.caster.sendMessage(forwardedFrame);
     return true;
   }
 
@@ -1559,11 +1569,15 @@ final class CasterPeer {
 final class ClientPeer {
   final _BoundedPeerPump _pump;
 
-  /// Negotiated binary wire protocol version (`9` or `10`) for this client.
+  /// Negotiated binary wire protocol version (`11` or `12`) for this client.
   final int protocolVersion;
 
   /// Whether this client negotiated `0x1C` shader frame support.
   final bool supportsShaderFrames;
+
+  /// Whether this client is authorized (secure transport + authenticated) to
+  /// attach a `maxScrollbackLines` override to [SpawnSessionFrame].
+  final bool canOverrideSpawnScrollback;
 
   final Set<SessionId> _subscriptions = {};
   final Map<SessionId, int> _inFlightScrollback = {};
@@ -1575,6 +1589,7 @@ final class ClientPeer {
     this._pump, {
     required this.protocolVersion,
     required this.supportsShaderFrames,
+    this.canOverrideSpawnScrollback = false,
   });
 
   bool _drainAndCheckOutboundPressure() => _pump.drainAndCheckHighWaterMark();

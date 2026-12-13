@@ -257,6 +257,10 @@ final class ServerConfig {
     return reqHost.port != null ? parsed.port == reqHost.port : !parsed.hasPort;
   }
 
+  /// Returns whether an `X-Forwarded-Proto` header indicates an upstream HTTPS
+  /// connection (first comma-separated value equals `https`, case-insensitively).
+  bool isHttpsForwardedProto(String? header) => _isHttpsForwardedProto(header);
+
   /// Validates and canonicalizes an optional subpath mount prefix (`''` for
   /// root, or `/prefix` without a trailing slash), rejecting empty segments,
   /// traversal segments, HTML-special characters, or `/v1` collisions.

@@ -116,6 +116,7 @@ const int _kittyRemovalFlagClearAll = 0x01;
 const int _kittyRemovalFlagsMask = _kittyRemovalFlagClearAll;
 
 const int _capFlagShaderFrames = 0x01;
+const int _capFlagScrollbackOverride = 0x02;
 const int _registerFlagAllowSpawn = 0x01;
 
 const int _shaderKindDefine = 0;
@@ -255,10 +256,10 @@ SessionTitleValidation validateSessionTitle(String input) {
 /// Binary wire codec for [CastMessage] frames and 1D [Buffer] delta application.
 abstract final class BufferFrameCodec {
   /// Current binary wire protocol version byte.
-  static const int protocolVersion = 11;
+  static const int protocolVersion = 12;
 
   /// Legacy binary wire protocol version byte supported for backwards-compatible peers.
-  static const int legacyProtocolVersion = 10;
+  static const int legacyProtocolVersion = 11;
 
   /// Minimum binary wire protocol version supporting shaders (`0x1C`),
   /// capability flags (`shaderFrames`), and remote spawn (`0x1D`, `allowSpawn`).
@@ -270,6 +271,14 @@ abstract final class BufferFrameCodec {
   /// Lowest wire protocol version supporting native `format=24` RGB24 Kitty
   /// payloads and `SubscriberCountFrame.allowRgb24Kitty` (`11`).
   static const int rgb24KittyProtocolVersion = 11;
+
+  /// Lowest wire protocol version supporting capability-negotiated
+  /// [AuthAcceptedFrame.allowScrollbackOverride] and optional
+  /// [SpawnSessionFrame.maxScrollbackLines] (`12`).
+  static const int spawnScrollbackProtocolVersion = 12;
+
+  /// Maximum allowed per-session scrollback override in [SpawnSessionFrame.maxScrollbackLines].
+  static const int maxScrollbackLinesLimit = 100000;
 
   /// Returns `true` when [version] is either [protocolVersion] or [legacyProtocolVersion].
   static bool isSupportedProtocolVersion(int version) =>
@@ -382,8 +391,8 @@ abstract final class BufferFrameCodec {
 
   /// Encodes [message] into a discrete binary WebSocket frame using [protocolVersion].
   ///
-  /// Defaults to [BufferFrameCodec.protocolVersion] (`10`). Pass
-  /// [legacyProtocolVersion] (`9`) when targeting legacy v9 peers.
+  /// Defaults to [BufferFrameCodec.protocolVersion] (`12`). Pass
+  /// [legacyProtocolVersion] (`11`) when targeting legacy v11 peers.
   static Uint8List encode(
     CastMessage message, {
     int protocolVersion = BufferFrameCodec.protocolVersion,
@@ -491,11 +500,13 @@ abstract final class BufferFrameCodec {
       case ShaderFrame frame:
         _requireV9Frame(protocolVersion, 'ShaderFrame');
         _encodeShaderFrame(writer, frame);
-      case SpawnSessionFrame(:final sessionId):
-        _requireV9Frame(protocolVersion, 'SpawnSessionFrame');
-        writer
-          ..writeUint8(_tagSpawnSession)
-          ..writeSessionId(sessionId);
+      case SpawnSessionFrame(:final sessionId, :final maxScrollbackLines):
+        _encodeSpawnSession(
+          writer,
+          sessionId,
+          maxScrollbackLines: maxScrollbackLines,
+          protocolVersion: protocolVersion,
+        );
       case KittyStateFrame frame:
         _requireKittyStateFrame(protocolVersion, 'KittyStateFrame');
         _encodeKittyStateFrame(writer, frame);
@@ -523,7 +534,7 @@ abstract final class BufferFrameCodec {
   ///
   /// When [expectedProtocolVersion] is provided, rejects frames whose leading
   /// wire-version byte does not match it. Otherwise accepts both
-  /// [protocolVersion] (`10`) and [legacyProtocolVersion] (`9`).
+  /// [protocolVersion] (`12`) and [legacyProtocolVersion] (`11`).
   static CastMessage decode(Uint8List frame, {int? expectedProtocolVersion}) =>
       _traceCodecSpan(
         _traceDecodeId,
@@ -3242,9 +3253,17 @@ void _encodeAuthAccepted(
   writer
     ..writeUint8(_tagAuthAccepted)
     ..writeUint8(_encodeRole(frame.role));
+  var flags = 0;
   if (protocolVersion >= BufferFrameCodec.shaderProtocolVersion &&
       frame.shaderFrames) {
-    writer.writeUint8(_capFlagShaderFrames);
+    flags |= _capFlagShaderFrames;
+  }
+  if (protocolVersion >= BufferFrameCodec.spawnScrollbackProtocolVersion &&
+      frame.allowScrollbackOverride) {
+    flags |= _capFlagScrollbackOverride;
+  }
+  if (flags != 0) {
+    writer.writeUint8(flags);
   }
 }
 
@@ -3287,12 +3306,52 @@ ShaderFrame _decodeShaderFrameForVersion(
   return _decodeShaderFrame(reader);
 }
 
+void _encodeSpawnSession(
+  _FrameWriter writer,
+  SessionId sessionId, {
+  required int? maxScrollbackLines,
+  required int protocolVersion,
+}) {
+  _requireV9Frame(protocolVersion, 'SpawnSessionFrame');
+  if (maxScrollbackLines != null &&
+      (maxScrollbackLines < 0 ||
+          maxScrollbackLines > BufferFrameCodec.maxScrollbackLinesLimit)) {
+    throw ProtocolFormatException(
+      'SpawnSessionFrame maxScrollbackLines out of range '
+      '(0..${BufferFrameCodec.maxScrollbackLinesLimit}): $maxScrollbackLines',
+    );
+  }
+  writer
+    ..writeUint8(_tagSpawnSession)
+    ..writeSessionId(sessionId);
+  if (protocolVersion >= BufferFrameCodec.spawnScrollbackProtocolVersion &&
+      maxScrollbackLines != null) {
+    writer.writeUint32(maxScrollbackLines);
+  }
+}
+
 SpawnSessionFrame _decodeSpawnSessionForVersion(
   _FrameReader reader,
   int protocolVersion,
 ) {
   _requireV9Frame(protocolVersion, 'SpawnSessionFrame');
-  return SpawnSessionFrame(sessionId: reader.readSessionId());
+  final sessionId = reader.readSessionId();
+  int? maxScrollbackLines;
+  if (protocolVersion >= BufferFrameCodec.spawnScrollbackProtocolVersion &&
+      !reader.isAtEnd) {
+    final value = reader.readUint32();
+    if (value > BufferFrameCodec.maxScrollbackLinesLimit) {
+      throw ProtocolFormatException(
+        'SpawnSessionFrame maxScrollbackLines exceeds '
+        '${BufferFrameCodec.maxScrollbackLinesLimit}: $value',
+      );
+    }
+    maxScrollbackLines = value;
+  }
+  return SpawnSessionFrame(
+    sessionId: sessionId,
+    maxScrollbackLines: maxScrollbackLines,
+  );
 }
 
 KittyStateFrame _decodeKittyStateFrameForVersion(
@@ -3367,12 +3426,21 @@ AuthAcceptedFrame _decodeAuthAccepted(
   required int protocolVersion,
 }) {
   final role = _decodeRole(reader.readUint8());
+  final allowedMask =
+      protocolVersion >= BufferFrameCodec.spawnScrollbackProtocolVersion
+      ? _capFlagShaderFrames | _capFlagScrollbackOverride
+      : _capFlagShaderFrames;
   final capFlags = protocolVersion >= BufferFrameCodec.shaderProtocolVersion
-      ? _readOptionalCapFlags(reader, 'AuthAcceptedFrame')
+      ? _readOptionalCapFlags(
+          reader,
+          'AuthAcceptedFrame',
+          allowedMask: allowedMask,
+        )
       : 0;
   return AuthAcceptedFrame(
     role: role,
     shaderFrames: (capFlags & _capFlagShaderFrames) != 0,
+    allowScrollbackOverride: (capFlags & _capFlagScrollbackOverride) != 0,
   );
 }
 
@@ -3395,10 +3463,14 @@ SubscribeSessionFrame _decodeSubscribe(
   );
 }
 
-int _readOptionalCapFlags(_FrameReader reader, String frameName) {
+int _readOptionalCapFlags(
+  _FrameReader reader,
+  String frameName, {
+  int allowedMask = _capFlagShaderFrames,
+}) {
   if (reader.isAtEnd) return 0;
   final capFlags = reader.readUint8();
-  if ((capFlags & ~_capFlagShaderFrames) != 0) {
+  if ((capFlags & ~allowedMask) != 0) {
     throw ProtocolFormatException(
       'Invalid $frameName capability flags byte: $capFlags',
     );

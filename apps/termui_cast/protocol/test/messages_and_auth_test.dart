@@ -1115,21 +1115,21 @@ void main() {
     test(
       'decodes legacy, old, and future ErrorFrames and rejects invalid frames',
       () {
-        final v11Bytes = BufferFrameCodec.encode(
+        final v12Bytes = BufferFrameCodec.encode(
           const ErrorFrame(
             code: 'bad_auth',
-            message: 'Unsupported wire version: 11',
+            message: 'Unsupported wire version: 12',
           ),
         );
-        for (final version in [8, BufferFrameCodec.legacyProtocolVersion, 12]) {
-          final mutated = Uint8List.fromList(v11Bytes)..[0] = version;
+        for (final version in [8, BufferFrameCodec.legacyProtocolVersion, 13]) {
+          final mutated = Uint8List.fromList(v12Bytes)..[0] = version;
           final decoded = BufferFrameCodec.tryDecodeErrorFrameAnyVersion(
             mutated,
           );
           check(decoded).isNotNull();
           check(decoded!.protocolVersion).equals(version);
           check(decoded.error.code).equals('bad_auth');
-          check(decoded.error.message).equals('Unsupported wire version: 11');
+          check(decoded.error.message).equals('Unsupported wire version: 12');
         }
 
         // Non-ErrorFrame tag returns null.
@@ -1151,7 +1151,7 @@ void main() {
         ).isNull;
         check(
           BufferFrameCodec.tryDecodeErrorFrameAnyVersion(
-            Uint8List.fromList([...v11Bytes, 0x00]),
+            Uint8List.fromList([...v12Bytes, 0x00]),
           ),
         ).isNull;
         final badUtf8 = Uint8List.fromList([10, 0x0E, 0, 1, 0xFF, 0, 0]);

@@ -198,6 +198,7 @@ final class RemoteTerminalPort implements TerminalPort {
       <int, ScrollbackLine>{};
   int _decodedCacheClearSeq = -1;
   int _decodedCacheWidth = -1;
+  int _decodedCacheOldestLine = 0;
 
   /// Policy governing inbound remote `OSC 52` clipboard writes on this port.
   Osc52ClipboardPolicy clipboardPolicy = .allowFocused;
@@ -475,26 +476,31 @@ final class RemoteTerminalPort implements TerminalPort {
     if (!_disposed && _slot.state == .synchronized) {
       _slot.prefetchScrollbackForRange(startLine, startLine + count);
     }
-    final fallbackWidth = max(1, cols);
-    final clearSeq = _slot.scrollbackCache.clearSeq;
-    if (_decodedCacheClearSeq != clearSeq ||
-        _decodedCacheWidth != fallbackWidth) {
+    final cache = _slot.scrollbackCache;
+    final maxCached = cache.maxCachedRows;
+    if (maxCached <= 0) {
       _decodedScrollbackCache.clear();
-      _decodedCacheClearSeq = clearSeq;
-      _decodedCacheWidth = fallbackWidth;
-    } else if (_decodedScrollbackCache.length >
-        ScrollbackPageCache.maxCachedRows) {
-      _decodedScrollbackCache.clear();
+      return List<ScrollbackLine?>.filled(count, null, growable: false);
     }
+    final fallbackWidth = max(1, cols);
+    final oldestLine = cache.oldestLine;
+    final totalLines = cache.totalLines;
+    _syncDecodedScrollbackCache(
+      clearSeq: cache.clearSeq,
+      fallbackWidth: fallbackWidth,
+      oldestLine: oldestLine,
+      maxCached: maxCached,
+    );
     final result = List<ScrollbackLine?>.filled(count, null, growable: false);
     for (var i = 0; i < count; i++) {
       final lineIdx = startLine + i;
+      if (lineIdx < oldestLine || lineIdx >= totalLines) continue;
       final cached = _decodedScrollbackCache[lineIdx];
       if (cached != null) {
         result[i] = cached;
         continue;
       }
-      final encoded = _slot.scrollbackCache.rowAt(lineIdx);
+      final encoded = cache.rowAt(lineIdx);
       if (encoded != null) {
         final decoded = _decodeScrollbackRow(encoded, fallbackWidth);
         _decodedScrollbackCache[lineIdx] = decoded;
@@ -502,6 +508,38 @@ final class RemoteTerminalPort implements TerminalPort {
       }
     }
     return result;
+  }
+
+  void _syncDecodedScrollbackCache({
+    required int clearSeq,
+    required int fallbackWidth,
+    required int oldestLine,
+    required int maxCached,
+  }) {
+    if (_decodedCacheClearSeq != clearSeq ||
+        _decodedCacheWidth != fallbackWidth ||
+        oldestLine < _decodedCacheOldestLine ||
+        _decodedScrollbackCache.length > maxCached) {
+      _decodedScrollbackCache.clear();
+      _decodedCacheClearSeq = clearSeq;
+      _decodedCacheWidth = fallbackWidth;
+      _decodedCacheOldestLine = oldestLine;
+      return;
+    }
+    if (oldestLine > _decodedCacheOldestLine) {
+      _decodedScrollbackCache.removeWhere((line, _) => line < oldestLine);
+      _decodedCacheOldestLine = oldestLine;
+    }
+  }
+
+  /// Clears cached decoded [ScrollbackLine] entries when the cache exceeds the
+  /// slot's configured row limit or when scrollback caching is disabled (`0`).
+  @internal
+  void trimDecodedScrollbackCache() {
+    final maxCached = _slot.scrollbackCache.maxCachedRows;
+    if (maxCached <= 0 || _decodedScrollbackCache.length > maxCached) {
+      _decodedScrollbackCache.clear();
+    }
   }
 
   @override
