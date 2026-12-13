@@ -309,7 +309,9 @@ final class CastClientRepository {
   void _scheduleReconnect() {
     if (_disposed || _fatalAuthError || _reconnectTimer != null) return;
     _reconnectAttempt++;
-    final delay = _protocolMismatchBackoff
+    final useProtocolMismatchBackoff = _protocolMismatchBackoff;
+    _protocolMismatchBackoff = false;
+    final delay = useProtocolMismatchBackoff
         ? _nextProtocolMismatchBackoffDelay()
         : _nextReconnectDelay();
 

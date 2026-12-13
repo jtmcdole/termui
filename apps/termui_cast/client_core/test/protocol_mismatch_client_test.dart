@@ -9,6 +9,8 @@ import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:test/test.dart';
 
+const int _currentWireVersion = BufferFrameCodec.protocolVersion;
+
 Uint8List _encodeErrorWithVersion(
   int version, {
   required String code,
@@ -51,7 +53,7 @@ void main() {
         final v10Error = _encodeErrorWithVersion(
           10,
           code: 'bad_auth',
-          message: 'Unsupported wire version: 11',
+          message: 'Unsupported wire version: $_currentWireVersion',
         );
         channels.last.local.sink.add(v10Error);
         await Future<void>.delayed(Duration.zero);
@@ -60,14 +62,17 @@ void main() {
         check(transport.rxBytes).equals(v10Error.length);
         check(disconnects).equals(1);
         check(messages).length.equals(1);
-        check(messages.single).equals(
-          const ErrorFrame(
-            code: WsClientTransport.protocolMismatchErrorCode,
-            message:
-                'Relay protocol mismatch (server v10, '
-                'client v${BufferFrameCodec.protocolVersion}): '
-                'Unsupported wire version: 11',
-          ),
+        check(messages.single).isA<ErrorFrame>().which(
+          .it()
+            ..has(
+              'code',
+              (e) => e.code,
+            ).equals(WsClientTransport.protocolMismatchErrorCode)
+            ..has('message', (e) => e.message).equals(
+              'Relay protocol mismatch (server v10, '
+              'client v$_currentWireVersion): '
+              'Unsupported wire version: $_currentWireVersion',
+            ),
         );
 
         // 2. Server v9 sends a non-ErrorFrame (e.g. AuthAcceptedFrame with version 9).
@@ -81,13 +86,16 @@ void main() {
         check(transport.isConnected).isFalse;
         check(disconnects).equals(2);
         check(messages).length.equals(2);
-        check(messages.last).equals(
-          const ErrorFrame(
-            code: WsClientTransport.protocolMismatchErrorCode,
-            message:
-                'Relay protocol mismatch (server v9, '
-                'client v${BufferFrameCodec.protocolVersion}).',
-          ),
+        check(messages.last).isA<ErrorFrame>().which(
+          .it()
+            ..has(
+              'code',
+              (e) => e.code,
+            ).equals(WsClientTransport.protocolMismatchErrorCode)
+            ..has('message', (e) => e.message).equals(
+              'Relay protocol mismatch (server v9, '
+              'client v$_currentWireVersion).',
+            ),
         );
 
         // 3. Server v12 sends an ErrorFrame with an empty message -> no trailing colon.
@@ -101,39 +109,47 @@ void main() {
         await Future<void>.delayed(Duration.zero);
 
         check(disconnects).equals(3);
-        check(messages.last).equals(
-          const ErrorFrame(
-            code: WsClientTransport.protocolMismatchErrorCode,
-            message:
-                'Relay protocol mismatch (server v12, '
-                'client v${BufferFrameCodec.protocolVersion}).',
-          ),
+        check(messages.last).isA<ErrorFrame>().which(
+          .it()
+            ..has(
+              'code',
+              (e) => e.code,
+            ).equals(WsClientTransport.protocolMismatchErrorCode)
+            ..has('message', (e) => e.message).equals(
+              'Relay protocol mismatch (server v12, '
+              'client v$_currentWireVersion).',
+            ),
         );
       },
     );
 
     test(
-      'CastClientRepository reports protocol mismatch via onConnectError and EventBus, uses long mismatch backoff, and recovers when server upgrades',
+      'CastClientRepository reports protocol mismatch via onConnectError and EventBus, uses long mismatch backoff per attempt, falls back to fast backoff on transient errors, and recovers after upgrade',
       () {
         fakeAsync((async) {
           var serverVersion = 10;
+          var failNextDial = false;
           var connectAttempts = 0;
           final connectErrors = <Object>[];
           final busMessages = <CastMessage>[];
+          final activeControllers = <StreamChannelController<Uint8List>>[];
 
           Future<StreamChannel<Uint8List>> openChannel() async {
             connectAttempts++;
+            if (failNextDial) {
+              failNextDial = false;
+              throw StateError('transient rolling restart 503');
+            }
             final controller = StreamChannelController<Uint8List>();
+            activeControllers.add(controller);
             unawaited(
               controller.local.stream.first.then((_) {
-                if (serverVersion != BufferFrameCodec.protocolVersion) {
+                if (serverVersion != _currentWireVersion) {
                   controller.local.sink.add(
                     _encodeErrorWithVersion(
                       serverVersion,
                       code: 'bad_auth',
-                      message:
-                          'Unsupported wire version: '
-                          '${BufferFrameCodec.protocolVersion}',
+                      message: 'Unsupported wire version: $_currentWireVersion',
                     ),
                   );
                 } else {
@@ -182,21 +198,30 @@ void main() {
               ..has(
                 'message',
                 (e) => e.message,
-              ).contains('Unsupported wire version: 11'),
+              ).contains('Unsupported wire version: $_currentWireVersion'),
           );
 
-          // Must NOT hammer the server within normal 2s backoff or before 5m floor.
+          // Must NOT hammer the server before 5m floor.
           async.elapse(const Duration(minutes: 4, seconds: 59));
           async.flushMicrotasks();
           check(connectAttempts).equals(1);
 
-          // 2. Server upgrades to v11; once the 5-10m backoff elapses, client reconnects and authenticates.
-          serverVersion = BufferFrameCodec.protocolVersion;
-          async.elapse(const Duration(minutes: 5, seconds: 2));
+          // 2. Second attempt fires within [5m, 10m] and hits a transient rolling-restart dial error ->
+          //    mismatch flag was consumed, so attempt 3 recovers within normal <=2s backoff (no second 5-10m stall).
+          failNextDial = true;
+          serverVersion = _currentWireVersion;
+          async.elapse(const Duration(minutes: 5, seconds: 5));
           async.flushMicrotasks();
-
-          check(connectAttempts).equals(2);
+          check(connectAttempts).equals(3);
+          check(connectErrors.last).isA<StateError>();
           check(busMessages.last).isA<AuthAcceptedFrame>();
+
+          // 3. Post-upgrade transport drop also uses normal short backoff (not 5-10m).
+          unawaited(activeControllers.last.local.sink.close());
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 3));
+          async.flushMicrotasks();
+          check(connectAttempts).equals(4);
 
           clientMessageReceivedEvent.removeListener(repo.bus, busMessages.add);
           unawaited(repo.dispose());
@@ -206,23 +231,28 @@ void main() {
     );
 
     test(
-      'CastClientRepository.reconnect resets protocol mismatch backoff immediately',
+      'CastClientRepository.reconnect resets protocol mismatch backoff and handles equal min/max bounds',
       () {
         fakeAsync((async) {
           var serverVersion = 10;
+          var failNextDial = false;
           var connectAttempts = 0;
 
           Future<StreamChannel<Uint8List>> openChannel() async {
             connectAttempts++;
+            if (failNextDial) {
+              failNextDial = false;
+              throw StateError('transient dial error after reconnect');
+            }
             final controller = StreamChannelController<Uint8List>();
             unawaited(
               controller.local.stream.first.then((_) {
-                if (serverVersion != BufferFrameCodec.protocolVersion) {
+                if (serverVersion != _currentWireVersion) {
                   controller.local.sink.add(
                     _encodeErrorWithVersion(
                       serverVersion,
                       code: 'bad_auth',
-                      message: 'Unsupported wire version: 11',
+                      message: 'Unsupported wire version: $_currentWireVersion',
                     ),
                   );
                 } else {
@@ -247,17 +277,20 @@ void main() {
             baseReconnectDelay: const Duration(milliseconds: 200),
             maxReconnectDelay: const Duration(seconds: 1),
             protocolMismatchMinDelay: const Duration(minutes: 5),
-            protocolMismatchMaxDelay: const Duration(minutes: 10),
+            protocolMismatchMaxDelay: const Duration(minutes: 5),
           );
           final busMessages = <CastMessage>[];
           clientMessageReceivedEvent.addListener(repo.bus, busMessages.add);
 
+          // 1. Mismatch schedules exact 5m delay when min == max.
           unawaited(repo.connect(retryOnFailure: true));
           async.flushMicrotasks();
           check(connectAttempts).equals(1);
 
-          // Explicit reconnect immediately cancels the 5-10m timer and connects cleanly.
-          serverVersion = BufferFrameCodec.protocolVersion;
+          // 2. Explicit reconnect immediately cancels the 5m timer, resets backoff,
+          //    and a transient dial failure uses normal <=1s backoff instead of 5m.
+          failNextDial = true;
+          serverVersion = _currentWireVersion;
           unawaited(
             repo.reconnect((
               serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
@@ -265,8 +298,11 @@ void main() {
             )),
           );
           async.flushMicrotasks();
-
           check(connectAttempts).equals(2);
+
+          async.elapse(const Duration(seconds: 2));
+          async.flushMicrotasks();
+          check(connectAttempts).equals(3);
           check(busMessages.last).isA<AuthAcceptedFrame>();
 
           clientMessageReceivedEvent.removeListener(repo.bus, busMessages.add);

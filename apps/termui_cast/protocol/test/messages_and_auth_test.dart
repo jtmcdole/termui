@@ -1109,9 +1109,11 @@ void main() {
         ).throws<FormatException>();
       },
     );
+  });
 
+  group('BufferFrameCodec.tryDecodeErrorFrameAnyVersion', () {
     test(
-      'tryDecodeErrorFrameAnyVersion decodes legacy, old, and future ErrorFrames and rejects invalid frames',
+      'decodes legacy, old, and future ErrorFrames and rejects invalid frames',
       () {
         final v11Bytes = BufferFrameCodec.encode(
           const ErrorFrame(

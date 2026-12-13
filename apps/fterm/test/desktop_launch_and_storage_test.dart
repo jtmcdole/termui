@@ -2869,7 +2869,9 @@ void _definePersistentIapAndGcloudTests() {
                 BufferFrameCodec.encode(
                   const ErrorFrame(
                     code: 'bad_auth',
-                    message: 'Unsupported wire version: 11',
+                    message:
+                        'Unsupported wire version: '
+                        '${BufferFrameCodec.protocolVersion}',
                   ),
                 ),
               )..[0] = serverVersion;
@@ -2915,11 +2917,17 @@ void _definePersistentIapAndGcloudTests() {
 
       expect(
         ws.statusBanner,
-        contains('Relay protocol mismatch (server v10, client v11)'),
+        contains(
+          'Relay protocol mismatch '
+          '(server v10, client v${BufferFrameCodec.protocolVersion})',
+        ),
       );
       expect(
         ws.lastConnectError,
-        contains('Relay protocol mismatch (server v10, client v11)'),
+        contains(
+          'Relay protocol mismatch '
+          '(server v10, client v${BufferFrameCodec.protocolVersion})',
+        ),
       );
       expect(ws.connectionState, isNot(ClientConnectionState.authFailed));
       expect(
