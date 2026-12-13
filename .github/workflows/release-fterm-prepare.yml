@@ -3,18 +3,17 @@ name: Prepare fterm release
 on:
   workflow_dispatch:
     inputs:
-      prerelease:
-        description: 'Version as prerelease'
-        required: false
-        default: false
-        type: boolean
-      graduate:
-        description: 'Graduate prereleases to stable'
-        required: false
-        default: false
-        type: boolean
+      mode:
+        description: 'Release versioning mode'
+        required: true
+        default: standard
+        type: choice
+        options:
+          - standard
+          - prerelease
+          - graduate
       manual_version:
-        description: 'Optional manual bump for fterm (patch, minor, major, or X.Y.Z)'
+        description: 'Optional manual bump for fterm (patch, minor, major, or X.Y.Z; standard mode only)'
         required: false
         default: ''
         type: string
@@ -52,13 +51,16 @@ jobs:
 
       - name: Bump versions and generate changelogs with Melos
         run: |
-          if [ "$IS_PRERELEASE" = "true" ] && [ "$IS_GRADUATE" = "true" ]; then
-            echo "::error::Cannot enable both 'prerelease' and 'graduate'."
-            exit 1
-          fi
+          case "$RELEASE_MODE" in
+            standard|prerelease|graduate) ;;
+            *)
+              echo "::error::Invalid mode '$RELEASE_MODE'. Expected standard, prerelease, or graduate."
+              exit 1
+              ;;
+          esac
           if [ -n "$MANUAL_VERSION" ]; then
-            if [ "$IS_PRERELEASE" = "true" ] || [ "$IS_GRADUATE" = "true" ]; then
-              echo "::error::Cannot combine 'manual_version' with 'prerelease' or 'graduate'."
+            if [ "$RELEASE_MODE" != "standard" ]; then
+              echo "::error::Cannot combine 'manual_version' with mode '$RELEASE_MODE' (only supported in 'standard' mode)."
               exit 1
             fi
             if [[ ! "$MANUAL_VERSION" =~ ^(patch|minor|major|[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
@@ -67,8 +69,8 @@ jobs:
             fi
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           RELEASE_BRANCH="release/fterm"
           git checkout -B "$RELEASE_BRANCH" --track origin/main
@@ -100,10 +102,9 @@ jobs:
             --scope=termui_caster_cli
             --scope=termui_cast_client_core
           )
-          if [ "$IS_PRERELEASE" = "true" ]; then
+          if [ "$RELEASE_MODE" = "prerelease" ]; then
             MELOS_ARGS+=(--prerelease)
-          fi
-          if [ "$IS_GRADUATE" = "true" ]; then
+          elif [ "$RELEASE_MODE" = "graduate" ]; then
             MELOS_ARGS+=(--graduate)
           fi
           if [ -n "$MANUAL_VERSION" ]; then
@@ -121,7 +122,7 @@ jobs:
           # also bump fterm so apps/fterm/pubspec.yaml advances for the release tag.
           if git diff --quiet -- apps/fterm/pubspec.yaml; then
             cur_ver="$(sed -n 's/^version:[[:space:]]*\([^[:space:]#]*\).*/\1/p' apps/fterm/pubspec.yaml | head -n 1)"
-            if [ "$IS_PRERELEASE" = "true" ]; then
+            if [ "$RELEASE_MODE" = "prerelease" ]; then
               if [[ "$cur_ver" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-([0-9A-Za-z-]+)\.([0-9]+)$ ]]; then
                 bump_spec="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
               elif [[ "$cur_ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
@@ -129,6 +130,8 @@ jobs:
               else
                 bump_spec="patch"
               fi
+            elif [ "$RELEASE_MODE" = "graduate" ] && [[ "$cur_ver" =~ ^([0-9]+\.[0-9]+\.[0-9]+)- ]]; then
+              bump_spec="${BASH_REMATCH[1]}"
             else
               bump_spec="patch"
             fi
@@ -242,8 +245,7 @@ jobs:
           fi
           rm -f pr-body.md
         env:
-          IS_PRERELEASE: ${{ inputs.prerelease }}
-          IS_GRADUATE: ${{ inputs.graduate }}
+          RELEASE_MODE: ${{ inputs.mode }}
           MANUAL_VERSION: ${{ inputs.manual_version }}
           PAT_TOKEN: ${{ secrets.MY_PAT }}
           DEFAULT_TOKEN: ${{ secrets.GITHUB_TOKEN }}
