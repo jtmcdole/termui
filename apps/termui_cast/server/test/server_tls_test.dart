@@ -133,7 +133,7 @@ void main() {
           },
           currentDirectory: Directory.systemTemp,
         )!;
-        check(fromEnv.isTlsEnabled).isTrue();
+        check(fromEnv.isTlsEnabled).isTrue;
         check(fromEnv.tlsConfig).equals(
           TlsServerConfig(
             certPath: '/env/cert.pem',
@@ -190,11 +190,11 @@ void main() {
           environment: {'HOME': tempDir.path},
           currentDirectory: tempDir,
         )!;
-        check(p.equals(fromCli.tlsConfig!.certPath, certFile.path)).isTrue();
-        check(p.equals(fromCli.tlsConfig!.keyPath, keyFile.path)).isTrue();
+        check(p.equals(fromCli.tlsConfig!.certPath, certFile.path)).isTrue;
+        check(p.equals(fromCli.tlsConfig!.keyPath, keyFile.path)).isTrue;
         check(
           p.equals(fromCli.tlsConfig!.keyPasswordFilePath!, passFile.path),
-        ).isTrue();
+        ).isTrue;
 
         final fromEnv = ServerConfig.fromArgs(
           const [],
@@ -206,11 +206,11 @@ void main() {
           },
           currentDirectory: tempDir,
         )!;
-        check(p.equals(fromEnv.tlsConfig!.certPath, certFile.path)).isTrue();
-        check(p.equals(fromEnv.tlsConfig!.keyPath, keyFile.path)).isTrue();
+        check(p.equals(fromEnv.tlsConfig!.certPath, certFile.path)).isTrue;
+        check(p.equals(fromEnv.tlsConfig!.keyPath, keyFile.path)).isTrue;
         check(
           p.equals(fromEnv.tlsConfig!.keyPasswordFilePath!, passFile.path),
-        ).isTrue();
+        ).isTrue;
 
         final noHome = ServerConfig.fromArgs(
           const [
@@ -351,28 +351,28 @@ void main() {
           loopbackTls.isOriginAllowed(const [
             'http://localhost:8420',
           ], requestHostHeader: 'localhost:8420'),
-        ).isFalse();
+        ).isFalse;
         check(
           loopbackTls.isOriginAllowed(const [
             'http://127.0.0.1:8420',
           ], requestHostHeader: '127.0.0.1:8420'),
-        ).isFalse();
+        ).isFalse;
         check(
           loopbackTls.isOriginAllowed(const [
             'https://localhost:8420',
           ], requestHostHeader: 'localhost:8420'),
-        ).isTrue();
+        ).isTrue;
         check(
           loopbackTls.isOriginAllowed(const [
             'https://127.0.0.1:8420',
           ], requestHostHeader: '127.0.0.1:8420'),
-        ).isTrue();
+        ).isTrue;
         // Explicit allowedOrigins override still works when falling through.
         check(
           loopbackTls.isOriginAllowed(const [
             'http://localhost:3000',
           ], requestHostHeader: 'localhost:8420'),
-        ).isTrue();
+        ).isTrue;
 
         final lanTls = ServerConfig(
           host: InternetAddress.anyIPv4,
@@ -386,17 +386,17 @@ void main() {
           lanTls.isOriginAllowed(const [
             'http://cast.lan.example:8420',
           ], requestHostHeader: 'cast.lan.example:8420'),
-        ).isFalse();
+        ).isFalse;
         check(
           lanTls.isOriginAllowed(const [
             'https://cast.lan.example:8420',
           ], requestHostHeader: 'cast.lan.example:8420'),
-        ).isTrue();
+        ).isTrue;
         check(
           lanTls.isOriginAllowed(const [
             'http://override.internal:8420',
           ], requestHostHeader: 'cast.lan.example:8420'),
-        ).isTrue();
+        ).isTrue;
       },
     );
   });
@@ -495,7 +495,7 @@ void main() {
             const AuthFrame(role: .caster, token: 'caster-secret'),
           ),
         );
-        check(await casterInbox.moveNext()).isTrue();
+        check(await casterInbox.moveNext()).isTrue;
         check(
           BufferFrameCodec.decode(casterInbox.current),
         ).isA<AuthAcceptedFrame>();
@@ -505,7 +505,7 @@ void main() {
             const AuthFrame(role: .client, token: 'client-secret'),
           ),
         );
-        check(await clientInbox.moveNext()).isTrue();
+        check(await clientInbox.moveNext()).isTrue;
         check(
           BufferFrameCodec.decode(clientInbox.current),
         ).isA<AuthAcceptedFrame>();
@@ -596,7 +596,7 @@ void main() {
         check(await cliFuture).equals(0);
         check(outBuf.toString()).contains('HTTPS: https://127.0.0.1:');
         check(outBuf.toString()).contains('WSS:   wss://127.0.0.1:');
-        check(errBuf.toString()).not((it) => it.contains('plaintext ws://'));
+        check(errBuf.toString()).not(.it()..contains('plaintext ws://'));
       },
     );
   });

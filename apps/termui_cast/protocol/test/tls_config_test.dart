@@ -114,7 +114,7 @@ void main() {
       );
       check(serverA).equals(serverB);
       check(serverA.hashCode).equals(serverB.hashCode);
-      check(serverA).not((it) => it.equals(serverC));
+      check(serverA).not(.it()..equals(serverC));
       check(serverA.toString()).contains('/certs/srv.pem');
 
       final clientA = TlsClientConfig(caCertPath: ' /certs/ca.pem ');
@@ -123,10 +123,10 @@ void main() {
         caCertPath: '/certs/ca.pem',
         includeSystemRoots: true,
       );
-      check(clientA.includeSystemRoots).isFalse();
+      check(clientA.includeSystemRoots).isFalse;
       check(clientA).equals(clientB);
       check(clientA.hashCode).equals(clientB.hashCode);
-      check(clientA).not((it) => it.equals(clientC));
+      check(clientA).not(.it()..equals(clientC));
       check(clientA.toString()).contains('/certs/ca.pem');
     });
   });
@@ -260,7 +260,7 @@ void main() {
           fail('Expected TlsException for invalid cert PEM');
         } on TlsException catch (e) {
           check(e.message).contains('/tls/bad.pem');
-          check(e.message).not((it) => it.contains(secretKeySnippet));
+          check(e.message).not(.it()..contains(secretKeySnippet));
         }
 
         // Invalid key PEM / wrong password surfaces TlsException without leaking key or password.
@@ -272,7 +272,7 @@ void main() {
           fail('Expected TlsException for invalid key PEM');
         } on TlsException catch (e) {
           check(e.message).contains('/tls/bad.pem');
-          check(e.message).not((it) => it.contains(secretKeySnippet));
+          check(e.message).not(.it()..contains(secretKeySnippet));
         }
 
         try {
@@ -284,7 +284,7 @@ void main() {
           fail('Expected TlsException for wrong key password');
         } on TlsException catch (e) {
           check(e.message).contains('/tls/enc.key');
-          check(e.message).not((it) => it.contains('wrong-secret'));
+          check(e.message).not(.it()..contains('wrong-secret'));
         }
 
         // Invalid CA PEM surfaces TlsException.
@@ -424,11 +424,10 @@ void main() {
             securityContext: context,
           ),
         ).throws<FormatException>(
-          (e) => e
-              .has((it) => it.message, 'message')
-              .equals(
-                'Custom TLS securityContext requires a wss:// server URI.',
-              ),
+          .it()
+            ..has('message', (it) => it.message).equals(
+              'Custom TLS securityContext requires a wss:// server URI.',
+            ),
         );
       },
     );

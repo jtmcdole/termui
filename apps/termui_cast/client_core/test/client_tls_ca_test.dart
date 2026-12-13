@@ -76,13 +76,13 @@ void main() {
         serverUri: Uri.parse('wss://127.0.0.1:8443/v1/client'),
         tlsCaPath: '   \t ',
       );
-      check(blankOnWss.tlsCaPath).isNull();
+      check(blankOnWss.tlsCaPath).isNull;
 
       final blankOnWs = WsClientTransport(
         serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
         tlsCaPath: '   ',
       );
-      check(blankOnWs.tlsCaPath).isNull();
+      check(blankOnWs.tlsCaPath).isNull;
 
       check(
         () => WsClientTransport(
@@ -121,7 +121,7 @@ void main() {
           serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
           token: 't3',
         ));
-        check(switchedToWs.tlsCaPath).isNull();
+        check(switchedToWs.tlsCaPath).isNull;
 
         // Replaced and trimmed when replaceTlsCaPath: true on wss://.
         final replaced = switchedToWs.copyWithEndpoint(
@@ -143,7 +143,7 @@ void main() {
           tlsCaPath: null,
           replaceTlsCaPath: true,
         );
-        check(clearedNull.tlsCaPath).isNull();
+        check(clearedNull.tlsCaPath).isNull;
 
         final clearedBlank = replaced.copyWithEndpoint(
           (
@@ -153,7 +153,7 @@ void main() {
           tlsCaPath: '   ',
           replaceTlsCaPath: true,
         );
-        check(clearedBlank.tlsCaPath).isNull();
+        check(clearedBlank.tlsCaPath).isNull;
 
         // Rejects non-empty tlsCaPath when replaceTlsCaPath: true targets ws://.
         check(
@@ -257,7 +257,7 @@ void main() {
         clientMessageReceivedEvent.addListener(repository.bus, received.add);
         await repository.connect(retryOnFailure: false);
         await _waitFor(() => received.any((m) => m is AuthAcceptedFrame));
-        check(repository.transport.isConnected).isTrue();
+        check(repository.transport.isConnected).isTrue;
       },
     );
 
@@ -313,7 +313,7 @@ void main() {
         );
         await _waitFor(() => received.any((m) => m is AuthAcceptedFrame));
         check(repository.transport.tlsCaPath).equals(caFile.path);
-        check(repository.transport.isConnected).isTrue();
+        check(repository.transport.isConnected).isTrue;
 
         // 3. Reject ws:// with explicit tlsCaPath without tearing down active transport.
         await check(
@@ -324,7 +324,7 @@ void main() {
             replaceTlsCaPath: true,
           ),
         ).throws<FormatException>();
-        check(repository.transport.isConnected).isTrue();
+        check(repository.transport.isConnected).isTrue;
         check(repository.transport.tlsCaPath).equals(caFile.path);
 
         // 4. Reconnect to wss:// with replaceTlsCaPath: false inherits tlsCaPath.
@@ -343,7 +343,7 @@ void main() {
           token: 'viewer-secret',
         ), retryOnFailure: false);
         await _waitFor(() => received.any((m) => m is AuthAcceptedFrame));
-        check(repository.transport.tlsCaPath).isNull();
+        check(repository.transport.tlsCaPath).isNull;
 
         // 6. Install CA again, then clear it -> wss:// fails TLS handshake.
         received.clear();
@@ -363,7 +363,7 @@ void main() {
             replaceTlsCaPath: true,
           ),
         ).throws<HandshakeException>();
-        check(repository.transport.tlsCaPath).isNull();
+        check(repository.transport.tlsCaPath).isNull;
       },
     );
   });

@@ -75,9 +75,9 @@ void main() {
           5000,
         );
         check(missing).isNotNull();
-        check(missing!.isWrapped).isFalse();
-        check(missing.characters).isEmpty();
-        check(missing.uris).isNull();
+        check(missing!.isWrapped).isFalse;
+        check(missing.characters).isEmpty;
+        check(missing.uris).isNull;
 
         // Hydrated scrollback row returns characters, wrap bit, and expanded URIs.
         final hydrated = WorkspaceBufferCompositor.lookupVirtualLine(
@@ -86,11 +86,11 @@ void main() {
           5002,
         );
         check(hydrated).isNotNull();
-        check(hydrated!.isWrapped).isTrue();
+        check(hydrated!.isWrapped).isTrue;
         check(hydrated.characters.join()).equals('Hist5002');
         check(hydrated.uris).isNotNull();
         check(hydrated.uris![2]).equals('https://example.org');
-        check(hydrated.uris![0]).isNull();
+        check(hydrated.uris![0]).isNull;
 
         // Live rows immediately follow totalLines.
         final live0 = WorkspaceBufferCompositor.lookupVirtualLine(
@@ -99,7 +99,7 @@ void main() {
           5004,
         );
         check(live0).isNotNull();
-        check(live0!.isWrapped).isTrue();
+        check(live0!.isWrapped).isTrue;
         check(live0.characters.join()).equals('LiveRow0');
         check(live0.uris![0]).equals('https://dart.dev');
 
@@ -109,13 +109,13 @@ void main() {
           5005,
         );
         check(live1).isNotNull();
-        check(live1!.isWrapped).isFalse();
+        check(live1!.isWrapped).isFalse;
         check(live1.characters.join()).equals('LiveRow1');
 
         // Past bottom of live buffer returns null.
         check(
           WorkspaceBufferCompositor.lookupVirtualLine(slot, liveBuf, 5006),
-        ).isNull();
+        ).isNull;
       },
     );
   });
@@ -149,8 +149,8 @@ void main() {
         1,
         100,
       );
-      check(fgAt0).not((it) => it.equals(fgLater));
-      check(fgAt0).not((it) => it.equals(fgNextCell));
+      check(fgAt0).not(.it()..equals(fgLater));
+      check(fgAt0).not(.it()..equals(fgNextCell));
       // Alpha channel is always opaque 0xFF.
       check((fgAt0 >> 24) & 0xFF).equals(0xFF);
     });

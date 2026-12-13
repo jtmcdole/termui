@@ -51,7 +51,7 @@ void main() {
             startLine: 500,
             endLine: 600,
           ),
-        ).isEmpty();
+        ).isEmpty;
 
         // Ingest first chunk -> frees 1 in-flight slot.
         check(
@@ -64,7 +64,7 @@ void main() {
               rows: [for (var i = 0; i < 128; i++) _row('L$i')],
             ),
           ),
-        ).isTrue();
+        ).isTrue;
         check(cache.rowAt(0)!.characters).deepEquals(['L', '0']);
         check(cache.rowAt(127)!.characters).deepEquals(['L', '1', '2', '7']);
 
@@ -91,7 +91,7 @@ void main() {
             ),
           );
         }
-        check(cache.rowAt(0)).isNull();
+        check(cache.rowAt(0)).isNull;
         check(cache.rowAt(17 * 128)).isNotNull();
       },
     );
@@ -144,7 +144,7 @@ void main() {
                 totalLines: 50,
               ),
             ),
-          ).isTrue();
+          ).isTrue;
           check(
             cache.ingestChunk(
               ScrollbackChunkFrame(
@@ -155,8 +155,8 @@ void main() {
                 rows: [_row('stale')],
               ),
             ),
-          ).isFalse();
-          check(cache.rowAt(64)).isNull();
+          ).isFalse;
+          check(cache.rowAt(64)).isNull;
         });
       },
     );
@@ -189,25 +189,25 @@ void main() {
               rows: [for (var i = 50; i < 178; i++) _row('R$i')],
             ),
           ),
-        ).isTrue();
+        ).isTrue;
         check(cache.oldestLine).equals(50);
-        check(cache.rowAt(49)).isNull();
+        check(cache.rowAt(49)).isNull;
         check(cache.rowAt(50)!.characters).deepEquals(['R', '5', '0']);
 
         // Planning 0..128 again must emit 0 requests because 0..50 was evicted and 50..177 is cached!
         check(
           cache.planRequests(sessionId: sessionId, startLine: 0, endLine: 128),
-        ).isEmpty();
+        ).isEmpty;
 
         // Caster restart with clearSeq == 0 and smaller totalLines invalidates ghost pages.
         check(
           cache.updateWindow(
             const ScrollbackWindow(clearSeq: 0, oldestLine: 0, totalLines: 60),
           ),
-        ).isTrue();
+        ).isTrue;
         check(cache.oldestLine).equals(0);
         check(cache.totalLines).equals(60);
-        check(cache.rowAt(50)).isNull();
+        check(cache.rowAt(50)).isNull;
       },
     );
   });

@@ -55,10 +55,10 @@ void main() {
           random: const _ConstantRandom(0),
         );
         check(csprngServiceA.resumeToken).length.equals(16);
-        check(csprngServiceA.resumeToken.any((b) => b != 0)).isTrue();
+        check(csprngServiceA.resumeToken.any((b) => b != 0)).isTrue;
         check(
           csprngServiceA.resumeToken,
-        ).not((it) => it.deepEquals(csprngServiceB.resumeToken));
+        ).not(.it()..deepEquals(csprngServiceB.resumeToken));
         await csprngServiceA.stop();
         await csprngServiceB.stop();
 
@@ -130,7 +130,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         check(service.currentTitle).equals('secret-custom-tab 🚀');
         for (final line in logs) {
-          check(line).not((it) => it.contains('secret-custom-tab'));
+          check(line).not(.it()..contains('secret-custom-tab'));
         }
 
         // 3. Clearing pin via RenameSessionFrame(clearPin: true) restores live shellTitle (or initial title fallback).
@@ -267,7 +267,7 @@ void main() {
         await peers.first.sever();
         await Future<void>.delayed(const Duration(milliseconds: 80));
         check(peers).length.equals(2);
-        check(clientInbox.whereType<SessionClosedFrame>()).isEmpty();
+        check(clientInbox.whereType<SessionClosedFrame>()).isEmpty;
         check(registry.sessions).length.equals(1);
         check(registry.sessions.single.title).equals('deploy-prod');
       },

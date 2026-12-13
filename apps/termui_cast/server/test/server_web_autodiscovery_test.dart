@@ -62,7 +62,7 @@ void main() {
           currentDirectory: unrelatedCwd,
           resolvedExecutable: serverExe,
         )!;
-        check(disabled.webRoot).isNull();
+        check(disabled.webRoot).isNull;
 
         final customWeb = Directory(p.join(sandbox.path, 'custom_web'))
           ..createSync();
@@ -116,7 +116,7 @@ void main() {
             currentDirectory: unrelatedCwd,
             resolvedExecutable: p.join(sdkBin.path, runtimeName),
           )!;
-          check(cfg.webRoot, because: runtimeName).isNull();
+          check(cfg.webRoot, because: runtimeName).isNull;
         }
 
         // Empty or whitespace-only resolvedExecutable skips executable-adjacent probing.
@@ -127,7 +127,7 @@ void main() {
             currentDirectory: unrelatedCwd,
             resolvedExecutable: blank,
           )!;
-          check(cfg.webRoot, because: 'blank:"$blank"').isNull();
+          check(cfg.webRoot, because: 'blank:"$blank"').isNull;
         }
       },
     );

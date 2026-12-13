@@ -141,7 +141,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.lookupAnimation(10)).isNull();
+        check(env.port.slot.kittyRegistry.lookupAnimation(10)).isNull;
 
         // Synchronize with root image 10.
         env.server.send(
@@ -343,7 +343,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(identical(anim.frames[1].imageData, initialImageData)).isTrue();
+        check(identical(anim.frames[1].imageData, initialImageData)).isTrue;
         check(env.port.fullSyncRevision).equals(revBeforeDup);
         check(env.visualChanges()).equals(changesBeforeDup);
 
@@ -371,7 +371,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(identical(anim.frames[1].imageData, initialImageData)).isTrue();
+        check(identical(anim.frames[1].imageData, initialImageData)).isTrue;
         check(anim.frames[1].gapMs).equals(125);
         check(env.port.fullSyncRevision).isGreaterThan(revBeforeGap);
         check(env.visualChanges()).isGreaterThan(changesBeforeGap);
@@ -427,7 +427,7 @@ void main() {
         check(
           env.port.slot.state,
         ).equals(ClientSessionSyncState.awaitingKeyframe);
-        check(env.port.slot.kittyRegistry.lookupAnimation(30)).isNull();
+        check(env.port.slot.kittyRegistry.lookupAnimation(30)).isNull;
 
         // 2. Mismatched totalWireBytes on single-chunk frame triggers recovery.
         await syncAt(2);
@@ -793,7 +793,7 @@ void main() {
 
         // Image 301 was oldest and evicted -> root image has no deferred animation playback.
         sendRoot(301);
-        check(env.port.slot.kittyRegistry.lookupAnimation(301)).isNull();
+        check(env.port.slot.kittyRegistry.lookupAnimation(301)).isNull;
 
         // Refreshed image 300 and newest image (300 + cap) retained their deferred playback.
         sendRoot(300);
@@ -1439,7 +1439,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.lookupAnimation(60)).isNull();
+        check(env.port.slot.kittyRegistry.lookupAnimation(60)).isNull;
         check(env.port.slot.kittyRegistry.lookupAnimation(61)).isNotNull();
         check(env.port.fullSyncRevision).isGreaterThan(revBefore60);
         check(env.visualChanges()).isGreaterThan(changesBefore60);
@@ -1465,7 +1465,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.lookupAnimation(61)).isNull();
+        check(env.port.slot.kittyRegistry.lookupAnimation(61)).isNull;
         check(env.port.fullSyncRevision).isGreaterThan(revBeforeAll);
         check(env.visualChanges()).isGreaterThan(changesBeforeAll);
 
@@ -1558,7 +1558,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.lookupPlacement(70, 1)).isNull();
+        check(env.port.slot.kittyRegistry.lookupPlacement(70, 1)).isNull;
         check(env.port.slot.kittyRegistry.lookupPlacement(70, 2)).equals(p2);
         check(env.visualChanges()).isGreaterThan(changesBeforeRemove1);
 
@@ -1572,7 +1572,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.lookupPlacement(70, 2)).isNull();
+        check(env.port.slot.kittyRegistry.lookupPlacement(70, 2)).isNull;
         check(env.port.slot.kittyRegistry.lookupPlacement(71, 5)).equals(p3);
 
         // Clear all placements.
@@ -1584,7 +1584,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.hasPlacements).isFalse();
+        check(env.port.slot.kittyRegistry.hasPlacements).isFalse;
         check(env.visualChanges()).isGreaterThan(changesBeforeClearAll);
 
         // Repeated clearAll on empty placements does not fire onVisualChange.
@@ -1681,7 +1681,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.lookupAnimation(80)).isNull();
+        check(env.port.slot.kittyRegistry.lookupAnimation(80)).isNull;
 
         // Start pending assembly for image 81, then send delta clearKittyImages: true.
         env.server.send(
@@ -1805,7 +1805,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.lookupAnimation(82)).isNull();
+        check(env.port.slot.kittyRegistry.lookupAnimation(82)).isNull;
 
         // Sending chunk 1 for image 82 now fails because replacement snapshot cleared pending assemblies.
         env.server.send(
@@ -1855,7 +1855,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.activeAltScreen).isTrue();
+        check(env.port.slot.kittyRegistry.activeAltScreen).isTrue;
 
         // Delta leaving altScreen -> false.
         env.server.send(
@@ -1864,7 +1864,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.activeAltScreen).isFalse();
+        check(env.port.slot.kittyRegistry.activeAltScreen).isFalse;
 
         // Delta entering altScreen -> true.
         env.server.send(
@@ -1873,7 +1873,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.activeAltScreen).isTrue();
+        check(env.port.slot.kittyRegistry.activeAltScreen).isTrue;
 
         // Snapshot returning to primary screen -> false.
         env.server.send(
@@ -1886,7 +1886,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(env.port.slot.kittyRegistry.activeAltScreen).isFalse();
+        check(env.port.slot.kittyRegistry.activeAltScreen).isFalse;
       },
     );
 
@@ -1937,7 +1937,7 @@ void main() {
           );
           await Future<void>.delayed(Duration.zero);
           if (idx < parts.length - 1) {
-            check(env.port.slot.kittyRegistry.lookupImage(404)).isNull();
+            check(env.port.slot.kittyRegistry.lookupImage(404)).isNull;
           }
         }
 

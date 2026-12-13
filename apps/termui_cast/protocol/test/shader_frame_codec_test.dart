@@ -18,7 +18,7 @@ void main() {
         check(legacyAuth.length).equals(3);
         final decodedLegacyAuth =
             BufferFrameCodec.decode(legacyAuth) as AuthAcceptedFrame;
-        check(decodedLegacyAuth.shaderFrames).isFalse();
+        check(decodedLegacyAuth.shaderFrames).isFalse;
 
         final modernAuth = BufferFrameCodec.encode(
           const AuthAcceptedFrame(role: .caster, shaderFrames: true),
@@ -26,7 +26,7 @@ void main() {
         check(modernAuth.length).equals(4);
         final decodedModernAuth =
             BufferFrameCodec.decode(modernAuth) as AuthAcceptedFrame;
-        check(decodedModernAuth.shaderFrames).isTrue();
+        check(decodedModernAuth.shaderFrames).isTrue;
 
         final legacySub = BufferFrameCodec.encode(
           const SubscribeSessionFrame(sessionId: sessionId, cols: 80, rows: 24),
@@ -43,11 +43,11 @@ void main() {
         check(
           (BufferFrameCodec.decode(legacySub) as SubscribeSessionFrame)
               .shaderFrames,
-        ).isFalse();
+        ).isFalse;
         check(
           (BufferFrameCodec.decode(modernSub) as SubscribeSessionFrame)
               .shaderFrames,
-        ).isTrue();
+        ).isTrue;
       },
     );
 
@@ -89,7 +89,7 @@ void main() {
         check(v11AuthOff).deepEquals([11, 0x01, 0, 0, 0]);
         final decodedV11Off = BufferFrameCodec.decodeWithVersion(v11AuthOff);
         check(decodedV11Off.protocolVersion).equals(11);
-        check((decodedV11Off.message as AuthFrame).shaderFrames).isFalse();
+        check((decodedV11Off.message as AuthFrame).shaderFrames).isFalse;
 
         final v11AuthOn = BufferFrameCodec.encode(
           const AuthFrame(role: .client, token: 'tok', shaderFrames: true),
@@ -101,7 +101,7 @@ void main() {
         final authOn = decodedV11On.message as AuthFrame;
         check(authOn.role).equals(CastRole.client);
         check(authOn.token).equals('tok');
-        check(authOn.shaderFrames).isTrue();
+        check(authOn.shaderFrames).isTrue;
 
         // Legacy v10 encoding retains shaderFrames, allowSpawn, 0x1C, 0x1D, and 0x1E.
         final v10Auth = BufferFrameCodec.encode(
@@ -111,7 +111,7 @@ void main() {
         check(v10Auth).deepEquals([10, 0x01, 0, 0, 0, 0x01]);
         final decodedV10Auth = BufferFrameCodec.decodeWithVersion(v10Auth);
         check(decodedV10Auth.protocolVersion).equals(10);
-        check((decodedV10Auth.message as AuthFrame).shaderFrames).isTrue();
+        check((decodedV10Auth.message as AuthFrame).shaderFrames).isTrue;
 
         final v10Accepted = BufferFrameCodec.encode(
           const AuthAcceptedFrame(role: .caster, shaderFrames: true),
@@ -124,7 +124,7 @@ void main() {
         check(decodedV10Accepted.protocolVersion).equals(10);
         check(
           (decodedV10Accepted.message as AuthAcceptedFrame).shaderFrames,
-        ).isTrue();
+        ).isTrue;
 
         final v10Sub = BufferFrameCodec.encode(
           const SubscribeSessionFrame(
@@ -139,7 +139,7 @@ void main() {
         check(
           (BufferFrameCodec.decode(v10Sub) as SubscribeSessionFrame)
               .shaderFrames,
-        ).isTrue();
+        ).isTrue;
 
         final v10Reg = BufferFrameCodec.encode(
           const RegisterSessionFrame(
@@ -154,7 +154,7 @@ void main() {
         check(v10Reg[0]).equals(10);
         check(
           (BufferFrameCodec.decode(v10Reg) as RegisterSessionFrame).allowSpawn,
-        ).isTrue();
+        ).isTrue;
 
         final v10Dir = BufferFrameCodec.encode(
           const SessionDirectoryFrame(
@@ -174,8 +174,8 @@ void main() {
         check(v10Dir[0]).equals(10);
         final decodedV10Dir =
             BufferFrameCodec.decode(v10Dir) as SessionDirectoryFrame;
-        check(decodedV10Dir.sessions.single.isUserPinned).isTrue();
-        check(decodedV10Dir.sessions.single.allowSpawn).isTrue();
+        check(decodedV10Dir.sessions.single.isUserPinned).isTrue;
+        check(decodedV10Dir.sessions.single.allowSpawn).isTrue;
 
         // v10 supports 0x1C ShaderFrame, 0x1D SpawnSessionFrame, and 0x1E KittyStateFrame.
         final v10Shader = BufferFrameCodec.encode(
@@ -192,14 +192,14 @@ void main() {
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
-        ).isTrue();
+        ).isTrue;
         check(
           BufferFrameCodec.inspectRelayShaderFrame(
             v10Shader,
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.protocolVersion,
           ),
-        ).isFalse();
+        ).isFalse;
         check(BufferFrameCodec.decode(v10Shader)).isA<ShaderFrame>();
 
         final v10Spawn = BufferFrameCodec.encode(
@@ -255,7 +255,7 @@ void main() {
             BufferFrameCodec.adaptWireVersion(v11Bell, protocolVersion: 11),
             v11Bell,
           ),
-        ).isTrue();
+        ).isTrue;
         final v10Bell = BufferFrameCodec.adaptWireVersion(
           v11Bell,
           protocolVersion: 10,
@@ -372,13 +372,13 @@ void main() {
               wire,
               expectedSession: sessionId,
             ),
-          ).isTrue();
+          ).isTrue;
           check(
             BufferFrameCodec.inspectRelayShaderFrame(
               wire,
               expectedSession: const SessionId('other'),
             ),
-          ).isFalse();
+          ).isFalse;
 
           final decoded = BufferFrameCodec.decode(wire) as ShaderFrame;
           check(decoded.sessionId).equals(sessionId);

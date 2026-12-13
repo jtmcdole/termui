@@ -95,7 +95,7 @@ void main() {
     test(
       'package_fterm_web.sh produces gzip-only web/ tar.gz served over gzip, plain, SPA, and --base-path by CastServer',
       () async {
-        check(packageScript.existsSync()).isTrue();
+        check(packageScript.existsSync()).isTrue;
         if (Platform.isWindows) return;
         if (!_hasCommand('gzip', const ['--version']) ||
             !_hasCommand('tar', const ['--version'])) {
@@ -202,7 +202,7 @@ void main() {
           await target.parent.create(recursive: true);
           await target.writeAsBytes(entry.value);
         }
-        check(fontsDir.existsSync()).isTrue();
+        check(fontsDir.existsSync()).isTrue;
 
         final outArchive = p.join(sandbox.path, 'fterm-web.tar.gz');
         final pkgResult = await Process.run('bash', [
@@ -214,15 +214,15 @@ void main() {
           pkgResult.exitCode,
           because: 'stderr: ${pkgResult.stderr}',
         ).equals(0);
-        check(File(outArchive).existsSync()).isTrue();
+        check(File(outArchive).existsSync()).isTrue;
 
         // Source build directory must not be mutated.
         check(
           File(p.join(buildDir.path, 'main.dart.wasm')).existsSync(),
-        ).isTrue();
+        ).isTrue;
         check(
           File(p.join(buildDir.path, 'main.dart.wasm.gz')).existsSync(),
-        ).isFalse();
+        ).isFalse;
 
         // Archive must be rooted under web/ (no flat tarbomb).
         final listResult = await Process.run('tar', ['-tzf', outArchive]);
@@ -232,12 +232,12 @@ void main() {
             .map((line) => line.trim())
             .where((line) => line.isNotEmpty)
             .toList();
-        check(entries).isNotEmpty();
+        check(entries).isNotEmpty;
         for (final entry in entries) {
           check(
             entry == 'web' || entry.startsWith('web/'),
             because: 'unexpected archive entry: $entry',
-          ).isTrue();
+          ).isTrue;
         }
 
         // Extract into a bundle directory and verify gzip-only compressible assets (no uncompressed duplicates or .br).
@@ -253,15 +253,15 @@ void main() {
         check(extractResult.exitCode).equals(0);
 
         final webDir = Directory(p.join(extractDir.path, 'web'));
-        check(webDir.existsSync()).isTrue();
+        check(webDir.existsSync()).isTrue;
 
         for (final entry in compressibleFixtures.entries) {
           final rawFile = File(p.join(webDir.path, entry.key));
           final gzFile = File('${rawFile.path}.gz');
           final brFile = File('${rawFile.path}.br');
-          check(rawFile.existsSync(), because: rawFile.path).isFalse();
-          check(brFile.existsSync(), because: brFile.path).isFalse();
-          check(gzFile.existsSync(), because: gzFile.path).isTrue();
+          check(rawFile.existsSync(), because: rawFile.path).isFalse;
+          check(brFile.existsSync(), because: brFile.path).isFalse;
+          check(gzFile.existsSync(), because: gzFile.path).isTrue;
           check(await gzFile.length()).isGreaterThan(0);
           check(
             gzip.decode(await gzFile.readAsBytes()),
@@ -271,17 +271,17 @@ void main() {
         for (final entry in rawOnlyFixtures.entries) {
           final rawFile = File(p.join(webDir.path, entry.key));
           final gzFile = File('${rawFile.path}.gz');
-          check(rawFile.existsSync(), because: rawFile.path).isTrue();
-          check(gzFile.existsSync(), because: gzFile.path).isFalse();
+          check(rawFile.existsSync(), because: rawFile.path).isTrue;
+          check(gzFile.existsSync(), because: gzFile.path).isFalse;
         }
 
         for (final entry in strippedDebugFixtures.entries) {
           final staged = File(p.join(webDir.path, entry.key));
-          check(staged.existsSync(), because: staged.path).isFalse();
+          check(staged.existsSync(), because: staged.path).isFalse;
           check(
             File(p.join(buildDir.path, entry.key)).existsSync(),
             because: 'source ${entry.key} preserved',
-          ).isTrue();
+          ).isTrue;
         }
 
         // Serve extracted gzip-only web/ via CastServer.
@@ -347,9 +347,7 @@ void main() {
           final rawRes = await fetch(urlPath);
           check(rawRes.statusCode).equals(HttpStatus.ok);
           check(rawRes.headers.contentType?.mimeType).equals(expectedMime);
-          check(
-            rawRes.headers.value(HttpHeaders.contentEncodingHeader),
-          ).isNull();
+          check(rawRes.headers.value(HttpHeaders.contentEncodingHeader)).isNull;
           check(
             rawRes.headers.value(HttpHeaders.varyHeader),
           ).equals('Accept-Encoding');
@@ -357,7 +355,7 @@ void main() {
 
           final headRaw = await fetch(urlPath, method: 'HEAD');
           check(headRaw.statusCode).equals(HttpStatus.ok);
-          check(headRaw.body).isEmpty();
+          check(headRaw.body).isEmpty;
           check(
             headRaw.headers.contentLength,
           ).equals(compressibleFixtures[fixtureKey]!.length);
@@ -394,14 +392,14 @@ void main() {
         check(prefixedRaw.statusCode).equals(HttpStatus.ok);
         check(
           prefixedRaw.headers.value(HttpHeaders.contentEncodingHeader),
-        ).isNull();
+        ).isNull;
         check(utf8.decode(prefixedRaw.body)).contains('<base href="/term/">');
 
         // 5. Already-compressed PNG asset serves raw without Vary/Content-Encoding.
         final pngRes = await fetch('/favicon.png', acceptEncoding: 'gzip');
         check(pngRes.statusCode).equals(HttpStatus.ok);
-        check(pngRes.headers.value(HttpHeaders.contentEncodingHeader)).isNull();
-        check(pngRes.headers.value(HttpHeaders.varyHeader)).isNull();
+        check(pngRes.headers.value(HttpHeaders.contentEncodingHeader)).isNull;
+        check(pngRes.headers.value(HttpHeaders.varyHeader)).isNull;
         check(pngRes.body).deepEquals(rawOnlyFixtures['favicon.png']!);
 
         // 6. Corrupt .gz-only asset returns 500 cleanly instead of hanging.
@@ -423,7 +421,7 @@ void main() {
         check(escapedRes.statusCode).equals(HttpStatus.forbidden);
         check(
           utf8.decode(escapedRes.body, allowMalformed: true),
-        ).not((it) => it.contains('TOP_SECRET'));
+        ).not(.it()..contains('TOP_SECRET'));
 
         // 8. Conditional 304 on gunzipped .gz-only asset uses cached raw ETag.
         final rawWasmRes = await fetch('/main.dart.wasm');
@@ -464,7 +462,7 @@ void main() {
           cdnBuildDir.path,
           p.join(sandbox.path, 'should-fail.tar.gz'),
         ]);
-        check(badResult.exitCode).not((it) => it.equals(0));
+        check(badResult.exitCode).not(.it()..equals(0));
       },
     );
   });

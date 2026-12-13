@@ -170,13 +170,13 @@ void main() {
           },
         );
 
-        check(await supervisor.start()).isTrue();
+        check(await supervisor.start()).isTrue;
         final primaryEndpoint = await hub.waitForEndpointAt(0);
         final primaryReg = await primaryEndpoint.registered.future.timeout(
           const Duration(seconds: 3),
         );
         check(primaryReg.sessionId).equals(const SessionId('primary-1'));
-        check(primaryReg.allowSpawn).isTrue();
+        check(primaryReg.allowSpawn).isTrue;
         check(supervisor.activeSessionCount).equals(1);
 
         // Track supervisor.done so we verify it stays pending until the last child exits.
@@ -198,9 +198,7 @@ void main() {
 
         check(startedConfigs.length).equals(2);
         final child1Cfg = startedConfigs[1];
-        check(
-          child1Cfg.sessionId,
-        ).not((it) => it.equals(primaryConfig.sessionId));
+        check(child1Cfg.sessionId).not(.it()..equals(primaryConfig.sessionId));
         check(child1Cfg.title).equals('zsh #2');
         check(child1Cfg.command).deepEquals(['/usr/bin/fish']);
         check(child1Cfg.serverUri).equals(primaryConfig.serverUri);
@@ -212,21 +210,21 @@ void main() {
         check(
           child1Cfg.iapServiceAccount,
         ).equals('caster@proj.iam.gserviceaccount.com');
-        check(child1Cfg.downloadConPty).isTrue();
-        check(child1Cfg.uploadEnabled).isFalse();
+        check(child1Cfg.downloadConPty).isTrue;
+        check(child1Cfg.uploadEnabled).isFalse;
         check(child1Cfg.uploadDirPath).equals('/tmp/uploads');
         check(child1Cfg.maxUploadBytes).equals(4096);
-        check(child1Cfg.keepAliveOnHup).isTrue();
-        check(child1Cfg.allowSpawn).isTrue();
+        check(child1Cfg.keepAliveOnHup).isTrue;
+        check(child1Cfg.allowSpawn).isTrue;
         check(child1Reg.sessionId).equals(child1Cfg.sessionId);
         check(child1Reg.title).equals('zsh #2');
-        check(child1Reg.allowSpawn).isTrue();
+        check(child1Reg.allowSpawn).isTrue;
         check(supervisor.activeSessionCount).equals(2);
 
         // Primary PTY exits with code 42 -> supervisor must stay alive for child1!
         await startedPtys[0].finish(42);
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        check(doneCompleted).isFalse();
+        check(doneCompleted).isFalse;
         check(supervisor.activeSessionCount).equals(1);
 
         // Surviving child1 spawns child2 after primary is already gone!
@@ -237,14 +235,14 @@ void main() {
         );
         check(startedConfigs.length).equals(3);
         check(child2Reg.title).equals('zsh #3');
-        check(child2Reg.allowSpawn).isTrue();
-        check(child2Reg.sessionId).not((it) => it.equals(child1Cfg.sessionId));
+        check(child2Reg.allowSpawn).isTrue;
+        check(child2Reg.sessionId).not(.it()..equals(child1Cfg.sessionId));
         check(supervisor.activeSessionCount).equals(2);
 
         // Child1 exits -> still stays alive for child2.
         await startedPtys[1].finish(0);
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        check(doneCompleted).isFalse();
+        check(doneCompleted).isFalse;
         check(supervisor.activeSessionCount).equals(1);
 
         // Child2 exits -> supervisor finishes with primary's exit code (42).
@@ -252,7 +250,7 @@ void main() {
         final exitCode = await supervisor.done.timeout(
           const Duration(seconds: 3),
         );
-        check(doneCompleted).isTrue();
+        check(doneCompleted).isTrue;
         check(exitCode).equals(42);
         check(supervisorExit).equals(42);
         check(supervisor.activeSessionCount).equals(0);
@@ -297,7 +295,7 @@ void main() {
           },
         );
 
-        check(await supervisor.start()).isTrue();
+        check(await supervisor.start()).isTrue;
         final primaryEp = await hub.waitForEndpointAt(0);
         await primaryEp.registered.future.timeout(const Duration(seconds: 3));
 
@@ -306,14 +304,14 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 30));
         check(attempts).equals(2);
         check(supervisor.activeSessionCount).equals(1);
-        check(logs).any((m) => m.contains('Failed to start spawned PTY'));
+        check(logs).any(.it()..contains('Failed to start spawned PTY'));
 
         // 2. Null child launch is logged without tearing down primary.
         primaryEp.sendSpawn(const SessionId('resilient-1'));
         await Future<void>.delayed(const Duration(milliseconds: 30));
         check(attempts).equals(3);
         check(supervisor.activeSessionCount).equals(1);
-        check(logs).any((m) => m.contains('Failed to spawn child PTY'));
+        check(logs).any(.it()..contains('Failed to spawn child PTY'));
 
         // 3. Subsequent spawn still succeeds cleanly.
         primaryEp.sendSpawn(const SessionId('resilient-1'));
@@ -360,7 +358,7 @@ void main() {
           },
         );
 
-        check(await supervisor.start()).isTrue();
+        check(await supervisor.start()).isTrue;
         final primaryEp = await hub.waitForEndpointAt(0);
         await primaryEp.registered.future.timeout(const Duration(seconds: 3));
 
@@ -369,9 +367,9 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 40));
 
         check(attempts).equals(2);
-        check(failingChildPty.killed).isTrue();
+        check(failingChildPty.killed).isTrue;
         check(supervisor.activeSessionCount).equals(1);
-        check(logs).any((m) => m.contains('Failed to spawn child session'));
+        check(logs).any(.it()..contains('Failed to spawn child session'));
 
         // Primary exits -> supervisor.done must resolve cleanly without hanging!
         await primaryPty.finish(0);
@@ -395,7 +393,7 @@ void main() {
           onLog: logs.add,
           ptyStarter: (_) async => null,
         );
-        check(await nullSupervisor.start()).isFalse();
+        check(await nullSupervisor.start()).isFalse;
         check(await nullSupervisor.done).equals(70);
 
         final throwingSupervisor = CasterSupervisor(
@@ -407,9 +405,9 @@ void main() {
           onLog: logs.add,
           ptyStarter: (_) async => throw StateError('no pty'),
         );
-        check(await throwingSupervisor.start()).isFalse();
+        check(await throwingSupervisor.start()).isFalse;
         check(await throwingSupervisor.done).equals(70);
-        check(logs).any((m) => m.contains('Failed to start primary PTY'));
+        check(logs).any(.it()..contains('Failed to start primary PTY'));
       },
     );
 
@@ -435,7 +433,7 @@ void main() {
           },
         );
 
-        check(await supervisor.start()).isTrue();
+        check(await supervisor.start()).isTrue;
         final ep0 = await hub.waitForEndpointAt(0);
         await ep0.registered.future.timeout(const Duration(seconds: 3));
 
@@ -477,7 +475,7 @@ void main() {
         check(exitCode).equals(-1);
         check(supervisor.activeSessionCount).equals(0);
         for (final pty in ptys) {
-          check(pty.killed).isTrue();
+          check(pty.killed).isTrue;
         }
       },
     );
@@ -510,7 +508,7 @@ void main() {
           },
         );
 
-        check(await supervisor.start()).isTrue();
+        check(await supervisor.start()).isTrue;
         final ep0 = await hub.waitForEndpointAt(0);
         await ep0.registered.future.timeout(const Duration(seconds: 3));
 
@@ -519,12 +517,12 @@ void main() {
 
         await supervisor.stop(killPty: true);
         check(await supervisor.done).equals(-1);
-        check(ptys.single.killed).isTrue();
+        check(ptys.single.killed).isTrue;
 
         final latePty = _FakePtySession();
         releaseSpawn.complete(latePty);
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        check(latePty.killed).isTrue();
+        check(latePty.killed).isTrue;
         check(supervisor.activeSessionCount).equals(0);
       },
     );
@@ -551,12 +549,12 @@ void main() {
           },
         );
 
-        check(await supervisor.start()).isTrue();
+        check(await supervisor.start()).isTrue;
         final ep0 = await hub.waitForEndpointAt(0);
         final reg0 = await ep0.registered.future.timeout(
           const Duration(seconds: 3),
         );
-        check(reg0.allowSpawn).isFalse();
+        check(reg0.allowSpawn).isFalse;
 
         ep0.sendSpawn(const SessionId('htop-sup'));
         await Future<void>.delayed(const Duration(milliseconds: 30));
@@ -580,7 +578,7 @@ void main() {
         // 512-byte ASCII base title clamped to preserve " #2" within 512 bytes.
         final clampedAscii = CasterSupervisor.buildChildTitle('a' * 512, 2);
         check(utf8.encode(clampedAscii).length).equals(maxSessionTitleBytes);
-        check(clampedAscii.endsWith(' #2')).isTrue();
+        check(clampedAscii.endsWith(' #2')).isTrue;
         BufferFrameCodec.validateTitle(clampedAscii);
 
         // 512-byte 4-byte emoji base title clamped on a valid UTF-8 codepoint boundary.
@@ -588,8 +586,8 @@ void main() {
         check(
           utf8.encode(clampedEmoji).length,
         ).isLessOrEqual(maxSessionTitleBytes);
-        check(clampedEmoji.endsWith(' #2')).isTrue();
-        check(clampedEmoji.contains('\uFFFD')).isFalse();
+        check(clampedEmoji.endsWith(' #2')).isTrue;
+        check(clampedEmoji.contains('\uFFFD')).isFalse;
         BufferFrameCodec.validateTitle(clampedEmoji);
       },
     );
@@ -623,7 +621,7 @@ void main() {
         final reg0 = await ep0.registered.future.timeout(
           const Duration(seconds: 3),
         );
-        check(reg0.allowSpawn).isTrue();
+        check(reg0.allowSpawn).isTrue;
 
         // Spawn a child via CLI supervisor.
         ep0.sendSpawn(const SessionId('cli-sup'));
@@ -636,7 +634,7 @@ void main() {
         // Primary exits -> CLI stays alive while spawned child is running.
         await ptys[0].finish(0);
         await Future<void>.delayed(const Duration(milliseconds: 20));
-        check(ptys[1].killed).isFalse();
+        check(ptys[1].killed).isFalse;
 
         // checkInSignal reconnects surviving child.
         checkInCtrl.add(null);
@@ -650,7 +648,7 @@ void main() {
         shutdownCtrl.add(null);
         final exitCode = await cliFuture.timeout(const Duration(seconds: 3));
         check(exitCode).equals(-1);
-        check(ptys[1].killed).isTrue();
+        check(ptys[1].killed).isTrue;
 
         // Primary PTY launch failure returns 70.
         final failCode = await runCasterCli(

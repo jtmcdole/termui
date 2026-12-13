@@ -99,7 +99,7 @@ void main() {
             caster,
             BufferFrameCodec.encode(_samplePlaybackFrame(sessionId)),
           ),
-        ).isFalse();
+        ).isFalse;
         registry.registerSession(
           caster,
           const RegisterSessionFrame(
@@ -153,20 +153,20 @@ void main() {
         final rawPlayback = BufferFrameCodec.encode(
           _samplePlaybackFrame(sessionId),
         );
-        check(registry.forwardCasterKittyStateBytes(caster, rawAnim)).isTrue();
+        check(registry.forwardCasterKittyStateBytes(caster, rawAnim)).isTrue;
         check(
           registry.forwardCasterKittyStateBytes(caster, rawPlayback),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
 
         // Synchronized v11 subscriber receives the exact same Uint8List references zero-copy.
         check(v10Received).length.equals(2);
-        check(identical(v10Received[0], rawAnim)).isTrue();
-        check(identical(v10Received[1], rawPlayback)).isTrue();
+        check(identical(v10Received[0], rawAnim)).isTrue;
+        check(identical(v10Received[1], rawPlayback)).isTrue;
 
         // Synchronized legacy v10 subscriber also supports 0x1E KittyStateFrame
         // (adapted to wire version 10), while awaiting-keyframe subscriber gets none.
-        check(v10AwaitingReceived).isEmpty();
+        check(v10AwaitingReceived).isEmpty;
         check(v9Received).length.equals(2);
         check(v9Received[0][0]).equals(BufferFrameCodec.legacyProtocolVersion);
 
@@ -198,7 +198,7 @@ void main() {
         );
         check(
           registry.forwardCasterKittyStateBytes(caster, rawRgb24Anim),
-        ).isTrue();
+        ).isTrue;
         final rawRgb24Chunk = BufferFrameCodec.encode(
           KittyImageChunkFrame(
             sessionId: sessionId,
@@ -219,12 +219,12 @@ void main() {
         );
         check(
           registry.forwardCasterKittyChunkBytes(caster, rawRgb24Chunk),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
         check(v10Received).length.equals(2);
-        check(identical(v10Received[0], rawRgb24Anim)).isTrue();
-        check(identical(v10Received[1], rawRgb24Chunk)).isTrue();
-        check(v9Received).isEmpty();
+        check(identical(v10Received[0], rawRgb24Anim)).isTrue;
+        check(identical(v10Received[1], rawRgb24Chunk)).isTrue;
+        check(v9Received).isEmpty;
 
         // Because v9Client was downgraded to awaitingKeyframe, a follow-up text
         // delta does not reach v9Client until a snapshot re-hydrates it.
@@ -247,10 +247,10 @@ void main() {
               ),
             ),
           ),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
         check(v10Received).length.equals(1);
-        check(v9Received).isEmpty();
+        check(v9Received).isEmpty;
 
         // Re-hydrate the v10 subscriber with a blank snapshot, then verify an
         // inline format=24 0x0A delta also delivers only to v11 subscribers and
@@ -301,11 +301,11 @@ void main() {
         );
         check(
           registry.forwardCasterBufferBytes(caster, rawInlineRgb24Delta),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
         check(v10Received).length.equals(1);
-        check(v9Received).isEmpty();
-        check(casterControl.whereType<RequestKeyframeFrame>()).isNotEmpty();
+        check(v9Received).isEmpty;
+        check(casterControl.whereType<RequestKeyframeFrame>()).isNotEmpty;
 
         // An in-flight format=24 0x09 snapshot also skips awaiting v10 peers
         // until an RGBA32 snapshot arrives.
@@ -334,10 +334,10 @@ void main() {
         );
         check(
           registry.forwardCasterBufferBytes(caster, rawInlineRgb24Snap),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
         check(v10Received).length.equals(1);
-        check(v9Received).isEmpty();
+        check(v9Received).isEmpty;
 
         // Subsequent RGBA32 snapshot hydrates the awaiting v10 subscriber cleanly.
         final rawRgbaSnap = BufferFrameCodec.encode(
@@ -365,7 +365,7 @@ void main() {
             ),
           ),
         );
-        check(registry.forwardCasterBufferBytes(caster, rawRgbaSnap)).isTrue();
+        check(registry.forwardCasterBufferBytes(caster, rawRgbaSnap)).isTrue;
         await pumpEventQueue();
         check(v9Received).length.equals(1);
         final decodedV10Snap =
@@ -386,7 +386,7 @@ void main() {
             .whereType<SubscriberCountFrame>()
             .last;
         check(upgradedCount.subscriberCount).equals(1);
-        check(upgradedCount.allowRgb24Kitty).isTrue();
+        check(upgradedCount.allowRgb24Kitty).isTrue;
 
         casterControl.clear();
         registry.subscribeClient(
@@ -398,7 +398,7 @@ void main() {
             .whereType<SubscriberCountFrame>()
             .last;
         check(downgradedCount.subscriberCount).equals(2);
-        check(downgradedCount.allowRgb24Kitty).isFalse();
+        check(downgradedCount.allowRgb24Kitty).isFalse;
 
         // Unsubscribing v10Client removes it from kittyStateSubscribers.
         registry.unsubscribeClient(v10Client, sessionId);
@@ -407,9 +407,9 @@ void main() {
 
         check(
           registry.forwardCasterKittyStateBytes(caster, rawPlayback),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
-        check(v10Received).isEmpty();
+        check(v10Received).isEmpty;
       },
     );
 
@@ -664,7 +664,7 @@ void main() {
               expectedProtocolVersion: BufferFrameCodec.protocolVersion,
             ),
         ].whereType<KittyStateFrame>();
-        check(v10KittyFrames).isEmpty();
+        check(v10KittyFrames).isEmpty;
       },
     );
 
@@ -749,12 +749,12 @@ void main() {
         );
         check(
           smallRegistry.forwardCasterKittyStateBytes(caster, stateBytes),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
 
         // Healthy v10 client receives the 0x1E frame; caster gets RequestKeyframeFrame for slowClient.
         check(healthyFrames).length.equals(1);
-        check(identical(healthyFrames.single, stateBytes)).isTrue();
+        check(identical(healthyFrames.single, stateBytes)).isTrue;
         check(
           casterMessages.whereType<RequestKeyframeFrame>(),
         ).length.equals(1);
@@ -766,7 +766,7 @@ void main() {
         final slowDecoded = [
           for (final raw in slowFrames) BufferFrameCodec.decode(raw),
         ];
-        check(slowDecoded.whereType<KittyStateFrame>()).isEmpty();
+        check(slowDecoded.whereType<KittyStateFrame>()).isEmpty;
 
         // After a fresh snapshot, slowClient is synchronized again and receives new 0x1E frames.
         smallRegistry.forwardCasterBufferBytes(
@@ -780,10 +780,10 @@ void main() {
 
         check(
           smallRegistry.forwardCasterKittyStateBytes(caster, stateBytes),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
         check(slowFrames).length.equals(1);
-        check(identical(slowFrames.single, stateBytes)).isTrue();
+        check(identical(slowFrames.single, stateBytes)).isTrue;
       },
     );
 
@@ -875,13 +875,13 @@ void main() {
         );
         check(
           registry.forwardCasterKittyChunkBytes(caster, rawRgb24Chunk),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
 
         check(v11Received).length.equals(1);
-        check(identical(v11Received.single, rawRgb24Chunk)).isTrue();
-        check(v10Received).isEmpty();
-        check(casterControl.whereType<RequestKeyframeFrame>()).isNotEmpty();
+        check(identical(v11Received.single, rawRgb24Chunk)).isTrue;
+        check(v10Received).isEmpty;
+        check(casterControl.whereType<RequestKeyframeFrame>()).isNotEmpty;
 
         // Follow-up text delta goes only to v11 while v10 awaits keyframe.
         v11Received.clear();
@@ -904,7 +904,7 @@ void main() {
         );
         await pumpEventQueue();
         check(v11Received).length.equals(1);
-        check(v10Received).isEmpty();
+        check(v10Received).isEmpty;
 
         // Subsequent snapshot re-hydrates v10 cleanly.
         registry.forwardCasterBufferBytes(
@@ -1005,8 +1005,8 @@ void main() {
         check(sessionAfterCorruptSnap.cols).equals(4);
         check(sessionAfterCorruptSnap.rows).equals(2);
         await pumpEventQueue();
-        check(v11Received).isEmpty();
-        check(v10Received).isEmpty();
+        check(v11Received).isEmpty;
+        check(v10Received).isEmpty;
 
         final validBigDelta = BufferFrameCodec.encode(
           BufferDeltaFrame(
@@ -1039,8 +1039,8 @@ void main() {
         ).throws<FormatException>();
 
         await pumpEventQueue();
-        check(v11Received).isEmpty();
-        check(v10Received).isEmpty();
+        check(v11Received).isEmpty;
+        check(v10Received).isEmpty;
 
         // Subsequent valid delta from seq=1 succeeds and reaches both peers.
         check(
@@ -1061,7 +1061,7 @@ void main() {
               ),
             ),
           ),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
         check(v11Received).length.equals(1);
         check(v10Received).length.equals(1);

@@ -26,7 +26,7 @@ void main() {
         check(auth.cols).equals(20);
         check(auth.rows).equals(6);
         check(auth.seq).equals(0);
-        check(auth.isDirty).isTrue();
+        check(auth.isDirty).isTrue;
         check(auth.cursor).equals(CursorState.origin);
         check(auth.modes).equals(TerminalModes.defaults);
 
@@ -36,8 +36,8 @@ void main() {
         check(snap.seq).equals(1);
         check(snap.cols).equals(20);
         check(snap.rows).equals(6);
-        check(auth.isDirty).isFalse();
-        check(auth.takeNextFrame()).isNull();
+        check(auth.isDirty).isFalse;
+        check(auth.takeNextFrame()).isNull;
         check(auth.seq).equals(1);
 
         final clientBuffer = snap.toBuffer();
@@ -48,7 +48,7 @@ void main() {
             '\x1b[1;38;2;255;128;0mHi🚀\x1b[0m\x1b[3;5H\x1b[?1000;1006h',
           ),
         );
-        check(auth.isDirty).isTrue();
+        check(auth.isDirty).isTrue;
 
         final second = auth.takeNextFrame();
         check(second).isA<BufferDeltaFrame>();
@@ -68,12 +68,12 @@ void main() {
           currentSeq: snap.seq,
           delta: delta,
         );
-        check(applied).isTrue();
+        check(applied).isTrue;
         check(clientBuffer.characters).deepEquals(auth.buffer.characters);
         check(clientBuffer.attributes).deepEquals(auth.buffer.attributes);
         check(
           clientBuffer.getModifiers(0, 0) & Modifier.bold,
-        ).not((it) => it.equals(0));
+        ).not(.it()..equals(0));
       },
     );
 
@@ -87,7 +87,7 @@ void main() {
 
       final initialSnap = auth.takeSnapshot();
       check(initialSnap.seq).equals(1);
-      check(auth.isDirty).isFalse();
+      check(auth.isDirty).isFalse;
 
       // Move cursor to 1-indexed row 2, col 6 -> 0-indexed (5, 1).
       auth.writeOutput(utf8.encode('\x1b[2;6H'));
@@ -96,14 +96,14 @@ void main() {
       final cursorDelta = (cursorDeltaMsg as BufferDeltaFrame).delta;
       check(cursorDelta.seq).equals(2);
       check(cursorDelta.baseSeq).equals(1);
-      check(cursorDelta.runs).isEmpty();
+      check(cursorDelta.runs).isEmpty;
       check(cursorDelta.cursor).equals(const CursorState(x: 5, y: 1));
 
       // Repeat exact same cursor position: VirtualTerminal notifies, diff finds no change.
       auth.writeOutput(utf8.encode('\x1b[2;6H'));
-      check(auth.takeNextFrame()).isNull();
+      check(auth.takeNextFrame()).isNull;
       check(auth.seq).equals(2);
-      check(auth.isDirty).isFalse();
+      check(auth.isDirty).isFalse;
     });
 
     test(
@@ -121,14 +121,14 @@ void main() {
         check(first.snapshot.seq).equals(1);
 
         // Same dimensions are a no-op.
-        check(auth.resize(12, 4)).isFalse();
-        check(auth.isDirty).isFalse();
+        check(auth.resize(12, 4)).isFalse;
+        check(auth.isDirty).isFalse;
 
         // Resize to 24x8 forces a snapshot keyframe on next takeNextFrame().
-        check(auth.resize(24, 8)).isTrue();
+        check(auth.resize(24, 8)).isTrue;
         check(auth.cols).equals(24);
         check(auth.rows).equals(8);
-        check(auth.isDirty).isTrue();
+        check(auth.isDirty).isTrue;
 
         final resizedMsg = auth.takeNextFrame();
         check(resizedMsg).isA<BufferSnapshotFrame>();
@@ -152,14 +152,14 @@ void main() {
             currentSeq: resizedSnap.seq,
             delta: postResizeDelta,
           ),
-        ).isTrue();
+        ).isTrue;
         check(clientBuffer.characters).deepEquals(auth.buffer.characters);
 
         // Solicited snapshotCurrent() on a clean grid returns seq=3 without bumping seq.
         final solicited = auth.snapshotCurrent();
         check(solicited.seq).equals(3);
         check(auth.seq).equals(3);
-        check(auth.isDirty).isFalse();
+        check(auth.isDirty).isFalse;
       },
     );
 
@@ -170,7 +170,7 @@ void main() {
         final decoder = Utf8ChunkDecoder(decoded.add);
         final rocketBytes = utf8.encode('🚀'); // 4 bytes: F0 9F 9A 80
         decoder.add(rocketBytes.sublist(0, 2));
-        check(decoded).isEmpty();
+        check(decoded).isEmpty;
         decoder.add(rocketBytes.sublist(2));
         decoder.close();
         check(decoded.join()).equals('🚀');
@@ -204,7 +204,7 @@ void main() {
             currentSeq: clientSeq,
             delta: omzFrame.delta,
           ),
-        ).isTrue();
+        ).isTrue;
         clientSeq = omzFrame.delta.seq;
 
         // SGR 49;39 trailing spaces at cols 17..18 and CSI K at 19..23 must have bg == 0, fg == 0.
@@ -226,7 +226,7 @@ void main() {
             currentSeq: clientSeq,
             delta: clearFrame.delta,
           ),
-        ).isTrue();
+        ).isTrue;
         clientSeq = clearFrame.delta.seq;
 
         for (var y = 0; y < auth.rows; y++) {
@@ -252,15 +252,15 @@ void main() {
           utf8.encode('\x1b[45;32mSTATUS_BAR\x1b[?1000;1006h\x1b[?25l'),
         );
         final statusDelta = (auth.takeNextFrame() as BufferDeltaFrame).delta;
-        check(statusDelta.cursor.visible).isFalse();
-        check(statusDelta.modes.mouseTracking).isTrue();
+        check(statusDelta.cursor.visible).isFalse;
+        check(statusDelta.modes.mouseTracking).isTrue;
         check(
           BufferFrameCodec.applyDelta(
             buffer: clientBuffer,
             currentSeq: clientSeq,
             delta: statusDelta,
           ),
-        ).isTrue();
+        ).isTrue;
         clientSeq = statusDelta.seq;
 
         auth.writeOutput(utf8.encode('\x1bc\x1b[!p\x1b[?3;4l\x1b[4l\x1b>'));
@@ -273,7 +273,7 @@ void main() {
             currentSeq: clientSeq,
             delta: resetDelta,
           ),
-        ).isTrue();
+        ).isTrue;
         clientSeq = resetDelta.seq;
 
         for (var x = 0; x < 10; x++) {
@@ -400,14 +400,14 @@ void main() {
         auth.takeSnapshot();
         auth.writeOutput(utf8.encode('\x1b[?2004h'));
         final deltaMsg = auth.takeNextFrame() as BufferDeltaFrame;
-        check(deltaMsg.delta.modes.bracketedPaste).isTrue();
+        check(deltaMsg.delta.modes.bracketedPaste).isTrue;
 
         final encoded = base64.encode(utf8.encode('copied from nvim'));
         auth.writeOutput(utf8.encode('\x1b]52;c;$encoded\x07\x1b]52;c;?\x07'));
         check(clipboardFrames).length.equals(2);
         check(clipboardFrames[0].text).equals('copied from nvim');
-        check(clipboardFrames[0].readBlocked).isFalse();
-        check(clipboardFrames[1].readBlocked).isTrue();
+        check(clipboardFrames[0].readBlocked).isFalse;
+        check(clipboardFrames[1].readBlocked).isTrue;
       },
     );
 
@@ -434,7 +434,7 @@ void main() {
             '\x1b]52;s;${b64('secondary')}\x07',
           ),
         );
-        check(clipboardFrames).isEmpty();
+        check(clipboardFrames).isEmpty;
 
         // Targets 'c', 'p', 'pc', and '' (normalized to 'c') must emit ClipboardFrame.
         auth.writeOutput(
@@ -476,7 +476,7 @@ void main() {
         check(emptyChunk.requestId).equals(9);
         check(emptyChunk.clearSeq).equals(0);
         check(emptyChunk.startLine).equals(0);
-        check(emptyChunk.rows).isEmpty();
+        check(emptyChunk.rows).isEmpty;
 
         // Emit 7 lines on a 3-row terminal -> 4 evicted, 4 retained (lines 0..3? Wait: 7 lines = L0..L6; L0..L3 scrolled off).
         for (var i = 0; i < 6; i++) {
@@ -516,7 +516,7 @@ void main() {
 
         auth.writeOutput(utf8.encode('\x1b[3J'));
         final clearDelta = auth.takeNextFrame() as BufferDeltaFrame;
-        check(clearDelta.delta.runs).isEmpty();
+        check(clearDelta.delta.runs).isEmpty;
         check(clearDelta.delta.scrollback).equals(
           const ScrollbackWindow(clearSeq: 1, oldestLine: 0, totalLines: 0),
         );
@@ -524,9 +524,9 @@ void main() {
         // Toggle altScreen, appCursorKeys, and disable alternateScroll.
         auth.writeOutput(utf8.encode('\x1b[?1049h\x1b[?1h\x1b[?1007l'));
         final modeDelta = auth.takeNextFrame() as BufferDeltaFrame;
-        check(modeDelta.delta.modes.altScreen).isTrue();
-        check(modeDelta.delta.modes.appCursorKeys).isTrue();
-        check(modeDelta.delta.modes.alternateScroll).isFalse();
+        check(modeDelta.delta.modes.altScreen).isTrue;
+        check(modeDelta.delta.modes.appCursorKeys).isTrue;
+        check(modeDelta.delta.modes.alternateScroll).isFalse;
       },
     );
 
@@ -553,7 +553,7 @@ void main() {
         auth.takeNextFrame();
 
         // Shrink terminal width from 120 -> 80.
-        check(auth.resize(80, 3)).isTrue();
+        check(auth.resize(80, 3)).isTrue;
         final postShrinkSnap =
             (auth.takeNextFrame() as BufferSnapshotFrame).snapshot;
         check(postShrinkSnap.cols).equals(80);
@@ -577,7 +577,7 @@ void main() {
         check(roundTripped.rows.length).equals(2);
         check(roundTripped.rows[0].characters.join()).equals(wideLine);
         check(roundTripped.rows[0].characters.length).equals(120);
-        check(roundTripped.rows[1].characters).isEmpty();
+        check(roundTripped.rows[1].characters).isEmpty;
 
         // Stale request.clearSeq immediately returns empty rows with current clearSeq & totalLines.
         final staleReply = auth.sliceScrollback(
@@ -592,7 +592,7 @@ void main() {
         check(staleReply.requestId).equals(78);
         check(staleReply.clearSeq).equals(0);
         check(staleReply.startLine).equals(2);
-        check(staleReply.rows).isEmpty();
+        check(staleReply.rows).isEmpty;
 
         // >400-col scrollback row (including a wide emoji straddling col 399..400)
         // is clamped cleanly to 400 cells and round-trips through BufferFrameCodec.
@@ -637,41 +637,41 @@ void main() {
 
         final initial = auth.takeSnapshot();
         for (var r = 0; r < 4; r++) {
-          check(initial.isRowWrapped(r)).isFalse();
+          check(initial.isRowWrapped(r)).isFalse;
         }
 
         // Soft-wrap 12 visible chars across row 0 -> row 1 (row 1 began via auto-wrap).
         auth.writeOutput(utf8.encode('0123456789AB'));
         final wrapDelta = (auth.takeNextFrame() as BufferDeltaFrame).delta;
-        check(wrapDelta.isRowWrapped(0)).isFalse();
-        check(wrapDelta.isRowWrapped(1)).isTrue();
-        check(wrapDelta.isRowWrapped(2)).isFalse();
+        check(wrapDelta.isRowWrapped(0)).isFalse;
+        check(wrapDelta.isRowWrapped(1)).isTrue;
+        check(wrapDelta.isRowWrapped(2)).isFalse;
 
         // Solicited snapshotCurrent() also preserves wrappedRows.
         final solicited = auth.snapshotCurrent();
-        check(solicited.isRowWrapped(0)).isFalse();
-        check(solicited.isRowWrapped(1)).isTrue();
+        check(solicited.isRowWrapped(0)).isFalse;
+        check(solicited.isRowWrapped(1)).isTrue;
 
         // CSI K on row 0 clears both trailing cells and row 1's continuation wrap flag.
         auth.writeOutput(utf8.encode('\x1b[1;5H\x1b[K'));
         final clearWrapDelta = (auth.takeNextFrame() as BufferDeltaFrame).delta;
-        check(clearWrapDelta.isRowWrapped(1)).isFalse();
+        check(clearWrapDelta.isRowWrapped(1)).isFalse;
 
         // Now test wrap-only mutation: reset, soft-wrap 11 spaces so all cells stay ' '
         // with default attributes while row 1 gets marked wrapped, return cursor to (0, 0),
         // takeSnapshot(), then issue CSI K so ONLY wrappedRows changes (runs.isEmpty).
         auth.writeOutput(utf8.encode('\x1bc           \x1b[1;1H'));
         final spaceWrappedSnap = auth.takeSnapshot();
-        check(spaceWrappedSnap.isRowWrapped(1)).isTrue();
+        check(spaceWrappedSnap.isRowWrapped(1)).isTrue;
         check(spaceWrappedSnap.cursor).equals(CursorState.origin);
 
         auth.writeOutput(utf8.encode('\x1b[K'));
         final wrapOnlyMsg = auth.takeNextFrame();
         check(wrapOnlyMsg).isA<BufferDeltaFrame>();
         final wrapOnlyDelta = (wrapOnlyMsg as BufferDeltaFrame).delta;
-        check(wrapOnlyDelta.runs).isEmpty();
+        check(wrapOnlyDelta.runs).isEmpty;
         check(wrapOnlyDelta.cursor).equals(CursorState.origin);
-        check(wrapOnlyDelta.isRowWrapped(1)).isFalse();
+        check(wrapOnlyDelta.isRowWrapped(1)).isFalse;
       },
     );
 
@@ -709,7 +709,7 @@ void main() {
             currentSeq: initialSnap.seq,
             delta: decoded.delta,
           ),
-        ).isTrue();
+        ).isTrue;
 
         for (var i = 0; i < banner.length; i++) {
           check(clientBuffer.getForeground(i, 0)).equals(expectedFg[i]);
@@ -766,7 +766,7 @@ void main() {
             currentSeq: snap.seq,
             delta: decoded.delta,
           ),
-        ).isTrue();
+        ).isTrue;
 
         for (var x = 72; x < 78; x++) {
           check(clientBuffer.getCharacter(x, 0)).equals('─');
@@ -803,22 +803,22 @@ void main() {
         final replies = <String>[];
         auth.onTerminalReply = replies.add;
 
-        check(auth.synchronizedOutput).isFalse();
+        check(auth.synchronizedOutput).isFalse;
         auth.writeOutput(
           utf8.encode('\x1b[4;7H\x1b[6n\x1b[?2026\$p\x1b[?2026h\x1b[?2026\$p'),
         );
-        check(auth.synchronizedOutput).isTrue();
+        check(auth.synchronizedOutput).isTrue;
         check(
           replies,
         ).deepEquals(['\x1b[4;7R', '\x1b[?2026;2\$y', '\x1b[?2026;1\$y']);
 
         auth.writeOutput(utf8.encode('\x1b[?2026l'));
-        check(auth.synchronizedOutput).isFalse();
+        check(auth.synchronizedOutput).isFalse;
 
         auth.writeOutput(utf8.encode('\x1b[?2026h'));
-        check(auth.synchronizedOutput).isTrue();
+        check(auth.synchronizedOutput).isTrue;
         auth.resetSynchronizedOutput();
-        check(auth.synchronizedOutput).isFalse();
+        check(auth.synchronizedOutput).isFalse;
       },
     );
 
@@ -834,7 +834,7 @@ void main() {
 
         final initial = auth.takeSnapshot();
         check(initial.cursor.shape).equals(CursorShape.defaultShape);
-        check(initial.modes.focusReporting).isFalse();
+        check(initial.modes.focusReporting).isFalse;
 
         final shapeCases = <(String, CursorShape)>[
           ('\x1b[1 q', CursorShape.blinkingBlock),
@@ -857,13 +857,13 @@ void main() {
         // Enable DECSET 1004 focus reporting + steady bar cursor.
         auth.writeOutput(utf8.encode('\x1b[?1004h\x1b[6 q'));
         final enabledDelta = (auth.takeNextFrame()! as BufferDeltaFrame).delta;
-        check(enabledDelta.modes.focusReporting).isTrue();
+        check(enabledDelta.modes.focusReporting).isTrue;
         check(enabledDelta.cursor.shape).equals(CursorShape.steadyBar);
 
         // Disable DECSET 1004 focus reporting.
         auth.writeOutput(utf8.encode('\x1b[?1004l'));
         final disabledDelta = (auth.takeNextFrame()! as BufferDeltaFrame).delta;
-        check(disabledDelta.modes.focusReporting).isFalse();
+        check(disabledDelta.modes.focusReporting).isFalse;
         check(disabledDelta.cursor.shape).equals(CursorShape.steadyBar);
       },
     );
@@ -979,7 +979,7 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
                   )
                   as BufferDeltaFrame)
               .delta;
-      check(delta1.modes.sgrPixelsMouse).isTrue();
+      check(delta1.modes.sgrPixelsMouse).isTrue;
       check(delta1.modes.kittyKeyboardFlags).equals(3);
       check(
         BufferFrameCodec.applyDelta(
@@ -987,7 +987,7 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
           currentSeq: seq,
           delta: delta1,
         ),
-      ).isTrue();
+      ).isTrue;
       seq = delta1.seq;
 
       final expectedUl = const Color(10, 200, 90).argb;
@@ -1007,14 +1007,14 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
         ),
       );
       final delta2 = (auth.takeNextFrame()! as BufferDeltaFrame).delta;
-      check(delta2.runs).isNotEmpty();
+      check(delta2.runs).isNotEmpty;
       check(
         BufferFrameCodec.applyDelta(
           buffer: clientBuffer,
           currentSeq: seq,
           delta: delta2,
         ),
-      ).isTrue();
+      ).isTrue;
       seq = delta2.seq;
       check(clientBuffer.getUri(0, 0)).equals('https://flutter.dev');
       check(clientBuffer.getUnderlineColor(0, 0)).equals(0);
@@ -1023,15 +1023,15 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
       auth.writeOutput(utf8.encode('\x1b[1G\x1b[K\x1b[<u\x1b[?1016l'));
       final delta3 = (auth.takeNextFrame()! as BufferDeltaFrame).delta;
       check(delta3.modes.kittyKeyboardFlags).equals(0);
-      check(delta3.modes.sgrPixelsMouse).isFalse();
+      check(delta3.modes.sgrPixelsMouse).isFalse;
       check(
         BufferFrameCodec.applyDelta(
           buffer: clientBuffer,
           currentSeq: seq,
           delta: delta3,
         ),
-      ).isTrue();
-      check(clientBuffer.getUri(0, 0)).isNull();
+      ).isTrue;
+      check(clientBuffer.getUri(0, 0)).isNull;
 
       // >400-col scrollback row clamps OSC 8 URI runs and SGR 58 underline colors cleanly.
       final ultraWide = AuthoritativeTerminal(
@@ -1067,8 +1067,8 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
         firstRow.uriRuns!.single,
       ).equals((start: 0, length: 399, uri: 'https://dart.dev/wide'));
       check(firstRow.underlineColors).isNotNull();
-      check(firstRow.underlineColors!.containsKey(398)).isTrue();
-      check(firstRow.underlineColors!.containsKey(399)).isFalse();
+      check(firstRow.underlineColors!.containsKey(398)).isTrue;
+      check(firstRow.underlineColors!.containsKey(399)).isFalse;
     },
   );
 
@@ -1102,7 +1102,7 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
       check([
         for (final p in upsertDelta.kittyUpserts!) p.imageId,
       ]).deepEquals([10, 11]);
-      check(auth.isDirty).isFalse();
+      check(auth.isDirty).isFalse;
 
       // Late-joining subscriber calling snapshotCurrent() receives active Kitty images without bumping seq.
       final seqBefore = auth.seq;
@@ -1113,7 +1113,7 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
           (BufferFrameCodec.decode(lateSnapWire) as BufferSnapshotFrame)
               .snapshot;
       check(lateSnap.seq).equals(seqBefore);
-      check(auth.isDirty).isFalse();
+      check(auth.isDirty).isFalse;
       check(lateSnap.kittyImages).isNotNull();
       check([
         for (final p in lateSnap.kittyImages!) p.imageId,
@@ -1128,7 +1128,7 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
       // Delete all images (d=A) -> emits clearKittyImages: true.
       auth.writeOutput(utf8.encode('\x1b_Ga=d,d=A,q=2\x1b\\'));
       final clearDelta = (auth.takeNextFrame()! as BufferDeltaFrame).delta;
-      check(clearDelta.clearKittyImages).isTrue();
+      check(clearDelta.clearKittyImages).isTrue;
 
       // Multi-image batch exceeding 4 MiB uncompressed tail defers second texture to next delta.
       final bytes2p5MiB = Uint8List(800 * 800 * 4); // 2,560,000 bytes each
@@ -1145,7 +1145,7 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
       ).isLessOrEqual(BufferFrameCodec.maxFrameBytes);
       final batch1 = (batch1Msg as BufferDeltaFrame).delta;
       check([for (final p in batch1.kittyUpserts!) p.imageId]).deepEquals([21]);
-      check(auth.isDirty).isTrue();
+      check(auth.isDirty).isTrue;
 
       final batch2Msg = auth.takeNextFrame()!;
       check(
@@ -1153,7 +1153,7 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
       ).isLessOrEqual(BufferFrameCodec.maxFrameBytes);
       final batch2 = (batch2Msg as BufferDeltaFrame).delta;
       check([for (final p in batch2.kittyUpserts!) p.imageId]).deepEquals([22]);
-      check(auth.isDirty).isFalse();
+      check(auth.isDirty).isFalse;
 
       // Calling snapshotCurrent() when clean while >4 MiB of active textures exist
       // marks omitted textures deferred so the next takeNextFrame() delivers id=22!
@@ -1161,13 +1161,13 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
       check([
         for (final p in lateJoinSnap.kittyImages!) p.imageId,
       ]).deepEquals([21]);
-      check(auth.isDirty).isTrue();
+      check(auth.isDirty).isTrue;
       final lateJoinFollowUp =
           (auth.takeNextFrame()! as BufferDeltaFrame).delta;
       check([
         for (final p in lateJoinFollowUp.kittyUpserts!) p.imageId,
       ]).deepEquals([22]);
-      check(auth.isDirty).isFalse();
+      check(auth.isDirty).isFalse;
 
       // ABA regression: deleting i=21 (version 0) via a=d and re-uploading new pixels
       // at i=21 (also version 0) in a single coalesce window emits an upsert!
@@ -1195,12 +1195,12 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
           '\x1b_Gi=99,s=1025,v=1024,a=t,t=d,f=32,o=z,q=2;$b64ZlibLarge\x1b\\',
         ),
       );
-      check(auth.takeNextFrame()).isNull();
-      check(auth.isDirty).isFalse();
-      check(auth.hasPendingKittyChunks).isTrue();
+      check(auth.takeNextFrame()).isNull;
+      check(auth.isDirty).isFalse;
+      check(auth.hasPendingKittyChunks).isTrue;
       check(
         logs.any((line) => line.contains('Skipping Kitty image id=99')),
-      ).isFalse();
+      ).isFalse;
 
       final chunkFrames = <KittyImageChunkFrame>[];
       var callIdx = 0;
@@ -1209,7 +1209,7 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
         chunkFrames.add(auth.takeNextKittyChunkFrame(maxChunkBytes: limit)!);
         callIdx++;
       }
-      check(chunkFrames).isNotEmpty();
+      check(chunkFrames).isNotEmpty;
       check(chunkFrames.first.imageId).equals(99);
       check(chunkFrames.first.encoding).equals(KittyChunkEncoding.deflateRaw);
       final expectedCount = chunkFrames.first.chunkCount;
@@ -1239,7 +1239,7 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
       );
       final abaChunkDelta = (auth.takeNextFrame()! as BufferDeltaFrame).delta;
       check(abaChunkDelta.kittyRemovals).isNotNull().deepEquals([99]);
-      check(auth.hasPendingKittyChunks).isTrue();
+      check(auth.hasPendingKittyChunks).isTrue;
       final replacementWire = BytesBuilder(copy: false);
       while (auth.hasPendingKittyChunks) {
         replacementWire.add(
@@ -1259,8 +1259,8 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
       check(snapWithLarge.seq).equals(snapSeqBefore);
       check(
         snapWithLarge.kittyImages?.map((p) => p.imageId),
-      ).isNotNull().not((it) => it.contains(99));
-      check(auth.hasPendingKittyChunks).isTrue();
+      ).isNotNull().not(.it()..contains(99));
+      check(auth.hasPendingKittyChunks).isTrue;
       final replayedFirst = auth.takeNextKittyChunkFrame()!;
       check(replayedFirst.chunkIndex).equals(0);
       check(replayedFirst.imageId).equals(99);
@@ -1269,8 +1269,8 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
       auth.writeOutput(utf8.encode('\x1b_Ga=d,d=I,i=99,q=2\x1b\\'));
       final removeLarge = (auth.takeNextFrame()! as BufferDeltaFrame).delta;
       check(removeLarge.kittyRemovals).isNotNull().deepEquals([99]);
-      check(auth.hasPendingKittyChunks).isFalse();
-      check(auth.takeNextKittyChunkFrame()).isNull();
+      check(auth.hasPendingKittyChunks).isFalse;
+      check(auth.takeNextKittyChunkFrame()).isNull;
 
       // forceKeyframe() clears staged chunk transfers until takeSnapshot() re-stages active textures.
       auth.writeOutput(
@@ -1279,11 +1279,11 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
         ),
       );
       auth.takeNextFrame();
-      check(auth.hasPendingKittyChunks).isTrue();
+      check(auth.hasPendingKittyChunks).isTrue;
       auth.forceKeyframe();
-      check(auth.hasPendingKittyChunks).isFalse();
+      check(auth.hasPendingKittyChunks).isFalse;
       auth.takeSnapshot();
-      check(auth.hasPendingKittyChunks).isTrue();
+      check(auth.hasPendingKittyChunks).isTrue;
       auth.writeOutput(utf8.encode('\x1b_Ga=d,d=I,i=98,q=2\x1b\\'));
       auth.takeNextFrame();
 
@@ -1312,8 +1312,8 @@ void _defineV5ProtocolAndKittyTests(SessionId sessionId) {
       );
       rawVt.writeString('x');
       wrapped.takeNextFrame();
-      check(rawLogs).any((line) => line.contains('Skipping Kitty image id=99'));
-      check(wrapped.hasPendingKittyChunks).isFalse();
+      check(rawLogs).any(.it()..contains('Skipping Kitty image id=99'));
+      check(wrapped.hasPendingKittyChunks).isFalse;
 
       rawVt.imageRegistry.registerImage(
         KittyImageData(
@@ -1408,7 +1408,7 @@ void _defineAuthoritativeTracerTests() {
       final snap1 = wrapped.takeSnapshot();
       check((snap1.cols, snap1.rows)).equals((20, 5));
       vt.resize(12, 4);
-      check(wrapped.needsKeyframe).isTrue();
+      check(wrapped.needsKeyframe).isTrue;
       final nextFrame = wrapped.takeNextFrame();
       check(nextFrame).isA<BufferSnapshotFrame>();
       final snap2 = (nextFrame! as BufferSnapshotFrame).snapshot;
@@ -1537,14 +1537,14 @@ void _defineAuthoritativeTracerTests() {
       final pendingAfterExit = auth.takePendingShaderFrames();
       check(
         pendingAfterExit.any((f) => f.payload is CastResetShaderPayload),
-      ).isTrue();
+      ).isTrue;
       check(
         pendingAfterExit.any(
           (f) =>
               f.payload is CastDefineShaderPayload &&
               (f.payload as CastDefineShaderPayload).id == 'glow',
         ),
-      ).isTrue();
+      ).isTrue;
       check(
         pendingAfterExit.any(
           (f) =>
@@ -1552,7 +1552,7 @@ void _defineAuthoritativeTracerTests() {
               (f.payload as CastRegionShaderPayload).id == 'primary_r' &&
               !(f.payload as CastRegionShaderPayload).remove,
         ),
-      ).isTrue();
+      ).isTrue;
 
       final replay = auth.buildShaderReplayFrames();
       check(
@@ -1561,7 +1561,7 @@ void _defineAuthoritativeTracerTests() {
               f.payload is CastDefineShaderPayload &&
               (f.payload as CastDefineShaderPayload).id == 'glow',
         ),
-      ).isTrue();
+      ).isTrue;
       check(
         replay.any(
           (f) =>
@@ -1569,14 +1569,14 @@ void _defineAuthoritativeTracerTests() {
               (f.payload as CastRegionShaderPayload).id == 'primary_r' &&
               !(f.payload as CastRegionShaderPayload).remove,
         ),
-      ).isTrue();
+      ).isTrue;
       check(
         replay.any(
           (f) =>
               f.payload is CastRegionShaderPayload &&
               (f.payload as CastRegionShaderPayload).id == 'alt_r',
         ),
-      ).isFalse();
+      ).isFalse;
     },
   );
 
@@ -1617,7 +1617,7 @@ void _defineAuthoritativeTracerTests() {
       auth.writeOutput(utf8.encode('\x1b[2S'));
       check(auth.buffer.shaderRegions.single.sourceRects.single.y).equals(3);
       check(auth.buffer.getCellTransform(2, 3)).isNotNull();
-      check(auth.buffer.getCellTransform(2, 5)).isNull();
+      check(auth.buffer.getCellTransform(2, 5)).isNull;
 
       // Replay frames must report shifted row 3, NOT stale row 5.
       final replay = auth.buildShaderReplayFrames();
@@ -1757,9 +1757,9 @@ void _defineAuthoritativeTracerTests() {
         );
         addTearDown(wrapped.dispose);
 
-        check(hostVt.allowLocalKittyMedia).isTrue();
-        check(hostVt.allowLocalKittyShm).isTrue();
-        check(hostVt.allowLocalKittyFiles).isTrue();
+        check(hostVt.allowLocalKittyMedia).isTrue;
+        check(hostVt.allowLocalKittyShm).isTrue;
+        check(hostVt.allowLocalKittyFiles).isTrue;
         hostVt.write(
           utf8.encode('\x1b_Ga=q,t=f,i=9,f=32,s=1,v=1;$b64Reg\x1b\\'),
         );
@@ -1791,7 +1791,7 @@ void _defineAuthoritativeTracerTests() {
 
         // Even before takeSnapshot(), _KittyStateSync starts at revision -1
         // and captures pre-existing placements and animations.
-        check(wrapped.hasPendingKittyStateFrames).isTrue();
+        check(wrapped.hasPendingKittyStateFrames).isTrue;
         final frames = drainKittyState(wrapped);
         final payloads = [for (final f in frames) f.payload];
 
@@ -1819,8 +1819,8 @@ void _defineAuthoritativeTracerTests() {
         check(playbacks).length.equals(1);
         check(playbacks.single.imageId).equals(7);
         check(playbacks.single.playback).equals(KittyAnimationPlayback.running);
-        check(playbacks.single.isReplay).isFalse();
-        check(wrapped.hasPendingKittyStateFrames).isFalse();
+        check(playbacks.single.isReplay).isFalse;
+        check(wrapped.hasPendingKittyStateFrames).isFalse;
       },
     );
 
@@ -1865,7 +1865,7 @@ void _defineAuthoritativeTracerTests() {
           utf8.encode('\x1b_Ga=a,i=10,s=3,v=3,r=1,z=90,q=2;\x1b\\'),
         );
         final step2 = [for (final f in drainKittyState(auth)) f.payload];
-        check(step2.whereType<CastKittyAnimationFrameChunk>()).isEmpty();
+        check(step2.whereType<CastKittyAnimationFrameChunk>()).isEmpty;
         final startedPlayback = step2
             .whereType<CastKittyAnimationPlayback>()
             .single;
@@ -2037,7 +2037,7 @@ void _defineAuthoritativeTracerTests() {
         final removePayload = removedOne
             .whereType<CastKittyPlacementRemove>()
             .single;
-        check(removePayload.clearAll).isFalse();
+        check(removePayload.clearAll).isFalse;
         check(
           removePayload.removals,
         ).deepEquals([(imageId: 30, placementId: 2)]);
@@ -2048,7 +2048,7 @@ void _defineAuthoritativeTracerTests() {
         final clearPayload = clearedAll
             .whereType<CastKittyPlacementRemove>()
             .single;
-        check(clearPayload.clearAll).isTrue();
+        check(clearPayload.clearAll).isTrue;
       },
     );
 
@@ -2078,24 +2078,24 @@ void _defineAuthoritativeTracerTests() {
         check(snap1.whereType<CastKittyPlacementUpsert>()).length.equals(1);
         check(snap1.whereType<CastKittyAnimationFrameChunk>()).length.equals(1);
         final pb1 = snap1.whereType<CastKittyAnimationPlayback>().single;
-        check(pb1.isReplay).isFalse();
+        check(pb1.isReplay).isFalse;
         check(pb1.playback).equals(KittyAnimationPlayback.running);
 
         // snapshotCurrent() on clean terminal stages replay with isReplay: true.
-        check(auth.isDirty).isFalse();
+        check(auth.isDirty).isFalse;
         auth.snapshotCurrent();
         final snap2 = [for (final f in drainKittyState(auth)) f.payload];
         check(snap2.whereType<CastKittyPlacementUpsert>()).length.equals(1);
         check(snap2.whereType<CastKittyAnimationFrameChunk>()).length.equals(1);
         final pb2 = snap2.whereType<CastKittyAnimationPlayback>().single;
-        check(pb2.isReplay).isTrue();
+        check(pb2.isReplay).isTrue;
         check(pb2.playback).equals(KittyAnimationPlayback.running);
 
         // forceKeyframe() clears pending Kitty state frames until next takeSnapshot().
         auth.snapshotCurrent();
-        check(auth.hasPendingKittyStateFrames).isTrue();
+        check(auth.hasPendingKittyStateFrames).isTrue;
         auth.forceKeyframe();
-        check(auth.hasPendingKittyStateFrames).isFalse();
+        check(auth.hasPendingKittyStateFrames).isFalse;
       },
     );
 
@@ -2138,7 +2138,7 @@ void _defineAuthoritativeTracerTests() {
           ),
         );
         auth.takeNextFrame();
-        check(auth.isDirty).isFalse();
+        check(auth.isDirty).isFalse;
         auth.snapshotCurrent();
 
         final payloadsA = [for (final f in drainKittyState(auth)) f.payload];
@@ -2157,7 +2157,7 @@ void _defineAuthoritativeTracerTests() {
         check(upsertIdx).isGreaterThan(clearIdx);
 
         final removeA = payloadsA[removeIdx] as CastKittyPlacementRemove;
-        check(removeA.clearAll).isFalse();
+        check(removeA.clearAll).isFalse;
         check(removeA.removals).deepEquals([(imageId: 51, placementId: 1)]);
         final clearA = payloadsA[clearIdx] as CastKittyAnimationClear;
         check(clearA.imageId).equals(51);
@@ -2168,9 +2168,9 @@ void _defineAuthoritativeTracerTests() {
         ];
         final pb50A = playbacksA.singleWhere((p) => p.imageId == 50);
         final pb52A = playbacksA.singleWhere((p) => p.imageId == 52);
-        check(pb50A.isReplay).isFalse();
+        check(pb50A.isReplay).isFalse;
         check(pb50A.currentFrameNumber).equals(2);
-        check(pb52A.isReplay).isTrue();
+        check(pb52A.isReplay).isTrue;
 
         // No duplicate animation frame chunks appended after replay.
         final chunks50 = [
@@ -2178,7 +2178,7 @@ void _defineAuthoritativeTracerTests() {
             if (p is CastKittyAnimationFrameChunk && p.imageId == 50) p,
         ];
         check(chunks50).length.equals(1);
-        check(auth.hasPendingKittyStateFrames).isFalse();
+        check(auth.hasPendingKittyStateFrames).isFalse;
 
         // Case B: syncIfNeeded already ran before snapshotCurrent(), so
         // removals/clears/non-replay playback ops are already queued in _pending.
@@ -2190,7 +2190,7 @@ void _defineAuthoritativeTracerTests() {
           ),
         );
         auth.takeNextFrame();
-        check(auth.hasPendingKittyStateFrames).isTrue();
+        check(auth.hasPendingKittyStateFrames).isTrue;
         auth.snapshotCurrent();
 
         final payloadsB = [for (final f in drainKittyState(auth)) f.payload];
@@ -2201,7 +2201,7 @@ void _defineAuthoritativeTracerTests() {
         final pb50B = payloadsB.whereType<CastKittyAnimationPlayback>().single;
         check(pb50B.imageId).equals(50);
         check(pb50B.currentFrameNumber).equals(1);
-        check(pb50B.isReplay).isFalse();
+        check(pb50B.isReplay).isFalse;
       },
     );
 
@@ -2253,7 +2253,7 @@ void _defineAuthoritativeTracerTests() {
         final afterDelete = [
           for (final f in drainKittyState(auth, maxChunkBytes: 512)) f.payload,
         ];
-        check(afterDelete.whereType<CastKittyAnimationFrameChunk>()).isEmpty();
+        check(afterDelete.whereType<CastKittyAnimationFrameChunk>()).isEmpty;
         final clear60 = afterDelete.whereType<CastKittyAnimationClear>().single;
         check(clear60.imageId).equals(60);
 
@@ -2280,7 +2280,7 @@ void _defineAuthoritativeTracerTests() {
             if (f.payload is CastKittyAnimationFrameChunk)
               f.payload as CastKittyAnimationFrameChunk,
         ];
-        check(afterReplace).isNotEmpty();
+        check(afterReplace).isNotEmpty;
         check(afterReplace.first.chunkIndex).equals(0);
         for (var i = 0; i < afterReplace.length; i++) {
           check(afterReplace[i].chunkIndex).equals(i);
@@ -2306,7 +2306,7 @@ void _defineAuthoritativeTracerTests() {
             if (f.payload is CastKittyAnimationFrameChunk)
               f.payload as CastKittyAnimationFrameChunk,
         ];
-        check(afterGapChange).isNotEmpty();
+        check(afterGapChange).isNotEmpty;
         check(afterGapChange.first.chunkIndex).equals(0);
         for (var i = 0; i < afterGapChange.length; i++) {
           check(afterGapChange[i].chunkIndex).equals(i);
@@ -2373,7 +2373,7 @@ void _defineAuthoritativeTracerTests() {
               if (f.payload is CastKittyAnimationPlayback)
                 f.payload as CastKittyAnimationPlayback,
           ];
-          check(playbacks.where((p) => p.imageId == 0)).isEmpty();
+          check(playbacks.where((p) => p.imageId == 0)).isEmpty;
           final pb70 = playbacks.singleWhere((p) => p.imageId == 70);
           check(pb70.loopCount).equals(0xFFFFFFFF);
           check(pb70.currentFrameNumber).equals(1);
@@ -2421,17 +2421,17 @@ void _defineAuthoritativeTracerTests() {
 
         // Seed clock and advance from frame 1 -> 2 -> 3 on the shared registry.
         vt.imageRegistry.advanceAnimations(1000);
-        check(vt.imageRegistry.advanceAnimations(1060)).isTrue();
+        check(vt.imageRegistry.advanceAnimations(1060)).isTrue;
         final anim = vt.imageRegistry.lookupAnimation(80)!;
         check(anim.currentFrameNumber).equals(2);
         check(anim.lastStepMs).isNotNull();
-        check(auth.hasPendingKittyStateFrames).isFalse();
-        check(drainKittyState(auth)).isEmpty();
+        check(auth.hasPendingKittyStateFrames).isFalse;
+        check(drainKittyState(auth)).isEmpty;
 
-        check(vt.imageRegistry.advanceAnimations(1120)).isTrue();
+        check(vt.imageRegistry.advanceAnimations(1120)).isTrue;
         check(anim.currentFrameNumber).equals(3);
-        check(auth.hasPendingKittyStateFrames).isFalse();
-        check(drainKittyState(auth)).isEmpty();
+        check(auth.hasPendingKittyStateFrames).isFalse;
+        check(drainKittyState(auth)).isEmpty;
 
         // Explicit seek (a=a,c=1) clears lastStepMs and must emit playback.
         auth.writeOutput(utf8.encode('\x1b_Ga=a,i=80,c=1,q=2;\x1b\\'));
@@ -2439,7 +2439,7 @@ void _defineAuthoritativeTracerTests() {
         final seekPb = afterSeek.whereType<CastKittyAnimationPlayback>().single;
         check(seekPb.imageId).equals(80);
         check(seekPb.currentFrameNumber).equals(1);
-        check(seekPb.isReplay).isFalse();
+        check(seekPb.isReplay).isFalse;
 
         // Stopping playback and seeking while stopped must emit playback.
         auth.writeOutput(utf8.encode('\x1b_Ga=a,i=80,s=1,q=2;\x1b\\'));
@@ -2451,7 +2451,7 @@ void _defineAuthoritativeTracerTests() {
             .single;
         check(stoppedPb.playback).equals(KittyAnimationPlayback.stopped);
         check(stoppedPb.currentFrameNumber).equals(2);
-        check(stoppedPb.isReplay).isFalse();
+        check(stoppedPb.isReplay).isFalse;
       },
     );
 
@@ -2530,9 +2530,9 @@ void _defineAuthoritativeTracerTests() {
         registry.registerImage(placeholder);
         rawVt.writeString('a');
         final frame1 = auth.takeNextFrame()! as BufferDeltaFrame;
-        check(frame1.delta.kittyUpserts).isNull();
-        check(auth.hasPendingKittyChunks).isFalse();
-        check(logs).isEmpty();
+        check(frame1.delta.kittyUpserts).isNull;
+        check(auth.hasPendingKittyChunks).isFalse;
+        check(logs).isEmpty;
 
         // 2. Replace with populated pixels -> emits inline upsert cleanly.
         final completed = KittyImageData(
@@ -2569,11 +2569,11 @@ void _defineAuthoritativeTracerTests() {
         registry.registerImage(dataA);
         rawVt.writeString('c');
         auth.takeNextFrame();
-        check(auth.hasPendingKittyChunks).isTrue();
+        check(auth.hasPendingKittyChunks).isTrue;
         final firstChunk = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
         check(firstChunk).isNotNull();
         check(firstChunk!.imageId).equals(92);
-        check(auth.hasPendingKittyChunks).isTrue();
+        check(auth.hasPendingKittyChunks).isTrue;
 
         final interruptingPlaceholder = KittyImageData(
           imageId: 92,
@@ -2587,13 +2587,13 @@ void _defineAuthoritativeTracerTests() {
         registry.registerImage(interruptingPlaceholder);
         rawVt.writeString('d');
         auth.takeNextFrame();
-        check(auth.hasPendingKittyChunks).isFalse();
+        check(auth.hasPendingKittyChunks).isFalse;
 
         // Roll back to dataA -> must re-stage chunk frames for id=92.
         registry.registerImage(dataA);
         rawVt.writeString('e');
         auth.takeNextFrame();
-        check(auth.hasPendingKittyChunks).isTrue();
+        check(auth.hasPendingKittyChunks).isTrue;
         final reStaged = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
         check(reStaged).isNotNull();
         check(reStaged!.imageId).equals(92);
@@ -2601,12 +2601,12 @@ void _defineAuthoritativeTracerTests() {
         // 4. Same rollback when takeNextKittyChunkFrame prunes the head
         //    transfer before takeNextFrame runs.
         registry.registerImage(interruptingPlaceholder);
-        check(auth.takeNextKittyChunkFrame(maxChunkBytes: 4096)).isNull();
-        check(auth.hasPendingKittyChunks).isFalse();
+        check(auth.takeNextKittyChunkFrame(maxChunkBytes: 4096)).isNull;
+        check(auth.hasPendingKittyChunks).isFalse;
         registry.registerImage(dataA);
         rawVt.writeString('f');
         auth.takeNextFrame();
-        check(auth.hasPendingKittyChunks).isTrue();
+        check(auth.hasPendingKittyChunks).isTrue;
       },
     );
 
@@ -2652,7 +2652,7 @@ void _defineAuthoritativeTracerTests() {
             BufferSnapshotFrame(snapshot: snapshot),
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
-        ).isNotEmpty();
+        ).isNotEmpty;
 
         // 2. Large chunked RGB24 image -> normalized to format=32 RGBA32 on
         //    KittyImageChunkFrame (1400x1000x3 = 4.2 MiB > inline cap).
@@ -2673,7 +2673,7 @@ void _defineAuthoritativeTracerTests() {
         );
         rawVt.writeString('x');
         auth.takeNextFrame();
-        check(auth.hasPendingKittyChunks).isTrue();
+        check(auth.hasPendingKittyChunks).isTrue;
         final chunk = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
         check(chunk).isNotNull();
         check(chunk!.format).equals(KittyImageData.formatRgba32);
@@ -2683,12 +2683,12 @@ void _defineAuthoritativeTracerTests() {
             chunk,
             protocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
-        ).isNotEmpty();
+        ).isNotEmpty;
 
         // 3. When allowRgb24Kitty is enabled (all subscribers on protocol v11+),
         //    both inline snapshots and chunked frames emit native format=24.
         auth.setAllowRgb24Kitty(true);
-        check(auth.allowRgb24Kitty).isTrue();
+        check(auth.allowRgb24Kitty).isTrue;
         final v11Snap = auth.takeSnapshot();
         final v11Inline = v11Snap.kittyImages!
             .firstWhere((p) => p.imageId == 501)
@@ -2697,14 +2697,14 @@ void _defineAuthoritativeTracerTests() {
         check(v11Inline.rgbaPixels).deepEquals(smallRgb24);
         check(
           BufferFrameCodec.encode(BufferSnapshotFrame(snapshot: v11Snap)),
-        ).isNotEmpty();
+        ).isNotEmpty;
 
-        check(auth.hasPendingKittyChunks).isTrue();
+        check(auth.hasPendingKittyChunks).isTrue;
         final v11Chunk = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
         check(v11Chunk).isNotNull();
         check(v11Chunk!.format).equals(KittyImageData.formatRgb24);
         check(v11Chunk.totalDecodedBytes).equals(largeW * largeH * 3);
-        check(BufferFrameCodec.encode(v11Chunk)).isNotEmpty();
+        check(BufferFrameCodec.encode(v11Chunk)).isNotEmpty;
 
         // 4. format=24 animation frames emit normalized format=32 chunks when
         //    allowRgb24Kitty is false (never pruned as stale) and re-encode
@@ -2713,7 +2713,7 @@ void _defineAuthoritativeTracerTests() {
         auth.setAllowRgb24Kitty(false);
         // Aborted v11Chunk above is re-staged automatically on the next delta pass.
         auth.takeNextFrame();
-        check(auth.hasPendingKittyChunks).isTrue();
+        check(auth.hasPendingKittyChunks).isTrue;
         final restagedV10Chunk = auth.takeNextKittyChunkFrame(
           maxChunkBytes: 4096,
         );
@@ -2761,14 +2761,14 @@ void _defineAuthoritativeTracerTests() {
         while (auth.takeNextKittyStateFrame() != null) {}
         auth.takeNextFrame();
         // Under allowRgb24Kitty == false, 503 was skipped (>16 MiB RGBA32).
-        check(auth.hasPendingKittyChunks).isFalse();
+        check(auth.hasPendingKittyChunks).isFalse;
 
         // Flipping allowRgb24Kitty -> true marks deferred sync dirty and stages
         // 503 natively as format=24 without needing a keyframe or PTY write.
         auth.setAllowRgb24Kitty(true);
-        check(auth.isDirty).isTrue();
+        check(auth.isDirty).isTrue;
         auth.takeNextFrame();
-        check(auth.hasPendingKittyChunks).isTrue();
+        check(auth.hasPendingKittyChunks).isTrue;
         final highMpChunk = auth.takeNextKittyChunkFrame(maxChunkBytes: 4096);
         check(highMpChunk).isNotNull();
         check(highMpChunk!.imageId).equals(503);

@@ -49,7 +49,7 @@ void main() {
         textWs.add('not-binary');
         await textWs.drain<void>().timeout(const Duration(seconds: 3));
         check(textWs.closeCode).equals(1008);
-        check(serverErrors).any((it) => it.isA<ProtocolFormatException>());
+        check(serverErrors).any(.it()..isA<ProtocolFormatException>());
 
         // 3. Abrupt TCP reset both mid-handshake and mid-stream does not surface unhandled async error.
         final rstHandshake = await HttpServer.bind(
@@ -238,7 +238,7 @@ void main() {
         preAuthWs.add(Uint8List(maxPreAuthRawBytes + 512));
         await preAuthWs.drain<void>().timeout(const Duration(seconds: 3));
         check(const <int?>[1002, 1008, 1009]).contains(preAuthWs.closeCode);
-        check(serverErrors).any((it) => it.isA<ProtocolFormatException>());
+        check(serverErrors).any(.it()..isA<ProtocolFormatException>());
 
         // 2. Post-auth FIN=0 continuation flood (> maxPayloadLength + 65536) is aborted.
         serverErrors.clear();
@@ -307,7 +307,7 @@ void main() {
         }
         await rawSock.flush().catchError((Object _) {});
         await sockClosed.future.timeout(const Duration(seconds: 3));
-        check(serverErrors).any((it) => it.isA<ProtocolFormatException>());
+        check(serverErrors).any(.it()..isA<ProtocolFormatException>());
       },
     );
 
@@ -348,10 +348,10 @@ void main() {
 Future<void> _verifyPosixHangupSignals() async {
   final signals = watchPosixHangupSignals();
   if (Platform.isWindows) {
-    check(await signals.toList()).isEmpty();
+    check(await signals.toList()).isEmpty;
     return;
   }
-  check(signals.isBroadcast).isTrue();
+  check(signals.isBroadcast).isTrue;
 
   final packageConfig = await Isolate.packageConfig;
   check(packageConfig).isNotNull();
@@ -404,19 +404,19 @@ Future<void> main() async {
   check(
     await outLines.moveNext().timeout(const Duration(seconds: 30)),
     because: 'stderr=$stderrLines',
-  ).isTrue();
+  ).isTrue;
   check(outLines.current).equals('LISTENING_1');
-  check(Process.killPid(child.pid, .sighup)).isTrue();
-  check(await outLines.moveNext().timeout(const Duration(seconds: 5))).isTrue();
+  check(Process.killPid(child.pid, .sighup)).isTrue;
+  check(await outLines.moveNext().timeout(const Duration(seconds: 5))).isTrue;
   check(outLines.current).equals('CANCELED_1');
 
   child.stdin.writeln('NEXT');
   await child.stdin.close();
 
-  check(await outLines.moveNext().timeout(const Duration(seconds: 5))).isTrue();
+  check(await outLines.moveNext().timeout(const Duration(seconds: 5))).isTrue;
   check(outLines.current).equals('LISTENING_2');
-  check(Process.killPid(child.pid, .sighup)).isTrue();
-  check(await outLines.moveNext().timeout(const Duration(seconds: 5))).isTrue();
+  check(Process.killPid(child.pid, .sighup)).isTrue;
+  check(await outLines.moveNext().timeout(const Duration(seconds: 5))).isTrue;
   check(outLines.current).equals('CANCELED_2');
 
   check(await child.exitCode.timeout(const Duration(seconds: 5))).equals(0);
@@ -540,7 +540,7 @@ Future<void> _verifyUpgradeHardeningAndTimeoutCleanup() async {
     onCloseTimeout: () => closeTimedOut = true,
   );
   await stalledSink.close().timeout(const Duration(seconds: 2));
-  check(closeTimedOut).isTrue();
+  check(closeTimedOut).isTrue;
 
   final subCanceled = Completer<void>();
   final (:channel, closeWithCode: _) = wrapIoBinaryWebSocket(
@@ -602,8 +602,8 @@ Future<void> _assertFailedUpgradeStripsQueryAndFragment() async {
   check(caught).isA<WebSocketException>();
   final message = '$caught';
   check(message).contains('/v1/client');
-  check(message).not((it) => it.contains('secretQuery'));
-  check(message).not((it) => it.contains('secretFrag'));
+  check(message).not(.it()..contains('secretQuery'));
+  check(message).not(.it()..contains('secretFrag'));
 }
 
 Future<void> _assertMalformedUpgradeHeadersRejected() async {
@@ -853,7 +853,7 @@ Future<void> main(List<String> args) async {
   check(
     await outLines.moveNext().timeout(const Duration(seconds: 30)),
     because: 'stderr=$stderrLines',
-  ).isTrue();
+  ).isTrue;
   check(outLines.current).equals('CLOSING');
   final sw = Stopwatch()..start();
   final exitCode = await child.exitCode.timeout(const Duration(seconds: 10));
@@ -962,7 +962,7 @@ Future<void> _verifyCloseErrorHandlingAndMidCloseResume() async {
       .closeWithCode(WebSocketStatus.goingAway, 'bye')
       .timeout(const Duration(seconds: 2));
   check(wrappedCodeDestroyCalls).equals(1);
-  check(wrappedCodeWs.pingInterval).isNull();
+  check(wrappedCodeWs.pingInterval).isNull;
 
   final cancelEvents = <String>[];
   late final _FakePauseTrackingWebSocket wrappedCancelWs;
@@ -985,7 +985,7 @@ Future<void> _verifyCloseErrorHandlingAndMidCloseResume() async {
     cancelSub.cancel().timeout(const Duration(seconds: 5)),
   ].wait;
   check(wrappedCancelDestroyCalls).equals(1);
-  check(wrappedCancelWs.pingInterval).isNull();
+  check(wrappedCancelWs.pingInterval).isNull;
   check(cancelEvents).contains('cancel');
 
   // 5. A stream subscription paused mid-close is resumed before socket destroy
@@ -1078,7 +1078,7 @@ Future<void> _verifyBlackholedCloseCancelsSdkCloseTimerInProcess() async {
       timer.isActive,
       because:
           'Dart SDK 5s WebSocket close timer must be cancelled on rawSocket.destroy()',
-    ).isFalse();
+    ).isFalse;
   }
 }
 

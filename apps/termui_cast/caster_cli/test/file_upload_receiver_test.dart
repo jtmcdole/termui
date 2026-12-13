@@ -71,7 +71,7 @@ void main() {
         final longName = '${'é' * 150}.txt';
         final truncated = FileUploadReceiver.sanitizeFileName(longName);
         check(utf8.encode(truncated).length).isLessOrEqual(200);
-        check(truncated.endsWith('.txt')).isTrue();
+        check(truncated.endsWith('.txt')).isTrue;
       },
     );
 
@@ -266,7 +266,7 @@ void main() {
               )
               .status,
         ).equals(FileUploadStatus.rejected);
-        check(tempDir.listSync()).isEmpty();
+        check(tempDir.listSync()).isEmpty;
 
         // SHA-256 mismatch is rejected and deletes .part file.
         check(
@@ -297,8 +297,8 @@ void main() {
           ),
         );
         check(badHashAck.status).equals(FileUploadStatus.rejected);
-        check(badHashPath).isNull();
-        check(tempDir.listSync()).isEmpty();
+        check(badHashPath).isNull;
+        check(tempDir.listSync()).isEmpty;
 
         // Client abort cleans up .part file.
         receiver.handleStart(
@@ -318,7 +318,7 @@ void main() {
           ),
         );
         check(abortAck.status).equals(FileUploadStatus.rejected);
-        check(tempDir.listSync()).isEmpty();
+        check(tempDir.listSync()).isEmpty;
       },
     );
 
@@ -347,9 +347,9 @@ void main() {
           ),
         );
         check(startAck.status).equals(FileUploadStatus.ready);
-        check(staleSameSessionPart.existsSync()).isFalse();
-        check(siblingSessionPart.existsSync()).isTrue();
-        check(keepFile.existsSync()).isTrue();
+        check(staleSameSessionPart.existsSync()).isFalse;
+        check(siblingSessionPart.existsSync()).isTrue;
+        check(keepFile.existsSync()).isTrue;
         receiver.abortAll();
 
         // Subsequent start on the same receiver instance does not sweep again.
@@ -365,7 +365,7 @@ void main() {
           ),
         );
         check(secondStartAck.status).equals(FileUploadStatus.ready);
-        check(postSweepPart.existsSync()).isTrue();
+        check(postSweepPart.existsSync()).isTrue;
         receiver.abortAll();
 
         // Rejects symlink leaf uploadDir, but allows real directory inside symlink parent (e.g. macOS /tmp -> private/tmp).
@@ -420,7 +420,7 @@ void main() {
           '--',
           'zsh',
         ])!;
-        check(cfg.uploadEnabled).isFalse();
+        check(cfg.uploadEnabled).isFalse;
         check(cfg.uploadDirPath).equals('/tmp/custom_uploads');
         check(cfg.maxUploadBytes).equals(1048576);
 
@@ -432,7 +432,7 @@ void main() {
             'TERMUI_CAST_MAX_UPLOAD_BYTES': '4096',
           },
         )!;
-        check(envCfg.uploadEnabled).isFalse();
+        check(envCfg.uploadEnabled).isFalse;
         check(envCfg.uploadDirPath).equals('/var/tmp/uploads');
         check(envCfg.maxUploadBytes).equals(4096);
 
@@ -563,7 +563,7 @@ void _defineLazyDefaultUploadDirTests() {
           ),
         );
         check(disabledAck.status).equals(FileUploadStatus.rejected);
-        check(listUploadRoots().difference(before)).isEmpty();
+        check(listUploadRoots().difference(before)).isEmpty;
         idleReceiver.dispose();
         disabledReceiver.dispose();
 
@@ -580,15 +580,15 @@ void _defineLazyDefaultUploadDirTests() {
         check(startAck.status).equals(FileUploadStatus.ready);
         final createdDir = activeReceiver.uploadDir;
         final createdRoot = createdDir.parent;
-        check(createdDir.existsSync()).isTrue();
+        check(createdDir.existsSync()).isTrue;
         check(
           p.basename(createdRoot.path).startsWith('termui_cast_uploads_'),
-        ).isTrue();
+        ).isTrue;
 
         // dispose() aborts the in-flight .part file and deletes both empty sessionDir and autoRoot.
         activeReceiver.dispose();
-        check(createdDir.existsSync()).isFalse();
-        check(createdRoot.existsSync()).isFalse();
+        check(createdDir.existsSync()).isFalse;
+        check(createdRoot.existsSync()).isFalse;
       },
     );
 

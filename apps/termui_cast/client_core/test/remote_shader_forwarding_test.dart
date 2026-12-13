@@ -268,7 +268,7 @@ void main() {
         );
         check(optedEvents[1])
             .isA<TerminalShaderRegionEvent>()
-            .has((e) => e.id, 'id')
+            .has('id', (e) => e.id)
             .equals('flame');
         final uniformEv = optedEvents[2] as TerminalShaderUniformEvent;
         check(uniformEv.paramMask).equals(0x03);
@@ -279,11 +279,11 @@ void main() {
         check(xformEv.entries.single.transform!.dy).equals(3.0);
         check(optedEvents[4])
             .isA<TerminalShaderSetEvent>()
-            .has((e) => e.presetId, 'presetId')
+            .has('presetId', (e) => e.presetId)
             .equals('crt_lottes');
 
         // Non-opted-in viewer got the text delta but ZERO 0x1C shader events.
-        check(nonOptedEvents).isEmpty();
+        check(nonOptedEvents).isEmpty;
 
         // Late-joining opted-in viewer triggers RequestKeyframeFrame -> full replay!
         final lateRepo = CastClientRepository(
@@ -319,7 +319,7 @@ void main() {
         final replayedXform = lateEvents
             .whereType<TerminalShaderTransformBatchEvent>()
             .single;
-        check(replayedXform.replace).isTrue();
+        check(replayedXform.replace).isTrue;
         check(replayedXform.entries.single.transform!.dy).equals(3.0);
         check(
           lateEvents.whereType<TerminalShaderSetEvent>().single.presetId,
@@ -333,7 +333,7 @@ void main() {
             const TerminalResetShaderEvent(target: .all),
           ),
         );
-        check(caster.terminal.buildShaderReplayFrames()).isEmpty();
+        check(caster.terminal.buildShaderReplayFrames()).isEmpty;
 
         await latePort.dispose();
         await optedPort.dispose();
@@ -429,9 +429,9 @@ void main() {
         });
 
         await _waitUntil(() => receivedBatches.length == 2);
-        check(receivedBatches[0].replace).isTrue();
+        check(receivedBatches[0].replace).isTrue;
         check(receivedBatches[0].entries.length).equals(960);
-        check(receivedBatches[1].replace).isFalse();
+        check(receivedBatches[1].replace).isFalse;
         check(receivedBatches[1].entries.length).equals(140);
         await port.dispose();
       },
@@ -501,9 +501,9 @@ void main() {
         final subFrames = clientWireFrames
             .whereType<SubscribeSessionFrame>()
             .toList();
-        check(subFrames).isNotEmpty();
+        check(subFrames).isNotEmpty;
         for (final subFrame in subFrames) {
-          check(subFrame.shaderFrames).isFalse();
+          check(subFrame.shaderFrames).isFalse;
         }
 
         // Emit text + shader APC -> text arrives, ZERO 0x1C emitted, caster stays streaming!
@@ -514,7 +514,7 @@ void main() {
         await _waitUntil(() => port.buffer.getCharacter(0, 0) == 'O');
         await Future<void>.delayed(const Duration(milliseconds: 30));
 
-        check(casterWireFrames.whereType<ShaderFrame>()).isEmpty();
+        check(casterWireFrames.whereType<ShaderFrame>()).isEmpty;
         check(caster.stateMachine.state).equals(CasterLifecycleState.streaming);
         await port.dispose();
       },
@@ -568,7 +568,7 @@ void main() {
             ),
           ),
         );
-        check(registry.forwardCasterBufferBytes(caster, snap)).isTrue();
+        check(registry.forwardCasterBufferBytes(caster, snap)).isTrue;
         await Future<void>.delayed(Duration.zero);
         viewerFrames.clear();
 
@@ -580,7 +580,7 @@ void main() {
           ),
         );
         for (var i = 0; i < 130; i++) {
-          check(registry.forwardCasterShaderBytes(caster, smallFrame)).isTrue();
+          check(registry.forwardCasterShaderBytes(caster, smallFrame)).isTrue;
         }
         await Future<void>.delayed(Duration.zero);
         check(viewerFrames.whereType<ShaderFrame>().length).equals(120);
@@ -600,7 +600,7 @@ void main() {
         );
         final maxFits = (512 * 1024) ~/ bigFrame.length;
         for (var i = 0; i < maxFits + 5; i++) {
-          check(registry.forwardCasterShaderBytes(caster, bigFrame)).isTrue();
+          check(registry.forwardCasterShaderBytes(caster, bigFrame)).isTrue;
         }
         await Future<void>.delayed(Duration.zero);
         check(viewerFrames.whereType<ShaderFrame>().length).equals(maxFits);
@@ -669,14 +669,12 @@ void main() {
           ),
         );
         for (var i = 0; i < 4; i++) {
-          check(
-            registry.forwardCasterShaderBytes(caster, shaderBytes),
-          ).isTrue();
+          check(registry.forwardCasterShaderBytes(caster, shaderBytes)).isTrue;
         }
         await Future<void>.delayed(Duration.zero);
 
         // Relay must have requested a keyframe from caster for the pressured subscriber!
-        check(casterMessages.whereType<RequestKeyframeFrame>()).isNotEmpty();
+        check(casterMessages.whereType<RequestKeyframeFrame>()).isNotEmpty;
 
         await slowSub.cancel();
       },

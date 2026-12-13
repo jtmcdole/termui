@@ -67,7 +67,7 @@ void main() {
           serverUri: Uri.parse('wss://Relay.Run.App:443/v1/client'),
           token: 'good-token',
         ));
-        check(identical(explicit443.iapTokenProvider, provider)).isTrue();
+        check(identical(explicit443.iapTokenProvider, provider)).isTrue;
         check(explicit443.token).equals('good-token');
 
         for (final otherRaw in const [
@@ -80,7 +80,7 @@ void main() {
             serverUri: Uri.parse(otherRaw),
             token: 'good-token',
           ));
-          check(cleared.iapTokenProvider).isNull();
+          check(cleared.iapTokenProvider).isNull;
         }
       },
     );
@@ -100,21 +100,21 @@ void main() {
           iapTokenProvider: providerA,
           replaceIapTokenProvider: true,
         );
-        check(identical(installed.iapTokenProvider, providerA)).isTrue();
+        check(identical(installed.iapTokenProvider, providerA)).isTrue;
 
         final swapped = installed.copyWithEndpoint(
           (serverUri: Uri.parse('wss://relay.run.app/v1/client'), token: 't3'),
           iapTokenProvider: providerB,
           replaceIapTokenProvider: true,
         );
-        check(identical(swapped.iapTokenProvider, providerB)).isTrue();
+        check(identical(swapped.iapTokenProvider, providerB)).isTrue;
 
         final cleared = swapped.copyWithEndpoint(
           (serverUri: Uri.parse('wss://relay.run.app/v1/client'), token: 't4'),
           iapTokenProvider: null,
           replaceIapTokenProvider: true,
         );
-        check(cleared.iapTokenProvider).isNull();
+        check(cleared.iapTokenProvider).isNull;
 
         check(
           () => installed.copyWithEndpoint(
@@ -183,7 +183,7 @@ void main() {
             replaceIapTokenProvider: true,
           ),
         ).throws<FormatException>();
-        check(repository.transport.isConnected).isTrue();
+        check(repository.transport.isConnected).isTrue;
 
         // 3. Swap IAP provider to a fresh provider and verify updated Authorization header.
         received.clear();
@@ -207,8 +207,8 @@ void main() {
             replaceIapTokenProvider: true,
           ),
         ).throws<Object>();
-        check(repository.transport.iapTokenProvider).isNull();
-        check(seenHeaders.last).isNull();
+        check(repository.transport.iapTokenProvider).isNull;
+        check(seenHeaders.last).isNull;
       }, _TrustLoopbackCertHttpOverrides()),
     );
 
@@ -246,7 +246,7 @@ void main() {
         await _waitFor(() => received.any((m) => m is ErrorFrame));
         check(seenAuthHeaders).deepEquals(['Bearer iap-jwt-1']);
         check(seenViewerTokens).deepEquals(['wrong-viewer-token']);
-        check(repository.willAutoReconnect).isFalse();
+        check(repository.willAutoReconnect).isFalse;
 
         // 2. Interactive reconnect to same wss:// endpoint updates viewer token and mints fresh IAP JWT ('iap-jwt-2').
         received.clear();
@@ -339,7 +339,7 @@ void main() {
         final direct = Uint8List.fromList([10, 20, 30]);
         incoming.add(direct);
         check(received).length.equals(1);
-        check(identical(received.single, direct)).isTrue();
+        check(identical(received.single, direct)).isTrue;
 
         // Synchronous List<int> conversion to Uint8List.
         incoming.add(<int>[40, 50]);
@@ -360,18 +360,18 @@ void main() {
         final outbound = Uint8List.fromList([99, 100]);
         adapted.sink.add(outbound);
         check(sent).length.equals(1);
-        check(identical(sent.single, outbound)).isTrue();
+        check(identical(sent.single, outbound)).isTrue;
 
         final outboundErr = ArgumentError('bad-outbound');
         adapted.sink.addError(outboundErr);
         check(sinkErrors).deepEquals([outboundErr]);
 
         await incoming.close();
-        check(streamDone).isTrue();
+        check(streamDone).isTrue;
         await sub.cancel();
 
         await adapted.sink.close();
-        check(sinkClosed).isTrue();
+        check(sinkClosed).isTrue;
       },
     );
 
@@ -404,7 +404,7 @@ void main() {
         final auth = decoded.message as AuthFrame;
         check(auth.role).equals(CastRole.client);
         check(auth.token).equals('viewer-tok');
-        check(auth.shaderFrames).isTrue();
+        check(auth.shaderFrames).isTrue;
 
         // Receiving a v8 frame on a v9 client transport closes the channel.
         final disconnected = Completer<void>();
@@ -437,7 +437,7 @@ void main() {
               serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
               token: 't2',
             ));
-        check(disabled.enableShaderFrames).isFalse();
+        check(disabled.enableShaderFrames).isFalse;
         await disabled.connect();
         await pumpEventQueue();
         final decodedOff = BufferFrameCodec.decodeWithVersion(
@@ -446,7 +446,7 @@ void main() {
         check(
           decodedOff.protocolVersion,
         ).equals(BufferFrameCodec.protocolVersion);
-        check((decodedOff.message as AuthFrame).shaderFrames).isFalse();
+        check((decodedOff.message as AuthFrame).shaderFrames).isFalse;
         await disabled.close();
       },
     );

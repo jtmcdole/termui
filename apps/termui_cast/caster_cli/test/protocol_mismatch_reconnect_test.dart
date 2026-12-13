@@ -119,9 +119,11 @@ void main() {
                 'on protocol mismatch',
             logs,
           ).any(
-            (line) => line
-                .has((s) => s.toLowerCase(), 'lowercase log')
-                .contains('protocol mismatch'),
+            .it()
+              ..has(
+                'lowercase log',
+                (s) => s.toLowerCase(),
+              ).contains('protocol mismatch'),
           );
 
           unawaited(service.stop());
@@ -190,9 +192,11 @@ void main() {
                 'Logs should include an actionable protocol mismatch message',
             logs,
           ).any(
-            (line) => line
-                .has((s) => s.toLowerCase(), 'lowercase log')
-                .contains('protocol mismatch'),
+            .it()
+              ..has(
+                'lowercase log',
+                (s) => s.toLowerCase(),
+              ).contains('protocol mismatch'),
           );
 
           unawaited(service.stop());
@@ -265,25 +269,27 @@ void main() {
             async.flushMicrotasks();
 
             check(connectAttempts).equals(1);
-            check(sentAuthFrames.single.shaderFrames).isTrue();
-            check(pty.killed).isFalse();
-            check(doneCompleted).isFalse();
+            check(sentAuthFrames.single.shaderFrames).isTrue;
+            check(pty.killed).isFalse;
+            check(doneCompleted).isFalse;
 
             // 1 millisecond before the randomized backoff expires: no retry yet.
             async.elapse(expectedDelay - const Duration(milliseconds: 1));
             check(connectAttempts).equals(1);
-            check(pty.killed).isFalse();
-            check(doneCompleted).isFalse();
+            check(pty.killed).isFalse;
+            check(doneCompleted).isFalse;
 
             // Crossing the exact boundary fires attempt 2.
             async.elapse(const Duration(milliseconds: 1));
             check(connectAttempts).equals(2);
-            check(pty.killed).isFalse();
-            check(doneCompleted).isFalse();
+            check(pty.killed).isFalse;
+            check(doneCompleted).isFalse;
             check(logs).any(
-              (line) => line
-                  .has((s) => s.toLowerCase(), 'lowercase log')
-                  .contains('protocol mismatch'),
+              .it()
+                ..has(
+                  'lowercase log',
+                  (s) => s.toLowerCase(),
+                ).contains('protocol mismatch'),
             );
 
             unawaited(service.stop());
@@ -373,7 +379,7 @@ void main() {
           check(
             service.stateMachine.state,
           ).equals(CasterLifecycleState.streaming);
-          check(pty.killed).isFalse();
+          check(pty.killed).isFalse;
 
           unawaited(service.stop());
           async.flushMicrotasks();

@@ -129,9 +129,9 @@ void main() {
         server.toClient.add(corruptFrame);
         await Future<void>.delayed(Duration.zero);
 
-        check(transport.isConnected).isTrue();
-        check(disconnected).isFalse();
-        check(corruptEvents).isEmpty();
+        check(transport.isConnected).isTrue;
+        check(disconnected).isFalse;
+        check(corruptEvents).isEmpty;
         check(transport.rxBytes).equals(rxBeforeCorrupt + corruptFrame.length);
         check(port.slot.state).equals(ClientSessionSyncState.synchronized);
         check(port.slot.seq).equals(1);
@@ -229,8 +229,8 @@ void main() {
         ).equals((cols: 100, rows: 30));
         check(server.received.length).equals(1);
         check(server.received.single).isA<SubscribeSessionFrame>()
-          ..has((f) => f.cols, 'cols').equals(100)
-          ..has((f) => f.rows, 'rows').equals(30);
+          ..has('cols', (f) => f.cols).equals(100)
+          ..has('rows', (f) => f.rows).equals(30);
         server.received.clear();
 
         // Pane 2 attaches at 70x25 -> shares subscription, sends ResizeFrame(70, 25).
@@ -247,8 +247,8 @@ void main() {
         ).equals((cols: 70, rows: 25));
         check(server.received.length).equals(1);
         check(server.received.single).isA<ResizeFrame>()
-          ..has((f) => f.cols, 'cols').equals(70)
-          ..has((f) => f.rows, 'rows').equals(25);
+          ..has('cols', (f) => f.cols).equals(70)
+          ..has('rows', (f) => f.rows).equals(25);
         server.received.clear();
 
         // Snapshot at 60x20 updates activePtySize even while local panes are larger.
@@ -274,16 +274,16 @@ void main() {
         check(port1.localViewportSize).equals((cols: 100, rows: 30));
         check(port2.localViewportSize).equals((cols: 70, rows: 25));
         check(port1.cursor.shape).equals(TerminalCursorShape.blinkingBar);
-        check(port1.modes.bracketedPaste).isTrue();
+        check(port1.modes.bracketedPaste).isTrue;
         check(port1.modes.kittyKeyboardFlags).equals(1);
 
         // Close smaller pane 2 (ref-count 2 -> 1): no UnsubscribeSessionFrame,
         // sends ResizeFrame(100, 30) restoring pane 1's dimensions.
         await port2.dispose();
         await Future<void>.delayed(Duration.zero);
-        check(port2.isDisposed).isTrue();
+        check(port2.isDisposed).isTrue;
         check(repo.attachedPortCount(sessionId)).equals(1);
-        check(server.received.whereType<UnsubscribeSessionFrame>()).isEmpty();
+        check(server.received.whereType<UnsubscribeSessionFrame>()).isEmpty;
         final restores = [...server.received.whereType<ResizeFrame>()];
         check(restores.length).equals(1);
         check(restores.single.cols).equals(100);
@@ -297,7 +297,7 @@ void main() {
         check(server.received.length).equals(1);
         check(server.received.single)
             .isA<UnsubscribeSessionFrame>()
-            .has((f) => f.sessionId, 'sessionId')
+            .has('sessionId', (f) => f.sessionId)
             .equals(sessionId);
 
         await repo.dispose();
@@ -348,8 +348,8 @@ void main() {
         server.send(const ShellTitleFrame(sessionId: sessionId, title: 'vim'));
         await Future<void>.delayed(Duration.zero);
         check(port.windowTitle).equals('vim');
-        check(port.isUserPinned).isFalse();
-        check(titles.contains('vim')).isTrue();
+        check(port.isUserPinned).isFalse;
+        check(titles.contains('vim')).isTrue;
 
         // User pin overrides shellTitle until directory clears pin.
         server.send(
@@ -369,7 +369,7 @@ void main() {
           const ShellTitleFrame(sessionId: sessionId, title: 'cargo'),
         );
         await Future<void>.delayed(Duration.zero);
-        check(port.isUserPinned).isTrue();
+        check(port.isUserPinned).isTrue;
         check(port.pinnedTitle).equals('Pinned Pane');
         check(port.shellTitle).equals('cargo');
         check(port.displayTitle).equals('Pinned Pane');
@@ -379,8 +379,8 @@ void main() {
         port.rename('', clearPin: true);
         await Future<void>.delayed(Duration.zero);
         check(server.received.whereType<RenameSessionFrame>().single)
-          ..has((r) => r.title, 'title').equals('')
-          ..has((r) => r.clearPin, 'clearPin').isTrue();
+          ..has('title', (r) => r.title).equals('')
+          ..has('clearPin', (r) => r.clearPin).isTrue;
 
         server.send(
           const SessionDirectoryFrame(
@@ -390,7 +390,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(port.isUserPinned).isFalse();
+        check(port.isUserPinned).isFalse;
         check(port.displayTitle).equals('cargo');
 
         // Audio clip + clipboard + scrollback hydration.
@@ -463,14 +463,14 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         check(audioEvents).length.equals(4);
         check(audioEvents.first).isA<TerminalClipAudioEvent>()
-          ..has((e) => e.clipId, 'clipId').equals(9)
-          ..has((e) => e.format, 'format').equals('wav')
-          ..has((e) => e.loop, 'loop').isTrue()
-          ..has((e) => e.pan, 'pan').equals(-0.5)
-          ..has((e) => e.busId, 'busId').equals(3)
+          ..has('clipId', (e) => e.clipId).equals(9)
+          ..has('format', (e) => e.format).equals('wav')
+          ..has('loop', (e) => e.loop).isTrue
+          ..has('pan', (e) => e.pan).equals(-0.5)
+          ..has('busId', (e) => e.busId).equals(3)
           ..has(
-            (e) => e.startOffset,
             'startOffset',
+            (e) => e.startOffset,
           ).equals(const Duration(milliseconds: 250));
         check(audioEvents[1]).equals(
           const TerminalBusAudioEvent(
@@ -490,9 +490,9 @@ void main() {
           ),
         );
         check(audioEvents.last).isA<TerminalClipAudioEvent>()
-          ..has((e) => e.clipId, 'clipId').equals(10)
-          ..has((e) => e.streamId, 'streamId').equals(4)
-          ..has((e) => e.bytes, 'bytes').isEmpty();
+          ..has('clipId', (e) => e.clipId).equals(10)
+          ..has('streamId', (e) => e.streamId).equals(4)
+          ..has('bytes', (e) => e.bytes).isEmpty;
         check(clipboards).deepEquals([('c', 'copied-text')]);
 
         server.received.clear();
@@ -525,7 +525,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         final hitSlice = port.readScrollbackSlice(0, 1);
         final line = hitSlice.single!;
-        check(line.isWrapped).isTrue();
+        check(line.isWrapped).isTrue;
         check(line.characters).deepEquals(['a', 'b']);
         check(line.underlineColors).isNotNull();
         check(line.underlineColors![1]).equals(0xFF112233);
@@ -756,7 +756,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         check(port.renderRevision).equals(0);
         check(port.fullSyncRevision).equals(0);
-        check(port.dirtySpans).isEmpty();
+        check(port.dirtySpans).isEmpty;
 
         // 1. Snapshot initializes fullSyncRevision == renderRevision == 1.
         server.send(
@@ -773,7 +773,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         check(port.renderRevision).equals(1);
         check(port.fullSyncRevision).equals(1);
-        check(port.dirtySpans).isEmpty();
+        check(port.dirtySpans).isEmpty;
 
         // 2. Single-run delta appends one dirty span at revision 2.
         server.send(
@@ -849,7 +849,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         check(port.renderRevision).equals(4);
         check(port.fullSyncRevision).equals(4);
-        check(port.dirtySpans).isEmpty();
+        check(port.dirtySpans).isEmpty;
 
         // 5. Alt-screen flip promotes fullSyncRevision and clears dirtySpans.
         server.send(
@@ -876,7 +876,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         check(port.renderRevision).equals(5);
         check(port.fullSyncRevision).equals(5);
-        check(port.dirtySpans).isEmpty();
+        check(port.dirtySpans).isEmpty;
 
         // 6. >64 queued dirty spans promotes fullSyncRevision and clears dirtySpans.
         var seq = 5;
@@ -931,7 +931,7 @@ void main() {
         );
         await Future<void>.delayed(Duration.zero);
         check(port.renderRevision).equals(port.fullSyncRevision);
-        check(port.dirtySpans).isEmpty();
+        check(port.dirtySpans).isEmpty;
 
         await port.dispose();
         await repo.dispose();
@@ -969,7 +969,7 @@ void main() {
             port.buffer.lookupKittyRegistry(0, 0),
             port.slot.kittyRegistry,
           ),
-        ).isTrue();
+        ).isTrue;
 
         final snapshotBuf = Buffer.blank(16, 4)
           ..setAttributes(
@@ -1024,8 +1024,8 @@ void main() {
         );
         await Future<void>.delayed(Duration.zero);
 
-        check(KittyImageRegistry.global.lookupImage(id24)).isNull();
-        check(KittyImageRegistry.global.lookupImage(id32)).isNull();
+        check(KittyImageRegistry.global.lookupImage(id24)).isNull;
+        check(KittyImageRegistry.global.lookupImage(id32)).isNull;
         check(
           port.buffer.lookupKittyImage(0, 0, id24)?.rgbaPixels,
         ).isNotNull().deepEquals(pixels24);
@@ -1071,7 +1071,7 @@ void main() {
         );
         await Future<void>.delayed(Duration.zero);
 
-        check(port.buffer.lookupKittyImage(0, 0, id24)).isNull();
+        check(port.buffer.lookupKittyImage(0, 0, id24)).isNull;
         check(
           port.buffer.lookupKittyImage(2, 0, id32)?.rgbaPixels,
         ).isNotNull().deepEquals(pixels32);
@@ -1263,8 +1263,8 @@ void main() {
 
         final firstRead = port.readScrollbackSlice(0, 2);
         final secondRead = port.readScrollbackSlice(0, 2);
-        check(identical(firstRead[0], secondRead[0])).isTrue();
-        check(identical(firstRead[1], secondRead[1])).isTrue();
+        check(identical(firstRead[0], secondRead[0])).isTrue;
+        check(identical(firstRead[1], secondRead[1])).isTrue;
 
         // clearSeq bump invalidates decoded ScrollbackLine cache.
         server.send(
@@ -1300,7 +1300,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
 
         final afterClear = port.readScrollbackSlice(0, 1);
-        check(identical(firstRead[0], afterClear[0])).isFalse();
+        check(identical(firstRead[0], afterClear[0])).isFalse;
 
         await port.dispose();
         await repo.dispose();
@@ -1343,7 +1343,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(port.slot.kittyRegistry.lookupImage(700)).isNull();
+        check(port.slot.kittyRegistry.lookupImage(700)).isNull;
 
         server.send(
           BufferSnapshotFrame(
@@ -1501,7 +1501,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(server.received.whereType<RequestKeyframeFrame>()).isNotEmpty();
+        check(server.received.whereType<RequestKeyframeFrame>()).isNotEmpty;
 
         // Re-sync and test corrupt deflate triggers .corruptFrame + delta removals clear partial state.
         server.send(
@@ -1534,7 +1534,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(server.received.whereType<RequestKeyframeFrame>()).isNotEmpty();
+        check(server.received.whereType<RequestKeyframeFrame>()).isNotEmpty;
 
         server.send(
           BufferSnapshotFrame(
@@ -1596,7 +1596,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(server.received.whereType<RequestKeyframeFrame>()).isNotEmpty();
+        check(server.received.whereType<RequestKeyframeFrame>()).isNotEmpty;
 
         // 4. Exact 16 concurrent 2-chunk assemblies complete cleanly without evicting entry 0.
         server.send(
@@ -1646,7 +1646,7 @@ void main() {
           );
         }
         await Future<void>.delayed(Duration.zero);
-        check(server.received.whereType<RequestKeyframeFrame>()).isEmpty();
+        check(server.received.whereType<RequestKeyframeFrame>()).isEmpty;
         for (var i = 0; i < 16; i++) {
           final img = port.slot.kittyRegistry.lookupImage(1000 + i);
           check(img).isNotNull();
@@ -1727,7 +1727,7 @@ void main() {
           ),
         );
         await Future<void>.delayed(Duration.zero);
-        check(server.received.whereType<RequestKeyframeFrame>()).isNotEmpty();
+        check(server.received.whereType<RequestKeyframeFrame>()).isNotEmpty;
 
         // 6. Header mismatch, out-of-order chunkIndex, and invalid PNG IHDR trigger corruptFrame recovery,
         // and _enterAwaitingKeyframe discards unrelated pending assemblies.
@@ -1814,7 +1814,7 @@ void main() {
             );
           }
           await Future<void>.delayed(Duration.zero);
-          check(server.received.whereType<RequestKeyframeFrame>()).isNotEmpty();
+          check(server.received.whereType<RequestKeyframeFrame>()).isNotEmpty;
           check(
             port.slot.state,
           ).equals(ClientSessionSyncState.awaitingKeyframe);
@@ -1857,9 +1857,9 @@ void main() {
         received.clear();
 
         // Connected but not yet authenticated or populated with a directory.
-        check(repo.requestSpawnSession(spawnableId)).isFalse();
+        check(repo.requestSpawnSession(spawnableId)).isFalse;
         await Future<void>.delayed(Duration.zero);
-        check(received).isEmpty();
+        check(received).isEmpty;
 
         controller.local.sink.add(
           BufferFrameCodec.encode(const AuthAcceptedFrame(role: .client)),
@@ -1889,13 +1889,13 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         received.clear();
 
-        check(repo.requestSpawnSession(spawnableId)).isTrue();
+        check(repo.requestSpawnSession(spawnableId)).isTrue;
         await Future<void>.delayed(Duration.zero);
 
         check(received).length.equals(1);
         check(received.single)
             .isA<SpawnSessionFrame>()
-            .has((f) => f.sessionId, 'sessionId')
+            .has('sessionId', (f) => f.sessionId)
             .equals(spawnableId);
       },
     );
@@ -1927,8 +1927,8 @@ void main() {
         addTearDown(repo.dispose);
 
         // Disconnected before connect().
-        check(repo.requestSpawnSession(spawnableId)).isFalse();
-        check(received).isEmpty();
+        check(repo.requestSpawnSession(spawnableId)).isFalse;
+        check(received).isEmpty;
 
         await repo.connect();
         controller.local.sink.add(
@@ -1960,18 +1960,18 @@ void main() {
         received.clear();
 
         // allowSpawn == false and unknown sessionId.
-        check(repo.requestSpawnSession(readonlyId)).isFalse();
-        check(repo.requestSpawnSession(unknownId)).isFalse();
+        check(repo.requestSpawnSession(readonlyId)).isFalse;
+        check(repo.requestSpawnSession(unknownId)).isFalse;
         await Future<void>.delayed(Duration.zero);
-        check(received).isEmpty();
+        check(received).isEmpty;
 
         // Transport disconnects while spawnableId was previously advertised.
         await controller.local.sink.close();
         await Future<void>.delayed(Duration.zero);
-        check(transport.isConnected).isFalse();
-        check(repo.requestSpawnSession(spawnableId)).isFalse();
+        check(transport.isConnected).isFalse;
+        check(repo.requestSpawnSession(spawnableId)).isFalse;
         await Future<void>.delayed(Duration.zero);
-        check(received).isEmpty();
+        check(received).isEmpty;
 
         // After dispose() on an authenticated connected repository.
         final disposedController = StreamChannelController<Uint8List>();
@@ -2014,9 +2014,9 @@ void main() {
         disposedReceived.clear();
 
         await disposedRepo.dispose();
-        check(disposedRepo.requestSpawnSession(spawnableId)).isFalse();
+        check(disposedRepo.requestSpawnSession(spawnableId)).isFalse;
         await Future<void>.delayed(Duration.zero);
-        check(disposedReceived).isEmpty();
+        check(disposedReceived).isEmpty;
       },
     );
 
@@ -2054,7 +2054,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         server.received.clear();
 
-        check(repo.requestSpawnSession(spawnableId)).isTrue();
+        check(repo.requestSpawnSession(spawnableId)).isTrue;
         await Future<void>.delayed(Duration.zero);
         check(server.received.whereType<SpawnSessionFrame>().length).equals(1);
 
@@ -2070,9 +2070,9 @@ void main() {
         server.received.clear();
 
         // Stale directory from the previous connection must NOT authorize a spawn.
-        check(repo.requestSpawnSession(spawnableId)).isFalse();
+        check(repo.requestSpawnSession(spawnableId)).isFalse;
         await Future<void>.delayed(Duration.zero);
-        check(server.received.whereType<SpawnSessionFrame>()).isEmpty();
+        check(server.received.whereType<SpawnSessionFrame>()).isEmpty;
 
         // Once the fresh directory arrives on the new connection, spawning works again.
         server.send(
@@ -2090,7 +2090,7 @@ void main() {
         );
         await Future<void>.delayed(Duration.zero);
 
-        check(repo.requestSpawnSession(spawnableId)).isTrue();
+        check(repo.requestSpawnSession(spawnableId)).isTrue;
         await Future<void>.delayed(Duration.zero);
         check(server.received.whereType<SpawnSessionFrame>().length).equals(1);
       },
