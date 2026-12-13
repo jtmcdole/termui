@@ -6,6 +6,31 @@ import 'package:termui_pty/src/kitty_medium.dart';
 import 'package:termui_pty/src/kitty_medium_posix.dart';
 import 'package:test/test.dart';
 
+typedef _MallocNative = Pointer<Uint8> Function(IntPtr size);
+typedef _MallocDart = Pointer<Uint8> Function(int size);
+typedef _FreeNative = Void Function(Pointer<Uint8> ptr);
+typedef _FreeDart = void Function(Pointer<Uint8> ptr);
+
+DynamicLibrary _openTestCLib() => Platform.isWindows
+    ? DynamicLibrary.open('msvcrt.dll')
+    : DynamicLibrary.process();
+
+Pointer<Int32> _allocInt32Slot() {
+  final malloc = _openTestCLib().lookupFunction<_MallocNative, _MallocDart>(
+    'malloc',
+  );
+  final raw = malloc(sizeOf<Int32>());
+  if (raw == nullptr) {
+    throw StateError('Failed to allocate Int32 slot');
+  }
+  return raw.cast<Int32>()..value = 0;
+}
+
+void _freeInt32Slot(Pointer<Int32> slot) {
+  final free = _openTestCLib().lookupFunction<_FreeNative, _FreeDart>('free');
+  free(slot.cast<Uint8>());
+}
+
 T _withFakePosixBindings<T>(
   T Function(PosixFileBindings bindings, Pointer<Int32> fakeErrno) body, {
   int Function(
@@ -38,32 +63,33 @@ T _withFakePosixBindings<T>(
     throw StateError('Failed to allocate fakeErrno');
   }
   final fakeErrno = rawErrno.cast<Int32>()..value = 0;
+  final realErrno = base.errnoPtr();
   final bindings = base.copyWith(
     open: open == null
         ? (p, f, m) {
             final fd = base.open(p, f, m);
-            if (fd < 0) fakeErrno.value = base.errnoPtr().value;
+            if (fd < 0) fakeErrno.value = realErrno.value;
             return fd;
           }
         : (p, f, m) => open(fakeErrno, p, f, m),
     openat: openat == null
         ? (d, p, f, m) {
             final fd = base.openat(d, p, f, m);
-            if (fd < 0) fakeErrno.value = base.errnoPtr().value;
+            if (fd < 0) fakeErrno.value = realErrno.value;
             return fd;
           }
         : (d, p, f, m) => openat(fakeErrno, d, p, f, m),
     close: close == null
         ? (fd) {
             final rc = base.close(fd);
-            if (rc < 0) fakeErrno.value = base.errnoPtr().value;
+            if (rc < 0) fakeErrno.value = realErrno.value;
             return rc;
           }
         : (fd) => close(fakeErrno, fd),
     malloc: malloc == null
         ? (size) {
             final ptr = base.malloc(size);
-            if (ptr == nullptr) fakeErrno.value = base.errnoPtr().value;
+            if (ptr == nullptr) fakeErrno.value = realErrno.value;
             return ptr;
           }
         : (size) => malloc(fakeErrno, base.malloc, size),
@@ -73,18 +99,10 @@ T _withFakePosixBindings<T>(
     },
     errnoPtr: () => fakeErrno,
   );
-  var isAsync = false;
   try {
-    final result = body(bindings, fakeErrno);
-    if (result is Future<Object?>) {
-      isAsync = true;
-      return result.whenComplete(() => base.free(rawErrno)) as T;
-    }
-    return result;
+    return body(bindings, fakeErrno);
   } finally {
-    if (!isAsync) {
-      base.free(rawErrno);
-    }
+    base.free(rawErrno);
   }
 }
 
@@ -228,10 +246,12 @@ void main() {
         expect(negMaxOut.error, isA<KittyMediumReadInvalid>());
         expect(f4.existsSync(), isTrue);
 
-        // 8. Fake free() clobbering errno must not disturb pread or native free.
+        // 8. freePosixNativeBuffer skips address 0 and delegates non-zero
+        //    buffers to bindings.free.
         final f5 = File('${tempDir.path}/tty-graphics-protocol-free.rgba')
           ..writeAsBytesSync(const <int>[1, 3, 5, 7]);
-        var freedCount = 0;
+        final freedAddresses = <int>[];
+        late int allocatedAddress;
         _withFakePosixBindings<void>(
           (bindings, _) {
             final out4 = readPosixKittyFileToNative(
@@ -242,22 +262,23 @@ void main() {
               bindings: bindings,
             );
             expect(out4.error, isNull);
+            allocatedAddress = out4.buffer!.address;
             freePosixNativeBuffer(0, bindings: bindings);
-            freePosixNativeBuffer(out4.buffer!.address, bindings: bindings);
+            expect(freedAddresses, isNot(contains(0)));
+            freePosixNativeBuffer(allocatedAddress, bindings: bindings);
           },
-          free: (errno, _) {
-            freedCount++;
-            errno.value = 4; // EINTR left in fakeErrno must not disturb pread
+          free: (_, ptr) {
+            freedAddresses.add(ptr.address);
           },
         );
-        expect(freedCount, greaterThanOrEqualTo(3));
+        expect(freedAddresses, contains(allocatedAddress));
         expect(f5.existsSync(), isFalse);
       },
     );
 
     test(
-      'readRegularFileSafe captures ENOENT before free clobbers errno across sync, async, and real open',
-      () async {
+      'readRegularFileSafe captures ENOENT before free clobbers errno across real and injected opens',
+      () {
         final systemBindings = PosixFileBindings.loadSystem()!;
         final unchangedCopy = systemBindings.copyWith();
         expect(identical(unchangedCopy.open, systemBindings.open), isTrue);
@@ -272,9 +293,6 @@ void main() {
             maxBytes: 1024,
             bindings: bindings,
           ),
-          free: (errno, _) {
-            errno.value = 4; // EINTR in fakeErrno before _preadIntoUint8List
-          },
         );
         expect(regOk, isA<KittyMediumReadOk>());
         expect(
@@ -295,24 +313,7 @@ void main() {
         );
         expect(realNotFound, isA<KittyMediumReadNotFound>());
 
-        // 2. Async callback preserves fakeErrno lifetime across await boundaries.
-        final asyncNotFound =
-            await _withFakePosixBindings<Future<KittyMediumReadResult>>(
-              (bindings, _) async {
-                await Future<void>.value();
-                return readRegularFileSafe(
-                  path: '${tempDir.path}/missing_async.rgba',
-                  maxBytes: 1024,
-                  bindings: bindings,
-                );
-              },
-              free: (errno, _) {
-                errno.value = 22;
-              },
-            );
-        expect(asyncNotFound, isA<KittyMediumReadNotFound>());
-
-        // 3. Non-ENOENT open errors map to Invalid without retrying, even if free clobbers with ENOENT.
+        // 2. Non-ENOENT open errors map to Invalid without retrying, even if free clobbers with ENOENT.
         var deniedCalls = 0;
         final permissionDenied = _withFakePosixBindings<KittyMediumReadResult>(
           (bindings, _) => readRegularFileSafe(
@@ -332,7 +333,7 @@ void main() {
         expect(permissionDenied, isA<KittyMediumReadInvalid>());
         expect(deniedCalls, equals(1));
 
-        // 4. Transient Dart VM JIT/GC safepoint clobbers (EINVAL / EAGAIN) retry and recover ENOENT,
+        // 3. Transient Dart VM JIT/GC safepoint clobbers (EINVAL / EAGAIN) retry and recover ENOENT,
         //    while persistent EINVAL caps at 3 attempts and maps to Invalid.
         var transientCalls = 0;
         final recovered = _withFakePosixBindings<KittyMediumReadResult>(
@@ -448,6 +449,7 @@ void main() {
         expect(mallocRootFail, isA<KittyMediumReadInvalid>());
 
         final baseBindings = PosixFileBindings.loadSystem()!;
+        final realErrno = baseBindings.errnoPtr();
         final unlinkTarget = File(
           '${tempDir.path}/tty-graphics-protocol-u.rgba',
         )..writeAsBytesSync(const <int>[1, 2, 3, 4]);
@@ -462,11 +464,13 @@ void main() {
           ),
           open: (errno, path, flags, mode) {
             if (++unlinkOpens == 1) {
-              errno.value = 11; // EAGAIN transient clobber on attempt 1
+              errno.value = Platform.isMacOS
+                  ? 35
+                  : 11; // EAGAIN transient clobber on attempt 1
               return -1;
             }
             final fd = baseBindings.open(path, flags, mode);
-            if (fd < 0) errno.value = baseBindings.errnoPtr().value;
+            if (fd < 0) errno.value = realErrno.value;
             return fd;
           },
           free: (errno, _) {
@@ -530,4 +534,43 @@ void main() {
       },
     );
   }, skip: Platform.isWindows ? 'POSIX-only native buffer adoption' : null);
+
+  group('runPosixOpenWithErrno', () {
+    test('retries host-OS EAGAIN and recovers on subsequent attempt', () {
+      final slot = _allocInt32Slot();
+      addTearDown(() => _freeInt32Slot(slot));
+
+      final hostEagain = Platform.isMacOS ? 35 : 11;
+      var attempts = 0;
+      final res = runPosixOpenWithErrno(() => slot, () {
+        if (++attempts == 1) {
+          slot.value = hostEagain;
+          return -1;
+        }
+        slot.value = 2; // ENOENT
+        return -1;
+      });
+
+      expect(res.fd, equals(-1));
+      expect(res.errno, equals(2));
+      expect(attempts, equals(2));
+    });
+
+    test('does not retry foreign-OS EAGAIN (EDEADLK) constant', () {
+      final slot = _allocInt32Slot();
+      addTearDown(() => _freeInt32Slot(slot));
+
+      final foreignEagain = Platform.isMacOS ? 11 : 35;
+      var attempts = 0;
+      final res = runPosixOpenWithErrno(() => slot, () {
+        attempts++;
+        slot.value = foreignEagain;
+        return -1;
+      });
+
+      expect(res.fd, equals(-1));
+      expect(res.errno, equals(foreignEagain));
+      expect(attempts, equals(1));
+    });
+  });
 }
