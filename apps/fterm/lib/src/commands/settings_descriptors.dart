@@ -8,6 +8,7 @@ import 'package:termui_flutter/termui_flutter.dart'
 
 import '../settings_storage.dart';
 import '../workspace/fterm_workspace_controller.dart';
+import '../workspace/tab_color_palette.dart';
 import 'fterm_capability_context.dart';
 import 'fterm_descriptor_models.dart';
 import 'shortcut_catalog.dart';
@@ -452,6 +453,111 @@ final FtermToggleSettingDescriptor _interfaceAutoHideTab =
       write: (ws, value) => ws.updatePreferences(
         ws.preferences.copyWith(autoHideSingleTab: value),
       ),
+    );
+
+final FtermSliderSettingDescriptor _interfaceTabColorOpacity =
+    FtermSliderSettingDescriptor(
+      id: 'interface-tab-color-opacity',
+      paletteId: 'interface.tab_color_opacity',
+      section: .interface,
+      panelId: 'interface-tab-colors',
+      panelTitle: 'Tab Colors',
+      label: 'Tab Background Opacity',
+      paletteCategory: 'Interface',
+      keywords: 'tab color opacity alpha background transparency slider',
+      icon: Icons.opacity,
+      min: 0.0,
+      max: 1.0,
+      step: 0.05,
+      sliderKey: const ValueKey('settings-tab-color-opacity-slider'),
+      valueKey: const ValueKey('settings-tab-color-opacity-value'),
+      formatValue: _formatPercent,
+      read: (ws) => ws.tabColorOpacity,
+      write: (ws, value) => ws.setTabColorOpacity(value),
+    );
+
+const List<FtermEnumOption<TabAutoColorMode>> _tabAutoColorModeOptions =
+    <FtermEnumOption<TabAutoColorMode>>[
+      FtermEnumOption<TabAutoColorMode>(
+        idSuffix: 'off',
+        value: .off,
+        label: 'Off',
+        settingsKey: ValueKey('settings-tab-auto-mode-off'),
+        extraKeywords: 'off disabled pause',
+      ),
+      FtermEnumOption<TabAutoColorMode>(
+        idSuffix: 'onOpen',
+        value: .onOpen,
+        label: 'On Open',
+        settingsKey: ValueKey('settings-tab-auto-mode-onOpen'),
+        extraKeywords: 'on open latch initial once',
+      ),
+      FtermEnumOption<TabAutoColorMode>(
+        idSuffix: 'live',
+        value: .live,
+        label: 'Live',
+        settingsKey: ValueKey('settings-tab-auto-mode-live'),
+        extraKeywords: 'live follow title dynamic',
+      ),
+    ];
+
+String _tabAutoColorModeSummary(
+  FtermWorkspaceController ws,
+  FtermCapabilityContext _,
+) => switch (ws.tabAutoColorMode) {
+  .off => 'Auto-color rules are paused; manually colored tabs stay colored.',
+  .onOpen =>
+    'Latches the first matching rule when a tab opens (or is renamed) '
+        'without re-coloring on later title changes.',
+  .live =>
+    'Updates tab colors dynamically as shell titles change unless manually '
+        'set or cleared.',
+};
+
+const FtermCustomSettingDescriptor _interfaceTabColors =
+    FtermCustomSettingDescriptor(
+      id: 'interface-tab-colors',
+      section: .interface,
+      panelId: 'interface-tab-colors',
+      panelTitle: 'Tab Colors',
+      title: 'Tab Color Palette (NAME=COLOR)',
+      keywords:
+          'tab color palette swatch custom group name=color hex argb hsv '
+          'blender charm charple dolly julep zest',
+    );
+
+final FtermEnumSettingDescriptor<TabAutoColorMode> _interfaceTabAutoColorMode =
+    FtermEnumSettingDescriptor<TabAutoColorMode>(
+      id: 'interface-tab-auto-color-mode',
+      paletteIdPrefix: 'interface.tab_auto_color_mode',
+      section: .interface,
+      panelId: 'interface-tab-colors',
+      panelTitle: 'Tab Colors',
+      settingsLabel: 'Auto-Color Mode',
+      settingsHintBuilder: _tabAutoColorModeSummary,
+      renderStyle: .segmented,
+      paletteCategory: 'Interface',
+      paletteTitlePrefix: 'Tab Auto-Color Mode',
+      keywords: 'tab color auto mode off on open live follow title latch rules',
+      icon: Icons.auto_fix_high_outlined,
+      optionsBuilder: (_) => _tabAutoColorModeOptions,
+      read: (ws) => ws.tabAutoColorMode,
+      write: (ws, mode) => ws.setTabAutoColorMode(mode),
+    );
+
+const FtermCustomSettingDescriptor _interfaceTabAutoColorRules =
+    FtermCustomSettingDescriptor(
+      id: 'interface-tab-auto-color-rules',
+      section: .interface,
+      panelId: 'interface-tab-colors',
+      panelTitle: 'Tab Colors',
+      title: 'Tab Auto-Color Rules',
+      keywords:
+          'tab color auto match rule regex glob pattern pwsh shell title '
+          'group',
+      paletteExcludedReason:
+          'Glob and regular expression tab auto-color rules managed via the '
+          'Auto-Color Rules dialog in Settings.',
     );
 
 final FtermToggleSettingDescriptor _interfaceCopyOnSelect =
@@ -1422,6 +1528,10 @@ final List<FtermDescriptor> allSettingDescriptors =
       // Interface
       _interfaceDockPosition,
       _interfaceAutoHideTab,
+      _interfaceTabColorOpacity,
+      _interfaceTabColors,
+      _interfaceTabAutoColorMode,
+      _interfaceTabAutoColorRules,
       _interfaceCopyOnSelect,
       _interfaceLocalClipboardWrite,
       _interfaceLocalClipboardRead,
@@ -1514,6 +1624,7 @@ final List<FtermDescriptor> cliShaderSettingDescriptors =
 final List<FtermDescriptor> paletteSettingsToggleDescriptors =
     List<FtermDescriptor>.unmodifiable(<FtermDescriptor>[
       _interfaceAutoHideTab,
+      _interfaceTabColorOpacity,
       _interfaceCopyOnSelect,
       _interfaceLocalClipboardWrite,
       _interfaceLocalClipboardRead,
@@ -1540,6 +1651,7 @@ final List<FtermDescriptor> paletteSettingsToggleDescriptors =
 final List<FtermDescriptor> paletteSettingsEnumDescriptors =
     List<FtermDescriptor>.unmodifiable(<FtermDescriptor>[
       _interfaceDockPosition,
+      _interfaceTabAutoColorMode,
       _interfaceWindowStartupPolicy,
       _keyboardMetaPolicy,
       _shellPreset,
