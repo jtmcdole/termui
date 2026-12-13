@@ -15,6 +15,10 @@ final class WsClientTransport {
   /// Default local relay server viewer endpoint.
   static final Uri defaultServerUri = Uri.parse(defaultClientServerUrl);
 
+  /// Synthetic [ErrorFrame.code] emitted when the relay responds with an
+  /// incompatible wire protocol version byte.
+  static const String protocolMismatchErrorCode = 'protocol_mismatch';
+
   /// Target `/v1/client` WebSocket URI.
   final Uri serverUri;
 
@@ -269,9 +273,28 @@ final class WsClientTransport {
     } on CorruptSessionFrameException catch (e) {
       _rxBytes += raw.length;
       _corruptSessionFrames.add(e.sessionId);
+    } on UnsupportedProtocolVersionException catch (e) {
+      _rxBytes += raw.length;
+      _messages.add(_buildProtocolMismatchErrorFrame(raw, e.version));
+      _handleChannelClosed();
     } on FormatException catch (_) {
       _handleChannelClosed();
     }
+  }
+
+  static ErrorFrame _buildProtocolMismatchErrorFrame(
+    Uint8List raw,
+    int serverVersion,
+  ) {
+    final decoded = BufferFrameCodec.tryDecodeErrorFrameAnyVersion(raw);
+    final serverMessage = decoded?.error.message.trim();
+    final prefix =
+        'Relay protocol mismatch (server v$serverVersion, '
+        'client v${BufferFrameCodec.protocolVersion})';
+    final detail = serverMessage != null && serverMessage.isNotEmpty
+        ? '$prefix: $serverMessage'
+        : '$prefix.';
+    return ErrorFrame(code: protocolMismatchErrorCode, message: detail);
   }
 
   void _handleChannelClosed() {

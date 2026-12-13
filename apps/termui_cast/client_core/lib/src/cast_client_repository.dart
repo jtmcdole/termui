@@ -43,6 +43,12 @@ const Event<bool> clientDisconnectedEvent = Event<bool>.broadcast(
 /// Pure-Dart repository demuxing [WsClientTransport] frames onto an [EventBus]
 /// with jittered exponential-backoff reconnect on unexpected drops.
 final class CastClientRepository {
+  /// Default lower bound for randomized long-capped protocol mismatch backoff.
+  static const Duration defaultProtocolMismatchMinDelay = Duration(minutes: 5);
+
+  /// Default upper bound for randomized long-capped protocol mismatch backoff.
+  static const Duration defaultProtocolMismatchMaxDelay = Duration(minutes: 10);
+
   /// Event bus receiving incoming server events.
   final EventBus bus;
 
@@ -62,6 +68,8 @@ final class CastClientRepository {
   final clock_pkg.Clock _clock;
   final Duration _baseReconnectDelay;
   final Duration _maxReconnectDelay;
+  final Duration _protocolMismatchMinDelay;
+  final Duration _protocolMismatchMaxDelay;
   final Duration _scrollbackRequestTimeout;
 
   static final clock_pkg.Clock _zoneClock = clock_pkg.Clock(
@@ -95,6 +103,7 @@ final class CastClientRepository {
   bool _hasReceivedDirectory = false;
   bool _relaySupportsShaderFrames = false;
   bool _fatalAuthError = false;
+  bool _protocolMismatchBackoff = false;
   bool _disposed = false;
 
   /// Creates a client repository backed by [transport].
@@ -109,6 +118,8 @@ final class CastClientRepository {
     clock_pkg.Clock? clock,
     Duration baseReconnectDelay = const Duration(milliseconds: 200),
     Duration maxReconnectDelay = const Duration(seconds: 10),
+    Duration protocolMismatchMinDelay = defaultProtocolMismatchMinDelay,
+    Duration protocolMismatchMaxDelay = defaultProtocolMismatchMaxDelay,
     Duration scrollbackRequestTimeout = ScrollbackPageCache.requestTimeout,
   }) : _transport = transport,
        _transportFactory = transportFactory,
@@ -118,6 +129,8 @@ final class CastClientRepository {
        _clock = clock ?? _zoneClock,
        _baseReconnectDelay = baseReconnectDelay,
        _maxReconnectDelay = maxReconnectDelay,
+       _protocolMismatchMinDelay = protocolMismatchMinDelay,
+       _protocolMismatchMaxDelay = protocolMismatchMaxDelay,
        _scrollbackRequestTimeout = scrollbackRequestTimeout;
 
   /// Broadcast stream of inbound [BellFrame] events across subscribed sessions.
@@ -216,6 +229,7 @@ final class CastClientRepository {
     _transport = nextTransport;
     _reconnectAttempt = 0;
     _fatalAuthError = false;
+    _protocolMismatchBackoff = false;
     await previous.close();
     if (_disposed || epoch != _epoch) {
       await nextTransport.close();
@@ -257,15 +271,22 @@ final class CastClientRepository {
     if (message case AuthAcceptedFrame(:final shaderFrames)) {
       _reconnectAttempt = 0;
       _fatalAuthError = false;
+      _protocolMismatchBackoff = false;
       _authenticatedOnTransport = true;
       _relaySupportsShaderFrames = shaderFrames;
-    } else if (message case ErrorFrame(:final code)) {
+    } else if (message case ErrorFrame(:final code, :final message)) {
       if (isFatalAuthErrorCode(code)) {
         _fatalAuthError = true;
+        _protocolMismatchBackoff = false;
         _authenticatedOnTransport = false;
         _relaySupportsShaderFrames = false;
         _reconnectTimer?.cancel();
         _reconnectTimer = null;
+      } else if (code == WsClientTransport.protocolMismatchErrorCode) {
+        _protocolMismatchBackoff = true;
+        _authenticatedOnTransport = false;
+        _relaySupportsShaderFrames = false;
+        onConnectError?.call(ProtocolFormatException(message));
       }
     }
     _routeStreamsAndAttachedPorts(message);
@@ -288,19 +309,36 @@ final class CastClientRepository {
   void _scheduleReconnect() {
     if (_disposed || _fatalAuthError || _reconnectTimer != null) return;
     _reconnectAttempt++;
+    final useProtocolMismatchBackoff = _protocolMismatchBackoff;
+    _protocolMismatchBackoff = false;
+    final delay = useProtocolMismatchBackoff
+        ? _nextProtocolMismatchBackoffDelay()
+        : _nextReconnectDelay();
+
+    final epoch = _epoch;
+    _reconnectTimer = Timer(
+      delay,
+      () => unawaited(_onReconnectTimerFired(epoch)),
+    );
+  }
+
+  Duration _nextReconnectDelay() {
     final shift = (_reconnectAttempt - 1).clamp(0, 10);
     final cappedMs = min(
       _maxReconnectDelay.inMilliseconds,
       _baseReconnectDelay.inMilliseconds * (1 << shift),
     );
     final jitterFactor = 0.5 + _random.nextDouble() * 0.5;
-    final delayMs = max(1, (cappedMs * jitterFactor).round());
+    return Duration(milliseconds: max(1, (cappedMs * jitterFactor).round()));
+  }
 
-    final epoch = _epoch;
-    _reconnectTimer = Timer(
-      Duration(milliseconds: delayMs),
-      () => unawaited(_onReconnectTimerFired(epoch)),
-    );
+  Duration _nextProtocolMismatchBackoffDelay() {
+    final minMs = max(1, _protocolMismatchMinDelay.inMilliseconds);
+    final maxMs = max(minMs, _protocolMismatchMaxDelay.inMilliseconds);
+    final spanMs = maxMs - minMs;
+    final delayMs =
+        minMs + (spanMs == 0 ? 0 : (_random.nextDouble() * spanMs).round());
+    return Duration(milliseconds: delayMs);
   }
 
   Future<void> _onReconnectTimerFired(int epoch) async {

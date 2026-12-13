@@ -546,6 +546,30 @@ abstract final class BufferFrameCodec {
     ),
   );
 
+  /// Attempts to decode an [ErrorFrame] (`0x0E`) regardless of its leading
+  /// wire-version byte so peers can surface diagnostics when a relay rejects
+  /// an incompatible protocol version.
+  ///
+  /// Enforces the same frame-size, UTF-8, and trailing-byte invariants as
+  /// [decode]. Returns `null` if [frame] is not a valid `ErrorFrame`.
+  static ({int protocolVersion, ErrorFrame error})?
+  tryDecodeErrorFrameAnyVersion(Uint8List frame) {
+    if (frame.length < 2 || frame.length > maxFrameBytes) return null;
+    if (frame[1] != _tagError) return null;
+    final version = frame[0];
+    try {
+      final reader = _FrameReader(frame, protocolVersion: version)..skip(2);
+      final error = ErrorFrame(
+        code: reader.readString16(maxBytes: _maxErrorCodeBytes),
+        message: reader.readString16(maxBytes: _maxTokenOrErrorBytes),
+      );
+      if (!reader.isAtEnd) return null;
+      return (protocolVersion: version, error: error);
+    } on FormatException {
+      return null;
+    }
+  }
+
   static ({int protocolVersion, CastMessage message}) _decodeWithVersionImpl(
     Uint8List frame, {
     int? expectedProtocolVersion,
