@@ -20,10 +20,12 @@ import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/settings_storage_io.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver_io.dart';
+import 'package:fterm/src/workspace/local_host_driver_stub.dart' as host_stub;
 import 'package:fterm/src/workspace/split_tree_model.dart';
 import 'package:material_ui/material_ui.dart'
     show Color, FilledButton, Scaffold, TextField;
 import 'package:path/path.dart' as p;
+import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' show TerminalBrightness, TerminalColorTheme;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
     show
@@ -2847,6 +2849,94 @@ void _definePersistentIapAndGcloudTests() {
         ),
         throwsArgumentError,
       );
+    });
+
+    test('surfaces protocol mismatch banner and connect error without wiping Web credentials or entering authFailed', () async {
+      final storage = _CountingSettingsStorage();
+      const storedCreds = RelayCredentials(
+        serverUrl: 'wss://relay.example:8420/v1/client',
+        clientToken: 'valid-secret-token',
+      );
+      saveStoredRelayCredentials(storage, storedCreds);
+
+      var serverVersion = 10;
+      Future<StreamChannel<Uint8List>> openChannel() async {
+        final controller = StreamChannelController<Uint8List>();
+        unawaited(
+          controller.local.stream.first.then((_) {
+            if (serverVersion != BufferFrameCodec.protocolVersion) {
+              final raw = Uint8List.fromList(
+                BufferFrameCodec.encode(
+                  const ErrorFrame(
+                    code: 'bad_auth',
+                    message: 'Unsupported wire version: 11',
+                  ),
+                ),
+              )..[0] = serverVersion;
+              controller.local.sink.add(raw);
+            } else {
+              controller.local.sink.add(
+                BufferFrameCodec.encode(const AuthAcceptedFrame(role: .client)),
+              );
+            }
+          }),
+        );
+        return controller.foreign;
+      }
+
+      late FtermWorkspaceController ws;
+      final repo = CastClientRepository(
+        transport: WsClientTransport(
+          serverUri: Uri.parse('wss://relay.example:8420/v1/client'),
+          token: 'valid-secret-token',
+          channelFactory: openChannel,
+        ),
+        enableReconnect: false,
+        onConnectError: (error) => ws.recordRelayConnectError(error),
+      );
+      ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(
+          serverUri: Uri.parse('wss://relay.example:8420/v1/client'),
+          token: 'valid-secret-token',
+        ),
+        repository: repo,
+        localHostDriver: host_stub.createPlatformLocalHostDriver(),
+        audioController: FtermAudioController(
+          requireUserGesture: false,
+          engineFactory: null,
+        ),
+        storage: storage,
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      await repo.connect(retryOnFailure: true);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        ws.statusBanner,
+        contains('Relay protocol mismatch (server v10, client v11)'),
+      );
+      expect(
+        ws.lastConnectError,
+        contains('Relay protocol mismatch (server v10, client v11)'),
+      );
+      expect(ws.connectionState, isNot(ClientConnectionState.authFailed));
+      expect(
+        ws.diagnosticLog.entries.map((e) => e.kind),
+        contains(DiagnosticEventKind.relayProtocolError),
+      );
+      // Stored Web credentials must remain intact across protocol mismatch.
+      expect(loadStoredRelayCredentials(storage), equals(storedCreds));
+
+      // Once the server upgrades to v11 and accepts auth, errors clear.
+      serverVersion = BufferFrameCodec.protocolVersion;
+      await repo.connect(retryOnFailure: true);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(ws.connectionState, equals(ClientConnectionState.authenticated));
+      expect(ws.statusBanner, isNull);
+      expect(ws.lastConnectError, isNull);
     });
   });
 }
