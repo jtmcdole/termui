@@ -1,3 +1,12 @@
+## 0.7.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(termui_cast): harden RGB24 capability transitions and inline v10 relay filtering.
+ - **FIX**(kitty): address PR #628 review feedback for RGB24 passthrough.
+ - **BREAKING** **PERF**(kitty): preserve raw format=24 RGB24 pixel buffers end-to-end.
+ - **BREAKING** **FEAT**(termui_cast): bump wire protocol to v11 for native format=24 RGB24 Kitty frames.
+
 ## 0.6.4
 
  - **FEAT**(cast,fterm): add in-app TLS, desktop custom CA trust, live tokens.yaml, and ACME HTTP-01 (#624).

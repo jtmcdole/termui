@@ -11,6 +11,62 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - [`fterm` - `v0.12.0`](#fterm---v0120)
+ - [`termui_cast_client_core` - `v0.7.0`](#termui_cast_client_core---v070)
+ - [`termui_cast_protocol` - `v0.8.0`](#termui_cast_protocol---v080)
+ - [`termui_cast_server` - `v0.6.0`](#termui_cast_server---v060)
+ - [`termui_caster_cli` - `v0.7.0`](#termui_caster_cli---v070)
+
+Packages with other changes:
+
+ - There are no other changes in this release.
+
+---
+
+#### `fterm` - `v0.12.0`
+
+ - **FIX**(termui_cast): surface relay protocol mismatches and add mismatch backoff on client (#648).
+ - **BREAKING** **FEAT**(termui_cast): bump wire protocol to v11 for native format=24 RGB24 Kitty frames.
+
+#### `termui_cast_client_core` - `v0.7.0`
+
+ - **FIX**(termui_cast): surface relay protocol mismatches and add mismatch backoff on client (#648).
+ - **FIX**(termui_cast): harden RGB24 capability transitions and inline v10 relay filtering.
+ - **FIX**(kitty): address PR #628 review feedback for RGB24 passthrough.
+ - **BREAKING** **PERF**(kitty): preserve raw format=24 RGB24 pixel buffers end-to-end.
+ - **BREAKING** **FEAT**(termui_cast): bump wire protocol to v11 for native format=24 RGB24 Kitty frames.
+
+#### `termui_cast_protocol` - `v0.8.0`
+
+ - **FIX**(termui_cast): surface relay protocol mismatches and add mismatch backoff on client (#648).
+ - **FIX**(termui_cast): harden v11 rgb24 relay gating and trailer scanning.
+ - **FIX**(termui_cast): harden RGB24 capability transitions and inline v10 relay filtering.
+ - **FIX**(kitty): address PR #628 review feedback for RGB24 passthrough.
+ - **BREAKING** **PERF**(kitty): preserve raw format=24 RGB24 pixel buffers end-to-end.
+ - **BREAKING** **FEAT**(termui_cast): bump wire protocol to v11 for native format=24 RGB24 Kitty frames.
+
+#### `termui_cast_server` - `v0.6.0`
+
+ - **FIX**(termui_cast): harden v11 rgb24 relay gating and trailer scanning.
+ - **FIX**(termui_cast): harden RGB24 capability transitions and inline v10 relay filtering.
+ - **BREAKING** **FEAT**(termui_cast): bump wire protocol to v11 for native format=24 RGB24 Kitty frames.
+
+#### `termui_caster_cli` - `v0.7.0`
+
+ - **FIX**(termui_cast): harden RGB24 capability transitions and inline v10 relay filtering.
+ - **FIX**(kitty): address PR #628 review feedback for RGB24 passthrough.
+ - **BREAKING** **PERF**(kitty): preserve raw format=24 RGB24 pixel buffers end-to-end.
+ - **BREAKING** **FEAT**(termui_cast): bump wire protocol to v11 for native format=24 RGB24 Kitty frames.
+
+
+## 2026-12-13
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - [`termui` - `v0.24.0`](#termui---v0240)
  - [`termui_flutter` - `v0.20.0`](#termui_flutter---v0200)
  - [`termui_pty` - `v0.18.0`](#termui_pty---v0180)
