@@ -28,9 +28,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - name: Configure git identity for graduate mode
+        if: inputs.mode == 'graduate'
+        run: |
+          git config --local user.name "github-actions[bot]"
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - uses: bluefireteam/melos-action@b79b63bcd183f823740a7976cbdb4b0fc95a0eb8 # v3.10.0
         with:
-          dart-version: none # Bypass internal setup-dart (dart-lang/setup-dart#198)
           run-versioning: ${{ inputs.mode == 'standard' }}
           run-versioning-prerelease: ${{ inputs.mode == 'prerelease' }}
           run-versioning-graduate: ${{ inputs.mode == 'graduate' }}

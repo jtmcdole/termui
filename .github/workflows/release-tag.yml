@@ -10,7 +10,10 @@ permissions: {}
 jobs:
   publish-packages:
     name: Create tags for release
-    if: startsWith(github.event.head_commit.message, 'chore(release):')
+    if: >-
+      startsWith(github.event.head_commit.message, 'chore(release):') ||
+      (startsWith(github.event.head_commit.message, 'Merge pull request #') &&
+      contains(github.event.head_commit.message, 'chore(release):'))
     permissions:
       actions: write
       contents: write
@@ -24,7 +27,6 @@ jobs:
       - uses: bluefireteam/melos-action@b79b63bcd183f823740a7976cbdb4b0fc95a0eb8 # v3.10.0
         id: melos
         with:
-          dart-version: none # Bypass internal setup-dart (dart-lang/setup-dart#198)
           run-bootstrap: false
           tag: true
       - name: Trigger publish workflow
