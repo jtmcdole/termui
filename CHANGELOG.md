@@ -11,6 +11,33 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - [`termui_flutter` - `v0.21.0`](#termui_flutter---v0210)
+
+Packages with other changes:
+
+ - [`termui_pty` - `v0.18.1`](#termui_pty---v0181)
+
+---
+
+#### `termui_flutter` - `v0.21.0`
+
+ - **FIX**(termui_flutter): address PR #645 review feedback.
+ - **BREAKING** **FIX**(termui_flutter): prune detached Kitty RGB24 registries and tighten GpuKittyQuad assert.
+
+#### `termui_pty` - `v0.18.1`
+
+ - **FIX**(termui_pty): address PR #643 review feedback for POSIX errno retries.
+ - **FIX**(termui_pty): capture POSIX errno across VM safepoints and free/close cleanup.
+
+
+## 2026-12-13
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - [`fterm` - `v0.12.0`](#fterm---v0120)
  - [`termui_cast_client_core` - `v0.7.0`](#termui_cast_client_core---v070)
  - [`termui_cast_protocol` - `v0.8.0`](#termui_cast_protocol---v080)

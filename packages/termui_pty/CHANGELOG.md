@@ -1,3 +1,8 @@
+## 0.18.1
+
+ - **FIX**(termui_pty): address PR #643 review feedback for POSIX errno retries.
+ - **FIX**(termui_pty): capture POSIX errno across VM safepoints and free/close cleanup.
+
 ## 0.18.0
 
 > Note: This release has breaking changes.
