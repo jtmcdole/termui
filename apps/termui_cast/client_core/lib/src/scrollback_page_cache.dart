@@ -36,6 +36,7 @@ final class ScrollbackPageCache {
   int _totalLines = 0;
   int _nextRequestId = 1;
   int _cachedRowCount = 0;
+  int _invalidationEpoch = 0;
   int _maxCachedRows;
 
   final LinkedHashMap<int, Map<int, EncodedScrollbackRow>> _pages =
@@ -74,6 +75,9 @@ final class ScrollbackPageCache {
   /// Current authoritative `clearSeq` generation of cached rows.
   int get clearSeq => _clearSeq;
 
+  /// Monotonic counter incremented whenever cached rows are invalidated or reset.
+  int get invalidationEpoch => _invalidationEpoch;
+
   /// Virtual line index of the oldest scrollback line retained by the caster.
   int get oldestLine => _oldestLine;
 
@@ -101,6 +105,7 @@ final class ScrollbackPageCache {
     _clearSeq = 0;
     _oldestLine = 0;
     _totalLines = 0;
+    _invalidationEpoch++;
     _pages.clear();
     _inFlight.clear();
     _cachedRowCount = 0;
@@ -119,6 +124,7 @@ final class ScrollbackPageCache {
       _clearSeq = window.clearSeq;
       _oldestLine = window.oldestLine;
       _totalLines = window.totalLines;
+      _invalidationEpoch++;
       _pages.clear();
       _inFlight.clear();
       _cachedRowCount = 0;
@@ -160,8 +166,9 @@ final class ScrollbackPageCache {
     final pageIdx = virtualRow ~/ pageSize;
     final page = _pages[pageIdx];
     if (page == null) return null;
-    final row = page[virtualRow];
+    final row = page.remove(virtualRow);
     if (row == null) return null;
+    page[virtualRow] = row;
     _touchPage(pageIdx, page);
     return row;
   }
@@ -278,7 +285,7 @@ final class ScrollbackPageCache {
       pageIdx,
       () => <int, EncodedScrollbackRow>{},
     );
-    if (!page.containsKey(virtualRow)) {
+    if (page.remove(virtualRow) == null) {
       _cachedRowCount++;
     }
     page[virtualRow] = row;
@@ -326,9 +333,8 @@ final class ScrollbackPageCache {
         _pages.remove(oldestKey);
         _cachedRowCount -= oldestPage.length;
       } else {
-        final sortedRows = oldestPage.keys.toList(growable: false)..sort();
         for (var i = 0; i < excess; i++) {
-          oldestPage.remove(sortedRows[i]);
+          oldestPage.remove(oldestPage.keys.first);
         }
         _cachedRowCount -= excess;
       }

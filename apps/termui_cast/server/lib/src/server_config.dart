@@ -257,9 +257,17 @@ final class ServerConfig {
     return reqHost.port != null ? parsed.port == reqHost.port : !parsed.hasPort;
   }
 
-  /// Returns whether an `X-Forwarded-Proto` header indicates an upstream HTTPS
-  /// connection (first comma-separated value equals `https`, case-insensitively).
-  bool isHttpsForwardedProto(String? header) => _isHttpsForwardedProto(header);
+  /// Returns whether a `/v1/client` WebSocket upgrade arrived over TLS.
+  ///
+  /// Returns `true` when in-app TLS is enabled, or when an upstream HTTPS
+  /// proxy is trusted (via [trustProxyClientAuth] or Cloud Run's `K_SERVICE`
+  /// environment) and [forwardedProtoHeader] indicates `https`.
+  bool isClientTransportSecure({String? forwardedProtoHeader}) {
+    if (isTlsEnabled) return true;
+    final isCloudRun = (environment?['K_SERVICE'] ?? '').trim().isNotEmpty;
+    if (!trustProxyClientAuth && !isCloudRun) return false;
+    return _isHttpsForwardedProto(forwardedProtoHeader);
+  }
 
   /// Validates and canonicalizes an optional subpath mount prefix (`''` for
   /// root, or `/prefix` without a trailing slash), rejecting empty segments,

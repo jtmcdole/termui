@@ -450,12 +450,9 @@ final class CastServer {
       if (path == '/v1/caster') {
         handler.attachCasterChannel(channel, closeWithCode: closeWithCode);
       } else {
-        final isTransportSecure =
-            config.isTlsEnabled ||
-            (config.trustProxyClientAuth &&
-                config.isHttpsForwardedProto(
-                  request.headers.value('x-forwarded-proto'),
-                ));
+        final isTransportSecure = config.isClientTransportSecure(
+          forwardedProtoHeader: request.headers.value('x-forwarded-proto'),
+        );
         handler.attachClientChannel(
           channel,
           closeWithCode: closeWithCode,

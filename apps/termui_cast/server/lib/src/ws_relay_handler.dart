@@ -326,7 +326,7 @@ final class _RelayPeerSession {
               closeWithCode: closeWithCode,
               protocolVersion: _peerProtocolVersion,
               supportsShaderFrames: negotiatedShaderFrames,
-              canOverrideSpawnScrollback: canOverrideSpawnScrollback,
+              canOverrideSpawnScrollback: negotiatedScrollbackOverride,
             )
             ..sendMessage(accepted)
             ..sendMessage(SessionDirectoryFrame(sessions: registry.sessions));

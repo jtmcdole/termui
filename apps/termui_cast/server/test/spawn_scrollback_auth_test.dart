@@ -414,5 +414,54 @@ void main() {
         check(httpsProxyResult.forwardedScrollback).equals(40000);
       },
     );
+
+    test(
+      'Cloud Run (K_SERVICE) with bearer token allows override on x-forwarded-proto: https and denies on http',
+      () async {
+        final server = await CastServer.bind(
+          ServerConfig(
+            host: InternetAddress.loopbackIPv4,
+            port: 0,
+            casterToken: 'caster-tok',
+            clientToken: 'client-tok',
+            environment: const {'K_SERVICE': 'termui-cast-relay'},
+          ),
+        );
+        addTearDown(server.close);
+
+        final httpsResult = await exerciseClientSpawn(
+          server: server,
+          casterToken: 'caster-tok',
+          clientToken: 'client-tok',
+          clientHeaders: const {'x-forwarded-proto': 'https'},
+        );
+        check(httpsResult.allowScrollbackOverride).isTrue;
+        check(httpsResult.forwardedScrollback).equals(40000);
+
+        final httpResult = await exerciseClientSpawn(
+          server: server,
+          casterToken: 'caster-tok',
+          clientToken: 'client-tok',
+          clientHeaders: const {'x-forwarded-proto': 'http'},
+        );
+        check(httpResult.allowScrollbackOverride).isFalse;
+        check(httpResult.forwardedScrollback).isNull;
+      },
+    );
+
+    test(
+      'SessionRegistry.registerClientPeer forces canOverrideSpawnScrollback false for legacy v11 clients',
+      () {
+        final registry = SessionRegistry();
+        final clientCh = StreamChannelController<Uint8List>();
+        final peer = registry.registerClientPeer(
+          sink: clientCh.local.sink,
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+          canOverrideSpawnScrollback: true,
+        );
+        addTearDown(() => registry.detachClientPeer(peer));
+        check(peer.canOverrideSpawnScrollback).isFalse;
+      },
+    );
   });
 }

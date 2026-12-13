@@ -130,5 +130,23 @@ void main() {
         check(startedConfigs[3].maxScrollbackLines).equals(0);
       },
     );
+
+    test(
+      'CasterService rejects passing both onSpawnRequested and onSpawnSessionRequested',
+      () {
+        check(
+          () => CasterService(
+            config: CasterConfig(
+              sessionId: const SessionId('primary-shell'),
+              title: 'zsh',
+              command: const ['/bin/zsh'],
+            ),
+            pty: _FakePtySession(),
+            onSpawnRequested: () async {},
+            onSpawnSessionRequested: ({int? maxScrollbackLines}) async {},
+          ),
+        ).throws<ArgumentError>();
+      },
+    );
   });
 }

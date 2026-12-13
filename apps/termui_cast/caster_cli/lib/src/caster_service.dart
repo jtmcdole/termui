@@ -947,8 +947,8 @@ final class CasterService {
   /// Optional callback invoked when a viewer sends a permitted [SpawnSessionFrame],
   /// receiving the optional clamped `maxScrollbackLines` override.
   ///
-  /// When both [onSpawnSessionRequested] and [onSpawnRequested] are provided,
-  /// [onSpawnSessionRequested] takes precedence.
+  /// Mutually exclusive with [onSpawnRequested]; passing both throws an
+  /// [ArgumentError].
   final Future<void> Function({int? maxScrollbackLines})?
   onSpawnSessionRequested;
 
@@ -1189,6 +1189,11 @@ final class CasterService {
        _uploadIdleTimeout = uploadIdleTimeout,
        _ptyKillTimeout = ptyKillTimeout,
        _frameCoalesceInterval = frameCoalesceInterval {
+    if (onSpawnRequested != null && onSpawnSessionRequested != null) {
+      throw ArgumentError(
+        'Cannot specify both onSpawnRequested and onSpawnSessionRequested.',
+      );
+    }
     final resolvedTokenProvider = _resolveTokenProvider(
       config,
       iapTokenProvider,

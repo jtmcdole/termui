@@ -174,7 +174,9 @@ final class SessionRegistry {
       pump,
       protocolVersion: protocolVersion,
       supportsShaderFrames: resolvedShaderFrames,
-      canOverrideSpawnScrollback: canOverrideSpawnScrollback,
+      canOverrideSpawnScrollback:
+          protocolVersion >= BufferFrameCodec.spawnScrollbackProtocolVersion &&
+          canOverrideSpawnScrollback,
     );
     _clients.add(peer);
     pump.start();

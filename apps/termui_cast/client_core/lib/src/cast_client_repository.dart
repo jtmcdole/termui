@@ -180,6 +180,8 @@ final class CastClientRepository {
   /// connection and relay advertisement of
   /// [AuthAcceptedFrame.allowScrollbackOverride]).
   bool get canOverrideRemoteSpawnScrollback =>
+      !_disposed &&
+      _transport.isConnected &&
       _authenticatedOnTransport &&
       _relayAllowsScrollbackOverride &&
       _transport.serverUri.scheme == 'wss';

@@ -518,5 +518,165 @@ void main() {
         check(repo.canOverrideRemoteSpawnScrollback).isFalse;
       },
     );
+
+    test(
+      'canOverrideRemoteSpawnScrollback returns false immediately after repo.dispose()',
+      () async {
+        final ch = StreamChannelController<Uint8List>();
+        final transport = WsClientTransport(
+          serverUri: Uri.parse('wss://relay.example/v1/client'),
+          token: 'secret',
+          channelFactory: () async => ch.local,
+        );
+        final repo = CastClientRepository(
+          transport: transport,
+          enableReconnect: false,
+        );
+        await repo.connect();
+        ch.foreign.sink.add(
+          BufferFrameCodec.encode(
+            const AuthAcceptedFrame(
+              role: .client,
+              allowScrollbackOverride: true,
+            ),
+          ),
+        );
+        await pumpEventQueue();
+        check(repo.canOverrideRemoteSpawnScrollback).isTrue;
+
+        await repo.dispose();
+        check(repo.canOverrideRemoteSpawnScrollback).isFalse;
+      },
+    );
+
+    test(
+      'partial-page LRU eviction keeps newly fetched upward-scroll rows at maxCachedRows 50 and across page boundary at 128',
+      () {
+        // Case 1: maxCachedRows = 50, bottom 50 rows (78..127) cached, then scroll up to 54..77.
+        final small = ScrollbackPageCache(maxCachedRows: 50);
+        small.updateWindow(
+          const ScrollbackWindow(clearSeq: 0, oldestLine: 0, totalLines: 128),
+        );
+        small.ingestChunk(
+          ScrollbackChunkFrame(
+            sessionId: sessionId,
+            requestId: 1,
+            clearSeq: 0,
+            startLine: 78,
+            rows: [for (var i = 78; i < 128; i++) _row('L$i')],
+          ),
+        );
+        small.ingestChunk(
+          ScrollbackChunkFrame(
+            sessionId: sessionId,
+            requestId: 2,
+            clearSeq: 0,
+            startLine: 54,
+            rows: [for (var i = 54; i < 78; i++) _row('L$i')],
+          ),
+        );
+        // Newly fetched rows 54..77 must remain cached (no refetch loop).
+        for (var i = 54; i < 78; i++) {
+          check(small.rowAt(i)).isNotNull;
+        }
+        check(
+          small.planRequests(sessionId: sessionId, startLine: 54, endLine: 78),
+        ).isEmpty;
+
+        // Case 2: maxCachedRows = 128, viewport [110, 134) spanning page 0 and page 1.
+        final boundary = ScrollbackPageCache(maxCachedRows: 128);
+        boundary.updateWindow(
+          const ScrollbackWindow(clearSeq: 0, oldestLine: 0, totalLines: 256),
+        );
+        boundary.ingestChunk(
+          ScrollbackChunkFrame(
+            sessionId: sessionId,
+            requestId: 1,
+            clearSeq: 0,
+            startLine: 128,
+            rows: [for (var i = 128; i < 256; i++) _row('B$i')],
+          ),
+        );
+        // Read 128..133 so they become most-recently-used in page 1, then fetch 110..127 into page 0.
+        for (var i = 128; i < 134; i++) {
+          check(boundary.rowAt(i)).isNotNull;
+        }
+        boundary.ingestChunk(
+          ScrollbackChunkFrame(
+            sessionId: sessionId,
+            requestId: 2,
+            clearSeq: 0,
+            startLine: 110,
+            rows: [for (var i = 110; i < 128; i++) _row('B$i')],
+          ),
+        );
+        for (var i = 110; i < 134; i++) {
+          check(boundary.rowAt(i)).isNotNull;
+        }
+        check(
+          boundary.planRequests(
+            sessionId: sessionId,
+            startLine: 110,
+            endLine: 134,
+          ),
+        ).isEmpty;
+      },
+    );
+
+    test(
+      'RemoteTerminalPort invalidates decoded scrollback cache on caster restart at clearSeq 0 and oldestLine 0',
+      () async {
+        final ch = StreamChannelController<Uint8List>();
+        final transport = WsClientTransport(
+          serverUri: Uri.parse('wss://relay.example/v1/client'),
+          token: 'secret',
+          channelFactory: () async => ch.local,
+        );
+        final repo = CastClientRepository(
+          transport: transport,
+          enableReconnect: false,
+          maxScrollbackCachedRows: 5000,
+        );
+        addTearDown(repo.dispose);
+
+        final port = repo.openTerminalPort(sessionId);
+        addTearDown(port.dispose);
+
+        port.scrollbackCache
+          ..updateWindow(
+            const ScrollbackWindow(clearSeq: 0, oldestLine: 0, totalLines: 10),
+          )
+          ..ingestChunk(
+            ScrollbackChunkFrame(
+              sessionId: sessionId,
+              requestId: 1,
+              clearSeq: 0,
+              startLine: 0,
+              rows: [for (var i = 0; i < 10; i++) _row('old-$i')],
+            ),
+          );
+        final before = port.readScrollbackSlice(0, 1);
+        check(before.single?.characters.join().trim()).equals('old-0');
+
+        // Caster restarts with same clearSeq=0, oldestLine=0, and grows to totalLines=20.
+        port.scrollbackCache
+          ..reset()
+          ..updateWindow(
+            const ScrollbackWindow(clearSeq: 0, oldestLine: 0, totalLines: 20),
+          )
+          ..ingestChunk(
+            ScrollbackChunkFrame(
+              sessionId: sessionId,
+              requestId: 2,
+              clearSeq: 0,
+              startLine: 0,
+              rows: [for (var i = 0; i < 20; i++) _row('new-$i')],
+            ),
+          );
+
+        final after = port.readScrollbackSlice(0, 1);
+        check(after.single?.characters.join().trim()).equals('new-0');
+      },
+    );
   });
 }
