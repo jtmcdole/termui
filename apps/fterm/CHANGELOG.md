@@ -1,3 +1,10 @@
+## 0.12.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(termui_cast): surface relay protocol mismatches and add mismatch backoff on client (#648).
+ - **BREAKING** **FEAT**(termui_cast): bump wire protocol to v11 for native format=24 RGB24 Kitty frames.
+
 ## 0.11.2
 
 ## 0.11.1
