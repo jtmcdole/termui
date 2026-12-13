@@ -3994,10 +3994,10 @@ final class _KittyGpuImageCache {
   bool _skipRawRgb24Decode = false;
 
   void _subtractRawRgb24Bytes(KittyImageData removed) {
-    final bytes = _rawRgb24ByteSize(removed);
-    _cachedRawRgb24Bytes = _cachedRawRgb24Bytes > bytes
-        ? _cachedRawRgb24Bytes - bytes
-        : 0;
+    _cachedRawRgb24Bytes = math.max(
+      0,
+      _cachedRawRgb24Bytes - _rawRgb24ByteSize(removed),
+    );
   }
 
   Set<KittyImageRegistry> _decodedTrackedRegistries() =>
