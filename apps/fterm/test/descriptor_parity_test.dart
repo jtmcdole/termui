@@ -400,6 +400,9 @@ void main() {
         final ids = <String>{for (final item in commands) item.id};
 
         final runtimeCoverageMatchers = <String, bool Function(Set<String>)>{
+          'interface-tab-colors': (s) =>
+              s.contains('tab.color.clear') &&
+              s.any((id) => id.startsWith('tab.color.')),
           'themes-preset': (s) => s.any((id) => id.startsWith('theme.preset.')),
           'typography-font-family': (s) =>
               s.contains('appearance.font_family.choose') &&

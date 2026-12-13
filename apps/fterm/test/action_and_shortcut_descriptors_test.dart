@@ -536,6 +536,7 @@ void main() {
           'tab.next',
           'tab.previous',
           'tab.rename',
+          'tab.group_by_color',
           'pane.toggle_relay_share',
           'interface.cycle_dock_position',
         ]),

@@ -15,6 +15,7 @@ import '../fterm_overlays.dart';
 import 'settings_descriptor_renderer.dart';
 import 'settings_font_picker.dart';
 import 'settings_primitives.dart';
+import 'settings_tab_colors_panel.dart';
 
 Widget _renderSettingRow(
   String id, {
@@ -93,6 +94,13 @@ final class SettingsInterfaceSection extends StatelessWidget {
           ),
         if (!resolvedCapabilities.isWeb && filter.showPanel('interface-window'))
           _InterfaceWindowPanel(
+            workspace: workspace,
+            palette: palette,
+            capabilities: resolvedCapabilities,
+            filter: filter,
+          ),
+        if (filter.showPanel('interface-tab-colors'))
+          SettingsTabColorsPanel(
             workspace: workspace,
             palette: palette,
             capabilities: resolvedCapabilities,

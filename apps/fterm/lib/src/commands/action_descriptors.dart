@@ -134,6 +134,14 @@ final List<FtermActionDescriptor> workspaceAndTabActionDescriptors =
         execute: (ws) => ws.setOverlay(.rename),
       ),
       FtermActionDescriptor(
+        id: 'tab.group_by_color',
+        category: 'Tab',
+        title: 'Group Tabs by Color',
+        keywords: 'tab group color sort cluster coordinate organize',
+        icon: Icons.workspaces_outlined,
+        execute: (ws) => ws.groupTabsByColor(),
+      ),
+      FtermActionDescriptor(
         id: 'pane.toggle_relay_share',
         category: 'Workspace',
         title: 'Toggle Relay Share',

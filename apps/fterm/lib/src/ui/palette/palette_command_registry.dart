@@ -120,6 +120,7 @@ List<PaletteItem> buildPaletteCommands(PaletteContext context) {
       ws,
       caps,
     ),
+    ..._buildTabColorCommands(context),
     ..._buildRemoteSpawnCommands(context),
     ..._buildThemeCommands(context),
     ...projectDescriptorsToPaletteItems(appearanceSettingDescriptors, ws, caps),
@@ -284,6 +285,59 @@ int _compareRankedItems(_RankedPaletteItem a, _RankedPaletteItem b) {
   final byMru = a.mruRank.compareTo(b.mruRank);
   if (byMru != 0) return byMru;
   return a.order.compareTo(b.order);
+}
+
+List<PaletteItem> _buildTabColorCommands(PaletteContext ctx) {
+  final ws = ctx.workspace;
+  final activeTab = ws.activeTab;
+  final activeName = activeTab != null
+      ? ws.resolveTabColorName(activeTab)?.toLowerCase()
+      : null;
+  final usedIds = <String>{'tab.color.clear'};
+  final items = <PaletteItem>[];
+  final entries = ws.tabColorPalette.entries;
+  for (var i = 0; i < entries.length; i++) {
+    final entry = entries[i];
+    final baseSlug = _slugifyColorName(entry.name);
+    var id = 'tab.color.$baseSlug';
+    var suffix = i;
+    while (!usedIds.add(id)) {
+      id = 'tab.color.${baseSlug}_${suffix++}';
+    }
+    items.add(
+      PaletteItem(
+        id: id,
+        category: 'Tab',
+        title: 'Set Tab Color: ${entry.name}',
+        subtitle: entry.hex,
+        activeBadge: activeName == entry.name.toLowerCase() ? 'Active' : null,
+        keywords: 'tab color background group ${entry.name} ${entry.hex}',
+        icon: Icons.palette_outlined,
+        onExecute: () =>
+            ws.setTabColor(colorName: entry.name, customColorArgb: entry.argb),
+      ),
+    );
+  }
+  items.add(
+    PaletteItem(
+      id: 'tab.color.clear',
+      category: 'Tab',
+      title: 'Clear Tab Color',
+      keywords: 'tab color clear reset default remove background',
+      icon: Icons.format_color_reset,
+      onExecute: ws.clearTabColor,
+    ),
+  );
+  return items;
+}
+
+final RegExp _nonSlugChars = RegExp(r'[^a-z0-9]+');
+final RegExp _edgeUnderscores = RegExp(r'^_+|_+$');
+
+String _slugifyColorName(String name) {
+  final slug = name.toLowerCase().replaceAll(_nonSlugChars, '_');
+  final trimmed = slug.replaceAll(_edgeUnderscores, '');
+  return trimmed.isEmpty ? 'swatch' : trimmed;
 }
 
 List<PaletteItem> _buildThemeCommands(PaletteContext ctx) {
@@ -624,8 +678,10 @@ PaletteItem _buildQuickSwitchTabItem(
   required int activeIndex,
 }) {
   final resolvedTitle = tab.resolveTitle(ws.panes, editorPanes: ws.editorPanes);
+  final colorName = ws.resolveTabColorName(tab);
   final paneCount = tab.splitTree.paneCount;
   final subtitleParts = <String>[
+    ?colorName,
     if (paneCount > 1) '$paneCount panes',
     if (tab.unreadBellCount > 0) '${tab.unreadBellCount} bell',
   ];
@@ -635,7 +691,9 @@ PaletteItem _buildQuickSwitchTabItem(
     subtitle: subtitleParts.isEmpty ? null : subtitleParts.join(' • '),
     shortcutHint: index < 9 ? 'Ctrl+\\ ${index + 1}' : null,
     activeBadge: index == activeIndex ? 'Active' : null,
-    keywords: 'tab ${index + 1} $resolvedTitle ${tab.tabId}',
+    keywords:
+        'tab ${index + 1} $resolvedTitle ${tab.tabId}'
+        '${colorName != null ? ' $colorName' : ''}',
     icon: Icons.tab,
     groupLabel: quickSwitchTabsGroup,
     onExecute: () => ws.selectTab(index),

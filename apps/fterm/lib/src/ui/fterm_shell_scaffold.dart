@@ -38,9 +38,13 @@ import '../workspace/fterm_pane_controller.dart';
 import '../workspace/fterm_workspace_controller.dart';
 import '../workspace/local_host_driver.dart';
 import '../workspace/split_tree_model.dart';
+import '../workspace/tab_color_palette.dart';
 import 'fterm_overlays.dart';
 import 'fterm_perf_hud.dart';
 import 'fterm_shortcut_dispatcher.dart';
+import 'settings/settings_primitives.dart'
+    show ftermPopupMenuAnimationStyle, settingsContrastingOnColor;
+import 'tab_color_menu_entry.dart';
 
 /// Root Flutter shell hosting the 28px tab bar, recursive binary split trees
 /// of [TerminalSurface] panes sharing one [GlyphAtlasController], and overlays.
@@ -82,14 +86,55 @@ final class FtermShellScaffold extends StatefulWidget {
   State<FtermShellScaffold> createState() => _FtermShellScaffoldState();
 }
 
-enum _TabContextAction {
-  saveShader,
-  saveShaderAs,
-  previewSolo,
-  previewBlend,
-  previewOff,
-  renameTab,
-  closeTab,
+sealed class _TabContextAction {
+  const _TabContextAction();
+}
+
+final class _SaveShaderTabAction extends _TabContextAction {
+  const _SaveShaderTabAction();
+}
+
+final class _SaveShaderAsTabAction extends _TabContextAction {
+  const _SaveShaderAsTabAction();
+}
+
+final class _PreviewSoloTabAction extends _TabContextAction {
+  const _PreviewSoloTabAction();
+}
+
+final class _PreviewBlendTabAction extends _TabContextAction {
+  const _PreviewBlendTabAction();
+}
+
+final class _PreviewOffTabAction extends _TabContextAction {
+  const _PreviewOffTabAction();
+}
+
+final class _SetTabColorAction extends _TabContextAction {
+  final String name;
+  final int argb;
+
+  const _SetTabColorAction(this.name, this.argb);
+}
+
+final class _ClearTabColorAction extends _TabContextAction {
+  const _ClearTabColorAction();
+}
+
+final class _GroupTabsByColorAction extends _TabContextAction {
+  const _GroupTabsByColorAction();
+}
+
+final class _CustomizeTabColorsAction extends _TabContextAction {
+  const _CustomizeTabColorsAction();
+}
+
+final class _RenameTabAction extends _TabContextAction {
+  const _RenameTabAction();
+}
+
+final class _CloseTabAction extends _TabContextAction {
+  const _CloseTabAction();
 }
 
 sealed class _NewTabMenuAction {
@@ -1525,19 +1570,116 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         .unshared => theme.foreground.argb,
       });
 
-  Color _resolveTabBackground(
+  ({
+    Color background,
+    Color textColor,
+    Color iconColor,
+    Color? groupStripe,
+    Color dragBackground,
+    Color dragTextColor,
+  })
+  _resolveTabVisualColors(
     tui.TerminalColorTheme theme, {
     required bool selected,
     required bool dirtyEditor,
+    required int? tabColorArgb,
   }) {
     final activeBg = Color(theme.background.argb);
-    if (!dirtyEditor) {
-      return selected ? activeBg : Colors.transparent;
-    }
     final warning = Color(theme.resolveAnsi256(3).argb);
-    return selected
-        ? Color.lerp(activeBg, warning, 0.16)!
-        : warning.withValues(alpha: 0.14);
+    if (tabColorArgb == null) {
+      return _resolveDefaultTabVisualColors(
+        activeBg: activeBg,
+        foreground: Color(theme.foreground.argb),
+        warning: warning,
+        selected: selected,
+        dirtyEditor: dirtyEditor,
+      );
+    }
+    return _resolveTintedTabVisualColors(
+      activeBg: activeBg,
+      chromeBg: _chromeBackground(theme),
+      warning: warning,
+      selected: selected,
+      dirtyEditor: dirtyEditor,
+      tabColorArgb: tabColorArgb,
+    );
+  }
+
+  ({
+    Color background,
+    Color textColor,
+    Color iconColor,
+    Color? groupStripe,
+    Color dragBackground,
+    Color dragTextColor,
+  })
+  _resolveDefaultTabVisualColors({
+    required Color activeBg,
+    required Color foreground,
+    required Color warning,
+    required bool selected,
+    required bool dirtyEditor,
+  }) {
+    final bg = switch ((dirtyEditor, selected)) {
+      (true, true) => Color.lerp(activeBg, warning, 0.16)!,
+      (true, false) => warning.withValues(alpha: 0.14),
+      (false, true) => activeBg,
+      (false, false) => Colors.transparent,
+    };
+    final textColor = switch ((dirtyEditor, selected)) {
+      (true, _) => warning,
+      (false, true) => foreground,
+      (false, false) => foreground.withValues(alpha: 0.68),
+    };
+    return (
+      background: bg,
+      textColor: textColor,
+      iconColor: foreground.withValues(alpha: 0.55),
+      groupStripe: null,
+      dragBackground: activeBg,
+      dragTextColor: dirtyEditor ? warning : foreground,
+    );
+  }
+
+  ({
+    Color background,
+    Color textColor,
+    Color iconColor,
+    Color? groupStripe,
+    Color dragBackground,
+    Color dragTextColor,
+  })
+  _resolveTintedTabVisualColors({
+    required Color activeBg,
+    required Color chromeBg,
+    required Color warning,
+    required bool selected,
+    required bool dirtyEditor,
+    required int tabColorArgb,
+  }) {
+    final baseSurface = selected ? activeBg : chromeBg;
+    final effectiveOverlay = selected
+        ? Color(tabColorArgb)
+        : Color(TabColorPalette.applyOpacity(tabColorArgb, 0.42));
+    final composited = Color.alphaBlend(effectiveOverlay, baseSurface);
+    final contrastFg = settingsContrastingOnColor(composited);
+    final textColor = switch ((dirtyEditor, selected)) {
+      (true, _) => warning,
+      (false, true) => contrastFg,
+      (false, false) => contrastFg.withValues(alpha: 0.88),
+    };
+    final dragBackground = Color.alphaBlend(Color(tabColorArgb), activeBg);
+    final dragTextColor = dirtyEditor
+        ? warning
+        : settingsContrastingOnColor(dragBackground);
+    return (
+      background: composited,
+      textColor: textColor,
+      iconColor: contrastFg.withValues(alpha: 0.72),
+      groupStripe: Color(0xFF000000 | (tabColorArgb & 0x00FFFFFF)),
+      dragBackground: dragBackground,
+      dragTextColor: dragTextColor,
+    );
   }
 
   int _tabIndexById(String tabId) =>
@@ -1559,10 +1701,12 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final shareState = tab.shareState(panes);
     final remote = tab.isRemote(panes);
     final dirtyEditor = widget.workspace.tabHasDirtyShaderEditor(tab);
-    final chipBg = _resolveTabBackground(
+    final tabColorArgb = widget.workspace.resolveTabColor(tab);
+    final colors = _resolveTabVisualColors(
       theme,
       selected: selected,
       dirtyEditor: dirtyEditor,
+      tabColorArgb: tabColorArgb,
     );
 
     final chip = GestureDetector(
@@ -1576,8 +1720,11 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         constraints: const BoxConstraints(minWidth: 72, maxWidth: 180),
         padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
-          color: chipBg,
+          color: colors.background,
           border: Border(
+            top: colors.groupStripe != null
+                ? BorderSide(color: colors.groupStripe!, width: 2)
+                : BorderSide.none,
             right: BorderSide(color: fg.withValues(alpha: 0.12), width: 1),
             bottom: dirtyEditor
                 ? BorderSide(color: warning, width: 2)
@@ -1601,9 +1748,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: dirtyEditor
-                      ? warning
-                      : (selected ? fg : fg.withValues(alpha: 0.68)),
+                  color: colors.textColor,
                   fontSize: 11,
                   fontWeight: (selected || dirtyEditor)
                       ? FontWeight.w600
@@ -1634,11 +1779,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
             InkWell(
               key: ValueKey('fterm-tab-close-${tab.tabId}'),
               onTap: () => unawaited(widget.workspace.closeTab(index)),
-              child: Icon(
-                Icons.close,
-                size: 12,
-                color: fg.withValues(alpha: 0.55),
-              ),
+              child: Icon(Icons.close, size: 12, color: colors.iconColor),
             ),
           ],
         ),
@@ -1656,9 +1797,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       onReorder: widget.workspace.reorderTabs,
       feedback: _TabDragFeedback(
         title: title,
-        backgroundColor: Color(theme.background.argb),
-        foregroundColor: dirtyEditor ? warning : fg,
-        accentColor: accent,
+        backgroundColor: colors.dragBackground,
+        foregroundColor: colors.dragTextColor,
+        accentColor: colors.groupStripe ?? accent,
         height: tabBarHeight,
       ),
       child: chip,
@@ -1673,7 +1814,6 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     required tui.TerminalColorTheme theme,
   }) {
     final selected = index == widget.workspace.activeTabIndex;
-    final fg = Color(theme.foreground.argb);
     final warning = Color(theme.resolveAnsi256(3).argb);
     final accent = Color(theme.cursorColor.argb);
     final title = tab.resolveTitle(panes, editorPanes: editorPanes);
@@ -1681,11 +1821,14 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final shareState = tab.shareState(panes);
     final remote = tab.isRemote(panes);
     final dirtyEditor = widget.workspace.tabHasDirtyShaderEditor(tab);
-    final tileBg = _resolveTabBackground(
+    final tabColorArgb = widget.workspace.resolveTabColor(tab);
+    final colors = _resolveTabVisualColors(
       theme,
       selected: selected,
       dirtyEditor: dirtyEditor,
+      tabColorArgb: tabColorArgb,
     );
+    final leftBorderColor = dirtyEditor ? warning : colors.groupStripe;
     final tile = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onSecondaryTapDown: (details) =>
@@ -1697,9 +1840,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
           height: tabBarHeight,
           padding: const EdgeInsets.symmetric(horizontal: 8),
           decoration: BoxDecoration(
-            color: tileBg,
-            border: dirtyEditor
-                ? Border(left: BorderSide(color: warning, width: 2.5))
+            color: colors.background,
+            border: leftBorderColor != null
+                ? Border(left: BorderSide(color: leftBorderColor, width: 3.0))
                 : null,
           ),
           child: Row(
@@ -1718,9 +1861,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: dirtyEditor
-                        ? warning
-                        : (selected ? fg : fg.withValues(alpha: 0.7)),
+                    color: colors.textColor,
                     fontSize: 11,
                     fontWeight: (selected || dirtyEditor)
                         ? FontWeight.w600
@@ -1753,11 +1894,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               InkWell(
                 key: ValueKey('fterm-tab-close-${tab.tabId}'),
                 onTap: () => unawaited(widget.workspace.closeTab(index)),
-                child: Icon(
-                  Icons.close,
-                  size: 12,
-                  color: fg.withValues(alpha: 0.55),
-                ),
+                child: Icon(Icons.close, size: 12, color: colors.iconColor),
               ),
             ],
           ),
@@ -1776,9 +1913,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       onReorder: widget.workspace.reorderTabs,
       feedback: _TabDragFeedback(
         title: title,
-        backgroundColor: Color(theme.background.argb),
-        foregroundColor: dirtyEditor ? warning : fg,
-        accentColor: accent,
+        backgroundColor: colors.dragBackground,
+        foregroundColor: colors.dragTextColor,
+        accentColor: colors.groupStripe ?? accent,
         height: tabBarHeight,
         width: leftRailWidth,
       ),
@@ -1808,13 +1945,25 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final tabId = tab.tabId;
     final editorPane = _findTabEditorPane(tab);
     final editorPaneId = editorPane?.paneId;
+    final menuPalette = FtermOverlayPalette.fromTerminalTheme(
+      widget.workspace.activeTerminalTheme,
+    );
     final action = await showMenu<_TabContextAction>(
       context: context,
+      color: menuPalette.surfaceAlt,
+      elevation: 8,
+      popUpAnimationStyle: ftermPopupMenuAnimationStyle,
+      constraints: const BoxConstraints(minWidth: 210),
+      menuPadding: const .symmetric(vertical: 4),
+      shape: RoundedRectangleBorder(
+        borderRadius: .circular(6),
+        side: BorderSide(color: menuPalette.border),
+      ),
       position: RelativeRect.fromRect(
         Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
         Offset.zero & overlayObj.size,
       ),
-      items: _buildTabContextMenuItems(editorPane),
+      items: _buildTabContextMenuItems(tab, editorPane, menuPalette),
     );
     if (!mounted || action == null) return;
     final liveIndex = widget.workspace.tabs.indexWhere((t) => t.tabId == tabId);
@@ -1825,71 +1974,151 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     _applyTabContextAction(action, index: liveIndex, editorPane: liveEditor);
   }
 
+  PopupMenuItem<_TabContextAction> _tabMenuRow({
+    required Key key,
+    required _TabContextAction value,
+    required IconData icon,
+    required String label,
+    required FtermOverlayPalette palette,
+    Color? color,
+  }) {
+    final effectiveColor = color ?? palette.foreground;
+    return PopupMenuItem<_TabContextAction>(
+      key: key,
+      value: value,
+      height: 34,
+      padding: const .symmetric(horizontal: 12),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: effectiveColor),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              label,
+              overflow: .ellipsis,
+              style: TextStyle(color: effectiveColor, fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   List<PopupMenuEntry<_TabContextAction>> _buildTabContextMenuItems(
+    FtermTabState tab,
     ShaderEditorPane? editorPane,
+    FtermOverlayPalette menuPalette,
   ) {
+    final ws = widget.workspace;
+    final hasAnyColoredTab = ws.tabs.any((t) => ws.resolveTabColor(t) != null);
     final items = <PopupMenuEntry<_TabContextAction>>[];
     if (editorPane != null) {
-      final isMacOs =
-          (widget.platformOverride ?? defaultTargetPlatform) ==
-          TargetPlatform.macOS;
-      final saveShortcut = isMacOs ? 'Cmd+S' : 'Alt+S';
-      final saveAsShortcut = isMacOs ? 'Cmd+Shift+S' : 'Alt+Shift+S';
-      final ctrl = editorPane.controller;
-      final previewActive = ctrl.previewMode != ShaderEditorPreviewMode.off;
-      final isSolo =
-          previewActive &&
-          ctrl.chainComposition == ShaderEditorChainComposition.solo;
-      final isBlend =
-          previewActive &&
-          ctrl.chainComposition ==
-              ShaderEditorChainComposition.blendWithWorkspace;
-      items.addAll(<PopupMenuEntry<_TabContextAction>>[
-        PopupMenuItem<_TabContextAction>(
-          key: const ValueKey('tab-menu-save-shader'),
-          value: _TabContextAction.saveShader,
-          child: Text('Save Shader ($saveShortcut)'),
-        ),
-        PopupMenuItem<_TabContextAction>(
-          key: const ValueKey('tab-menu-save-shader-as'),
-          value: _TabContextAction.saveShaderAs,
-          child: Text('Save Shader As... ($saveAsShortcut)'),
-        ),
-        const PopupMenuDivider(),
-        CheckedPopupMenuItem<_TabContextAction>(
-          key: const ValueKey('tab-menu-preview-solo'),
-          value: _TabContextAction.previewSolo,
-          checked: isSolo,
-          child: const Text('Preview: Solo'),
-        ),
-        CheckedPopupMenuItem<_TabContextAction>(
-          key: const ValueKey('tab-menu-preview-blend'),
-          value: _TabContextAction.previewBlend,
-          checked: isBlend,
-          child: const Text('Preview: Blend with Workspace'),
-        ),
-        CheckedPopupMenuItem<_TabContextAction>(
-          key: const ValueKey('tab-menu-preview-off'),
-          value: _TabContextAction.previewOff,
-          checked: !previewActive,
-          child: const Text('Preview: Off'),
-        ),
-        const PopupMenuDivider(),
-      ]);
+      items.addAll(_buildShaderEditorTabMenuItems(editorPane, menuPalette));
     }
-    items.addAll(const <PopupMenuEntry<_TabContextAction>>[
-      PopupMenuItem<_TabContextAction>(
-        key: ValueKey('tab-menu-rename'),
-        value: _TabContextAction.renameTab,
-        child: Text('Rename Tab'),
+    items.addAll(<PopupMenuEntry<_TabContextAction>>[
+      TabColorSwatchMenuEntry<_TabContextAction>(
+        entries: ws.tabColorPalette.entries,
+        palette: menuPalette,
+        activeColorName: ws.resolveTabColorName(tab),
+        activeColorArgb: ws.resolveBaseTabColor(tab),
+        onSelectEntry: (entry) => _SetTabColorAction(entry.name, entry.argb),
+        clearValue: const _ClearTabColorAction(),
       ),
-      PopupMenuItem<_TabContextAction>(
-        key: ValueKey('tab-menu-close'),
-        value: _TabContextAction.closeTab,
-        child: Text('Close Tab'),
+      if (ws.tabs.length > 1 && hasAnyColoredTab)
+        _tabMenuRow(
+          key: const ValueKey('tab-menu-group-by-color'),
+          value: const _GroupTabsByColorAction(),
+          icon: Icons.workspaces_outlined,
+          label: 'Group Tabs by Color',
+          palette: menuPalette,
+        ),
+      _tabMenuRow(
+        key: const ValueKey('tab-menu-customize-colors'),
+        value: const _CustomizeTabColorsAction(),
+        icon: Icons.palette_outlined,
+        label: 'Customize Tab Colors…',
+        palette: menuPalette,
+      ),
+      const PopupMenuDivider(height: 9),
+      _tabMenuRow(
+        key: const ValueKey('tab-menu-rename'),
+        value: const _RenameTabAction(),
+        icon: Icons.edit_outlined,
+        label: 'Rename Tab',
+        palette: menuPalette,
+      ),
+      _tabMenuRow(
+        key: const ValueKey('tab-menu-close'),
+        value: const _CloseTabAction(),
+        icon: Icons.close,
+        label: 'Close Tab',
+        palette: menuPalette,
       ),
     ]);
     return items;
+  }
+
+  List<PopupMenuEntry<_TabContextAction>> _buildShaderEditorTabMenuItems(
+    ShaderEditorPane editorPane,
+    FtermOverlayPalette menuPalette,
+  ) {
+    final isMacOs =
+        (widget.platformOverride ?? defaultTargetPlatform) ==
+        TargetPlatform.macOS;
+    final saveShortcut = isMacOs ? 'Cmd+S' : 'Alt+S';
+    final saveAsShortcut = isMacOs ? 'Cmd+Shift+S' : 'Alt+Shift+S';
+    final ctrl = editorPane.controller;
+    final previewActive = ctrl.previewMode != ShaderEditorPreviewMode.off;
+    final isSolo =
+        previewActive &&
+        ctrl.chainComposition == ShaderEditorChainComposition.solo;
+    final isBlend =
+        previewActive &&
+        ctrl.chainComposition ==
+            ShaderEditorChainComposition.blendWithWorkspace;
+    final itemStyle = TextStyle(color: menuPalette.foreground, fontSize: 12);
+    return <PopupMenuEntry<_TabContextAction>>[
+      _tabMenuRow(
+        key: const ValueKey('tab-menu-save-shader'),
+        value: const _SaveShaderTabAction(),
+        icon: Icons.save_outlined,
+        label: 'Save Shader ($saveShortcut)',
+        palette: menuPalette,
+      ),
+      _tabMenuRow(
+        key: const ValueKey('tab-menu-save-shader-as'),
+        value: const _SaveShaderAsTabAction(),
+        icon: Icons.save_as_outlined,
+        label: 'Save Shader As… ($saveAsShortcut)',
+        palette: menuPalette,
+      ),
+      const PopupMenuDivider(height: 9),
+      CheckedPopupMenuItem<_TabContextAction>(
+        key: const ValueKey('tab-menu-preview-solo'),
+        value: const _PreviewSoloTabAction(),
+        checked: isSolo,
+        height: 34,
+        padding: const .symmetric(horizontal: 12),
+        child: Text('Preview: Solo', style: itemStyle),
+      ),
+      CheckedPopupMenuItem<_TabContextAction>(
+        key: const ValueKey('tab-menu-preview-blend'),
+        value: const _PreviewBlendTabAction(),
+        checked: isBlend,
+        height: 34,
+        padding: const .symmetric(horizontal: 12),
+        child: Text('Preview: Blend with Workspace', style: itemStyle),
+      ),
+      CheckedPopupMenuItem<_TabContextAction>(
+        key: const ValueKey('tab-menu-preview-off'),
+        value: const _PreviewOffTabAction(),
+        checked: !previewActive,
+        height: 34,
+        padding: const .symmetric(horizontal: 12),
+        child: Text('Preview: Off', style: itemStyle),
+      ),
+      const PopupMenuDivider(height: 9),
+    ];
   }
 
   void _applyTabContextAction(
@@ -1898,36 +2127,57 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     required ShaderEditorPane? editorPane,
   }) {
     switch (action) {
-      case _TabContextAction.saveShader:
+      case _SaveShaderTabAction():
         if (editorPane != null) {
           unawaited(widget.workspace.saveShaderEditorPane(editorPane.paneId));
         }
-      case _TabContextAction.saveShaderAs:
+      case _SaveShaderAsTabAction():
         if (editorPane != null) {
           widget.workspace.selectTab(index);
           widget.workspace.focusPane(editorPane.paneId);
           editorPane.controller.beginSaveAs();
         }
-      case _TabContextAction.previewSolo:
+      case _PreviewSoloTabAction():
         if (editorPane != null) {
           _activateEditorPreviewComposition(
             editorPane,
             ShaderEditorChainComposition.solo,
           );
         }
-      case _TabContextAction.previewBlend:
+      case _PreviewBlendTabAction():
         if (editorPane != null) {
           _activateEditorPreviewComposition(
             editorPane,
             ShaderEditorChainComposition.blendWithWorkspace,
           );
         }
-      case _TabContextAction.previewOff:
+      case _PreviewOffTabAction():
         editorPane?.controller.setPreviewMode(ShaderEditorPreviewMode.off);
-      case _TabContextAction.renameTab:
+      case _SetTabColorAction(:final name, :final argb):
+        widget.workspace.setTabColor(
+          tabIndex: index,
+          colorName: name,
+          customColorArgb: argb,
+        );
+      case _ClearTabColorAction():
+        widget.workspace.clearTabColor(tabIndex: index);
+      case _GroupTabsByColorAction():
+        widget.workspace.groupTabsByColor();
+      case _CustomizeTabColorsAction():
+        final liveTab = widget.workspace.tabs[index];
+        final title = liveTab.resolveTitle(
+          widget.workspace.panes,
+          editorPanes: widget.workspace.editorPanes,
+        );
+        widget.workspace.openSettingsOverlay(
+          initialSection: .interface,
+          initialPanelId: 'interface-tab-colors',
+          initialAutoColorTitle: title,
+        );
+      case _RenameTabAction():
         widget.workspace.selectTab(index);
         widget.workspace.setOverlay(FtermOverlay.rename);
-      case _TabContextAction.closeTab:
+      case _CloseTabAction():
         unawaited(widget.workspace.closeTab(index));
     }
   }
@@ -2325,6 +2575,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     if (overlayObj is! RenderBox) return;
     final action = await showMenu<_NewTabMenuAction>(
       context: context,
+      popUpAnimationStyle: ftermPopupMenuAnimationStyle,
       position: RelativeRect.fromRect(
         Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0),
         Offset.zero & overlayObj.size,
