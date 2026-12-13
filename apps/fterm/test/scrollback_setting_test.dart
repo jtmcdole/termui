@@ -436,10 +436,6 @@ void main() {
 
       // Descriptor is registered for Settings Search & Command Palette.
       expect(settingDescriptorById('system-scrollback-lines'), isNotNull);
-      expect(
-        settingDescriptorById('system-scrollback-lines-custom'),
-        isNotNull,
-      );
     });
 
     test('applies launchConfig.scrollbackLines session override until explicitly changed in settings', () async {
@@ -788,7 +784,7 @@ void main() {
     }
 
     testWidgets(
-      'renders scrollback presets and custom numeric input on Desktop, updates live, validates bounds, and persists across reload',
+      'renders scrollback slider and inline numeric input on Desktop, updates live, validates bounds, and persists across reload',
       (tester) async {
         final storage = _MemStorage();
         final driver = _FakeLocalDriver();
@@ -801,23 +797,16 @@ void main() {
         await ws.openLocalShellTab();
         await pumpSystemSection(tester, ws: ws, isWeb: false);
 
-        // Presets, custom input, and desktop-aware hint are visible.
-        expect(
-          find.byKey(const ValueKey('settings-scrollback-lines-0')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('settings-scrollback-lines-5000')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('settings-scrollback-lines-100000')),
-          findsOneWidget,
+        // Slider, inline numeric input, and desktop-aware hint are visible.
+        final sliderFinder = find.byKey(
+          const ValueKey('settings-scrollback-lines-slider'),
         );
         final inputFinder = find.byKey(
           const ValueKey('settings-scrollback-lines-input'),
         );
+        expect(sliderFinder, findsOneWidget);
         expect(inputFinder, findsOneWidget);
+        expect(tester.widget<Slider>(sliderFinder).value, equals(5000));
         expect(tester.widget<TextField>(inputFinder).controller!.text, '5000');
 
         final hintText = tester
@@ -829,22 +818,27 @@ void main() {
         expect(hintText, contains('termui_cast --scrollback-lines'));
         expect(hintText, contains('wss://'));
 
-        // Tap 10K preset -> updates controller, open pane, repo cache, and text input.
-        await tester.tap(
-          find.byKey(const ValueKey('settings-scrollback-lines-10000')),
-        );
+        // Slider drag preview updates text field without mutating live
+        // scrollback until onChangeEnd fires.
+        final slider = tester.widget<Slider>(sliderFinder);
+        slider.onChanged!(10000);
+        await tester.pump();
+        expect(tester.widget<TextField>(inputFinder).controller!.text, '10000');
+        expect(ws.effectiveScrollbackLines, equals(5000));
+
+        slider.onChangeEnd!(10000);
         await tester.pump();
         expect(ws.effectiveScrollbackLines, equals(10000));
         expect(driver.hosts.single.appliedLimits.last, equals(10000));
         expect(ws.repository.maxScrollbackCachedRows, equals(10000));
-        expect(tester.widget<TextField>(inputFinder).controller!.text, '10000');
 
-        // Typing an intermediate valid digit does NOT evict or mutate live
-        // scrollback until submitted or Apply is tapped.
+        // Typing an intermediate valid digit previews on the slider without
+        // evicting or mutating live scrollback until submitted or blurred.
         await tester.enterText(inputFinder, '2');
         await tester.pump();
         expect(ws.effectiveScrollbackLines, equals(10000));
         expect(driver.hosts.single.appliedLimits.last, equals(10000));
+        expect(tester.widget<Slider>(sliderFinder).value, equals(2));
         expect(
           find.byKey(const ValueKey('settings-scrollback-lines-error')),
           findsNothing,
@@ -857,6 +851,7 @@ void main() {
         expect(ws.effectiveScrollbackLines, equals(27500));
         expect(driver.hosts.single.appliedLimits.last, equals(27500));
         expect(ws.repository.maxScrollbackCachedRows, equals(27500));
+        expect(tester.widget<Slider>(sliderFinder).value, equals(27500));
         expect(
           find.byKey(const ValueKey('settings-scrollback-lines-error')),
           findsNothing,
@@ -869,9 +864,7 @@ void main() {
           find.byKey(const ValueKey('settings-scrollback-lines-error')),
           findsOneWidget,
         );
-        await tester.tap(
-          find.byKey(const ValueKey('settings-scrollback-lines-apply')),
-        );
+        await tester.testTextInput.receiveAction(.done);
         await tester.pump();
         expect(ws.effectiveScrollbackLines, equals(27500));
 
@@ -883,10 +876,10 @@ void main() {
         );
         expect(ws.effectiveScrollbackLines, equals(27500));
 
-        // Tapping Off (0) clears validation error and sets 0.
-        await tester.tap(
-          find.byKey(const ValueKey('settings-scrollback-lines-0')),
-        );
+        // Sliding to 0 clears validation error and sets 0.
+        final sliderAfterErr = tester.widget<Slider>(sliderFinder);
+        sliderAfterErr.onChanged!(0);
+        sliderAfterErr.onChangeEnd!(0);
         await tester.pump();
         expect(ws.effectiveScrollbackLines, equals(0));
         expect(tester.widget<TextField>(inputFinder).controller!.text, '0');
@@ -895,14 +888,11 @@ void main() {
           findsNothing,
         );
 
-        // Persist custom value via Apply button and verify reload into a fresh
-        // controller.
+        // Typing a custom value and blurring commits and persists across reload.
         await tester.enterText(inputFinder, '12345');
         await tester.pump();
         expect(ws.effectiveScrollbackLines, equals(0));
-        await tester.tap(
-          find.byKey(const ValueKey('settings-scrollback-lines-apply')),
-        );
+        FocusManager.instance.primaryFocus?.unfocus();
         await tester.pump();
         expect(ws.effectiveScrollbackLines, equals(12345));
         await tester.pump(const Duration(milliseconds: 500));
@@ -918,7 +908,7 @@ void main() {
     );
 
     testWidgets(
-      'renders scrollback controls on Web with Web-specific hint and exposes Palette + Settings Search entries',
+      'renders scrollback slider on Web with Web-specific hint and exposes Palette + Settings Search entries',
       (tester) async {
         final storage = _MemStorage();
         final ws = _buildWorkspace(
@@ -930,7 +920,7 @@ void main() {
         await pumpSystemSection(tester, ws: ws, isWeb: true);
 
         expect(
-          find.byKey(const ValueKey('settings-scrollback-lines-50000')),
+          find.byKey(const ValueKey('settings-scrollback-lines-slider')),
           findsOneWidget,
         );
         expect(
@@ -946,7 +936,7 @@ void main() {
         expect(hintText, contains('remote client scrollback cache'));
         expect(hintText, contains('termui_cast --scrollback-lines'));
 
-        // Verify Settings Search finds both descriptors on Web and Desktop.
+        // Verify Settings Search finds the scrollback slider on Web and Desktop.
         const webCaps = FtermCapabilityContext(
           isWeb: true,
           platform: .linux,
@@ -961,15 +951,9 @@ void main() {
           for (final panel in searchResult.panelMatches)
             ...panel.matchedItemIds,
         };
-        expect(
-          matchedIds,
-          containsAll(<String>[
-            'system-scrollback-lines',
-            'system-scrollback-lines-custom',
-          ]),
-        );
+        expect(matchedIds, contains('system-scrollback-lines'));
 
-        // Verify Command Palette exposes preset commands and executes cleanly.
+        // Verify Command Palette exposes an inline slider command.
         final commands = buildPaletteCommands(
           PaletteContext(
             workspace: ws,
@@ -979,17 +963,18 @@ void main() {
             supportsUpdates: false,
           ),
         );
-        final cmd50k = commands.firstWhere(
-          (item) => item.id == 'system.scrollback_lines.50000',
+        final sliderCmd = commands.firstWhere(
+          (item) => item.id == 'system.scrollback_lines',
         );
-        await cmd50k.onExecute!();
+        expect(sliderCmd.slider, isNotNull);
+        sliderCmd.slider!.onChanged(50000);
         expect(ws.effectiveScrollbackLines, equals(50000));
         expect(ws.repository.maxScrollbackCachedRows, equals(50000));
       },
     );
 
     testWidgets(
-      'clicking Apply persists an active CLI/env startup scrollback override into storage',
+      'pressing Enter persists an active CLI/env startup scrollback override into storage',
       (tester) async {
         final storage = _MemStorage();
         final ws = _buildWorkspace(
@@ -1006,11 +991,13 @@ void main() {
         expect(ws.preferences.scrollbackLines, equals(5000));
 
         await pumpSystemSection(tester, ws: ws, isWeb: false);
-        final applyButton = find.byKey(
-          const ValueKey('settings-scrollback-lines-apply'),
+        final inputFinder = find.byKey(
+          const ValueKey('settings-scrollback-lines-input'),
         );
-        await tester.ensureVisible(applyButton);
-        await tester.tap(applyButton);
+        await tester.ensureVisible(inputFinder);
+        await tester.tap(inputFinder);
+        await tester.pump();
+        await tester.testTextInput.receiveAction(.done);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 500));
 
