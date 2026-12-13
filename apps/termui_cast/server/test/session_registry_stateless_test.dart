@@ -89,7 +89,7 @@ void main() {
         await pumpEventQueue();
 
         // Client sees AuthAccepted + SessionDirectory, zero BufferSnapshotFrames.
-        check(clientInbox.whereType<BufferSnapshotFrame>()).isEmpty();
+        check(clientInbox.whereType<BufferSnapshotFrame>()).isEmpty;
 
         casterInbox.clear();
         clientPipe.local.sink.add(
@@ -105,14 +105,14 @@ void main() {
 
         // Caster is notified of 1 subscriber and asked for a fresh keyframe.
         check(casterInbox).any(
-          (it) => it
-              .isA<SubscriberCountFrame>()
-              .has((f) => f.subscriberCount, 'count')
-              .equals(1),
+          .it()
+            ..isA<SubscriberCountFrame>()
+                .has('count', (f) => f.subscriberCount)
+                .equals(1),
         );
-        check(casterInbox).any((it) => it.isA<RequestKeyframeFrame>());
+        check(casterInbox).any(.it()..isA<RequestKeyframeFrame>());
         // Client still received zero stale frames from before subscribing!
-        check(clientInbox.whereType<BufferSnapshotFrame>()).isEmpty();
+        check(clientInbox.whereType<BufferSnapshotFrame>()).isEmpty;
 
         // Caster responds with seq=6 keyframe -> forwarded live to client.
         final liveBuf = Buffer.blank(80, 24)
@@ -290,7 +290,7 @@ void main() {
         await pumpEventQueue();
         check(
           casterInbox.whereType<ResizeFrame>().single,
-        ).has((r) => (r.cols, r.rows), 'dims').equals((100, 30));
+        ).has('dims', (r) => (r.cols, r.rows)).equals((100, 30));
         check(casterInbox.whereType<RequestKeyframeFrame>()).length.equals(1);
 
         // Larger Viewer B (120x40) joins and sends InputFrame -> min stays 100x30 (no ResizeFrame!).
@@ -310,7 +310,7 @@ void main() {
           ),
         );
         await pumpEventQueue();
-        check(casterInbox.whereType<ResizeFrame>()).isEmpty();
+        check(casterInbox.whereType<ResizeFrame>()).isEmpty;
         check(casterInbox.whereType<RequestKeyframeFrame>()).length.equals(1);
 
         // Viewer A shrinks to 60x20 -> min clamps to 60x20.
@@ -323,7 +323,7 @@ void main() {
         await pumpEventQueue();
         check(
           casterInbox.whereType<ResizeFrame>().single,
-        ).has((r) => (r.cols, r.rows), 'dims').equals((60, 20));
+        ).has('dims', (r) => (r.cols, r.rows)).equals((60, 20));
 
         // Viewer A unsubscribes -> min restores to Viewer B's 120x40!
         casterInbox.clear();
@@ -335,7 +335,7 @@ void main() {
         await pumpEventQueue();
         check(
           casterInbox.whereType<ResizeFrame>().single,
-        ).has((r) => (r.cols, r.rows), 'dims').equals((120, 40));
+        ).has('dims', (r) => (r.cols, r.rows)).equals((120, 40));
 
         // Viewer A re-subscribes at 70x25, then drops socket -> min clamps 70x25 then restores 120x40!
         casterInbox.clear();
@@ -351,14 +351,14 @@ void main() {
         await pumpEventQueue();
         check(
           casterInbox.whereType<ResizeFrame>().single,
-        ).has((r) => (r.cols, r.rows), 'dims').equals((70, 25));
+        ).has('dims', (r) => (r.cols, r.rows)).equals((70, 25));
 
         casterInbox.clear();
         await viewerA.local.sink.close();
         await pumpEventQueue();
         check(
           casterInbox.whereType<ResizeFrame>().single,
-        ).has((r) => (r.cols, r.rows), 'dims').equals((120, 40));
+        ).has('dims', (r) => (r.cols, r.rows)).equals((120, 40));
 
         // Viewer B unsubscribes (1 -> 0) and a new Viewer C joins at 120x40 (0 -> 1):
         // requestedCols/Rows cleared on 1 -> 0, so 0 -> 1 unconditionally sends Resize + RequestKeyframe!
@@ -388,7 +388,7 @@ void main() {
         await pumpEventQueue();
         check(
           casterInbox.whereType<ResizeFrame>().single,
-        ).has((r) => (r.cols, r.rows), 'dims').equals((120, 40));
+        ).has('dims', (r) => (r.cols, r.rows)).equals((120, 40));
         check(casterInbox.whereType<RequestKeyframeFrame>()).length.equals(1);
       },
     );
@@ -489,7 +489,7 @@ void main() {
 
         // Viewer B gets the solicited keyframe; already-synced Viewer A gets ZERO!
         check(inboxB.whereType<BufferSnapshotFrame>()).length.equals(1);
-        check(inboxA.whereType<BufferSnapshotFrame>()).isEmpty();
+        check(inboxA.whereType<BufferSnapshotFrame>()).isEmpty;
 
         // Unsubscribe Viewer B, then Viewer A sends ResizeFrame(100, 30), an in-flight pre-resize 80x24 delta arrives,
         // and Viewer A reverts to ResizeFrame(80, 24) -> neither resize may be dropped!
@@ -634,7 +634,7 @@ void main() {
           ),
         );
         await pumpEventQueue();
-        check(casterInbox.whereType<ResizeFrame>()).isEmpty();
+        check(casterInbox.whereType<ResizeFrame>()).isEmpty;
         check(casterInbox.whereType<RequestKeyframeFrame>()).length.equals(1);
 
         // 3. Before caster replies with the solicited 100x30 seq=1 keyframe for viewerMatch,
@@ -655,7 +655,7 @@ void main() {
         casterPipe.local.sink.add(snap100);
         await pumpEventQueue();
         check(inboxMatch.whereType<BufferSnapshotFrame>()).length.equals(1);
-        check(inboxZero.whereType<BufferSnapshotFrame>()).isEmpty();
+        check(inboxZero.whereType<BufferSnapshotFrame>()).isEmpty;
 
         // 4. Both viewers unsubscribe while requestedCols=120 != cols=100; a new viewer
         // subscribing at 100x30 (cols == session.cols && rows == session.rows) must still
@@ -778,15 +778,15 @@ void main() {
         // Enqueue 200 frames in a single synchronous loop (> maxOutboundFrames = 64).
         check(
           burstRegistry.forwardCasterBufferBytes(caster, initialSnap),
-        ).isTrue();
+        ).isTrue;
         for (final deltaBytes in preEncodedDeltas) {
           check(
             burstRegistry.forwardCasterBufferBytes(caster, deltaBytes),
-          ).isTrue();
+          ).isTrue;
         }
         await pumpEventQueue();
 
-        check(clientCloseCode).isNull();
+        check(clientCloseCode).isNull;
         check(burstRegistry.connectedClientCount).equals(1);
         check(receivedSeqs).length.equals(200);
         check(receivedSeqs.first).equals(1);
@@ -859,8 +859,8 @@ void main() {
         final clipFrames = [...viewerInbox.whereType<ClipboardFrame>()];
         check(clipFrames).length.equals(2);
         check(clipFrames[0].text).equals('yanked text');
-        check(clipFrames[0].readBlocked).isFalse();
-        check(clipFrames[1].readBlocked).isTrue();
+        check(clipFrames[0].readBlocked).isFalse;
+        check(clipFrames[1].readBlocked).isTrue;
 
         // Spoofed sessionId from caster is rejected with 1008.
         casterPipe.local.sink.add(
@@ -915,11 +915,11 @@ void main() {
         final rawBytes = BufferFrameCodec.encode(frame);
         check(
           registry.forwardCasterClipboard(caster, frame, rawBytes: rawBytes),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
 
         check(receivedRaw).length.equals(1);
-        check(identical(receivedRaw.single, rawBytes)).isTrue();
+        check(identical(receivedRaw.single, rawBytes)).isTrue;
 
         // Mismatched sessionId still returns false even when rawBytes is passed.
         const wrongFrame = ClipboardFrame(
@@ -932,7 +932,7 @@ void main() {
             wrongFrame,
             rawBytes: BufferFrameCodec.encode(wrongFrame),
           ),
-        ).isFalse();
+        ).isFalse;
       },
     );
 
@@ -1026,9 +1026,7 @@ void main() {
 
         final relayed = [...casterInbox.whereType<RequestScrollbackFrame>()];
         check(relayed).length.equals(2);
-        check(
-          relayed[0].requestId,
-        ).not((it) => it.equals(relayed[1].requestId));
+        check(relayed[0].requestId).not(.it()..equals(relayed[1].requestId));
 
         // Caster replies only to client B's request.
         casterPipe.local.sink.add(
@@ -1051,7 +1049,7 @@ void main() {
         await pumpEventQueue();
 
         // Client B receives its chunk with restored requestId 7; Client A receives nothing.
-        check(inboxA.whereType<ScrollbackChunkFrame>()).isEmpty();
+        check(inboxA.whereType<ScrollbackChunkFrame>()).isEmpty;
         final chunksB = [...inboxB.whereType<ScrollbackChunkFrame>()];
         check(chunksB).length.equals(1);
         check(chunksB.single.requestId).equals(7);
@@ -1134,9 +1132,9 @@ void main() {
               rows: const [],
             ),
           ),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
-        check(clientMessages.whereType<ScrollbackChunkFrame>()).isEmpty();
+        check(clientMessages.whereType<ScrollbackChunkFrame>()).isEmpty;
       },
     );
 
@@ -1200,7 +1198,7 @@ void main() {
                 count: 10,
               ),
             ),
-          ).isTrue();
+          ).isTrue;
         }
         await pumpEventQueue();
         final staleBatch = [
@@ -1221,7 +1219,7 @@ void main() {
               count: 10,
             ),
           ),
-        ).isFalse();
+        ).isFalse;
 
         // Advance to t = 10s: lazy eviction reclaims all 4 expired slots and
         // allows 4 fresh requests through.
@@ -1261,9 +1259,9 @@ void main() {
               rows: const [],
             ),
           ),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
-        check(clientMessages.whereType<ScrollbackChunkFrame>()).isEmpty();
+        check(clientMessages.whereType<ScrollbackChunkFrame>()).isEmpty;
         check(
           timedRegistry.forwardScrollbackRequest(
             client,
@@ -1275,7 +1273,7 @@ void main() {
               count: 10,
             ),
           ),
-        ).isFalse();
+        ).isFalse;
 
         // Answering one fresh request frees exactly one slot and delivers clientReqId 101.
         check(
@@ -1289,7 +1287,7 @@ void main() {
               rows: const [],
             ),
           ),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
         final chunks = [...clientMessages.whereType<ScrollbackChunkFrame>()];
         check(chunks).length.equals(1);
@@ -1305,7 +1303,7 @@ void main() {
               count: 10,
             ),
           ),
-        ).isTrue();
+        ).isTrue;
       },
     );
 
@@ -1410,9 +1408,7 @@ void main() {
 
         final starts = [...casterInbox.whereType<FileUploadStartFrame>()];
         check(starts).length.equals(2);
-        check(
-          starts[0].transferId,
-        ).not((it) => it.equals(starts[1].transferId));
+        check(starts[0].transferId).not(.it()..equals(starts[1].transferId));
 
         final rejectedA = [...inboxA.whereType<FileUploadAckFrame>()];
         check(rejectedA).length.equals(1);
@@ -1433,7 +1429,7 @@ void main() {
           ),
         );
         await pumpEventQueue();
-        check(inboxB.whereType<FileUploadAckFrame>()).isEmpty();
+        check(inboxB.whereType<FileUploadAckFrame>()).isEmpty;
         check(
           inboxA.whereType<FileUploadAckFrame>().single.transferId,
         ).equals(42);
@@ -1497,7 +1493,7 @@ void main() {
         await pumpEventQueue();
         final abortedEnd = casterInbox.whereType<FileUploadEndFrame>().single;
         check(abortedEnd.transferId).equals(starts[1].transferId);
-        check(abortedEnd.aborted).isTrue();
+        check(abortedEnd.aborted).isTrue;
       },
     );
 
@@ -1558,7 +1554,7 @@ void main() {
               totalBytes: 8,
             ),
           ),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
         final relayId = casterMessages
             .whereType<FileUploadStartFrame>()
@@ -1577,7 +1573,7 @@ void main() {
               data: Uint8List.fromList([1, 2, 3, 4]),
             ),
           ),
-        ).isTrue();
+        ).isTrue;
 
         // At t = 40s (20s since last chunk < 30s idle), transfer is still alive.
         now = now.add(const Duration(seconds: 20));
@@ -1591,7 +1587,7 @@ void main() {
               data: Uint8List.fromList([5, 6, 7, 8]),
             ),
           ),
-        ).isTrue();
+        ).isTrue;
 
         // Advance 30s without activity (t = 70s); next upload operation evicts
         // the stalled transfer and emits FileUploadEndFrame(aborted: true) to caster.
@@ -1607,12 +1603,12 @@ void main() {
               totalBytes: 4,
             ),
           ),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
 
         final aborted = casterMessages.whereType<FileUploadEndFrame>().single;
         check(aborted.transferId).equals(relayId);
-        check(aborted.aborted).isTrue();
+        check(aborted.aborted).isTrue;
         check(
           casterMessages.whereType<FileUploadStartFrame>().single.fileName,
         ).equals('fresh.bin');
@@ -1694,8 +1690,8 @@ void main() {
         // Disconnect client 2 while client 1 is still connected -> neither caster gets SubscriberCountFrame(0).
         await client2.local.sink.close();
         await pumpEventQueue();
-        check(activeCasterInbox.whereType<SubscriberCountFrame>()).isEmpty();
-        check(idleCasterInbox.whereType<SubscriberCountFrame>()).isEmpty();
+        check(activeCasterInbox.whereType<SubscriberCountFrame>()).isEmpty;
+        check(idleCasterInbox.whereType<SubscriberCountFrame>()).isEmpty;
 
         // Disconnect the last viewer (client 1) -> BOTH activeId and unsubscribed idleId receive SubscriberCountFrame(0) exactly once!
         await client1.local.sink.close();
@@ -1792,7 +1788,7 @@ void main() {
               totalBytes: 1024,
             ),
           ),
-        ).isTrue();
+        ).isTrue;
         await pumpEventQueue();
         noisyInputFrames.clear();
         noisyUploadFrames.clear();
@@ -1806,8 +1802,8 @@ void main() {
           );
         }
         check(caster.queuedFrames).equals(48);
-        check(casterCloseCode).isNull();
-        check(noisyInputCloseCode).isNull();
+        check(casterCloseCode).isNull;
+        check(noisyInputCloseCode).isNull;
 
         // 49th InputFrame hits the 75% high-water mark, drops input, and sends ErrorFrame('caster_busy') without evicting noisyInputClient!
         hwmRegistry.forwardClientInput(
@@ -1815,8 +1811,8 @@ void main() {
           InputFrame(sessionId: sessionId, data: Uint8List.fromList([0x62])),
         );
         await pumpEventQueue();
-        check(noisyInputCloseCode).isNull();
-        check(casterCloseCode).isNull();
+        check(noisyInputCloseCode).isNull;
+        check(casterCloseCode).isNull;
         check(caster.queuedFrames).equals(48);
         check(noisyInputFrames).length.equals(1);
         final busyError = noisyInputFrames.single as ErrorFrame;
@@ -1833,10 +1829,10 @@ void main() {
               data: Uint8List.fromList([1, 2, 3, 4]),
             ),
           ),
-        ).isFalse();
+        ).isFalse;
         await pumpEventQueue();
-        check(noisyUploadCloseCode).isNull();
-        check(casterCloseCode).isNull();
+        check(noisyUploadCloseCode).isNull;
+        check(casterCloseCode).isNull;
         check(noisyUploadFrames).length.equals(1);
         final uploadReject = noisyUploadFrames.single as FileUploadAckFrame;
         check(uploadReject.status).equals(FileUploadStatus.rejected);
@@ -1976,17 +1972,17 @@ void _registerDroppableFanOutTest(WsRelayHandler Function() getHandler) {
       }
       await pumpEventQueue();
 
-      check(slowCloseCode).isNull();
+      check(slowCloseCode).isNull;
       check(fastInbox.whereType<BellFrame>()).length.equals(20);
       check(fastInbox.whereType<AudioFrame>()).length.equals(20);
       check(fastInbox.whereType<ShellTitleFrame>()).length.equals(20);
 
       slowSub.resume();
       await pumpEventQueue();
-      check(slowCloseCode).isNull();
-      check(slowInbox.whereType<BellFrame>()).isEmpty();
-      check(slowInbox.whereType<AudioFrame>()).isEmpty();
-      check(slowInbox.whereType<ShellTitleFrame>()).isEmpty();
+      check(slowCloseCode).isNull;
+      check(slowInbox.whereType<BellFrame>()).isEmpty;
+      check(slowInbox.whereType<AudioFrame>()).isEmpty;
+      check(slowInbox.whereType<ShellTitleFrame>()).isEmpty;
 
       // Forward subscribed client AudioWaveformReplyFrame to caster, ignore unsubscribed, and drop under caster outbound pressure.
       final samples = Float32List.fromList(
@@ -2012,7 +2008,7 @@ void _registerDroppableFanOutTest(WsRelayHandler Function() getHandler) {
         ),
       );
       await pumpEventQueue();
-      check(casterInbox.whereType<AudioWaveformReplyFrame>()).isEmpty();
+      check(casterInbox.whereType<AudioWaveformReplyFrame>()).isEmpty;
 
       // Subscribed client frame forwards cleanly to caster.
       fastPipe.local.sink.add(
@@ -2084,11 +2080,11 @@ void _registerDroppableFanOutTest(WsRelayHandler Function() getHandler) {
             samples: samples,
           ),
         ),
-      ).isFalse();
-      check(pCasterClose).isNull();
+      ).isFalse;
+      check(pCasterClose).isNull;
       pCasterSub.resume();
       await pumpEventQueue();
-      check(pCasterInbox.whereType<AudioWaveformReplyFrame>()).isEmpty();
+      check(pCasterInbox.whereType<AudioWaveformReplyFrame>()).isEmpty;
     },
   );
 }
@@ -2218,7 +2214,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
             const Duration(milliseconds: 30),
       );
 
-      check(pausedCloseCode).isNull();
+      check(pausedCloseCode).isNull;
       final dirFrames = dirInbox.whereType<SessionDirectoryFrame>().toList();
       check(dirFrames.length).isLessThan(10);
       final latestDir = dirFrames.last.sessions.firstWhere(
@@ -2228,7 +2224,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
 
       pausedSub.resume();
       await pumpEventQueue();
-      check(pausedCloseCode).isNull();
+      check(pausedCloseCode).isNull;
     },
   );
 
@@ -2296,8 +2292,8 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
         ),
       );
       await pumpEventQueue();
-      check(clientInbox.whereType<SessionDirectoryFrame>()).isEmpty();
-      check(casterInbox.whereType<RequestKeyframeFrame>()).isEmpty();
+      check(clientInbox.whereType<SessionDirectoryFrame>()).isEmpty;
+      check(casterInbox.whereType<RequestKeyframeFrame>()).isEmpty;
 
       // Deliver initial snapshot to clear awaitingKeyframe.
       final buf = Buffer.blank(80, 24);
@@ -2420,8 +2416,8 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
         );
       }
       await pumpEventQueue();
-      check(slowCloseCode).isNull();
-      check(casterInbox.whereType<RequestKeyframeFrame>()).isNotEmpty();
+      check(slowCloseCode).isNull;
+      check(casterInbox.whereType<RequestKeyframeFrame>()).isNotEmpty;
       slowSub.resume();
     },
   );
@@ -2541,7 +2537,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
         client1Inbox.whereType<ErrorFrame>().any(
           (e) => e.code == 'caster_busy',
         ),
-      ).isTrue();
+      ).isTrue;
       check(
         client1Inbox.whereType<FileUploadAckFrame>().single.status,
       ).equals(FileUploadStatus.rejected);
@@ -2559,7 +2555,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
         ),
       );
       await pumpEventQueue();
-      check(casterCloseCode).isNull();
+      check(casterCloseCode).isNull;
 
       // Drain caster pump -> deferred SubscriberCountFrame(2) and RequestKeyframeFrame flush automatically.
       casterSub.resume();
@@ -2568,8 +2564,8 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
         casterInbox.whereType<SubscriberCountFrame>().any(
           (f) => f.subscriberCount == 2,
         ),
-      ).isTrue();
-      check(casterInbox.whereType<RequestKeyframeFrame>()).isNotEmpty();
+      ).isTrue;
+      check(casterInbox.whereType<RequestKeyframeFrame>()).isNotEmpty;
 
       // Verify client1's rejected 55x19 resize did NOT pollute subscriberViewports when unsubscribing client2.
       casterInbox.clear();
@@ -2579,7 +2575,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
         ),
       );
       await pumpEventQueue();
-      check(casterInbox.whereType<ResizeFrame>()).isEmpty();
+      check(casterInbox.whereType<ResizeFrame>()).isEmpty;
 
       // Single-pass scrollback chunk forwarding with rewriteInPlace: true patches client reqId accurately.
       client1Inbox.clear();
@@ -2683,7 +2679,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
             ),
           ),
         ),
-      ).isTrue();
+      ).isTrue;
       await pumpEventQueue();
       client1Inbox.clear();
       casterInbox.clear();
@@ -2729,7 +2725,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
       );
       check(
         registry.forwardCasterKittyChunkBytes(caster, validChunkBytes),
-      ).isTrue();
+      ).isTrue;
       casterSub.resume();
       await pumpEventQueue();
       check(
@@ -2749,7 +2745,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
       registry.unsubscribeClient(client2, sessionId);
       check(
         registry.forwardCasterKittyChunkBytes(caster, validChunkBytes),
-      ).isTrue();
+      ).isTrue;
       casterSub.resume();
       await pumpEventQueue();
       check(
@@ -2775,7 +2771,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
             ),
           ),
         ),
-      ).isFalse();
+      ).isFalse;
       await pumpEventQueue();
       check(
         client1Inbox.whereType<KittyImageChunkFrame>().map((f) => f.imageId),
@@ -2886,7 +2882,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
         ),
       );
       await pumpEventQueue();
-      check(caster2Inbox.whereType<SpawnSessionFrame>()).isEmpty();
+      check(caster2Inbox.whereType<SpawnSessionFrame>()).isEmpty;
       check(
         clientInbox.whereType<ErrorFrame>().map((e) => e.code).toList(),
       ).deepEquals(['spawn_rejected', 'spawn_rejected']);
@@ -2917,7 +2913,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
       );
       await pumpEventQueue();
       check(caster1Inbox.whereType<SpawnSessionFrame>()).length.equals(1);
-      check(clientInbox.whereType<ErrorFrame>()).isEmpty();
+      check(clientInbox.whereType<ErrorFrame>()).isEmpty;
 
       // 3. Takeover updates allowSpawn (true -> false) and broadcasts updated directory.
       final takeoverPipe = StreamChannelController<Uint8List>();
@@ -2942,7 +2938,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
       final updatedDir = clientInbox.whereType<SessionDirectoryFrame>().last;
       check(
         updatedDir.sessions.firstWhere((s) => s.id == spawnableId).allowSpawn,
-      ).isFalse();
+      ).isFalse;
 
       // 4. Caster backpressure drops spawn with caster_busy without consuming quota.
       final backpressureRegistry = SessionRegistry(
@@ -2994,7 +2990,7 @@ void _registerUnsubscribedTitleBurstTest(WsRelayHandler Function() getHandler) {
           viewer,
           const SpawnSessionFrame(sessionId: spawnableId),
         ),
-      ).isFalse();
+      ).isFalse;
       await pumpEventQueue();
       check(
         viewerInbox.whereType<ErrorFrame>().single.code,

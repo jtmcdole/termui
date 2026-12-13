@@ -11,8 +11,8 @@ void main() {
     test('encodes and decodes every non-buffer CastMessage variant', () {
       const idA = SessionId('pty-alpha');
       const idB = SessionId('pty-beta');
-      check(idA.isValid).isTrue();
-      check(const SessionId('').isValid).isFalse();
+      check(idA.isValid).isTrue;
+      check(const SessionId('').isValid).isFalse;
       check(
         parseCastWebSocketUri('ws://127.0.0.1:8420/v1/client').host,
       ).equals('127.0.0.1');
@@ -255,7 +255,7 @@ void main() {
         final bytes = BufferFrameCodec.encode(message);
         check(
           BufferFrameCodec.inspectRelayBufferFrame(bytes, expectedSession: idA),
-        ).isNull();
+        ).isNull;
         final roundTripped = BufferFrameCodec.decode(bytes);
         check(roundTripped.runtimeType).equals(message.runtimeType);
 
@@ -299,7 +299,7 @@ void main() {
                 isUserPinned: true,
               ).hashCode,
             );
-            check(sessions[1].isUserPinned).isFalse();
+            check(sessions[1].isUserPinned).isFalse;
           case SubscribeSessionFrame(
             :final sessionId,
             :final cols,
@@ -356,14 +356,14 @@ void main() {
                 bytes,
                 expectedSession: idA,
               ),
-            ).isTrue();
+            ).isTrue;
           case AudioFrame(:final sessionId, :final payload):
             check(
               BufferFrameCodec.inspectRelayAudioFrame(
                 bytes,
                 expectedSession: sessionId,
               ),
-            ).isTrue();
+            ).isTrue;
             switch (payload) {
               case CastToneAudioPayload():
                 check(sessionId).equals(idA);
@@ -393,7 +393,7 @@ void main() {
                 check(bytes).deepEquals([0x52, 0x49, 0x46, 0x46]);
                 check(volume).equals(0.9);
                 check(pan).equals(0.25);
-                check(loop).isTrue();
+                check(loop).isTrue;
                 check(startOffset).equals(const Duration(milliseconds: 125));
                 check(busId).equals(2);
               case CastBusAudioPayload():
@@ -484,7 +484,7 @@ void main() {
                 bytes,
                 expectedSession: idA,
               ),
-            ).isTrue();
+            ).isTrue;
           case ErrorFrame(:final code, :final message):
             check(code).equals('auth_failed');
             check(message).equals('Invalid bearer token');
@@ -523,7 +523,7 @@ void main() {
             check(requestId).equals(9);
             check(clearSeq).equals(2);
             check(startLine).equals(128);
-            check(rows).isEmpty();
+            check(rows).isEmpty;
           case FileUploadStartFrame(
             :final sessionId,
             :final transferId,
@@ -553,7 +553,7 @@ void main() {
             check(sessionId).equals(idA);
             check(transferId).equals(11);
             check(sha256).length.equals(32);
-            check(aborted).isFalse();
+            check(aborted).isFalse;
           case FileUploadAckFrame(
             :final sessionId,
             :final transferId,
@@ -580,7 +580,7 @@ void main() {
         const c = ScrollbackWindow(clearSeq: 2, oldestLine: 5, totalLines: 20);
         check(a).equals(b);
         check(a.hashCode).equals(b.hashCode);
-        check(a).not((it) => it.equals(c));
+        check(a).not(.it()..equals(c));
 
         check(wrappedRowsByteLength(0)).equals(0);
         check(wrappedRowsByteLength(-3)).equals(0);
@@ -591,14 +591,14 @@ void main() {
 
         final packed = packWrappedRows(10, (r) => r == 0 || r == 7 || r == 9);
         check(packed).deepEquals([0x81, 0x02]);
-        check(unpackWrappedRow(packed, 10, -1)).isFalse();
-        check(unpackWrappedRow(packed, 10, 10)).isFalse();
-        check(unpackWrappedRow(Uint8List(0), 10, 0)).isFalse();
-        check(unpackWrappedRow(packed, 10, 0)).isTrue();
-        check(unpackWrappedRow(packed, 10, 1)).isFalse();
-        check(unpackWrappedRow(packed, 10, 7)).isTrue();
-        check(unpackWrappedRow(packed, 10, 8)).isFalse();
-        check(unpackWrappedRow(packed, 10, 9)).isTrue();
+        check(unpackWrappedRow(packed, 10, -1)).isFalse;
+        check(unpackWrappedRow(packed, 10, 10)).isFalse;
+        check(unpackWrappedRow(Uint8List(0), 10, 0)).isFalse;
+        check(unpackWrappedRow(packed, 10, 0)).isTrue;
+        check(unpackWrappedRow(packed, 10, 1)).isFalse;
+        check(unpackWrappedRow(packed, 10, 7)).isTrue;
+        check(unpackWrappedRow(packed, 10, 8)).isFalse;
+        check(unpackWrappedRow(packed, 10, 9)).isTrue;
       },
     );
   });
@@ -611,16 +611,16 @@ void main() {
           casterToken: 'caster-secret-123',
           clientToken: 'client-secret-456',
         );
-        check(auth.requiresToken(.caster)).isTrue();
-        check(auth.requiresToken(.client)).isTrue();
+        check(auth.requiresToken(.caster)).isTrue;
+        check(auth.requiresToken(.client)).isTrue;
 
-        check(auth.verify(.caster, 'caster-secret-123')).isTrue();
-        check(auth.verify(.caster, 'client-secret-456')).isFalse();
-        check(auth.verify(.caster, 'caster-secret-124')).isFalse();
-        check(auth.verify(.caster, '')).isFalse();
+        check(auth.verify(.caster, 'caster-secret-123')).isTrue;
+        check(auth.verify(.caster, 'client-secret-456')).isFalse;
+        check(auth.verify(.caster, 'caster-secret-124')).isFalse;
+        check(auth.verify(.caster, '')).isFalse;
 
-        check(auth.verify(.client, 'client-secret-456')).isTrue();
-        check(auth.verify(.client, 'caster-secret-123')).isFalse();
+        check(auth.verify(.client, 'client-secret-456')).isTrue;
+        check(auth.verify(.client, 'caster-secret-123')).isFalse;
       },
     );
 
@@ -628,17 +628,17 @@ void main() {
       'permits empty or arbitrary tokens when role token is unconfigured on loopback',
       () {
         final loopbackAuth = TokenAuthenticator();
-        check(loopbackAuth.requiresToken(.caster)).isFalse();
-        check(loopbackAuth.requiresToken(.client)).isFalse();
-        check(loopbackAuth.verify(.caster, '')).isTrue();
-        check(loopbackAuth.verify(.client, 'anything')).isTrue();
+        check(loopbackAuth.requiresToken(.caster)).isFalse;
+        check(loopbackAuth.requiresToken(.client)).isFalse;
+        check(loopbackAuth.verify(.caster, '')).isTrue;
+        check(loopbackAuth.verify(.client, 'anything')).isTrue;
         check(
           loopbackAuth.authenticate(.caster, ''),
         ).equals(AuthMatch.unrestricted);
         check(
           loopbackAuth.authenticate(.client, 'anything'),
         ).equals(AuthMatch.unrestricted);
-        check(loopbackAuth.isDigestActive(.caster, null)).isTrue();
+        check(loopbackAuth.isDigestActive(.caster, null)).isTrue;
       },
     );
 
@@ -652,13 +652,13 @@ void main() {
         final match = auth.authenticate(.caster, 'test');
         check(match).isNotNull();
         check(match!.label).equals('default');
-        check(match.isUnrestricted).isFalse();
+        check(match.isUnrestricted).isFalse;
         // SHA-256('test') begins with 9f86d081.
         check(match.fingerprint).equals('sha256:9f86d081');
         check(match.digest).isNotNull();
         check(match.digest!.length).equals(32);
-        check(auth.isDigestActive(.caster, match.digest)).isTrue();
-        check(auth.isDigestActive(.client, match.digest)).isFalse();
+        check(auth.isDigestActive(.caster, match.digest)).isTrue;
+        check(auth.isDigestActive(.client, match.digest)).isFalse;
       },
     );
 
@@ -695,8 +695,8 @@ void main() {
     });
 
     test('AuthMatch and AllowDigestsRolePolicy validate invariants', () {
-      check(AuthMatch.unrestricted.isUnrestricted).isTrue();
-      check(AuthMatch.unrestricted.digest).isNull();
+      check(AuthMatch.unrestricted.isUnrestricted).isTrue;
+      check(AuthMatch.unrestricted.digest).isNull;
       check(AuthMatch.unrestricted.label).equals('unrestricted');
       check(AuthMatch.unrestricted.fingerprint).equals('unrestricted');
 
@@ -708,10 +708,10 @@ void main() {
       final matchDiffDigest = AuthMatch(label: 'alice', digest: d2);
       check(matchA).equals(matchB);
       check(matchA.hashCode).equals(matchB.hashCode);
-      check(matchA).not((it) => it.equals(matchDiffLabel));
-      check(matchA).not((it) => it.equals(matchDiffDigest));
-      check(matchA).not((it) => it.equals(AuthMatch.unrestricted));
-      check(AuthMatch.unrestricted).not((it) => it.equals(matchA));
+      check(matchA).not(.it()..equals(matchDiffLabel));
+      check(matchA).not(.it()..equals(matchDiffDigest));
+      check(matchA).not(.it()..equals(AuthMatch.unrestricted));
+      check(AuthMatch.unrestricted).not(.it()..equals(matchA));
       check(
         AuthMatch.unrestricted.hashCode,
       ).equals(Object.hash('unrestricted', 'unrestricted', null));
@@ -752,8 +752,8 @@ void main() {
           clientPolicy: const UnrestrictedRolePolicy(),
         );
 
-        check(authV1.requiresToken(.caster)).isTrue();
-        check(authV1.requiresToken(.client)).isFalse();
+        check(authV1.requiresToken(.caster)).isTrue;
+        check(authV1.requiresToken(.client)).isFalse;
 
         final aliceMatch = authV1.authenticate(.caster, 'alice-secret');
         check(aliceMatch).isNotNull();
@@ -766,17 +766,17 @@ void main() {
         check(bobMatch!.label).equals('bob-linux');
         check(bobMatch.fingerprint).equals('sha256:9f86d081');
 
-        check(authV1.authenticate(.caster, 'wrong')).isNull();
-        check(authV1.verify(.caster, 'wrong')).isFalse();
-        check(authV1.verify(.caster, 'test')).isTrue();
+        check(authV1.authenticate(.caster, 'wrong')).isNull;
+        check(authV1.verify(.caster, 'wrong')).isFalse;
+        check(authV1.verify(.caster, 'test')).isTrue;
 
         final proxyMatch = authV1.authenticate(.client, '');
         check(proxyMatch).equals(AuthMatch.unrestricted);
-        check(authV1.isDigestActive(.client, null)).isTrue();
-        check(authV1.isDigestActive(.caster, null)).isFalse();
-        check(authV1.isDigestActive(.caster, Uint8List(10))).isFalse();
-        check(authV1.isDigestActive(.caster, aliceMatch.digest)).isTrue();
-        check(authV1.isDigestActive(.caster, bobMatch.digest)).isTrue();
+        check(authV1.isDigestActive(.client, null)).isTrue;
+        check(authV1.isDigestActive(.caster, null)).isFalse;
+        check(authV1.isDigestActive(.caster, Uint8List(10))).isFalse;
+        check(authV1.isDigestActive(.caster, aliceMatch.digest)).isTrue;
+        check(authV1.isDigestActive(.caster, bobMatch.digest)).isTrue;
 
         // Rotate alice's token, keep bob, keep client unrestricted.
         final aliceNewDigest = TokenAuthenticator.parseDigestOrPlaintext(
@@ -789,21 +789,21 @@ void main() {
           }),
           clientPolicy: const UnrestrictedRolePolicy(),
         );
-        check(authV2.isDigestActive(.caster, aliceMatch.digest)).isFalse();
-        check(authV2.isDigestActive(.caster, bobMatch.digest)).isTrue();
-        check(authV2.isDigestActive(.client, null)).isTrue();
+        check(authV2.isDigestActive(.caster, aliceMatch.digest)).isFalse;
+        check(authV2.isDigestActive(.caster, bobMatch.digest)).isTrue;
+        check(authV2.isDigestActive(.client, null)).isTrue;
 
         // Fail-closed DenyAllRolePolicy rejects everyone and deactivates digests.
         final authDenyAll = TokenAuthenticator.fromPolicies(
           casterPolicy: const DenyAllRolePolicy(),
           clientPolicy: const DenyAllRolePolicy(),
         );
-        check(authDenyAll.requiresToken(.caster)).isTrue();
-        check(authDenyAll.requiresToken(.client)).isTrue();
-        check(authDenyAll.authenticate(.caster, 'test')).isNull();
-        check(authDenyAll.authenticate(.client, '')).isNull();
-        check(authDenyAll.isDigestActive(.caster, bobMatch.digest)).isFalse();
-        check(authDenyAll.isDigestActive(.client, null)).isFalse();
+        check(authDenyAll.requiresToken(.caster)).isTrue;
+        check(authDenyAll.requiresToken(.client)).isTrue;
+        check(authDenyAll.authenticate(.caster, 'test')).isNull;
+        check(authDenyAll.authenticate(.client, '')).isNull;
+        check(authDenyAll.isDigestActive(.caster, bobMatch.digest)).isFalse;
+        check(authDenyAll.isDigestActive(.client, null)).isFalse;
       },
     );
 
@@ -814,24 +814,22 @@ void main() {
         final equal = Uint8List.fromList(List<int>.generate(32, (i) => i));
         final singleBitMismatch = Uint8List.fromList(expected)..[31] ^= 0x01;
 
-        check(
-          TokenAuthenticator.constantTimeEquals32(expected, equal),
-        ).isTrue();
+        check(TokenAuthenticator.constantTimeEquals32(expected, equal)).isTrue;
         check(
           TokenAuthenticator.constantTimeEquals32(expected, singleBitMismatch),
-        ).isFalse();
+        ).isFalse;
         check(
           TokenAuthenticator.constantTimeEquals32(Uint8List(31), Uint8List(32)),
-        ).isFalse();
+        ).isFalse;
         check(
           TokenAuthenticator.constantTimeEquals32(Uint8List(32), Uint8List(16)),
-        ).isFalse();
+        ).isFalse;
         check(
           TokenAuthenticator.constantTimeEquals32(Uint8List(0), Uint8List(0)),
-        ).isFalse();
+        ).isFalse;
         check(
           TokenAuthenticator.constantTimeEquals32(expected, Uint8List(0)),
-        ).isFalse();
+        ).isFalse;
       },
     );
   });
@@ -846,7 +844,7 @@ void main() {
 
         final ok = validateSessionTitle('  deploy-prod 🚀  ');
         check(ok.title).equals('deploy-prod 🚀');
-        check(ok.error).isNull();
+        check(ok.error).isNull;
 
         check(
           validateSessionTitle('   ').error,
@@ -901,11 +899,11 @@ void main() {
         subscriberCount: 1,
         isUserPinned: true,
       );
-      check(a.allowSpawn).isTrue();
-      check(c.allowSpawn).isFalse();
+      check(a.allowSpawn).isTrue;
+      check(c.allowSpawn).isFalse;
       check(a).equals(b);
       check(a.hashCode).equals(b.hashCode);
-      check(a).not((it) => it.equals(c));
+      check(a).not(.it()..equals(c));
     });
   });
 

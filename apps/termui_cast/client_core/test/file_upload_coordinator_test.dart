@@ -115,7 +115,7 @@ void main() {
         }
 
         final endFrame = server.received.whereType<FileUploadEndFrame>().single;
-        check(endFrame.aborted).isFalse();
+        check(endFrame.aborted).isFalse;
         server.send(
           FileUploadAckFrame(
             sessionId: sessionId,
@@ -126,8 +126,8 @@ void main() {
         );
 
         final ok = await uploadFuture;
-        check(ok).isTrue();
-        check(errors).isEmpty();
+        check(ok).isTrue;
+        check(errors).isEmpty;
 
         await repo.dispose();
         await server.close();
@@ -203,7 +203,7 @@ void main() {
         );
 
         final ok = await uploadFuture;
-        check(ok).isFalse();
+        check(ok).isFalse;
         check(errors).deepEquals(const ['Quota exceeded mid-window']);
         check(
           server.received.whereType<FileUploadChunkFrame>(),

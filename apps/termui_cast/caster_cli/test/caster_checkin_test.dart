@@ -165,42 +165,42 @@ void main() {
 
         // Ignored in .idle.
         check(machine.state).equals(CasterLifecycleState.idle);
-        check(await machine.dispatch(.checkIn)).isFalse();
+        check(await machine.dispatch(.checkIn)).isFalse;
         check(machine.state).equals(CasterLifecycleState.idle);
 
         // .connecting -> .connecting resets reconnectAttempt.
-        check(await machine.dispatch(.start)).isTrue();
+        check(await machine.dispatch(.start)).isTrue;
         check(machine.state).equals(CasterLifecycleState.connecting);
-        check(await machine.dispatch(.connectionFailed)).isTrue();
+        check(await machine.dispatch(.connectionFailed)).isTrue;
         check(machine.reconnectAttempt).equals(1);
-        check(await machine.dispatch(.retryTimerFired)).isTrue();
+        check(await machine.dispatch(.retryTimerFired)).isTrue;
         check(machine.state).equals(CasterLifecycleState.connecting);
         check(machine.reconnectAttempt).equals(1);
-        check(await machine.dispatch(.checkIn)).isTrue();
+        check(await machine.dispatch(.checkIn)).isTrue;
         check(machine.state).equals(CasterLifecycleState.connecting);
         check(machine.reconnectAttempt).equals(0);
 
         // .streaming -> .connecting resets reconnectAttempt.
-        check(await machine.dispatch(.connected)).isTrue();
+        check(await machine.dispatch(.connected)).isTrue;
         check(machine.state).equals(CasterLifecycleState.streaming);
-        check(await machine.dispatch(.checkIn)).isTrue();
+        check(await machine.dispatch(.checkIn)).isTrue;
         check(machine.state).equals(CasterLifecycleState.connecting);
         check(machine.reconnectAttempt).equals(0);
 
         // .reconnectBackoff -> .connecting resets reconnectAttempt.
-        check(await machine.dispatch(.connectionFailed)).isTrue();
-        check(await machine.dispatch(.retryTimerFired)).isTrue();
-        check(await machine.dispatch(.connectionFailed)).isTrue();
+        check(await machine.dispatch(.connectionFailed)).isTrue;
+        check(await machine.dispatch(.retryTimerFired)).isTrue;
+        check(await machine.dispatch(.connectionFailed)).isTrue;
         check(machine.state).equals(CasterLifecycleState.reconnectBackoff);
         check(machine.reconnectAttempt).equals(2);
-        check(await machine.dispatch(.checkIn)).isTrue();
+        check(await machine.dispatch(.checkIn)).isTrue;
         check(machine.state).equals(CasterLifecycleState.connecting);
         check(machine.reconnectAttempt).equals(0);
 
         // Ignored in .terminated.
-        check(await machine.dispatch(.stop)).isTrue();
+        check(await machine.dispatch(.stop)).isTrue;
         check(machine.state).equals(CasterLifecycleState.terminated);
-        check(await machine.dispatch(.checkIn)).isFalse();
+        check(await machine.dispatch(.checkIn)).isFalse;
         check(machine.state).equals(CasterLifecycleState.terminated);
       },
     );
@@ -239,14 +239,14 @@ void main() {
           check(connectEpochs).deepEquals([1, 2]);
           async.elapse(const Duration(seconds: 2));
           // Previous epoch 1's 4s auth timer would have fired at t=4s if not cancelled.
-          check(authTimeouts).isEmpty();
+          check(authTimeouts).isEmpty;
 
           // 2. checkIn from streaming exits parallel regions, aborts active probe, and discards deferred .probeRequested.
           unawaited(machine.dispatch(.connected));
           async.flushMicrotasks();
           check(machine.state).equals(CasterLifecycleState.streaming);
           check(probeCompleters.length).equals(1);
-          check(machine.isRevisionProbeInFlight).isTrue();
+          check(machine.isRevisionProbeInFlight).isTrue;
           unawaited(machine.dispatch(.probeRequested));
           async.flushMicrotasks();
           check(probeCompleters.length).equals(1);
@@ -255,7 +255,7 @@ void main() {
           async.flushMicrotasks();
           check(machine.state).equals(CasterLifecycleState.connecting);
           check(machine.connectEpoch).equals(3);
-          check(machine.isRevisionProbeInFlight).isFalse();
+          check(machine.isRevisionProbeInFlight).isFalse;
           check(probeCompleters.length).equals(1);
 
           // 3. checkIn from reconnectBackoff cancels backoff timer and resets reconnectAttempt.
@@ -276,8 +276,8 @@ void main() {
           async.flushMicrotasks();
           async.elapse(const Duration(seconds: 15));
           async.flushMicrotasks();
-          check(backoffFired).isEmpty();
-          check(authTimeouts).isEmpty();
+          check(backoffFired).isEmpty;
+          check(authTimeouts).isEmpty;
 
           machine.dispose();
         });
@@ -322,14 +322,14 @@ void main() {
         );
         addTearDown(machine.dispose);
 
-        check(await machine.dispatch(.start)).isTrue();
-        check(await machine.dispatch(.connected)).isTrue();
+        check(await machine.dispatch(.start)).isTrue;
+        check(await machine.dispatch(.connected)).isTrue;
         await headReceived.future.timeout(const Duration(seconds: 3));
-        check(machine.isRevisionProbeInFlight).isTrue();
+        check(machine.isRevisionProbeInFlight).isTrue;
 
-        check(await machine.dispatch(.checkIn)).isTrue();
+        check(await machine.dispatch(.checkIn)).isTrue;
         check(machine.state).equals(CasterLifecycleState.connecting);
-        check(machine.isRevisionProbeInFlight).isFalse();
+        check(machine.isRevisionProbeInFlight).isFalse;
         await headClosed.future.timeout(const Duration(seconds: 2));
       },
     );
@@ -467,7 +467,7 @@ void main() {
             service.stateMachine.state,
           ).equals(CasterLifecycleState.streaming);
           check(logs).any(
-            (l) => l.contains(
+            .it()..contains(
               'Check-in requested; reconnecting session "backoff-checkin"',
             ),
           );
@@ -550,7 +550,7 @@ void main() {
               ).equals(CasterLifecycleState.connecting);
               check(
                 logs,
-              ).any((l) => l.contains('Check-in requested; reconnecting'));
+              ).any(.it()..contains('Check-in requested; reconnecting'));
 
               final secondOpened = _openAutoAuthChannel();
               secondOpener!.complete(secondOpened.clientChannel);
@@ -655,7 +655,7 @@ void main() {
           // Make terminal dirty before the 16ms coalesce timer fires, then trigger checkIn().
           pty.emitText('pre-hup');
           async.flushMicrotasks();
-          check(service.terminal.isDirty).isTrue();
+          check(service.terminal.isDirty).isTrue;
 
           unawaited(service.checkIn());
           // Zero-delay reconnect even though channel 1's sink.close() never completes!
@@ -676,10 +676,10 @@ void main() {
             for (final msg in channelFrames[1])
               if (msg is BufferSnapshotFrame || msg is BufferDeltaFrame) msg,
           ];
-          check(postCheckInFrames).isNotEmpty();
+          check(postCheckInFrames).isNotEmpty;
           check(
             postCheckInFrames.every((msg) => msg is BufferSnapshotFrame),
-          ).isTrue();
+          ).isTrue;
           final snap =
               (postCheckInFrames.first as BufferSnapshotFrame).snapshot;
           check(snap.characters.join()).contains('pre-hup');
@@ -745,7 +745,7 @@ void main() {
           check(pendingOpeners.length).equals(2);
           check(
             logs.where((l) => l.contains('Connection attempt failed')),
-          ).isEmpty();
+          ).isEmpty;
 
           // Now test Case B: attempt 3 hangs, attempt 4 succeeds, then attempt 3 opens late.
           unawaited(service.checkIn());
@@ -788,7 +788,7 @@ void main() {
           async.flushMicrotasks();
           async.elapse(service.authTimeout);
           async.flushMicrotasks();
-          check(logs).any((l) => l.contains('Relay authentication timed out'));
+          check(logs).any(.it()..contains('Relay authentication timed out'));
           check(
             service.stateMachine.state,
           ).equals(CasterLifecycleState.reconnectBackoff);
@@ -843,7 +843,7 @@ void _verifyStaleDialAfterAuthTimeoutDiscardsChannel() {
 
     async.elapse(const Duration(seconds: 2));
     async.flushMicrotasks();
-    check(logs).any((l) => l.contains('Relay authentication timed out'));
+    check(logs).any(.it()..contains('Relay authentication timed out'));
     check(
       service.stateMachine.state,
     ).equals(CasterLifecycleState.reconnectBackoff);
@@ -860,7 +860,7 @@ void _verifyStaleDialAfterAuthTimeoutDiscardsChannel() {
     async.flushMicrotasks();
 
     check(staleSink.closeCalls).equals(1);
-    check(staleFrames).isEmpty();
+    check(staleFrames).isEmpty;
     check(
       service.stateMachine.state,
     ).equals(CasterLifecycleState.reconnectBackoff);
@@ -881,7 +881,7 @@ void _verifyStaleDialAfterAuthTimeoutDiscardsChannel() {
 
     pendingOpeners[1].completeError(const SocketException('late dial error'));
     async.flushMicrotasks();
-    check(logs.where((l) => l.contains('Connection attempt failed'))).isEmpty();
+    check(logs.where((l) => l.contains('Connection attempt failed'))).isEmpty;
     check(
       service.stateMachine.state,
     ).equals(CasterLifecycleState.reconnectBackoff);
@@ -980,7 +980,7 @@ void _verifyHealthyMakeBeforeBreakTakeover() {
     check(openCalls).equals(2);
     check(service.stateMachine.state).equals(CasterLifecycleState.streaming);
     check(service.subscriberCount).equals(1);
-    check(viewerFrames.whereType<SessionClosedFrame>()).isEmpty();
+    check(viewerFrames.whereType<SessionClosedFrame>()).isEmpty;
     check(countingSinks[0].closeCalls).equals(1);
 
     // Duplicate AuthAcceptedFrame on attempt 2 must not emit a 2nd RegisterSessionFrame.
@@ -1069,7 +1069,7 @@ void _verifyZeroViewerBackoffOverflowRepliesAndPendingTitle() {
       sentPerAttempt[0].whereType<ShellTitleFrame>().any(
         (f) => f.title == 'offline-shell-title',
       ),
-    ).isTrue();
+    ).isTrue;
 
     // Queue overflow terminal query replies (total > 8192 bytes per drain tick so remainder sits in _overflowReplies)
     // and emit an upload frame; upload idle sync must NOT clear queued _overflowReplies (D-01).

@@ -47,17 +47,17 @@ void main() {
         TokenAuthenticator.isValidServiceAccountEmail(
           'caster-mac@proj-123.iam.gserviceaccount.com',
         ),
-      ).isTrue();
+      ).isTrue;
       check(
         TokenAuthenticator.isValidServiceAccountEmail('dev+iap@example.co'),
-      ).isTrue();
-      check(TokenAuthenticator.isValidServiceAccountEmail('')).isFalse();
+      ).isTrue;
+      check(TokenAuthenticator.isValidServiceAccountEmail('')).isFalse;
       check(
         TokenAuthenticator.isValidServiceAccountEmail('not-an-email'),
-      ).isFalse();
+      ).isFalse;
       check(
         TokenAuthenticator.isValidServiceAccountEmail('missing-tld@localhost'),
-      ).isFalse();
+      ).isFalse;
     });
 
     test('canonicalizes wss:// URIs to https:// IAP audience URLs', () {
@@ -284,7 +284,7 @@ void main() {
                   !existingTempDirs.contains(d.path),
             )
             .toList();
-        check(remainingNewTempDirs).isEmpty();
+        check(remainingNewTempDirs).isEmpty;
       },
     );
 
@@ -379,7 +379,7 @@ void main() {
           gcloudExecutable: missingExec,
         );
         await check(missingSigner.getBearerToken()).throws<ProcessException>(
-          (e) => e.has((p) => p.executable, 'executable').equals(missingExec),
+          .it()..has('executable', (p) => p.executable).equals(missingExec),
         );
       },
     );
@@ -894,7 +894,7 @@ EMPTY=
             fileExists: (_) => false,
             operatingSystem: 'linux',
           ),
-        ).isNull();
+        ).isNull;
       },
     );
 

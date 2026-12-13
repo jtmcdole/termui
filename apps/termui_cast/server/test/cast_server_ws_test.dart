@@ -204,8 +204,8 @@ void main() {
           'WS:   ws://127.0.0.1:$loopbackPort/term/v1/caster '
           'and ws://127.0.0.1:$loopbackPort/term/v1/client',
         );
-        check(loopback.out).not((it) => it.contains('Local HTTP:'));
-        check(loopback.out).not((it) => it.contains('(static web disabled)'));
+        check(loopback.out).not(.it()..contains('Local HTTP:'));
+        check(loopback.out).not(.it()..contains('(static web disabled)'));
 
         // 3. Wildcard IPv6 bind (::) brackets [::]:<port> and normalizes local endpoints to [::1].
         if (await canBind(InternetAddress.anyIPv6)) {
@@ -256,7 +256,7 @@ void main() {
           check(ipv6Loopback.out).contains(
             'HTTP: http://[::1]:$ipv6LoopbackPort/ (static web disabled)',
           );
-          check(ipv6Loopback.out).not((it) => it.contains('Local HTTP:'));
+          check(ipv6Loopback.out).not(.it()..contains('Local HTTP:'));
         }
       },
     );
@@ -644,9 +644,11 @@ void _registerBackpressureAndOriginTests() {
         await check(
           WebSocket.connect(url, headers: {'origin': 'https://evil.example'}),
         ).throws<WebSocketException>(
-          (it) => it
-              .has((e) => e.httpStatusCode, 'httpStatusCode')
-              .equals(HttpStatus.forbidden),
+          .it()
+            ..has(
+              'httpStatusCode',
+              (e) => e.httpStatusCode,
+            ).equals(HttpStatus.forbidden),
         );
       }
 
@@ -654,9 +656,11 @@ void _registerBackpressureAndOriginTests() {
       await check(
         WebSocket.connect(clientUrl, headers: {'origin': 'null'}),
       ).throws<WebSocketException>(
-        (it) => it
-            .has((e) => e.httpStatusCode, 'httpStatusCode')
-            .equals(HttpStatus.forbidden),
+        .it()
+          ..has(
+            'httpStatusCode',
+            (e) => e.httpStatusCode,
+          ).equals(HttpStatus.forbidden),
       );
 
       // Loopback Origins (localhost, 127.0.0.1, [::1]) and configured --allowed-origin succeed.
@@ -720,17 +724,17 @@ void _registerBackpressureAndOriginTests() {
         nonLoopbackCfg.isOriginAllowed(const [
           'http://localhost:3000',
         ], requestHostHeader: 'cast.corp.example:8420'),
-      ).isFalse();
+      ).isFalse;
       check(
         nonLoopbackCfg.isOriginAllowed(const [
           'https://cast.corp.example:3000',
         ], requestHostHeader: 'cast.corp.example:8420'),
-      ).isFalse();
+      ).isFalse;
       check(
         nonLoopbackCfg.isOriginAllowed(const [
           'https://cast.corp.example:8420',
         ], requestHostHeader: 'cast.corp.example:8420'),
-      ).isTrue();
+      ).isTrue;
 
       // Verify X-Forwarded-Proto: https behind TLS-terminating reverse proxy
       // rejects http:// Origin and accepts https:// Origin on same-host match.
@@ -740,14 +744,14 @@ void _registerBackpressureAndOriginTests() {
           requestHostHeader: 'cast.corp.example:8420',
           forwardedProtoHeader: 'https, http',
         ),
-      ).isFalse();
+      ).isFalse;
       check(
         nonLoopbackCfg.isOriginAllowed(
           const ['https://cast.corp.example:8420'],
           requestHostHeader: 'cast.corp.example:8420',
           forwardedProtoHeader: 'https, http',
         ),
-      ).isTrue();
+      ).isTrue;
 
       // Verify maxPendingAuth evicts the oldest pending-auth connection on new connect,
       // while maxTotalPeers returns 503 Service Unavailable before upgrading when at capacity.
@@ -790,9 +794,11 @@ void _registerBackpressureAndOriginTests() {
       await check(
         WebSocket.connect('${cappedServer.clientUri}'),
       ).throws<WebSocketException>(
-        (it) => it
-            .has((e) => e.httpStatusCode, 'httpStatusCode')
-            .equals(HttpStatus.serviceUnavailable),
+        .it()
+          ..has(
+            'httpStatusCode',
+            (e) => e.httpStatusCode,
+          ).equals(HttpStatus.serviceUnavailable),
       );
 
       shutdown.add(null);
@@ -917,9 +923,11 @@ void _registerBackpressureAndOriginTests() {
         await check(
           WebSocket.connect('ws://127.0.0.1:${server.port}$wrongPath'),
         ).throws<WebSocketException>(
-          (it) => it
-              .has((e) => e.httpStatusCode, 'httpStatusCode')
-              .equals(HttpStatus.notFound),
+          .it()
+            ..has(
+              'httpStatusCode',
+              (e) => e.httpStatusCode,
+            ).equals(HttpStatus.notFound),
         );
       }
 
@@ -973,9 +981,11 @@ void _registerBackpressureAndOriginTests() {
 
       // 1. Missing or blank required header on /v1/client -> 401 Unauthorized.
       await check(WebSocket.connect(clientUrl)).throws<WebSocketException>(
-        (it) => it
-            .has((e) => e.httpStatusCode, 'httpStatusCode')
-            .equals(HttpStatus.unauthorized),
+        .it()
+          ..has(
+            'httpStatusCode',
+            (e) => e.httpStatusCode,
+          ).equals(HttpStatus.unauthorized),
       );
       await check(
         WebSocket.connect(
@@ -983,9 +993,11 @@ void _registerBackpressureAndOriginTests() {
           headers: const {'X-Forwarded-Email': '   '},
         ),
       ).throws<WebSocketException>(
-        (it) => it
-            .has((e) => e.httpStatusCode, 'httpStatusCode')
-            .equals(HttpStatus.unauthorized),
+        .it()
+          ..has(
+            'httpStatusCode',
+            (e) => e.httpStatusCode,
+          ).equals(HttpStatus.unauthorized),
       );
 
       // 2. Non-empty required header allows tokenless /v1/client auth.

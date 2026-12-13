@@ -396,15 +396,15 @@ Future<void> _runSubprocessSighupProxyTest() async {
   // 2. Sever ONLY proxy -> CastServer while keeping termui_cast -> proxy open.
   proxy.severUpstreamAndBlackholeClient();
   await tracker.droppedDir.future.timeout(const Duration(seconds: 5));
-  check(server.registry.sessions).isEmpty();
+  check(server.registry.sessions).isEmpty;
 
   // Confirm termui_cast stays wedged on the blackholed socket until SIGHUP.
   await Future<void>.delayed(const Duration(milliseconds: 150));
   check(proxy.wsConnectionCount).equals(1);
-  check(server.registry.sessions).isEmpty();
+  check(server.registry.sessions).isEmpty;
 
   // 3. Send SIGHUP to termui_cast and verify immediate re-registration.
-  check(Process.killPid(proc.pid, .sighup)).isTrue();
+  check(Process.killPid(proc.pid, .sighup)).isTrue;
   await tracker.reregisteredDir.future.timeout(const Duration(seconds: 5));
   check(proxy.wsConnectionCount).equals(2);
   check(server.registry.sessions.length).equals(1);
@@ -462,8 +462,8 @@ Future<void> _runSubprocessSighupProxyTest() async {
   check(exitCode).equals(0);
   check(stopwatch.elapsedMilliseconds).isLessThan(4000);
   check(stderrLines).any(
-    (l) =>
-        l.contains('Check-in requested; reconnecting session "sighup-subproc"'),
+    .it()
+      ..contains('Check-in requested; reconnecting session "sighup-subproc"'),
   );
 }
 
@@ -536,8 +536,8 @@ Future<void> _runCliHelpAndDefaultIapCleanupTest() async {
     },
   );
   check(code, because: 'err=$errBuf').equals(-1);
-  check(checkInCtrl.hasListener).isFalse();
-  check(shutdownCtrl.hasListener).isFalse();
+  check(checkInCtrl.hasListener).isFalse;
+  check(shutdownCtrl.hasListener).isFalse;
 }
 
 final class _EioThrowingSink implements StringSink {

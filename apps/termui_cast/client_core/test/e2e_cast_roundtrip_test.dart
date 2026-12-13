@@ -341,8 +341,8 @@ void main() {
           ];
 
           final ok = await uploader.uploadFiles(sessionId, files);
-          check(ok).isTrue();
-          check(uploadErrors).isEmpty();
+          check(ok).isTrue;
+          check(uploadErrors).isEmpty;
           check(
             File('${uploadDir.path}/payload.bin').readAsBytesSync(),
           ).deepEquals(multiChunkBytes);
@@ -488,10 +488,10 @@ void main() {
           () => sentClientFrames.whereType<FileUploadChunkFrame>().isNotEmpty,
         );
         coordinator.cancel();
-        check(await inFlight).isFalse();
+        check(await inFlight).isFalse;
         check(
           sentClientFrames.whereType<FileUploadEndFrame>().single.aborted,
-        ).isTrue();
+        ).isTrue;
 
         // 3. Direct uploadFiles filters out directories cleanly.
         final dirOnlyOk = await coordinator.uploadFiles(sessionId, [
@@ -501,7 +501,7 @@ void main() {
             isDirectory: true,
           ),
         ]);
-        check(dirOnlyOk).isFalse();
+        check(dirOnlyOk).isFalse;
 
         // 4. Caster rejection surfaces error callback.
         ackMode = 'reject_start';
@@ -511,7 +511,7 @@ void main() {
             bytes: Uint8List.fromList([1, 2, 3]),
           ),
         ]);
-        check(rejectedOk).isFalse();
+        check(rejectedOk).isFalse;
         check(errors.last).equals('disk full');
 
         // 5. readSlice throwing sends FileUploadEndFrame(aborted: true) and reports error.
@@ -521,10 +521,10 @@ void main() {
           const _ThrowingDroppedFileSource(name: 'broken.txt', size: 16),
         ]);
         await pumpEventQueue();
-        check(brokenOk).isFalse();
+        check(brokenOk).isFalse;
         check(
           sentClientFrames.whereType<FileUploadEndFrame>().single.aborted,
-        ).isTrue();
+        ).isTrue;
         check(errors.last).contains('Failed to read dropped file "broken.txt"');
       },
     );
@@ -798,12 +798,12 @@ void main() {
           check(port1.displayTitle).equals('Live Signal Shell');
           check(port2.bellCount).equals(bellEvents);
           check(streamTitles.last.title).equals('Live Signal Shell');
-          check(streamBells.isNotEmpty).isTrue();
-          check(streamAudios.isNotEmpty).isTrue();
+          check(streamBells.isNotEmpty).isTrue;
+          check(streamAudios.isNotEmpty).isTrue;
           final audioEvent = audioEvents.single;
           check(audioEvent).isA<TerminalToneAudioEvent>()
-            ..has((e) => e.waveform, 'waveform').equals('sine')
-            ..has((e) => e.frequencyHz, 'frequencyHz').equals(523.0);
+            ..has('waveform', (e) => e.waveform).equals('sine')
+            ..has('frequencyHz', (e) => e.frequencyHz).equals(523.0);
 
           // Closing port2 (2 -> 1) must NOT unsubscribe; PTY expands to 90x28.
           await port2.dispose();
@@ -869,7 +869,7 @@ void main() {
               return pty;
             },
           );
-          check(await supervisor.start()).isTrue();
+          check(await supervisor.start()).isTrue;
           await _waitUntil(
             () => server.registry.sessions.any(
               (s) => s.id == primaryId && s.allowSpawn,
@@ -897,14 +897,14 @@ void main() {
             () => latestDirectory.any((s) => s.id == primaryId && s.allowSpawn),
           );
 
-          check(repo.requestSpawnSession(primaryId)).isTrue();
+          check(repo.requestSpawnSession(primaryId)).isTrue;
           await _waitUntil(() => latestDirectory.length == 2);
 
           final spawnedSummary = latestDirectory.singleWhere(
             (s) => s.id != primaryId,
           );
           check(spawnedSummary.title).equals('zsh #2');
-          check(spawnedSummary.allowSpawn).isTrue();
+          check(spawnedSummary.allowSpawn).isTrue;
           check(startedPtys.length).equals(2);
 
           // Viewer can open a RemoteTerminalPort on the spawned child and exchange I/O.

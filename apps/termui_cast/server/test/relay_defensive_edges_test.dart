@@ -46,10 +46,8 @@ void main() {
         );
         await pumpEventQueue();
         check(wrongInbox).any(
-          (it) => it
-              .isA<ErrorFrame>()
-              .has((e) => e.code, 'code')
-              .equals('auth_role'),
+          .it()
+            ..isA<ErrorFrame>().has('code', (e) => e.code).equals('auth_role'),
         );
 
         // 2. Malformed initial bytes -> bad_auth ErrorFrame + closeWithCode 1008.
@@ -69,10 +67,8 @@ void main() {
         await pumpEventQueue();
         check(badAuthCode).equals(1008);
         check(badInbox).any(
-          (it) => it
-              .isA<ErrorFrame>()
-              .has((e) => e.code, 'code')
-              .equals('bad_auth'),
+          .it()
+            ..isA<ErrorFrame>().has('code', (e) => e.code).equals('bad_auth'),
         );
 
         // 3. Post-auth corrupt frame evicts peer with 1008 and logs error.
@@ -96,7 +92,7 @@ void main() {
         await pumpEventQueue();
         check(policyCode).equals(1008);
         check(registry.connectedClientCount).equals(0);
-        check(logs).isNotEmpty();
+        check(logs).isNotEmpty;
       },
     );
 
@@ -127,10 +123,10 @@ void main() {
         await pumpEventQueue();
 
         check(casterInbox).any(
-          (it) => it
-              .isA<ErrorFrame>()
-              .has((e) => e.code, 'code')
-              .equals('duplicate_session'),
+          .it()
+            ..isA<ErrorFrame>()
+                .has('code', (e) => e.code)
+                .equals('duplicate_session'),
         );
 
         // Connect two clients with pause/resume exercise on clientA.
@@ -169,10 +165,10 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 25));
         await pumpEventQueue();
         check(clientAInbox).any(
-          (it) => it
-              .isA<ErrorFrame>()
-              .has((e) => e.code, 'code')
-              .equals('unknown_session'),
+          .it()
+            ..isA<ErrorFrame>()
+                .has('code', (e) => e.code)
+                .equals('unknown_session'),
         );
 
         // Subscribe both clients to sess-edges, deliver initial snapshot, request keyframe (coalescing duplicate), then unsubscribe clientA.
@@ -229,10 +225,11 @@ void main() {
         );
         await pumpEventQueue();
         check(casterInbox).any(
-          (it) => it
-              .isA<ResizeFrame>()
-              .has((r) => (r.cols, r.rows), 'dims')
-              .equals((50, 15)),
+          .it()
+            ..isA<ResizeFrame>().has('dims', (r) => (r.cols, r.rows)).equals((
+              50,
+              15,
+            )),
         );
 
         // Caster emits snapshot at 60x20 -> updates directory dimensions!
@@ -262,7 +259,7 @@ void main() {
           ),
         );
         await pumpEventQueue();
-        check(registry.sessions).isEmpty();
+        check(registry.sessions).isEmpty;
       },
     );
 
@@ -309,7 +306,7 @@ void main() {
         await pumpEventQueue();
 
         check(registry.connectedClientCount).equals(0);
-        check(clientInbox.whereType<AuthAcceptedFrame>()).isEmpty();
+        check(clientInbox.whereType<AuthAcceptedFrame>()).isEmpty;
 
         closeBlocker.complete();
         await clientPipe.local.sink.close();
@@ -348,12 +345,12 @@ void main() {
           ),
         );
         await pumpEventQueue();
-        check(registry.sessions).isEmpty();
+        check(registry.sessions).isEmpty;
 
         casterCloseBlocker.complete();
         await casterPipe.local.sink.close();
         await pumpEventQueue();
-        check(registry.sessions).isEmpty();
+        check(registry.sessions).isEmpty;
       },
     );
 
@@ -477,7 +474,7 @@ void main() {
         await pumpEventQueue();
 
         final rxSnap = clientInbox.whereType<BufferSnapshotFrame>().single;
-        check(rxSnap.snapshot.modes.sgrPixelsMouse).isTrue();
+        check(rxSnap.snapshot.modes.sgrPixelsMouse).isTrue;
         check(rxSnap.snapshot.modes.kittyKeyboardFlags).equals(3);
         check(rxSnap.snapshot.kittyImages).isNotNull().length.equals(1);
         check(
@@ -771,7 +768,7 @@ void main() {
         check(
           syncedMsgs.whereType<KittyImageChunkFrame>().single.imageId,
         ).equals(55);
-        check(late2Msgs.whereType<KittyImageChunkFrame>()).isEmpty();
+        check(late2Msgs.whereType<KittyImageChunkFrame>()).isEmpty;
 
         // Synchronize late2 with snapshot seq=2 so awaitingKeyframe empties,
         // then pause syncedPipe and send >maxOutboundFrames chunks ->
@@ -804,11 +801,11 @@ void main() {
         await pumpEventQueue();
         syncedSub.resume();
         await pumpEventQueue();
-        check(casterInbox.whereType<RequestKeyframeFrame>()).isNotEmpty();
+        check(casterInbox.whereType<RequestKeyframeFrame>()).isNotEmpty;
         syncedMsgs.clear();
         casterPipe.local.sink.add(BufferFrameCodec.encode(validChunk));
         await pumpEventQueue();
-        check(syncedMsgs.whereType<KittyImageChunkFrame>()).isEmpty();
+        check(syncedMsgs.whereType<KittyImageChunkFrame>()).isEmpty;
 
         // Tampered trailing-byte 0x1B chunk evicts caster with 1008.
         final badChunkWire = Uint8List.fromList([

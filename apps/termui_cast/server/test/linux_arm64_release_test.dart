@@ -124,17 +124,17 @@ fi
 
 void _assertNoExpressionInterpolationInRunBlocks(String yaml) {
   final runBlocks = _extractYamlRunBlocks(yaml);
-  check(runBlocks.isNotEmpty).isTrue();
+  check(runBlocks.isNotEmpty).isTrue;
   for (final block in runBlocks) {
     check(
       block,
       because: 'run block must pass expressions via step-level env:',
-    ).not((it) => it.contains(r'${{'));
+    ).not(.it()..contains(r'${{'));
   }
 }
 
 Future<void> _verifyInstallerEndToEnd(File installerScript) async {
-  check(installerScript.existsSync()).isTrue();
+  check(installerScript.existsSync()).isTrue;
   if (Platform.isWindows) {
     markTestSkipped('POSIX bash installer test runs on Linux/macOS.');
     return;
@@ -219,7 +219,7 @@ Future<void> _verifyInstallerEndToEnd(File installerScript) async {
     '--releases-base-url',
     baseUrl,
   ]);
-  check(badVersionResult.exitCode).not((it) => it.equals(0));
+  check(badVersionResult.exitCode).not(.it()..equals(0));
 
   // 3. Rejects invalid hash in manifest JSON.
   currentManifest = manifestBody(hash: 'not-a-40-char-sha1');
@@ -229,7 +229,7 @@ Future<void> _verifyInstallerEndToEnd(File installerScript) async {
     '--releases-base-url',
     baseUrl,
   ]);
-  check(badHashResult.exitCode).not((it) => it.equals(0));
+  check(badHashResult.exitCode).not(.it()..equals(0));
 
   // 4. Rejects HEAD commit hash mismatch without creating <install-dir>/flutter.
   currentManifest = manifestBody();
@@ -247,10 +247,10 @@ Future<void> _verifyInstallerEndToEnd(File installerScript) async {
     '--hash',
     '0' * 40,
   ]);
-  check(badHeadResult.exitCode).not((it) => it.equals(0));
+  check(badHeadResult.exitCode).not(.it()..equals(0));
   check(
     Directory(p.join(badHeadInstallDir.path, 'flutter')).existsSync(),
-  ).isFalse();
+  ).isFalse;
 
   // 4b. Rejects non-HTTP(S) schemes and dash-prefixed curl flags.
   final fileSchemeResult = await Process.run('bash', [
@@ -259,7 +259,7 @@ Future<void> _verifyInstallerEndToEnd(File installerScript) async {
     '--releases-base-url',
     'file:///etc',
   ]);
-  check(fileSchemeResult.exitCode).not((it) => it.equals(0));
+  check(fileSchemeResult.exitCode).not(.it()..equals(0));
 
   final curlFlagResult = await Process.run('bash', [
     installerScript.path,
@@ -267,7 +267,7 @@ Future<void> _verifyInstallerEndToEnd(File installerScript) async {
     '--releases-base-url',
     '-K',
   ]);
-  check(curlFlagResult.exitCode).not((it) => it.equals(0));
+  check(curlFlagResult.exitCode).not(.it()..equals(0));
 
   // 4c. Cleans up moved <install-dir>/flutter and staging dirs if precache fails.
   final precacheFailDir = Directory(p.join(sandbox.path, 'precache_fail'));
@@ -284,16 +284,16 @@ Future<void> _verifyInstallerEndToEnd(File installerScript) async {
     ],
     environment: const {'MOCK_FLUTTER_FAIL_PRECACHE': '1'},
   );
-  check(precacheFailResult.exitCode).not((it) => it.equals(0));
+  check(precacheFailResult.exitCode).not(.it()..equals(0));
   check(
     Directory(p.join(precacheFailDir.path, 'flutter')).existsSync(),
-  ).isFalse();
+  ).isFalse;
   final leftoverStageDirs = [
     if (precacheFailDir.existsSync())
       for (final entity in precacheFailDir.listSync())
         if (p.basename(entity.path).startsWith('.flutter-stage.')) entity.path,
   ];
-  check(leftoverStageDirs).isEmpty();
+  check(leftoverStageDirs).isEmpty;
 
   // 5. Full shallow clone installs <install-dir>/flutter on local stable branch
   //    and runs precache --linux without invoking flutter config.
@@ -314,7 +314,7 @@ Future<void> _verifyInstallerEndToEnd(File installerScript) async {
 
   final flutterDir = Directory(p.join(installDir.path, 'flutter'));
   final installedFlutter = File(p.join(flutterDir.path, 'bin', 'flutter'));
-  check(installedFlutter.existsSync()).isTrue();
+  check(installedFlutter.existsSync()).isTrue;
 
   final branchResult = await Process.run('git', [
     '-C',
@@ -330,10 +330,10 @@ Future<void> _verifyInstallerEndToEnd(File installerScript) async {
   check((branchResult.stdout as String).trim()).equals('stable');
 
   final logFile = File(p.join(flutterDir.path, 'invocations.log'));
-  check(logFile.existsSync()).isTrue();
+  check(logFile.existsSync()).isTrue;
   final invocations = logFile.readAsStringSync();
   check(invocations).contains('precache --linux');
-  check(invocations).not((it) => it.contains('config'));
+  check(invocations).not(.it()..contains('config'));
 }
 
 void main() {
@@ -375,8 +375,8 @@ void main() {
           _linuxArm64MatrixRe.hasMatch(yaml),
           because:
               'release-fterm.yml must enable linux-arm64 on ubuntu-24.04-arm with build_desktop: true',
-        ).isTrue();
-        check(yaml).not((it) => it.contains('continue-on-error'));
+        ).isTrue;
+        check(yaml).not(.it()..contains('continue-on-error'));
         _assertNoExpressionInterpolationInRunBlocks(yaml);
 
         // Dedicated composite action for linux-arm64 Flutter SDK setup.
@@ -385,12 +385,12 @@ void main() {
         check(yaml).contains("matrix.target != 'linux-arm64'");
 
         // No hardcoded x64 paths in Linux desktop packaging.
-        check(yaml).not(
-          (it) => it.contains('cache/artifacts/engine/linux-x64/impellerc'),
-        );
         check(
           yaml,
-        ).not((it) => it.contains('apps/fterm/build/linux/x64/release/bundle'));
+        ).not(.it()..contains('cache/artifacts/engine/linux-x64/impellerc'));
+        check(
+          yaml,
+        ).not(.it()..contains('apps/fterm/build/linux/x64/release/bundle'));
         check(yaml).contains(r'cache/artifacts/engine/${TARGET}/impellerc');
         check(
           yaml,
@@ -412,12 +412,12 @@ void main() {
         check(yaml).contains(r'\(NEEDED\)');
         check(yaml).contains('libvorbisfile');
         check(yaml).not(
-          (it) => it.contains(
+          .it()..contains(
             'if [ "\$TARGET" = "linux-arm64" ]; then\n'
             '                for audio_so in "\${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so"',
           ),
         );
-        check(yaml).not((it) => it.contains('libvorbisenc'));
+        check(yaml).not(.it()..contains('libvorbisenc'));
         check(yaml).contains('matched + 0 == 0');
         check(yaml).contains(r'"${LINUX_BUNDLE}/lib"/*.so');
         check(yaml).contains('file -b');
@@ -463,7 +463,7 @@ jobs:
     test(
       'setup-flutter-linux-arm64 composite action is pinned, hardened, and keys cache on installer script hash',
       () {
-        check(setupActionFile.existsSync()).isTrue();
+        check(setupActionFile.existsSync()).isTrue;
         final actionYaml = setupActionFile.readAsStringSync();
 
         // Pinned actions/cache SHA, installer hash in cache key, and env exports.
@@ -532,10 +532,8 @@ jobs:
           audioCmake,
         ).contains(r'target_include_directories(${PLUGIN_NAME} SYSTEM PRIVATE');
         check(audioCmake).contains('NO_XIPH_LIBS');
-        check(audioCmake).not((it) => it.contains(r'ENV{NO_XIPH_LIBS}'));
-        check(
-          audioCmake,
-        ).not((it) => it.contains(r'ENV{TRY_SYSTEM_LIBS_FIRST}'));
+        check(audioCmake).not(.it()..contains(r'ENV{NO_XIPH_LIBS}'));
+        check(audioCmake).not(.it()..contains(r'ENV{TRY_SYSTEM_LIBS_FIRST}'));
 
         final ftermCmake = ftermLinuxCmakeFile.readAsStringSync();
         check(ftermCmake).contains(r'set(CMAKE_INSTALL_RPATH "$ORIGIN/lib")');

@@ -57,10 +57,10 @@ clients:
         check(bobMatch!.label).equals('bob-linux');
         check(bobMatch.fingerprint).equals(_fingerprint8(bobSecret));
 
-        check(auth.authenticate(.caster, viewerSecret)).isNull();
+        check(auth.authenticate(.caster, viewerSecret)).isNull;
         check(
           auth.authenticate(.client, viewerSecret),
-        ).isNotNull().has((m) => m.label, 'label').equals('john-laptop');
+        ).isNotNull().has('label', (m) => m.label).equals('john-laptop');
 
         // Explicit empty sections and omitted sections fail closed (DenyAllRolePolicy).
         final emptyMaps = TokensFileParser.parse('''
@@ -69,8 +69,8 @@ clients: {}
 ''', trustProxyClientAuth: false);
         check(emptyMaps.policyFor(.caster)).isA<DenyAllRolePolicy>();
         check(emptyMaps.policyFor(.client)).isA<DenyAllRolePolicy>();
-        check(emptyMaps.authenticate(.caster, '')).isNull();
-        check(emptyMaps.authenticate(.client, '')).isNull();
+        check(emptyMaps.authenticate(.caster, '')).isNull;
+        check(emptyMaps.authenticate(.client, '')).isNull;
 
         final omittedSections = TokensFileParser.parse(
           '{}',
@@ -197,10 +197,10 @@ casters:
               syntaxWithSecret,
               trustProxyClientAuth: false,
             ),
-          ).throws<FormatException>().has((e) => e.toString(), 'toString')
+          ).throws<FormatException>().has('toString', (e) => e.toString())
           ..contains('Invalid YAML syntax in tokens file at line 4')
-          ..not((m) => m.contains('plaintext-secret-do-not-leak'))
-          ..not((m) => m.contains('[unclosed'));
+          ..not(.it()..contains('plaintext-secret-do-not-leak'))
+          ..not(.it()..contains('[unclosed'));
 
         const tagWithSecret = '''
 casters:
@@ -211,9 +211,9 @@ casters:
               tagWithSecret,
               trustProxyClientAuth: false,
             ),
-          ).throws<FormatException>().has((e) => e.toString(), 'toString')
+          ).throws<FormatException>().has('toString', (e) => e.toString())
           ..contains('Invalid YAML syntax in tokens file')
-          ..not((m) => m.contains('unquoted-secret-tag'));
+          ..not(.it()..contains('unquoted-secret-tag'));
 
         const singleBangTag = '''
 casters:
@@ -226,8 +226,8 @@ casters:
               ),
             )
             .throws<FormatException>()
-            .has((e) => e.toString(), 'toString')
-            .not((m) => m.contains('single-bang-secret'));
+            .has('toString', (e) => e.toString())
+            .not(.it()..contains('single-bang-secret'));
 
         const duplicateYamlKey = '''
 casters:
@@ -239,10 +239,10 @@ casters:
               duplicateYamlKey,
               trustProxyClientAuth: false,
             ),
-          ).throws<FormatException>().has((e) => e.toString(), 'toString')
+          ).throws<FormatException>().has('toString', (e) => e.toString())
           ..contains('Invalid YAML syntax in tokens file')
-          ..not((m) => m.contains('secret-one'))
-          ..not((m) => m.contains('secret-two'));
+          ..not(.it()..contains('secret-one'))
+          ..not(.it()..contains('secret-two'));
       },
     );
 
@@ -256,7 +256,7 @@ casters:
 
         check(
           checkTokensFilePermissions(p.join(dir.path, 'missing.yaml')),
-        ).isNull();
+        ).isNull;
 
         final chmod644 = await Process.run('chmod', ['644', file.path]);
         check(chmod644.exitCode).equals(0);
@@ -271,11 +271,11 @@ casters:
 
         final chmod700 = await Process.run('chmod', ['700', file.path]);
         check(chmod700.exitCode).equals(0);
-        check(checkTokensFilePermissions(file.path)).isNull();
+        check(checkTokensFilePermissions(file.path)).isNull;
 
         final chmod600 = await Process.run('chmod', ['600', file.path]);
         check(chmod600.exitCode).equals(0);
-        check(checkTokensFilePermissions(file.path)).isNull();
+        check(checkTokensFilePermissions(file.path)).isNull;
       },
       testOn: 'posix',
     );
@@ -319,15 +319,15 @@ casters:
         await File(tokensPath).writeAsString('casters:\n  b: tok-b\n');
         final second = watcher.reloadNow();
         releaseFirstRead.complete();
-        check(await first).isTrue();
-        check(await second).isTrue();
+        check(await first).isTrue;
+        check(await second).isTrue;
         check(reloaded.length).equals(2);
-        check(reloaded.last.verify(.caster, 'tok-b')).isTrue();
-        check(reloaded.last.verify(.caster, 'tok-a')).isFalse();
+        check(reloaded.last.verify(.caster, 'tok-b')).isTrue;
+        check(reloaded.last.verify(.caster, 'tok-a')).isFalse;
 
         signals.addError(StateError('signal failure'));
         await pumpEventQueue();
-        check(errors).any((e) => e.isA<StateError>());
+        check(errors).any(.it()..isA<StateError>());
 
         // Calling close() while a reload is in flight waits for completion cleanly.
         final thirdStarted = Completer<void>();
@@ -348,7 +348,7 @@ casters:
         releaseThird.complete();
         await closing;
         check(reloaded.length).equals(2);
-        check(await watcher2.reloadNow()).isFalse();
+        check(await watcher2.reloadNow()).isFalse;
       },
     );
 
@@ -392,9 +392,9 @@ casters:
         final third = watcher.reloadNow();
 
         releaseFirstRead.complete();
-        check(await first).isTrue();
-        check(await second).isFalse();
-        check(await third).isFalse();
+        check(await first).isTrue;
+        check(await second).isFalse;
+        check(await third).isFalse;
         check(readCount).equals(2);
         check(reloaded.length).equals(1);
         check(errors.length).equals(1);
@@ -441,20 +441,20 @@ casters:
           )..start();
           addTearDown(watcher.close);
 
-          check(await watcher.reloadNow()).isTrue();
+          check(await watcher.reloadNow()).isTrue;
           await pumpEventQueue();
           check(because: 'hops=$hops', queuedReload).isNotNull();
-          check(because: 'hops=$hops', await queuedReload!).isTrue();
+          check(because: 'hops=$hops', await queuedReload!).isTrue;
           check(because: 'hops=$hops', readCount).equals(2);
           check(because: 'hops=$hops', reloaded.length).equals(2);
           check(
             because: 'hops=$hops',
             reloaded.last.verify(.caster, 'tok-b'),
-          ).isTrue();
+          ).isTrue;
           check(
             because: 'hops=$hops',
             reloaded.last.verify(.caster, 'tok-a'),
-          ).isFalse();
+          ).isFalse;
         }
       },
     );
@@ -493,14 +493,14 @@ casters:
         // Directory watch must have been cancelled on failed start().
         await _atomicWrite(tokensPath, 'casters:\n  b: tok-b\n');
         await Future<void>.delayed(const Duration(milliseconds: 80));
-        check(reloaded).isEmpty();
+        check(reloaded).isEmpty;
 
         // _started must have been reset so a retry succeeds.
         watcher.start();
         signalController.add(null);
         await secondReloaded.future.timeout(const Duration(seconds: 3));
         check(reloaded.length).equals(1);
-        check(reloaded.single.verify(.caster, 'tok-b')).isTrue();
+        check(reloaded.single.verify(.caster, 'tok-b')).isTrue;
       },
     );
 
@@ -532,13 +532,13 @@ casters:
         final close2 = watcher.close().whenComplete(() => secondDone = true);
 
         await pumpEventQueue();
-        check(firstDone).isFalse();
-        check(secondDone).isFalse();
+        check(firstDone).isFalse;
+        check(secondDone).isFalse;
 
         releaseOnReload.complete();
         await Future.wait([close1, close2]);
-        check(firstDone).isTrue();
-        check(secondDone).isTrue();
+        check(firstDone).isTrue;
+        check(secondDone).isTrue;
       },
     );
   });
@@ -553,10 +553,10 @@ casters:
           currentDirectory: Directory.systemTemp,
         )!;
         check(loopback.tokensFilePath).equals('/etc/cast/tokens.yaml');
-        check(loopback.casterToken).isNull();
-        check(loopback.clientToken).isNull();
-        check(loopback.autoGeneratedCasterToken).isFalse();
-        check(loopback.autoGeneratedClientToken).isFalse();
+        check(loopback.casterToken).isNull;
+        check(loopback.clientToken).isNull;
+        check(loopback.autoGeneratedCasterToken).isFalse;
+        check(loopback.autoGeneratedClientToken).isFalse;
 
         final lan = ServerConfig.fromArgs(
           const ['--host=0.0.0.0'],
@@ -577,7 +577,7 @@ casters:
           environment: const {},
           currentDirectory: Directory.systemTemp,
         )!;
-        check(proxyCombined.trustProxyClientAuth).isTrue();
+        check(proxyCombined.trustProxyClientAuth).isTrue;
         check(proxyCombined.tokensFilePath).equals('/etc/cast/tokens.yaml');
 
         // Conflicting CLI flags and env vars are rejected.
@@ -645,7 +645,7 @@ casters:
           environment: {'HOME': tempDir.path},
           currentDirectory: tempDir,
         )!;
-        check(p.equals(fromCli.tokensFilePath!, tokensFile.path)).isTrue();
+        check(p.equals(fromCli.tokensFilePath!, tokensFile.path)).isTrue;
 
         final fromEnv = ServerConfig.fromArgs(
           const [],
@@ -655,7 +655,7 @@ casters:
           },
           currentDirectory: tempDir,
         )!;
-        check(p.equals(fromEnv.tokensFilePath!, tokensFile.path)).isTrue();
+        check(p.equals(fromEnv.tokensFilePath!, tokensFile.path)).isTrue;
 
         final noHome = ServerConfig.fromArgs(
           const ['--tokens-file=~/cfg/tokens.yaml'],
@@ -750,7 +750,7 @@ casters:
           ),
         );
         await pumpEventQueue();
-        check(logs).isEmpty();
+        check(logs).isEmpty;
 
         // 2. Authenticated caster and client emit Connected with label + sha256:<8hex>.
         final casterCtrl = StreamChannelController<Uint8List>();
@@ -789,12 +789,12 @@ casters:
         await pumpEventQueue();
 
         check(logs).any(
-          (it) => it.equals(
+          .it()..equals(
             'Connected caster "studio-box" (${_fingerprint8(casterSecret)})',
           ),
         );
         check(logs).any(
-          (it) => it.equals(
+          .it()..equals(
             'Connected client "john-laptop" (${_fingerprint8(johnSecret)})',
           ),
         );
@@ -834,7 +834,7 @@ casters:
         check(casterCloseReason).equals('Token revoked');
         check(clientCloseCode).equals(1008);
         // Session detached immediately with zero grace window.
-        check(registry.sessions).isEmpty();
+        check(registry.sessions).isEmpty;
 
         // Pending peer authenticating with old secret now fails against live authenticator.
         pendingPeer.local.sink.add(
@@ -850,16 +850,16 @@ casters:
         await pumpEventQueue();
 
         check(logs).any(
-          (it) => it.equals(
+          .it()..equals(
             'Revoked caster "studio-box" (${_fingerprint8(casterSecret)}): token removed or rotated',
           ),
         );
         check(logs).any(
-          (it) => it.equals(
+          .it()..equals(
             'Revoked client "john-laptop" (${_fingerprint8(johnSecret)}): token removed or rotated',
           ),
         );
-        check(logs.where((line) => line.startsWith('Disconnected '))).isEmpty();
+        check(logs.where((line) => line.startsWith('Disconnected '))).isEmpty;
 
         // 5. Single-token default label & unrestricted peer logging + normal disconnect log.
         final singleHandler = WsRelayHandler(
@@ -885,12 +885,9 @@ casters:
         await pumpEventQueue();
 
         check(logs).any(
-          (it) =>
-              it.equals('Connected caster (${_fingerprint8(defaultSecret)})'),
+          .it()..equals('Connected caster (${_fingerprint8(defaultSecret)})'),
         );
-        check(
-          logs,
-        ).any((it) => it.equals('Connected client (unauthenticated)'));
+        check(logs).any(.it()..equals('Connected client (unauthenticated)'));
 
         await defCaster.local.sink.close();
         await unauthClient.local.sink.close();
@@ -907,9 +904,9 @@ casters:
 
         // Raw secrets must never appear in any log line.
         for (final line in logs) {
-          check(line).not((it) => it.contains(johnSecret));
-          check(line).not((it) => it.contains(casterSecret));
-          check(line).not((it) => it.contains(defaultSecret));
+          check(line).not(.it()..contains(johnSecret));
+          check(line).not(.it()..contains(casterSecret));
+          check(line).not(.it()..contains(defaultSecret));
         }
       },
     );
@@ -991,7 +988,7 @@ casters:
           ),
         );
         check(evicted).equals(2);
-        check(registry.sessions).isEmpty();
+        check(registry.sessions).isEmpty;
         await Future.wait([
           casterSinkClosed.future,
           clientSinkClosed.future,
@@ -1138,8 +1135,8 @@ clients:
           c2Authed.future,
           v1Authed.future,
         ]).timeout(const Duration(seconds: 3));
-        check(c2Inbox).any((m) => m.isA<AuthAcceptedFrame>());
-        check(v1Inbox).any((m) => m.isA<AuthAcceptedFrame>());
+        check(c2Inbox).any(.it()..isA<AuthAcceptedFrame>());
+        check(v1Inbox).any(.it()..isA<AuthAcceptedFrame>());
 
         // Register session on c1 so we observe immediate removal on eviction.
         c1.sink.add(
@@ -1169,9 +1166,9 @@ clients:
           c2Done.future,
         ]).timeout(const Duration(seconds: 3));
         await pumpEventQueue();
-        check(v1Done.isCompleted).isFalse();
-        check(server.registry.sessions).isEmpty();
-        check(logs).any((l) => l.contains('Reloaded tokens file'));
+        check(v1Done.isCompleted).isFalse;
+        check(server.registry.sessions).isEmpty;
+        check(logs).any(.it()..contains('Reloaded tokens file'));
 
         // Old c1 token is now rejected, new c2Rotated token succeeds.
         final oldC1 = await connectCastWebSocket(server.casterUri);
@@ -1190,10 +1187,10 @@ clients:
         );
         await oldC1Done.future.timeout(const Duration(seconds: 2));
         check(oldC1Frames).any(
-          (m) => m
-              .isA<ErrorFrame>()
-              .has((e) => e.code, 'code')
-              .equals('auth_failed'),
+          .it()
+            ..isA<ErrorFrame>()
+                .has('code', (e) => e.code)
+                .equals('auth_failed'),
         );
 
         final newC2 = await connectCastWebSocket(server.casterUri);
@@ -1215,16 +1212,16 @@ clients:
           ),
         );
         await newC2Authed.future.timeout(const Duration(seconds: 3));
-        check(newC2Frames).any((m) => m.isA<AuthAcceptedFrame>());
+        check(newC2Frames).any(.it()..isA<AuthAcceptedFrame>());
 
         // 2. Malformed edit keeps last-good authenticator active without kicking newC2 or v1.
         await _atomicWrite(tokensPath, 'casters: [bad');
         reloadTrigger.add(null);
         await pumpEventQueue();
-        check(await server.reloadTokensFile()).isFalse();
-        check(logs).any((l) => l.contains('keeping previous active tokens'));
-        check(v1Done.isCompleted).isFalse();
-        check(newC2Done.isCompleted).isFalse();
+        check(await server.reloadTokensFile()).isFalse;
+        check(logs).any(.it()..contains('keeping previous active tokens'));
+        check(v1Done.isCompleted).isFalse;
+        check(newC2Done.isCompleted).isFalse;
 
         // 3. Explicit empty casters: {} fails closed and evicts newC2, while v1 remains.
         await _atomicWrite(tokensPath, '''
@@ -1232,12 +1229,12 @@ casters: {}
 clients:
   v1: $client1Secret
 ''');
-        check(await server.reloadTokensFile()).isTrue();
+        check(await server.reloadTokensFile()).isTrue;
         await newC2Done.future.timeout(const Duration(seconds: 3));
         check(
           server.handler.authenticator.policyFor(.caster),
         ).isA<DenyAllRolePolicy>();
-        check(v1Done.isCompleted).isFalse();
+        check(v1Done.isCompleted).isFalse;
       },
     );
 
@@ -1390,7 +1387,7 @@ casters:
           casterAuthed.future,
           clientAuthed.future,
         ]).timeout(const Duration(seconds: 3));
-        check(clientInbox).any((m) => m.isA<AuthAcceptedFrame>());
+        check(clientInbox).any(.it()..isA<AuthAcceptedFrame>());
 
         // Reload with a different caster token -> caster evicted, proxy client stays alive!
         await _atomicWrite(tokensPath, '''
@@ -1400,7 +1397,7 @@ casters:
         reloadSignal.add(null);
         await casterDone.future.timeout(const Duration(seconds: 2));
         await pumpEventQueue();
-        check(clientDone.isCompleted).isFalse();
+        check(clientDone.isCompleted).isFalse;
       },
     );
 
@@ -1426,7 +1423,7 @@ casters:
         check(startupErr1.toString()).contains('Invalid YAML syntax');
         check(
           startupErr1.toString(),
-        ).not((s) => s.contains('startup-secret-plaintext'));
+        ).not(.it()..contains('startup-secret-plaintext'));
 
         await File(tokensPath).writeAsString('''
 casters:
@@ -1443,7 +1440,7 @@ casters:
         check(startupErr2.toString()).contains('Invalid YAML syntax');
         check(
           startupErr2.toString(),
-        ).not((s) => s.contains('startup-secret-tag'));
+        ).not(.it()..contains('startup-secret-tag'));
 
         // 2. Live reload syntax error and !tag never appear in CastServer logs.
         await File(tokensPath).writeAsString('casters:\n  a: initial-secret\n');
@@ -1463,26 +1460,26 @@ casters:
   a: reload-secret-plaintext
   b: [unclosed
 ''');
-        check(await server.reloadTokensFile()).isFalse();
+        check(await server.reloadTokensFile()).isFalse;
 
         await File(tokensPath).writeAsString('''
 casters:
   a: !!reload-secret-tag
 ''');
-        check(await server.reloadTokensFile()).isFalse();
+        check(await server.reloadTokensFile()).isFalse;
 
         await File(tokensPath).writeAsString('''
 casters:
   a: !reload-single-bang-secret
 ''');
-        check(await server.reloadTokensFile()).isFalse();
+        check(await server.reloadTokensFile()).isFalse;
 
-        check(logs).any((l) => l.contains('Failed to reload tokens file'));
+        check(logs).any(.it()..contains('Failed to reload tokens file'));
         for (final line in logs) {
-          check(line).not((l) => l.contains('reload-secret-plaintext'));
-          check(line).not((l) => l.contains('reload-secret-tag'));
-          check(line).not((l) => l.contains('reload-single-bang-secret'));
-          check(line).not((l) => l.contains('[unclosed'));
+          check(line).not(.it()..contains('reload-secret-plaintext'));
+          check(line).not(.it()..contains('reload-secret-tag'));
+          check(line).not(.it()..contains('reload-single-bang-secret'));
+          check(line).not(.it()..contains('[unclosed'));
         }
       },
     );
@@ -1613,7 +1610,7 @@ clients:
         await casterDone.future.timeout(const Duration(seconds: 3));
         check(casterWs.closeCode).equals(1008);
         check(casterWs.closeReason).equals('Token revoked');
-        check(clientDone.isCompleted).isFalse();
+        check(clientDone.isCompleted).isFalse;
         check(
           server.handler.authenticator.policyFor(.caster),
         ).isA<DenyAllRolePolicy>();
@@ -1635,10 +1632,10 @@ clients:
         );
         await reconnectDone.future.timeout(const Duration(seconds: 2));
         check(reconnectFrames).any(
-          (m) => m
-              .isA<ErrorFrame>()
-              .has((e) => e.code, 'code')
-              .equals('auth_failed'),
+          .it()
+            ..isA<ErrorFrame>()
+                .has('code', (e) => e.code)
+                .equals('auth_failed'),
         );
       },
     );
@@ -1867,7 +1864,7 @@ casters:
           server.close(),
         ).throws<ParallelWaitError<List<void>, List<AsyncError?>>>();
         await casterDone.future.timeout(const Duration(seconds: 2));
-        check(server.registry.sessions).isEmpty();
+        check(server.registry.sessions).isEmpty;
 
         final rebindMain = await ServerSocket.bind(
           InternetAddress.loopbackIPv4,

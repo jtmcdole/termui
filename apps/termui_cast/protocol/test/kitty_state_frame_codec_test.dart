@@ -150,13 +150,13 @@ void main() {
               wire,
               expectedSession: sessionId,
             ),
-          ).isTrue();
+          ).isTrue;
           check(
             BufferFrameCodec.inspectRelayKittyStateFrame(
               wire,
               expectedSession: otherSession,
             ),
-          ).isFalse();
+          ).isFalse;
 
           final decoded = BufferFrameCodec.decode(wire) as KittyStateFrame;
           check(decoded.sessionId).equals(sessionId);
@@ -205,7 +205,7 @@ void main() {
             wire,
             expectedSession: sessionId,
           ),
-        ).isTrue();
+        ).isTrue;
         final decoded = BufferFrameCodec.decode(wire) as KittyStateFrame;
         final decodedChunk = decoded.payload as CastKittyAnimationFrameChunk;
         check(decodedChunk).equals(payload);
@@ -246,26 +246,26 @@ void main() {
           v9Wire,
           expectedSession: sessionId,
         ),
-      ).isFalse();
+      ).isFalse;
       check(
         BufferFrameCodec.inspectRelayKittyStateFrame(
           wire,
           expectedSession: sessionId,
           expectedProtocolVersion: 9,
         ),
-      ).isFalse();
+      ).isFalse;
       check(
         BufferFrameCodec.inspectRelayKittyStateFrame(
           Uint8List(1),
           expectedSession: sessionId,
         ),
-      ).isFalse();
+      ).isFalse;
       check(
         BufferFrameCodec.inspectRelayKittyStateFrame(
           BufferFrameCodec.encode(const BellFrame(sessionId: sessionId)),
           expectedSession: sessionId,
         ),
-      ).isFalse();
+      ).isFalse;
     });
 
     test(
@@ -289,14 +289,14 @@ void main() {
             expectedSession: sessionId,
             expectedProtocolVersion: null,
           ),
-        ).isTrue();
+        ).isTrue;
         check(
           BufferFrameCodec.inspectRelayKittyStateFrame(
             v9Wire,
             expectedSession: sessionId,
             expectedProtocolVersion: null,
           ),
-        ).isFalse();
+        ).isFalse;
 
         // Explicit floor version accepts matching frames and rejects lower ones.
         check(
@@ -305,14 +305,14 @@ void main() {
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.kittyStateProtocolVersion,
           ),
-        ).isTrue();
+        ).isTrue;
         check(
           BufferFrameCodec.inspectRelayKittyStateFrame(
             v9Wire,
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.kittyStateProtocolVersion,
           ),
-        ).isFalse();
+        ).isFalse;
 
         // Explicit protocolVersion mismatch rejects v10 frame when v11 expected.
         check(
@@ -321,14 +321,14 @@ void main() {
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.protocolVersion,
           ),
-        ).isFalse();
+        ).isFalse;
         check(
           BufferFrameCodec.inspectRelayKittyStateFrame(
             v9Wire,
             expectedSession: sessionId,
             expectedProtocolVersion: 9,
           ),
-        ).isFalse();
+        ).isFalse;
       },
     );
 
@@ -346,7 +346,7 @@ void main() {
         final withTrailing = Uint8List.fromList([...clearWire, 0xFF]);
         check(() => BufferFrameCodec.decode(withTrailing))
             .throws<CorruptSessionFrameException>()
-            .has((e) => e.sessionId, 'sessionId')
+            .has('sessionId', (e) => e.sessionId)
             .equals(sessionId);
         check(
           () => BufferFrameCodec.inspectRelayKittyStateFrame(
@@ -797,20 +797,20 @@ void main() {
         chunkCount: 1,
         data: Uint8List.fromList([1, 2, 3, 5]),
       );
-      check(a).not((it) => it.equals(b));
+      check(a).not(.it()..equals(b));
       check(
         const CastKittyPlacementUpsert(
           placements: [KittyPlacement(imageId: 1, cols: 1, rows: 1)],
         ),
       ).not(
-        (it) => it.equals(
+        .it()..equals(
           const CastKittyPlacementUpsert(
             placements: [KittyPlacement(imageId: 2, cols: 1, rows: 1)],
           ),
         ),
       );
       check(const CastKittyPlacementRemove(clearAll: true)).not(
-        (it) => it.equals(
+        .it()..equals(
           const CastKittyPlacementRemove(
             removals: [(imageId: 1, placementId: null)],
           ),

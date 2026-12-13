@@ -155,7 +155,6 @@ final class CasterConnectionMachine {
   bool _revisionReconnectRequested = false;
   String? _connectedRevision;
   String? _deferredNewRevision;
-  Timer? _authTimer;
   Timer? _reconnectTimer;
   Timer? _revisionTimer;
   HttpClient? _activeRevisionProbeClient;
@@ -265,7 +264,11 @@ final class CasterConnectionMachine {
   _buildConnectingState() => .composite(
     id: .connecting,
     entry: _enterConnecting,
-    exit: _exitConnecting,
+    after: [
+      if (_onAuthTimeout case final onAuthTimeout?
+          when _authTimeout > Duration.zero)
+        .to(duration: _authTimeout, action: () => onAuthTimeout(_connectEpoch)),
+    ],
     on: {
       .connected: .to(target: .streaming),
       .connectionFailed: .to(
@@ -350,7 +353,7 @@ final class CasterConnectionMachine {
       ),
       .choice(
         id: .revisionProbeChoice,
-        options: [
+        transitions: [
           .to(
             target: .revisionIdle,
             guard: _isFirstBaselineProbe,
@@ -508,19 +511,7 @@ final class CasterConnectionMachine {
   void _enterConnecting() {
     _activeLeaf = .connecting;
     final epoch = ++_connectEpoch;
-    final onAuthTimeout = _onAuthTimeout;
-    if (onAuthTimeout != null && _authTimeout > Duration.zero) {
-      _authTimer = Timer(_authTimeout, () {
-        _authTimer = null;
-        if (_terminated || _isDraining || _connectEpoch != epoch) return;
-        onAuthTimeout(epoch);
-      });
-    }
     _onConnectAttempt?.call(epoch);
-  }
-
-  void _exitConnecting() {
-    _cancelAuthTimer();
   }
 
   void _enterStreaming() {
@@ -738,11 +729,6 @@ final class CasterConnectionMachine {
     _deferredNewRevision = null;
   }
 
-  void _cancelAuthTimer() {
-    _authTimer?.cancel();
-    _authTimer = null;
-  }
-
   void _cancelReconnectTimer() {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
@@ -754,7 +740,6 @@ final class CasterConnectionMachine {
   }
 
   void _cancelAllTimersAndProbes() {
-    _cancelAuthTimer();
     _cancelReconnectTimer();
     _cancelRevisionTimer();
     _probeGeneration++;

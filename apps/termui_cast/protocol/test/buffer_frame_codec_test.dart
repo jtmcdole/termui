@@ -246,7 +246,7 @@ void main() {
             wire,
             expectedSession: const SessionId('other'),
           ),
-        ).isNull();
+        ).isNull;
 
         final decoded =
             (BufferFrameCodec.decode(wire) as BufferDeltaFrame).delta;
@@ -257,7 +257,7 @@ void main() {
           currentSeq: 9,
           delta: decoded,
         );
-        check(wrongSeq).isFalse();
+        check(wrongSeq).isFalse;
         check(clientBuffer.getCharacter(1, 0)).equals('b');
 
         // Reject mismatched dimensions without mutating clientBuffer.
@@ -267,7 +267,7 @@ void main() {
           currentSeq: 10,
           delta: decoded,
         );
-        check(wrongDims).isFalse();
+        check(wrongDims).isFalse;
 
         // Apply cleanly when (baseSeq, cols, rows) match.
         final applied = BufferFrameCodec.applyDelta(
@@ -275,7 +275,7 @@ void main() {
           currentSeq: 10,
           delta: decoded,
         );
-        check(applied).isTrue();
+        check(applied).isTrue;
         check(clientBuffer.getCharacter(0, 0)).equals('a');
         check(clientBuffer.getCharacter(1, 0)).equals('X');
         check(clientBuffer.getCharacter(2, 0)).equals('Y');
@@ -387,14 +387,14 @@ void main() {
       ).throws<ProtocolFormatException>();
 
       // Control characters, whitespace, path separators, or '..' in SessionId are invalid.
-      check(const SessionId('bad\x1b]2;pwn\x07').isValid).isFalse();
-      check(const SessionId('bad space').isValid).isFalse();
-      check(const SessionId('.').isValid).isFalse();
-      check(const SessionId('..').isValid).isFalse();
-      check(const SessionId('a..b').isValid).isFalse();
-      check(const SessionId('../escape').isValid).isFalse();
-      check(const SessionId('dir/sess').isValid).isFalse();
-      check(const SessionId(r'dir\sess').isValid).isFalse();
+      check(const SessionId('bad\x1b]2;pwn\x07').isValid).isFalse;
+      check(const SessionId('bad space').isValid).isFalse;
+      check(const SessionId('.').isValid).isFalse;
+      check(const SessionId('..').isValid).isFalse;
+      check(const SessionId('a..b').isValid).isFalse;
+      check(const SessionId('../escape').isValid).isFalse;
+      check(const SessionId('dir/sess').isValid).isFalse;
+      check(const SessionId(r'dir\sess').isValid).isFalse;
 
       // InputFrame > 64 KiB (maxInputBytes) is rejected on encode and decode.
       check(
@@ -404,7 +404,7 @@ void main() {
             data: Uint8List(BufferFrameCodec.maxInputBytes),
           ),
         ),
-      ).isNotEmpty();
+      ).isNotEmpty;
       check(
         () => BufferFrameCodec.encode(
           InputFrame(
@@ -522,7 +522,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('must precede seq');
 
         Uint8List craftRawDelta({
@@ -562,7 +562,7 @@ void main() {
         );
         check(() => BufferFrameCodec.decode(eqSeqDelta))
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('must precede seq');
         check(
               () => BufferFrameCodec.inspectRelayBufferFrame(
@@ -571,7 +571,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('must precede seq');
 
         // Crafted delta with runCount > totalCells (runCount=3 on 2x1 grid).
@@ -584,7 +584,7 @@ void main() {
         );
         check(() => BufferFrameCodec.decode(excessRunCountDelta))
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Delta runCount 3 > 2');
         check(
               () => BufferFrameCodec.inspectRelayBufferFrame(
@@ -593,7 +593,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Delta runCount 3 > 2');
 
         // Crafted delta with out-of-bounds CellRun (startIndex=2, len=1 on 2x1 grid).
@@ -612,7 +612,7 @@ void main() {
         );
         check(() => BufferFrameCodec.decode(oobRunDelta))
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid or overlapping CellRun');
         check(
               () => BufferFrameCodec.inspectRelayBufferFrame(
@@ -621,7 +621,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid or overlapping CellRun');
 
         // Crafted delta with overlapping CellRuns (run0: 0..2, run1: 1..2).
@@ -641,7 +641,7 @@ void main() {
         );
         check(() => BufferFrameCodec.decode(overlapRunDelta))
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid or overlapping CellRun');
         check(
               () => BufferFrameCodec.inspectRelayBufferFrame(
@@ -650,7 +650,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid or overlapping CellRun');
       },
     );
@@ -671,7 +671,7 @@ void main() {
         ]);
         check(() => BufferFrameCodec.decode(badAuthString))
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid UTF-8 payload');
 
         // 2. Single-byte >= 0x80 grapheme (lenMarker = 1, byte = 0xFF) in 1x1 snapshot.
@@ -691,7 +691,7 @@ void main() {
         final singleHighBytes = singleHighByteSnap.takeBytes();
         check(() => BufferFrameCodec.decode(singleHighBytes))
             .throws<CorruptSessionFrameException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid single-byte grapheme');
         check(
               () => BufferFrameCodec.inspectRelayBufferFrame(
@@ -700,7 +700,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid single-byte grapheme');
 
         // 3. Multi-byte invalid UTF-8 grapheme (lenMarker = 2, [0xFF, 0xFF]) in 1x1 snapshot.
@@ -720,7 +720,7 @@ void main() {
         final multiBadBytes = multiBadUtf8Snap.takeBytes();
         check(() => BufferFrameCodec.decode(multiBadBytes))
             .throws<CorruptSessionFrameException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid UTF-8 payload');
         check(
               () => BufferFrameCodec.inspectRelayBufferFrame(
@@ -729,7 +729,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid UTF-8 payload');
       },
     );
@@ -918,10 +918,10 @@ void main() {
             BufferFrameCodec.decode(snapshotBytes) as BufferSnapshotFrame;
         check(decodedSnapshot.snapshot.modes).equals(modes);
         check(decodedSnapshot.snapshot.scrollback).equals(scrollback);
-        check(decodedSnapshot.snapshot.isRowWrapped(0)).isTrue();
-        check(decodedSnapshot.snapshot.isRowWrapped(1)).isFalse();
-        check(decodedSnapshot.snapshot.isRowWrapped(5)).isTrue();
-        check(decodedSnapshot.snapshot.isRowWrapped(9)).isTrue();
+        check(decodedSnapshot.snapshot.isRowWrapped(0)).isTrue;
+        check(decodedSnapshot.snapshot.isRowWrapped(1)).isFalse;
+        check(decodedSnapshot.snapshot.isRowWrapped(5)).isTrue;
+        check(decodedSnapshot.snapshot.isRowWrapped(9)).isTrue;
 
         // Also verify full-byte boundary (rows == 8 -> 1 byte, all 8 bits used).
         final fullByteDelta = BufferFrameCodec.encode(
@@ -951,7 +951,7 @@ void main() {
         check(decodedDelta.delta.modes).equals(modes);
         check(decodedDelta.delta.scrollback).equals(scrollback);
         for (var r = 0; r < 8; r++) {
-          check(decodedDelta.delta.isRowWrapped(r)).isTrue();
+          check(decodedDelta.delta.isRowWrapped(r)).isTrue;
         }
 
         const req = RequestScrollbackFrame(
@@ -1013,14 +1013,14 @@ void main() {
         check(chunkDecoded.clearSeq).equals(3);
         check(chunkDecoded.startLine).equals(1000);
         check(chunkDecoded.rows.length).equals(4);
-        check(chunkDecoded.rows[0].isWrapped).isTrue();
+        check(chunkDecoded.rows[0].isWrapped).isTrue;
         check(chunkDecoded.rows[0].characters).deepEquals(row120);
-        check(chunkDecoded.rows[1].isWrapped).isFalse();
+        check(chunkDecoded.rows[1].isWrapped).isFalse;
         check(chunkDecoded.rows[1].characters).deepEquals(row80);
-        check(chunkDecoded.rows[2].isWrapped).isTrue();
+        check(chunkDecoded.rows[2].isWrapped).isTrue;
         check(chunkDecoded.rows[2].characters).deepEquals(['🚀', '']);
-        check(chunkDecoded.rows[3].isWrapped).isFalse();
-        check(chunkDecoded.rows[3].characters).isEmpty();
+        check(chunkDecoded.rows[3].isWrapped).isFalse;
+        check(chunkDecoded.rows[3].characters).isEmpty;
       },
     );
 
@@ -1052,7 +1052,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid scrollback window');
 
         check(
@@ -1073,7 +1073,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid wrappedRows byte length');
 
         check(
@@ -1097,7 +1097,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Non-zero unused high bits in wrappedRows');
 
         check(
@@ -1112,7 +1112,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid scrollback request count');
 
         check(
@@ -1127,7 +1127,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid scrollback request count');
 
         check(
@@ -1149,7 +1149,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Scrollback chunk row count exceeds cap');
 
         check(
@@ -1175,7 +1175,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid scrollback row cells=401');
 
         check(
@@ -1196,7 +1196,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid scrollback row cells=2');
 
         // 2. Raw-byte decode & inspectRelayBufferFrame for oldestLine > totalLines (10 > 5).
@@ -1224,7 +1224,7 @@ void main() {
                 .takeBytes();
         check(() => BufferFrameCodec.decode(rawBadWindowDelta))
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid scrollback window: oldest 10 > total 5');
         check(
               () => BufferFrameCodec.inspectRelayBufferFrame(
@@ -1233,7 +1233,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid scrollback window: oldest 10 > total 5');
 
         // 3. Raw-byte decode & inspectRelayBufferFrame for non-zero unused high bits in wrappedRows (rows=10, [0x00, 0x04]).
@@ -1261,7 +1261,7 @@ void main() {
                 .takeBytes();
         check(() => BufferFrameCodec.decode(rawBadWrappedDelta))
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Non-zero unused high bits in wrappedRows');
         check(
               () => BufferFrameCodec.inspectRelayBufferFrame(
@@ -1270,7 +1270,7 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Non-zero unused high bits in wrappedRows');
 
         // 4. Raw-byte RequestScrollbackFrame (0x10): count == 0 and count == 129.
@@ -1292,7 +1292,7 @@ void main() {
         for (final badCount in [0, 129]) {
           check(() => BufferFrameCodec.decode(rawRequestScrollback(badCount)))
               .throws<ProtocolFormatException>()
-              .has((e) => e.message, 'message')
+              .has('message', (e) => e.message)
               .contains('Invalid scrollback request count: $badCount');
         }
 
@@ -1316,12 +1316,12 @@ void main() {
 
         check(() => BufferFrameCodec.decode(rawChunkHeader(129, const [])))
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Scrollback chunk row count exceeds cap: 129');
 
         check(() => BufferFrameCodec.decode(rawChunkHeader(1, const [2, 0, 0])))
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Invalid scrollback row flags byte: 2');
 
         check(
@@ -1330,14 +1330,14 @@ void main() {
               ),
             )
             .throws<ProtocolFormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('Scrollback row cells 401 > 400');
 
         // Blank trimmed scrollback row (cellCount == 0 + auxFlags == 0) decodes cleanly.
         final blankDecoded =
             BufferFrameCodec.decode(rawChunkHeader(1, const [0, 0, 0, 0]))
                 as ScrollbackChunkFrame;
-        check(blankDecoded.rows.single.characters).isEmpty();
+        check(blankDecoded.rows.single.characters).isEmpty;
       },
     );
 
@@ -1385,7 +1385,7 @@ void main() {
         final decodedEnd =
             BufferFrameCodec.decode(BufferFrameCodec.encode(endComplete))
                 as FileUploadEndFrame;
-        check(decodedEnd.aborted).isFalse();
+        check(decodedEnd.aborted).isFalse;
         check(decodedEnd.sha256).deepEquals(digest);
 
         final endAbort = FileUploadEndFrame(
@@ -1397,8 +1397,8 @@ void main() {
         final decodedAbort =
             BufferFrameCodec.decode(BufferFrameCodec.encode(endAbort))
                 as FileUploadEndFrame;
-        check(decodedAbort.aborted).isTrue();
-        check(decodedAbort.sha256).isEmpty();
+        check(decodedAbort.aborted).isTrue;
+        check(decodedAbort.sha256).isEmpty;
 
         for (final status in FileUploadStatus.values) {
           final ack = FileUploadAckFrame(
@@ -1535,7 +1535,7 @@ void main() {
         final decodedV11SubCount =
             BufferFrameCodec.decode(v11SubCount) as SubscriberCountFrame;
         check(decodedV11SubCount.subscriberCount).equals(2);
-        check(decodedV11SubCount.allowRgb24Kitty).isTrue();
+        check(decodedV11SubCount.allowRgb24Kitty).isTrue;
 
         final badSubFlags = Uint8List.fromList([...v11SubCount]);
         badSubFlags[badSubFlags.length - 1] = 0x02;
@@ -1555,7 +1555,7 @@ void main() {
         final decodedV10SubCount =
             BufferFrameCodec.decode(v10SubCount) as SubscriberCountFrame;
         check(decodedV10SubCount.subscriberCount).equals(2);
-        check(decodedV10SubCount.allowRgb24Kitty).isFalse();
+        check(decodedV10SubCount.allowRgb24Kitty).isFalse;
 
         // format=24 RGB24 Kitty payloads round-trip on v11 and are rejected on
         // legacy v10 across inline snapshots, 0x1B chunks, and 0x1E animation
@@ -1585,10 +1585,10 @@ void main() {
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.protocolVersion,
           ),
-        ).isTrue();
+        ).isTrue;
         check(
           BufferFrameCodec.isRgb24KittyChunkOrStateFrame(v11RgbChunkWire),
-        ).isTrue();
+        ).isTrue;
         final decodedRgbChunk =
             BufferFrameCodec.decode(v11RgbChunkWire) as KittyImageChunkFrame;
         check(decodedRgbChunk.format).equals(24);
@@ -1639,10 +1639,10 @@ void main() {
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.protocolVersion,
           ),
-        ).isTrue();
+        ).isTrue;
         check(
           BufferFrameCodec.isRgb24KittyChunkOrStateFrame(v11RgbAnimWire),
-        ).isTrue();
+        ).isTrue;
         check(
           () => BufferFrameCodec.encode(
             rgbAnim,
@@ -1674,7 +1674,7 @@ void main() {
           ),
         );
         final v11RgbSnapWire = BufferFrameCodec.encode(rgbSnap);
-        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbSnapWire)).isTrue();
+        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbSnapWire)).isTrue;
         final decodedRgbSnap =
             BufferFrameCodec.decode(v11RgbSnapWire) as BufferSnapshotFrame;
         check(decodedRgbSnap.snapshot.kittyImages!.single.format).equals(24);
@@ -1710,7 +1710,7 @@ void main() {
             ),
           ),
         );
-        check(BufferFrameCodec.hasInlineRgb24Kitty(rgbaSnapWire)).isFalse();
+        check(BufferFrameCodec.hasInlineRgb24Kitty(rgbaSnapWire)).isFalse;
 
         final v11RgbDeltaWire = BufferFrameCodec.encode(
           BufferDeltaFrame(
@@ -1738,8 +1738,8 @@ void main() {
             ),
           ),
         );
-        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbDeltaWire)).isTrue();
-        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbChunkWire)).isFalse();
+        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbDeltaWire)).isTrue;
+        check(BufferFrameCodec.hasInlineRgb24Kitty(v11RgbChunkWire)).isFalse;
 
         final truncatedRgbDelta = v11RgbDeltaWire.sublist(
           0,
@@ -2097,7 +2097,7 @@ void _testCompressionAndScrollbackRewrite() {
       chunkWire,
       expectedSession: const SessionId('other'),
     ),
-  ).isNull();
+  ).isNull;
 
   final rewritten = BufferFrameCodec.rewriteScrollbackChunkRequestId(
     chunkWire,
@@ -2148,21 +2148,21 @@ void _testZipBombAndCorruptSessionTail() {
   ).throws<ProtocolFormatException>();
   check(() => BufferFrameCodec.decode(honestBomb))
       .throws<CorruptSessionFrameException>()
-      .has((e) => e.sessionId, 'sessionId')
+      .has('sessionId', (e) => e.sessionId)
       .equals(sessionId);
 
   // Case B: Spoofed 64 KiB declared length with 32 MiB deflate stream aborted at maxOutputSize.
   final spoofedBomb = craftCompressedSnap(65536, bombPayload);
   check(() => BufferFrameCodec.decode(spoofedBomb))
       .throws<CorruptSessionFrameException>()
-      .has((e) => e.sessionId, 'sessionId')
+      .has('sessionId', (e) => e.sessionId)
       .equals(sessionId);
 
   // Case C: Corrupt deflate bytes on 0x09 throw CorruptSessionFrameException(sessionId).
   final corruptSnap = craftCompressedSnap(4096, const [0xFF, 0x00, 0xAA, 0x55]);
   check(() => BufferFrameCodec.decode(corruptSnap))
       .throws<CorruptSessionFrameException>()
-      .has((e) => e.sessionId, 'sessionId')
+      .has('sessionId', (e) => e.sessionId)
       .equals(sessionId);
 
   // Case C2: Valid stored deflate block followed by an invalid BTYPE=11 block
@@ -2208,7 +2208,7 @@ void _testZipBombAndCorruptSessionTail() {
   ]);
   check(() => BufferFrameCodec.decode(sneakyCorruptSnap))
       .throws<CorruptSessionFrameException>()
-      .has((e) => e.sessionId, 'sessionId')
+      .has('sessionId', (e) => e.sessionId)
       .equals(sessionId);
 
   // Guard pubspec.yaml archive constraint >=4.7.1 so stale gitignored lockfiles
@@ -2232,7 +2232,7 @@ void _testZipBombAndCorruptSessionTail() {
   );
   check(() => BufferFrameCodec.encode(oversizedSnap))
       .throws<ProtocolFormatException>()
-      .has((e) => e.message, 'message')
+      .has('message', (e) => e.message)
       .contains('Uncompressed frame tail exceeds');
 }
 
@@ -2368,7 +2368,7 @@ Future<void> _testTracerCodecSpans() async {
       ],
     ),
   );
-  check(applied).isTrue();
+  check(applied).isTrue;
   await Tracer.stop();
 
   final events = jsonDecode(await traceFile.readAsString()) as List<Object?>;
@@ -2442,7 +2442,7 @@ void _defineV5KttyAndAuxTests() {
         check(hydrated.getUnderlineColor(5, 0)).equals(0);
         check(hydrated.getUri(0, 0)).equals('https://dart.dev/docs');
         check(hydrated.getUri(4, 0)).equals('https://dart.dev/docs');
-        check(hydrated.getUri(5, 0)).isNull();
+        check(hydrated.getUri(5, 0)).isNull;
         check(hydrated.getUri(2, 1)).equals('https://dart.dev/docs');
 
         // Overwrite cells 0..4 on row 0 with plain blanks via delta -> clears stale underlineColor and uri!
@@ -2479,10 +2479,10 @@ void _defineV5KttyAndAuxTests() {
             currentSeq: 1,
             delta: decodedClear,
           ),
-        ).isTrue();
+        ).isTrue;
         for (var x = 0; x < 5; x++) {
           check(hydrated.getUnderlineColor(x, 0)).equals(0);
-          check(hydrated.getUri(x, 0)).isNull();
+          check(hydrated.getUri(x, 0)).isNull;
         }
         // Row 1 link remains untouched.
         check(hydrated.getUri(2, 1)).equals('https://dart.dev/docs');
@@ -2524,8 +2524,8 @@ void _defineV5KttyAndAuxTests() {
         // clampOsc8Uri strips control chars and UTF-8-safely truncates >2048-byte URIs.
         final hugeUri = 'https://dart.dev/${'🚀' * 600}';
         final clamped = clampOsc8Uri('$hugeUri\x1b\\');
-        check(utf8.encode(clamped).length <= maxOsc8UriBytes).isTrue();
-        check(clamped.contains('\x1b')).isFalse();
+        check(utf8.encode(clamped).length <= maxOsc8UriBytes).isTrue;
+        check(clamped.contains('\x1b')).isFalse;
       },
     );
 
@@ -2617,7 +2617,7 @@ void _defineV5KttyAndAuxTests() {
         ).equals((isSnapshot: false, seq: 2, cols: 4, rows: 2));
         final decodedDelta =
             (BufferFrameCodec.decode(deltaWire) as BufferDeltaFrame).delta;
-        check(decodedDelta.clearKittyImages).isTrue();
+        check(decodedDelta.clearKittyImages).isTrue;
         check(decodedDelta.kittyRemovals).isNotNull().deepEquals([99]);
         check(decodedDelta.kittyUpserts).isNotNull().length.equals(1);
 
@@ -2828,7 +2828,7 @@ void _testV6TitleAndBellFrames() {
       BufferFrameCodec.decode(clearFrame) as RenameSessionFrame;
   check(decodedClear.sessionId).equals(sessionId);
   check(decodedClear.title).equals('');
-  check(decodedClear.clearPin).isTrue();
+  check(decodedClear.clearPin).isTrue;
 
   check(
     () => BufferFrameCodec.encode(
@@ -2880,13 +2880,13 @@ void _testV6TitleAndBellFrames() {
             ),
           )
           as ShellTitleFrame;
-  check(dirtyShellTitle.title.contains('\x1b')).isFalse();
-  check(dirtyShellTitle.title.contains('\x9b')).isFalse();
-  check(dirtyShellTitle.title.contains('\u061C')).isFalse();
-  check(dirtyShellTitle.title.contains('\u200E')).isFalse();
-  check(dirtyShellTitle.title.contains('\u200F')).isFalse();
-  check(dirtyShellTitle.title.contains('\u202E')).isFalse();
-  check(dirtyShellTitle.title.startsWith('build]2;evil-')).isTrue();
+  check(dirtyShellTitle.title.contains('\x1b')).isFalse;
+  check(dirtyShellTitle.title.contains('\x9b')).isFalse;
+  check(dirtyShellTitle.title.contains('\u061C')).isFalse;
+  check(dirtyShellTitle.title.contains('\u200E')).isFalse;
+  check(dirtyShellTitle.title.contains('\u200F')).isFalse;
+  check(dirtyShellTitle.title.contains('\u202E')).isFalse;
+  check(dirtyShellTitle.title.startsWith('build]2;evil-')).isTrue;
   check(utf8.encode(dirtyShellTitle.title).length).isLessOrEqual(512);
 
   // Surrounding whitespace and boundary-exposed trailing spaces are trimmed cleanly
@@ -2904,7 +2904,7 @@ void _testV6TitleAndBellFrames() {
   }
   final boundarySpaced = sanitizeShellTitle('${'a' * 511} b');
   check(boundarySpaced).equals('a' * 511);
-  check(boundarySpaced == boundarySpaced.trim()).isTrue();
+  check(boundarySpaced == boundarySpaced.trim()).isTrue;
   check(
     () => BufferFrameCodec.encode(
       SessionDirectoryFrame(
@@ -2944,13 +2944,13 @@ void _testV6TitleAndBellFrames() {
       bellWire,
       expectedSession: sessionId,
     ),
-  ).isTrue();
+  ).isTrue;
   check(
     BufferFrameCodec.inspectRelayBellFrame(
       bellWire,
       expectedSession: const SessionId('other'),
     ),
-  ).isFalse();
+  ).isFalse;
   final trailingBell = Uint8List.fromList([...bellWire, 0x00]);
   check(
     () => BufferFrameCodec.inspectRelayBellFrame(
@@ -2979,13 +2979,13 @@ void _testV6AudioRoundTripAndRelayHelpers() {
       toneWire,
       expectedSession: sessionId,
     ),
-  ).isTrue();
+  ).isTrue;
   check(
     BufferFrameCodec.inspectRelayAudioFrame(
       toneWire,
       expectedSession: const SessionId('other'),
     ),
-  ).isFalse();
+  ).isFalse;
   final decodedTone = (BufferFrameCodec.decode(toneWire) as AudioFrame).payload;
   check(decodedTone).equals(tone);
 
@@ -3010,7 +3010,7 @@ void _testV6AudioRoundTripAndRelayHelpers() {
       clipWire,
       expectedSession: sessionId,
     ),
-  ).isTrue();
+  ).isTrue;
   final decodedClip =
       (BufferFrameCodec.decode(clipWire) as AudioFrame).payload
           as CastClipAudioPayload;
@@ -3018,7 +3018,7 @@ void _testV6AudioRoundTripAndRelayHelpers() {
   check(decodedClip.format).equals('ogg');
   check(decodedClip.volume).equals(0.5);
   check(decodedClip.pan).equals(1.0);
-  check(decodedClip.loop).isTrue();
+  check(decodedClip.loop).isTrue;
   check(decodedClip.bytes).deepEquals(compressibleClip);
 
   // Exact 2 MiB clip payload succeeds.
@@ -3038,7 +3038,7 @@ void _testV6AudioRoundTripAndRelayHelpers() {
       maxClipWire,
       expectedSession: sessionId,
     ),
-  ).isTrue();
+  ).isTrue;
   final decodedMax =
       (BufferFrameCodec.decode(maxClipWire) as AudioFrame).payload
           as CastClipAudioPayload;
@@ -3069,7 +3069,7 @@ void _testV6AudioRoundTripAndRelayHelpers() {
     );
     check(
       BufferFrameCodec.inspectRelayAudioFrame(wire, expectedSession: sessionId),
-    ).isTrue();
+    ).isTrue;
     final decoded = (BufferFrameCodec.decode(wire) as AudioFrame).payload;
     check(decoded).equals(update);
   }
@@ -3120,7 +3120,7 @@ void _testV6AudioRoundTripAndRelayHelpers() {
     );
     check(
       BufferFrameCodec.inspectRelayAudioFrame(wire, expectedSession: sessionId),
-    ).isTrue();
+    ).isTrue;
     final decoded = (BufferFrameCodec.decode(wire) as AudioFrame).payload;
     check(decoded).equals(busPayload);
   }
@@ -3148,13 +3148,13 @@ void _testV6AudioRoundTripAndRelayHelpers() {
       streamClipWire,
       expectedSession: sessionId,
     ),
-  ).isTrue();
+  ).isTrue;
   final decodedStreamClip =
       (BufferFrameCodec.decode(streamClipWire) as AudioFrame).payload
           as CastClipAudioPayload;
   check(decodedStreamClip.clipId).equals(25);
   check(decodedStreamClip.streamId).equals(11);
-  check(decodedStreamClip.bytes).isEmpty();
+  check(decodedStreamClip.bytes).isEmpty;
   check(decodedStreamClip.busId).equals(3);
 
   for (final streamPayload in [
@@ -3184,7 +3184,7 @@ void _testV6AudioRoundTripAndRelayHelpers() {
     check(wire[4 + sessionIdLen]).equals(0x00);
     check(
       BufferFrameCodec.inspectRelayAudioFrame(wire, expectedSession: sessionId),
-    ).isTrue();
+    ).isTrue;
     final decoded = (BufferFrameCodec.decode(wire) as AudioFrame).payload;
     check(decoded).equals(streamPayload);
   }
@@ -3205,7 +3205,7 @@ void _testV6AudioRoundTripAndRelayHelpers() {
       futureKindFrame,
       expectedSession: sessionId,
     ),
-  ).isTrue();
+  ).isTrue;
   check(
     () => BufferFrameCodec.decode(futureKindFrame),
   ).throws<CorruptAudioFrameException>();
@@ -3699,7 +3699,7 @@ void _testV6HostileAudioAndTitleFrames() {
       waveQueryWire,
       expectedSession: sessionId,
     ),
-  ).isTrue();
+  ).isTrue;
   check(
     (BufferFrameCodec.decode(waveQueryWire) as AudioFrame).payload,
   ).equals(const CastWaveformQueryAudioPayload(requestId: 91));
@@ -3727,7 +3727,7 @@ void _testV6HostileAudioAndTitleFrames() {
       futureKindFrame,
       expectedSession: sessionId,
     ),
-  ).isTrue();
+  ).isTrue;
   check(
     () => BufferFrameCodec.decode(futureKindFrame),
   ).throws<CorruptAudioFrameException>();
@@ -3829,7 +3829,7 @@ void _testV6HostileAudioAndTitleFrames() {
     newRequestId: 99,
     inPlace: true,
   );
-  check(identical(patched, sbWire)).isTrue();
+  check(identical(patched, sbWire)).isTrue;
   check(
     (BufferFrameCodec.decode(patched) as ScrollbackChunkFrame).requestId,
   ).equals(99);
@@ -3860,13 +3860,13 @@ void _testV6HostileAudioAndTitleFrames() {
       chunkWire,
       expectedSession: sessionId,
     ),
-  ).isTrue();
+  ).isTrue;
   check(
     BufferFrameCodec.inspectRelayKittyChunkFrame(
       chunkWire,
       expectedSession: const SessionId('other'),
     ),
-  ).isFalse();
+  ).isFalse;
   final decodedChunk =
       BufferFrameCodec.decode(chunkWire) as KittyImageChunkFrame;
   check(decodedChunk.encoding).equals(.deflateRaw);
@@ -3907,7 +3907,7 @@ void _testV6HostileAudioAndTitleFrames() {
       pngChunkWire,
       expectedSession: sessionId,
     ),
-  ).isTrue();
+  ).isTrue;
   BufferFrameCodec.validateKittyPngHeader(pngChunkBytes, 8, 6);
   final decodedPng =
       BufferFrameCodec.decode(pngChunkWire) as KittyImageChunkFrame;
@@ -4171,7 +4171,7 @@ void _testV6HostileAudioAndTitleFrames() {
       BufferFrameCodec.encode(const BellFrame(sessionId: sessionId)),
       expectedSession: sessionId,
     ),
-  ).isFalse();
+  ).isFalse;
   check(
     () => BufferFrameCodec.inspectRelayKittyChunkFrame(
       Uint8List.fromList([...chunkWire, 0x01]),
@@ -4246,13 +4246,13 @@ void _defineSpawnSessionAndRegisterFlagsTests() {
           check(decodedLegacy.cols).equals(120);
           check(decodedLegacy.rows).equals(40);
           check(decodedLegacy.resumeToken).deepEquals(resumeToken);
-          check(decodedLegacy.allowSpawn).isFalse();
+          check(decodedLegacy.allowSpawn).isFalse;
 
           // Explicit 0x00 trailing flags byte also decodes as allowSpawn: false.
           final explicitZeroWire = Uint8List.fromList([...legacyWire, 0x00]);
           final decodedExplicitZero =
               BufferFrameCodec.decode(explicitZeroWire) as RegisterSessionFrame;
-          check(decodedExplicitZero.allowSpawn).isFalse();
+          check(decodedExplicitZero.allowSpawn).isFalse;
 
           // allowSpawn: true appends a single trailing 0x01 flags byte.
           final spawnFrame = RegisterSessionFrame(
@@ -4269,7 +4269,7 @@ void _defineSpawnSessionAndRegisterFlagsTests() {
           final decodedSpawn =
               BufferFrameCodec.decode(spawnWire) as RegisterSessionFrame;
           check(decodedSpawn.sessionId).equals(sessionId);
-          check(decodedSpawn.allowSpawn).isTrue();
+          check(decodedSpawn.allowSpawn).isTrue;
 
           // Unknown register flag bits or extra trailing bytes are rejected.
           for (final badFlag in const [0x02, 0x03, 0x80, 0xFF]) {

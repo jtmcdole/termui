@@ -108,7 +108,7 @@ void main() {
         check(
           inboxUnsub.whereType<ErrorFrame>().single.code,
         ).equals('rename_rejected');
-        check(casterInbox).isEmpty();
+        check(casterInbox).isEmpty;
         inboxUnsub.clear();
 
         clientSub.local.sink.add(
@@ -153,9 +153,9 @@ void main() {
           );
         }
         await pumpEventQueue();
-        check(casterInbox).isEmpty();
-        check(inboxSub).isEmpty();
-        check(inboxUnsub).isEmpty();
+        check(casterInbox).isEmpty;
+        check(inboxSub).isEmpty;
+        check(inboxUnsub).isEmpty;
 
         // 3. Unknown session returns rename_rejected only to the requesting client.
         clientSub.local.sink.add(
@@ -170,7 +170,7 @@ void main() {
         check(
           inboxSub.whereType<ErrorFrame>().single.code,
         ).equals('rename_rejected');
-        check(inboxUnsub).isEmpty();
+        check(inboxUnsub).isEmpty;
         inboxSub.clear();
 
         // 4. Consume remaining 3 renames in the 1s window (2, 3, 4 succeed; 5th is rate-limited).
@@ -195,7 +195,7 @@ void main() {
         final rateErr = inboxSub.whereType<ErrorFrame>().single;
         check(rateErr.code).equals('rename_rejected');
         check(rateErr.message).contains('rate limit');
-        check(inboxUnsub).isEmpty();
+        check(inboxUnsub).isEmpty;
         check(timedRegistry.sessions.single.title).equals('renamed-4');
 
         // Advancing past the 1s sliding window restores rename quota.
@@ -310,7 +310,7 @@ void main() {
           check(closed.reason).equals(SessionCloseReason.disconnected);
           check(closed.exitCode).equals(-1);
           final dir = inbox[1] as SessionDirectoryFrame;
-          check(dir.sessions).isEmpty();
+          check(dir.sessions).isEmpty;
         }
       },
     );
@@ -415,7 +415,7 @@ void main() {
             rogueInbox.whereType<ErrorFrame>().single.code,
           ).equals('duplicate_session');
         }
-        check(viewerInbox.whereType<SessionClosedFrame>()).isEmpty();
+        check(viewerInbox.whereType<SessionClosedFrame>()).isEmpty;
 
         // 2. Legitimate caster reconnects with matching validToken while oldCaster socket is still open.
         final newCasterPipe = StreamChannelController<Uint8List>();
@@ -443,7 +443,7 @@ void main() {
         await pumpEventQueue();
 
         // Zero false SessionClosedFrame emitted; stalled upload cleanly rejected so viewer can retry.
-        check(viewerInbox.whereType<SessionClosedFrame>()).isEmpty();
+        check(viewerInbox.whereType<SessionClosedFrame>()).isEmpty;
         final uploadReject = viewerInbox.whereType<FileUploadAckFrame>().single;
         check(uploadReject.transferId).equals(77);
         check(uploadReject.status).equals(FileUploadStatus.rejected);
@@ -468,7 +468,7 @@ void main() {
         // Closing the already-evicted oldCaster socket does NOT close the taken-over session!
         await oldCasterPipe.local.sink.close();
         await pumpEventQueue();
-        check(viewerInbox.whereType<SessionClosedFrame>()).isEmpty();
+        check(viewerInbox.whereType<SessionClosedFrame>()).isEmpty;
         check(registry.sessions).length.equals(1);
       },
     );
@@ -528,7 +528,7 @@ void main() {
         );
         await pumpEventQueue();
         check(registry.sessions.single.title).equals('nvim main.dart');
-        check(registry.sessions.single.isUserPinned).isFalse();
+        check(registry.sessions.single.isUserPinned).isFalse;
         check(
           clientInbox.whereType<ShellTitleFrame>().last.title,
         ).equals('nvim main.dart');
@@ -544,7 +544,7 @@ void main() {
         );
         await pumpEventQueue();
         check(registry.sessions.single.title).equals('pinned-work');
-        check(registry.sessions.single.isUserPinned).isTrue();
+        check(registry.sessions.single.isUserPinned).isTrue;
 
         casterPipe.local.sink.add(
           BufferFrameCodec.encode(
@@ -553,7 +553,7 @@ void main() {
         );
         await pumpEventQueue();
         check(registry.sessions.single.title).equals('pinned-work');
-        check(registry.sessions.single.isUserPinned).isTrue();
+        check(registry.sessions.single.isUserPinned).isTrue;
 
         // 3. Clearing pin reverts displayTitle to latest shellTitle ('cargo test').
         casterInbox.clear();
@@ -568,11 +568,11 @@ void main() {
         );
         await pumpEventQueue();
         check(registry.sessions.single.title).equals('cargo test');
-        check(registry.sessions.single.isUserPinned).isFalse();
+        check(registry.sessions.single.isUserPinned).isFalse;
         final forwardedClear = casterInbox
             .whereType<RenameSessionFrame>()
             .single;
-        check(forwardedClear.clearPin).isTrue();
+        check(forwardedClear.clearPin).isTrue;
         check(forwardedClear.title).equals('cargo test');
 
         // 4. Empty ShellTitleFrame('') falls back to initial registered title ('zsh-default').

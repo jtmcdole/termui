@@ -293,7 +293,7 @@ void main() {
           const <String>['--', 'zsh'],
           environment: <String, String>{'TERMUI_CAST_TLS_CA': caFile.path},
         )!;
-        check(defaultWsCfg.tlsConfig).isNull();
+        check(defaultWsCfg.tlsConfig).isNull;
 
         final explicitWsCfg = CasterConfig.fromArgs(
           const <String>[
@@ -304,7 +304,7 @@ void main() {
           ],
           environment: <String, String>{'TERMUI_CAST_TLS_CA': caFile.path},
         )!;
-        check(explicitWsCfg.tlsConfig).isNull();
+        check(explicitWsCfg.tlsConfig).isNull;
 
         final envWssCfg = CasterConfig.fromArgs(
           const <String>['--', 'zsh'],
@@ -343,7 +343,7 @@ void main() {
           ],
           environment: <String, String>{'TERMUI_CAST_TLS_CA': caFile.path},
         )!;
-        check(cliClearedCfg.tlsConfig).isNull();
+        check(cliClearedCfg.tlsConfig).isNull;
       },
     );
 
@@ -367,9 +367,7 @@ void main() {
         )!;
         check(cliHomeCfg.tlsConfig).isNotNull();
         check(cliHomeCfg.tlsConfig!.caCertPath).equals(expectedCaPath);
-        check(
-          cliHomeCfg.tlsConfig!.caCertPath,
-        ).not((it) => it.equals('~/ca.pem'));
+        check(cliHomeCfg.tlsConfig!.caCertPath).not(.it()..equals('~/ca.pem'));
 
         final envHomeCfg = CasterConfig.fromArgs(
           const <String>['--', 'zsh'],
@@ -427,19 +425,19 @@ void main() {
         );
         addTearDown(machine.dispose);
 
-        check(await machine.dispatch(.start)).isTrue();
-        check(await machine.dispatch(.connected)).isTrue();
+        check(await machine.dispatch(.start)).isTrue;
+        check(await machine.dispatch(.connected)).isTrue;
         await factoryStarted.future.timeout(const Duration(seconds: 2));
 
         // Abort probe while async httpClientFactory is still awaiting.
-        check(await machine.dispatch(.beginShutdown)).isTrue();
-        check(machine.isRevisionProbeInFlight).isFalse();
+        check(await machine.dispatch(.beginShutdown)).isTrue;
+        check(machine.isRevisionProbeInFlight).isFalse;
 
         // Resolving factory afterward must immediately close(force: true) without issuing HEAD.
         allowFactoryResolve.complete();
         await pumpEventQueue();
-        check(spyClient.openUrlCalled).isFalse();
-        check(spyClient.forceClosed).isTrue();
+        check(spyClient.openUrlCalled).isFalse;
+        check(spyClient.forceClosed).isTrue;
       },
     );
 
@@ -467,20 +465,20 @@ void main() {
           unawaited(machine.dispatch(.connected));
           async.flushMicrotasks();
           check(factoryCalls).equals(1);
-          check(machine.isRevisionProbeInFlight).isTrue();
+          check(machine.isRevisionProbeInFlight).isTrue;
 
           // Stalled factory must time out cleanly at _httpProbeTimeout (5s).
           async.elapse(const Duration(seconds: 5));
           async.flushMicrotasks();
-          check(machine.isRevisionProbeInFlight).isFalse();
-          check(spyClient.openUrlCalled).isFalse();
-          check(spyClient.forceClosed).isFalse();
+          check(machine.isRevisionProbeInFlight).isFalse;
+          check(spyClient.openUrlCalled).isFalse;
+          check(spyClient.forceClosed).isFalse;
 
           // Late resolution must immediately close(force: true) without issuing HEAD.
           allowFactoryResolve.complete();
           async.flushMicrotasks();
-          check(spyClient.openUrlCalled).isFalse();
-          check(spyClient.forceClosed).isTrue();
+          check(spyClient.openUrlCalled).isFalse;
+          check(spyClient.forceClosed).isTrue;
 
           // Late error after timeout is swallowed without unhandled async failures.
           final failingFactoryCompleter = Completer<HttpClient>();
@@ -496,7 +494,7 @@ void main() {
           async.flushMicrotasks();
           async.elapse(const Duration(seconds: 5));
           async.flushMicrotasks();
-          check(failingMachine.isRevisionProbeInFlight).isFalse();
+          check(failingMachine.isRevisionProbeInFlight).isFalse;
           failingFactoryCompleter.completeError(
             StateError('late factory error'),
           );
@@ -514,7 +512,7 @@ void main() {
     test(
       'connects over wss:// with trusted CA, succeeds on async HEAD probe, and reconnects on revision bump',
       () async {
-        check(HttpOverrides.current).isNull();
+        check(HttpOverrides.current).isNull;
         final relay = await _startPrivateTlsRelay(
           certPath: certFile.path,
           keyPath: keyFile.path,
@@ -549,10 +547,10 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 15));
         }
 
-        check(service.stateMachine.isRegistered).isTrue();
+        check(service.stateMachine.isRegistered).isTrue;
         check(service.stateMachine.connectedRevision).equals('rev-1');
         check(relay.registeredSessions.length).equals(1);
-        check(relay.headMethods).isNotEmpty();
+        check(relay.headMethods).isNotEmpty;
 
         // Bump server revision and verify periodic async HEAD probe triggers reconnect.
         relay.setRevision('rev-2');
@@ -577,7 +575,7 @@ void main() {
     test(
       'rejects untrusted CA on wss:// handshake without HttpOverrides',
       () async {
-        check(HttpOverrides.current).isNull();
+        check(HttpOverrides.current).isNull;
         final relay = await _startPrivateTlsRelay(
           certPath: certFile.path,
           keyPath: keyFile.path,
@@ -610,8 +608,8 @@ void main() {
 
         await service.start();
         await failed.future.timeout(const Duration(seconds: 5));
-        check(relay.registeredSessions).isEmpty();
-        check(logs.any((m) => m.contains('HandshakeException'))).isTrue();
+        check(relay.registeredSessions).isEmpty;
+        check(logs.any((m) => m.contains('HandshakeException'))).isTrue;
 
         await service.stop(killPty: true);
         await service.done.timeout(const Duration(seconds: 3));
@@ -621,7 +619,7 @@ void main() {
     test(
       'CasterSupervisor propagates tlsConfig to remotely spawned child shells',
       () async {
-        check(HttpOverrides.current).isNull();
+        check(HttpOverrides.current).isNull;
         final relay = await _startPrivateTlsRelay(
           certPath: certFile.path,
           keyPath: keyFile.path,
@@ -653,7 +651,7 @@ void main() {
         );
         addTearDown(() => supervisor.stop(killPty: true));
 
-        check(await supervisor.start()).isTrue();
+        check(await supervisor.start()).isTrue;
         final primaryDeadline = DateTime.now().add(const Duration(seconds: 5));
         while (DateTime.now().isBefore(primaryDeadline)) {
           if (relay.registeredSessions.contains(primaryConfig.sessionId)) {
@@ -687,7 +685,7 @@ void main() {
     test(
       'preserves injected empty environment for ~/ca.pem in CasterService and CasterSupervisor without falling back to Platform.environment',
       () async {
-        check(HttpOverrides.current).isNull();
+        check(HttpOverrides.current).isNull;
         final hostExpandedPath = expandHomePath(
           '~/ca.pem',
           environment: Platform.environment,
@@ -736,7 +734,7 @@ void main() {
 
         check(requestedPaths).contains('~/ca.pem');
         if (hostExpandedPath != '~/ca.pem') {
-          check(requestedPaths).not((it) => it.contains(hostExpandedPath));
+          check(requestedPaths).not(.it()..contains(hostExpandedPath));
         }
 
         // Also verify revision HTTP probe and CasterSupervisor child configs
@@ -779,7 +777,7 @@ void main() {
             );
             addTearDown(() => supervisor.stop(killPty: true));
 
-            check(await supervisor.start()).isTrue();
+            check(await supervisor.start()).isTrue;
             final primaryDeadline = DateTime.now().add(
               const Duration(seconds: 5),
             );
@@ -791,7 +789,7 @@ void main() {
               await Future<void>.delayed(const Duration(milliseconds: 15));
             }
             check(relay.registeredSessions).contains(primaryConfig.sessionId);
-            check(relay.headMethods).isNotEmpty();
+            check(relay.headMethods).isNotEmpty;
 
             relay.sendSpawn(primaryConfig.sessionId);
             final spawnDeadline = DateTime.now().add(
@@ -830,7 +828,7 @@ void main() {
         }
         check(literalCaReads).isGreaterOrEqual(3);
         if (hostExpandedPath != '~/ca.pem') {
-          check(relayPaths).not((it) => it.contains(hostExpandedPath));
+          check(relayPaths).not(.it()..contains(hostExpandedPath));
         }
       },
     );

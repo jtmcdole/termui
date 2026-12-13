@@ -159,7 +159,7 @@ void main() {
               ),
             )
             .throws<FormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('~/');
 
         check(
@@ -169,7 +169,7 @@ void main() {
               ),
             )
             .throws<FormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('~/missing-acme');
 
         // runServerCli honors injected HOME for --acme-webroot=~/... and rejects missing HOME.
@@ -239,7 +239,7 @@ void main() {
               ),
             )
             .throws<FormatException>()
-            .has((e) => e.message, 'message')
+            .has('message', (e) => e.message)
             .contains('--http-challenge-port cannot match --port');
 
         // Missing webroot directory
@@ -404,7 +404,7 @@ void main() {
           );
           check(headResp.statusCode).equals(HttpStatus.ok);
           check(headResp.headers.contentLength).equals(keyAuth.length);
-          check(headBytes).isEmpty();
+          check(headBytes).isEmpty;
 
           // Exact 4096-byte boundary succeeds.
           final maxReq = await client.getUrl(
@@ -435,7 +435,7 @@ void main() {
           final missingResp = await missingReq.close();
           final missingBody = await utf8.decodeStream(missingResp);
           check(missingResp.statusCode).equals(HttpStatus.notFound);
-          check(missingBody).not((it) => it.contains('SPA'));
+          check(missingBody).not(.it()..contains('SPA'));
         }
 
         // Boundary token lengths: 1 char and 128 chars succeed.
@@ -468,8 +468,8 @@ void main() {
           ServerConfig(port: 0, webRoot: null, acmeWebroot: acmeWebroot.path),
         );
         addTearDown(noWebServer.close);
-        check(noWebServer.httpChallengePort).isNull();
-        check(noWebServer.httpChallengeUri).isNull();
+        check(noWebServer.httpChallengePort).isNull;
+        check(noWebServer.httpChallengeUri).isNull;
 
         final noWebReq = await client.getUrl(
           Uri.parse(
@@ -693,8 +693,8 @@ void main() {
         );
         check(
           handler.isChallengePath('/.well-known/acme-challenge/abc'),
-        ).isTrue();
-        check(handler.isChallengePath('/.well-known/other/abc')).isFalse();
+        ).isTrue;
+        check(handler.isChallengePath('/.well-known/other/abc')).isFalse;
 
         // Point .well-known/acme-challenge itself outside webroot.
         final outsideDir = Directory(p.join(tempDir.path, 'outside-dir'));
@@ -937,7 +937,7 @@ void main() {
           },
         );
 
-        check(readAsBytesCalled).isFalse();
+        check(readAsBytesCalled).isFalse;
         check(openReadCalls).deepEquals([
           (start: 0, end: AcmeChallengeHandler.maxChallengeBytes + 1),
         ]);

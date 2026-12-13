@@ -201,7 +201,7 @@ void main() {
       ], clock: Clock.fixed(DateTime.fromMicrosecondsSinceEpoch(42000)))!;
       check(generated.sessionId).equals(const SessionId('cast-42000'));
 
-      check(CasterConfig.fromArgs(['--help'])).isNull();
+      check(CasterConfig.fromArgs(['--help'])).isNull;
       check(() => CasterConfig.fromArgs([])).throws<FormatException>();
       check(
         () => CasterConfig.fromArgs(['--cols', '0', '--', 'sh']),
@@ -254,7 +254,7 @@ void main() {
         '-NoLogo',
       ])!;
       check(winCfg.title).equals('powershell.exe');
-      check(winCfg.downloadConPty).isFalse();
+      check(winCfg.downloadConPty).isFalse;
       check(winCfg.command).deepEquals([
         r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe',
         '-NoLogo',
@@ -265,26 +265,26 @@ void main() {
         '--',
         'powershell.exe',
       ])!;
-      check(downloadFlagCfg.downloadConPty).isTrue();
+      check(downloadFlagCfg.downloadConPty).isTrue;
 
       final downloadEnvCfg = CasterConfig.fromArgs(
         ['--', 'powershell.exe'],
         environment: const {'TERMUI_CAST_DOWNLOAD_CONPTY': 'true'},
       )!;
-      check(downloadEnvCfg.downloadConPty).isTrue();
+      check(downloadEnvCfg.downloadConPty).isTrue;
 
       final negatedFlagCfg = CasterConfig.fromArgs(
         ['--no-download-conpty', '--', 'powershell.exe'],
         environment: const {'TERMUI_CAST_DOWNLOAD_CONPTY': 'true'},
       )!;
-      check(negatedFlagCfg.downloadConPty).isFalse();
+      check(negatedFlagCfg.downloadConPty).isFalse;
 
       for (final falseVal in ['0', 'false', 'no', '']) {
         final cfg = CasterConfig.fromArgs(
           ['--', 'powershell.exe'],
           environment: {'TERMUI_CAST_DOWNLOAD_CONPTY': falseVal},
         )!;
-        check(cfg.downloadConPty).isFalse();
+        check(cfg.downloadConPty).isFalse;
       }
 
       check(
@@ -316,9 +316,9 @@ void main() {
           check(
             CasterConfig.isInteractiveShellCommand([shell, '-l']),
             because: 'shell=$shell',
-          ).isTrue();
+          ).isTrue;
           final cfg = CasterConfig.fromArgs(['--', shell])!;
-          check(cfg.allowSpawn, because: 'shell=$shell').isTrue();
+          check(cfg.allowSpawn, because: 'shell=$shell').isTrue;
         }
 
         // Interactive shell invocations with harmless flags remain interactive.
@@ -334,7 +334,7 @@ void main() {
           check(
             CasterConfig.isInteractiveShellCommand(cmd),
             because: 'interactive cmd=$cmd',
-          ).isTrue();
+          ).isTrue;
         }
 
         // Non-shell commands and non-interactive shell invocations default allowSpawn to false.
@@ -367,15 +367,15 @@ void main() {
           check(
             CasterConfig.isInteractiveShellCommand(cmd),
             because: 'cmd=$cmd',
-          ).isFalse();
+          ).isFalse;
         }
 
         check(
           CasterConfig.fromArgs(['--', 'bash', '-c', 'echo hi'])!.allowSpawn,
-        ).isFalse();
+        ).isFalse;
 
         final htopCfg = CasterConfig.fromArgs(['--', 'htop'])!;
-        check(htopCfg.allowSpawn).isFalse();
+        check(htopCfg.allowSpawn).isFalse;
 
         // Explicit CLI --allow-spawn and --no-allow-spawn overrides.
         final forcedOn = CasterConfig.fromArgs([
@@ -383,14 +383,14 @@ void main() {
           '--',
           'htop',
         ])!;
-        check(forcedOn.allowSpawn).isTrue();
+        check(forcedOn.allowSpawn).isTrue;
 
         final forcedOff = CasterConfig.fromArgs([
           '--no-allow-spawn',
           '--',
           '/bin/zsh',
         ])!;
-        check(forcedOff.allowSpawn).isFalse();
+        check(forcedOff.allowSpawn).isFalse;
 
         // TERMUI_CAST_ALLOW_SPAWN environment overrides and CLI precedence.
         for (final trueVal in const ['true', '1', 'TRUE']) {
@@ -398,27 +398,27 @@ void main() {
             ['--', 'htop'],
             environment: {'TERMUI_CAST_ALLOW_SPAWN': trueVal},
           )!;
-          check(cfg.allowSpawn).isTrue();
+          check(cfg.allowSpawn).isTrue;
         }
         for (final falseVal in const ['false', '0', 'FALSE']) {
           final cfg = CasterConfig.fromArgs(
             ['--', '/bin/zsh'],
             environment: {'TERMUI_CAST_ALLOW_SPAWN': falseVal},
           )!;
-          check(cfg.allowSpawn).isFalse();
+          check(cfg.allowSpawn).isFalse;
         }
         check(
           CasterConfig.fromArgs(
             ['--no-allow-spawn', '--', 'htop'],
             environment: const {'TERMUI_CAST_ALLOW_SPAWN': 'true'},
           )!.allowSpawn,
-        ).isFalse();
+        ).isFalse;
         check(
           CasterConfig.fromArgs(
             ['--allow-spawn', '--', '/bin/zsh'],
             environment: const {'TERMUI_CAST_ALLOW_SPAWN': 'false'},
           )!.allowSpawn,
-        ).isTrue();
+        ).isTrue;
         check(
           () => CasterConfig.fromArgs(
             ['--', 'zsh'],
@@ -433,14 +433,14 @@ void main() {
             title: 'zsh',
             command: const ['/bin/zsh'],
           ).allowSpawn,
-        ).isTrue();
+        ).isTrue;
         check(
           CasterConfig(
             sessionId: const SessionId('ctor-htop'),
             title: 'htop',
             command: const ['htop'],
           ).allowSpawn,
-        ).isFalse();
+        ).isFalse;
         check(
           CasterConfig(
             sessionId: const SessionId('ctor-override'),
@@ -448,7 +448,7 @@ void main() {
             allowSpawn: true,
             command: const ['htop'],
           ).allowSpawn,
-        ).isTrue();
+        ).isTrue;
 
         // resolveDefaultShellCommand across POSIX and Windows environments.
         check(
@@ -540,37 +540,37 @@ void main() {
         addTearDown(machine.dispose);
 
         // Enter connecting -> fail -> retry -> streaming.
-        check(machine.isStarted).isFalse();
-        check(await machine.dispatch(.start)).isTrue();
-        check(machine.isStarted).isTrue();
+        check(machine.isStarted).isFalse;
+        check(await machine.dispatch(.start)).isTrue;
+        check(machine.isStarted).isTrue;
         check(machine.connectEpoch).equals(1);
-        check(await machine.dispatch(.connectionFailed)).isTrue();
+        check(await machine.dispatch(.connectionFailed)).isTrue;
         check(machine.reconnectAttempt).equals(1);
         check(machine.connectEpoch).equals(2);
-        check(await machine.dispatch(.retryTimerFired)).isTrue();
+        check(await machine.dispatch(.retryTimerFired)).isTrue;
         check(machine.connectEpoch).equals(3);
-        check(await machine.dispatch(.connected)).isTrue();
+        check(await machine.dispatch(.connected)).isTrue;
         await machine.settled;
 
         // Region 1 (registration): awaitingRegistration -> registered -> idempotent reset.
         check(machine.state).equals(CasterLifecycleState.streaming);
-        check(machine.isRegistered).isFalse();
+        check(machine.isRegistered).isFalse;
         check(machine.reconnectAttempt).equals(1);
-        check(await machine.dispatch(.registered)).isTrue();
-        check(machine.isRegistered).isTrue();
+        check(await machine.dispatch(.registered)).isTrue;
+        check(machine.isRegistered).isTrue;
         check(machine.reconnectAttempt).equals(0);
-        check(await machine.dispatch(.registered)).isTrue();
-        check(machine.isRegistered).isTrue();
+        check(await machine.dispatch(.registered)).isTrue;
+        check(machine.isRegistered).isTrue;
 
         // Region 2 (revisionProbe): initial probe in flight; concurrent .probeRequested defers and replays after baseline completes.
         check(probeCompleters.length).equals(1);
-        check(machine.isRevisionProbeInFlight).isTrue();
-        check(await machine.dispatch(.probeRequested)).isTrue();
+        check(machine.isRevisionProbeInFlight).isTrue;
+        check(await machine.dispatch(.probeRequested)).isTrue;
         check(probeCompleters.length).equals(1);
 
         // Stale/invalid direct .probeCompleted is ignored without disturbing in-flight probe.
-        check(await machine.dispatch(.probeCompleted)).isFalse();
-        check(machine.isRevisionProbeInFlight).isTrue();
+        check(await machine.dispatch(.probeCompleted)).isFalse;
+        check(machine.isRevisionProbeInFlight).isTrue;
 
         // Complete baseline probe -> baseline recorded and deferred .probeRequested replays immediately.
         probeCompleters[0].complete('rev-a');
@@ -578,21 +578,21 @@ void main() {
         await machine.settled;
         check(machine.connectedRevision).equals('rev-a');
         check(probeCompleters.length).equals(2);
-        check(machine.isRevisionProbeInFlight).isTrue();
+        check(machine.isRevisionProbeInFlight).isTrue;
 
         // Defer another .probeRequested, then exit streaming via .disconnected -> deferred probe is discarded offline!
-        check(await machine.dispatch(.probeRequested)).isTrue();
-        check(await machine.dispatch(.disconnected)).isTrue();
+        check(await machine.dispatch(.probeRequested)).isTrue;
+        check(await machine.dispatch(.disconnected)).isTrue;
         await machine.settled;
         check(machine.state).equals(CasterLifecycleState.reconnectBackoff);
-        check(machine.isRegistered).isFalse();
-        check(machine.isRevisionProbeInFlight).isFalse();
-        check(machine.connectedRevision).isNull();
+        check(machine.isRegistered).isFalse;
+        check(machine.isRevisionProbeInFlight).isFalse;
+        check(machine.connectedRevision).isNull;
         check(probeCompleters.length).equals(2);
 
         // Reconnect into a fresh streaming session; late completion of stale probe 2 must be ignored.
-        check(await machine.dispatch(.retryTimerFired)).isTrue();
-        check(await machine.dispatch(.connected)).isTrue();
+        check(await machine.dispatch(.retryTimerFired)).isTrue;
+        check(await machine.dispatch(.connected)).isTrue;
         await machine.settled;
         check(probeCompleters.length).equals(3);
         probeCompleters[2].complete('rev-2');
@@ -604,7 +604,7 @@ void main() {
         await pumpEventQueue();
         await machine.settled;
         check(machine.connectedRevision).equals('rev-2');
-        check(reconnectCalls).isEmpty();
+        check(reconnectCalls).isEmpty;
       },
     );
 
@@ -660,8 +660,8 @@ void main() {
           activeRevision = 'rev-b';
           probeCompleters[1].complete(activeRevision);
           async.flushMicrotasks();
-          check(machine.hasDeferredRevisionReconnect).isTrue();
-          check(machine.isRevisionProbeInFlight).isFalse();
+          check(machine.hasDeferredRevisionReconnect).isTrue;
+          check(machine.isRevisionProbeInFlight).isFalse;
           check(probeCompleters.length).equals(2);
           check(deferredCalls).deepEquals([('rev-a', 'rev-b')]);
 
@@ -669,11 +669,11 @@ void main() {
           async.elapse(const Duration(seconds: 30));
           async.flushMicrotasks();
           check(probeCompleters.length).equals(3);
-          check(machine.isRevisionProbeInFlight).isTrue();
+          check(machine.isRevisionProbeInFlight).isTrue;
           probeCompleters[2].complete('rev-b');
           async.flushMicrotasks();
-          check(machine.hasDeferredRevisionReconnect).isTrue();
-          check(machine.isRevisionProbeInFlight).isFalse();
+          check(machine.hasDeferredRevisionReconnect).isTrue;
+          check(machine.isRevisionProbeInFlight).isFalse;
           check(deferredCalls.length).equals(1);
 
           // Periodic poll after rollback to rev-a clears deferral -> uploadsIdle does NOT reconnect.
@@ -683,12 +683,12 @@ void main() {
           check(probeCompleters.length).equals(4);
           probeCompleters[3].complete('rev-a');
           async.flushMicrotasks();
-          check(machine.hasDeferredRevisionReconnect).isFalse();
+          check(machine.hasDeferredRevisionReconnect).isFalse;
 
           uploadsActive = false;
           unawaited(machine.dispatch(.uploadsIdle));
           async.flushMicrotasks();
-          check(reconnectCalls).isEmpty();
+          check(reconnectCalls).isEmpty;
 
           // Re-defer on rev-c, then release via .uploadsIdle -> callback observes hasDeferredRevisionReconnect == false.
           uploadsActive = true;
@@ -697,13 +697,13 @@ void main() {
           check(probeCompleters.length).equals(5);
           probeCompleters[4].complete('rev-c');
           async.flushMicrotasks();
-          check(machine.hasDeferredRevisionReconnect).isTrue();
+          check(machine.hasDeferredRevisionReconnect).isTrue;
           check(deferredCalls.length).equals(2);
 
           uploadsActive = false;
           unawaited(machine.dispatch(.uploadsIdle));
           async.flushMicrotasks();
-          check(machine.hasDeferredRevisionReconnect).isFalse();
+          check(machine.hasDeferredRevisionReconnect).isFalse;
           check(reconnectCalls).deepEquals([('rev-a', 'rev-c', false)]);
 
           machine.dispose();
@@ -756,45 +756,45 @@ void main() {
         );
         addTearDown(machine.dispose);
 
-        check(await machine.dispatch(.start)).isTrue();
-        check(await machine.dispatch(.connected)).isTrue();
+        check(await machine.dispatch(.start)).isTrue;
+        check(await machine.dispatch(.connected)).isTrue;
         await headReceived.future.timeout(const Duration(seconds: 3));
         check(clientFactoryCalls).equals(1);
-        check(machine.isRevisionProbeInFlight).isTrue();
+        check(machine.isRevisionProbeInFlight).isTrue;
 
         // First .beginShutdown enters draining, records wasStreamingBeforeShutdown, and aborts blackholed HEAD probe in < 2s.
-        check(await machine.dispatch(.beginShutdown)).isTrue();
-        check(machine.isStopping).isTrue();
-        check(machine.wasStreamingBeforeShutdown).isTrue();
-        check(machine.isRevisionProbeInFlight).isFalse();
+        check(await machine.dispatch(.beginShutdown)).isTrue;
+        check(machine.isStopping).isTrue;
+        check(machine.wasStreamingBeforeShutdown).isTrue;
+        check(machine.isRevisionProbeInFlight).isFalse;
         await headClosed.future.timeout(const Duration(seconds: 2));
 
         // Duplicate .beginShutdown is ignored.
-        check(await machine.dispatch(.beginShutdown)).isFalse();
+        check(await machine.dispatch(.beginShutdown)).isFalse;
 
         // Transition draining -> terminated, then verify queued/subsequent events cannot re-enter states.
         final stopFuture = machine.dispatch(.stop);
         final queuedStop = machine.dispatch(.stop);
         final queuedStart = machine.dispatch(.start);
-        check(await stopFuture).isTrue();
-        check(await queuedStop).isFalse();
-        check(await queuedStart).isFalse();
+        check(await stopFuture).isTrue;
+        check(await queuedStop).isFalse;
+        check(await queuedStart).isFalse;
         check(machine.state).equals(CasterLifecycleState.terminated);
-        check(machine.isStopping).isTrue();
-        check(await machine.dispatch(.stop)).isFalse();
-        check(await machine.dispatch(.checkIn)).isFalse();
-        check(await machine.dispatch(.probeRequested)).isFalse();
+        check(machine.isStopping).isTrue;
+        check(await machine.dispatch(.stop)).isFalse;
+        check(await machine.dispatch(.checkIn)).isFalse;
+        check(await machine.dispatch(.probeRequested)).isFalse;
         check(machine.state).equals(CasterLifecycleState.terminated);
         check(connectEpochs).deepEquals([1]);
 
         // Also verify .beginShutdown from idle sets wasStreamingBeforeShutdown == false.
         final idleMachine = CasterConnectionMachine(random: Random(0));
         addTearDown(idleMachine.dispose);
-        check(await idleMachine.dispatch(.beginShutdown)).isTrue();
-        check(idleMachine.isStopping).isTrue();
-        check(idleMachine.wasStreamingBeforeShutdown).isFalse();
-        check(await idleMachine.dispatch(.beginShutdown)).isFalse();
-        check(await idleMachine.dispatch(.stop)).isTrue();
+        check(await idleMachine.dispatch(.beginShutdown)).isTrue;
+        check(idleMachine.isStopping).isTrue;
+        check(idleMachine.wasStreamingBeforeShutdown).isFalse;
+        check(await idleMachine.dispatch(.beginShutdown)).isFalse;
+        check(await idleMachine.dispatch(.stop)).isTrue;
         check(idleMachine.state).equals(CasterLifecycleState.terminated);
       },
     );
@@ -832,7 +832,7 @@ void main() {
           async.flushMicrotasks();
           check(machine.state).equals(CasterLifecycleState.reconnectBackoff);
           check(backoffScheduled.length).equals(1);
-          check(backoffScheduled.single.$2).isTrue();
+          check(backoffScheduled.single.$2).isTrue;
           async.elapse(backoffScheduled.single.$1);
           async.flushMicrotasks();
           check(machine.state).equals(CasterLifecycleState.connecting);
@@ -903,7 +903,7 @@ void main() {
           async.flushMicrotasks();
           final reg1 = server1Frames.single as RegisterSessionFrame;
           // Without an onSpawnRequested callback, allowSpawn stays false even for shell configs.
-          check(reg1.allowSpawn).isFalse();
+          check(reg1.allowSpawn).isFalse;
           check(
             service.stateMachine.state,
           ).equals(CasterLifecycleState.streaming);
@@ -914,7 +914,7 @@ void main() {
           async.flushMicrotasks();
           check(async.periodicTimerCount).equals(0);
           check(async.nonPeriodicTimerCount).equals(0);
-          check(server1Frames).isEmpty();
+          check(server1Frames).isEmpty;
 
           // 4. Viewer subscribes -> SubscriberCount(1) + RequestKeyframe.
           serverSides[0].sink.add(
@@ -942,7 +942,7 @@ void main() {
           pty.emitText('A');
           pty.emitText('B');
           async.flushMicrotasks();
-          check(server1Frames).isEmpty();
+          check(server1Frames).isEmpty;
           async.elapse(const Duration(milliseconds: 16));
           check(server1Frames.single).isA<BufferDeltaFrame>();
           check((server1Frames.single as BufferDeltaFrame).delta.seq).equals(2);
@@ -1139,7 +1139,7 @@ void main() {
           async.flushMicrotasks();
 
           final regOff = framesOff.whereType<RegisterSessionFrame>().single;
-          check(regOff.allowSpawn).isFalse();
+          check(regOff.allowSpawn).isFalse;
 
           ctrlOff.foreign.sink.add(
             BufferFrameCodec.encode(
@@ -1187,7 +1187,7 @@ void main() {
           async.flushMicrotasks();
 
           final regOn = framesOn.whereType<RegisterSessionFrame>().single;
-          check(regOn.allowSpawn).isTrue();
+          check(regOn.allowSpawn).isTrue;
 
           // Mismatched sessionId must be ignored.
           ctrlOn.foreign.sink.add(
@@ -1215,7 +1215,7 @@ void main() {
           );
           async.flushMicrotasks();
           check(spawnCallsOn).equals(2);
-          check(logsOn).any((m) => m.contains('spawn boom'));
+          check(logsOn).any(.it()..contains('spawn boom'));
           check(
             serviceOn.stateMachine.state,
           ).equals(CasterLifecycleState.streaming);
@@ -1264,9 +1264,9 @@ void main() {
           check(
             service.stateMachine.state,
           ).equals(CasterLifecycleState.terminated);
-          check(pty.killed).isTrue();
+          check(pty.killed).isTrue;
           check(exitCode).equals(78);
-          check(logs).any((it) => it.contains('auth_failed'));
+          check(logs).any(.it()..contains('auth_failed'));
         });
       },
     );
@@ -1314,11 +1314,11 @@ void main() {
           );
           async.flushMicrotasks();
 
-          check(pty.killed).isFalse();
+          check(pty.killed).isFalse;
           check(
             service.stateMachine.state,
           ).equals(CasterLifecycleState.reconnectBackoff);
-          check(logs).any((it) => it.contains('duplicate_session'));
+          check(logs).any(.it()..contains('duplicate_session'));
 
           // Elapse backoff -> reconnects on serverSides[1] and re-registers.
           async.elapse(const Duration(milliseconds: 250));
@@ -1376,7 +1376,7 @@ void main() {
           unawaited(service.start());
           async.flushMicrotasks();
           // Initial AuthFrame hit _ThrowingStreamSink -> must be logged via onLog.
-          check(logs).any((it) => it.contains('Failed to send'));
+          check(logs).any(.it()..contains('Failed to send'));
 
           // Deliver AuthAcceptedFrame then immediately close incoming in the same turn
           // while stateMachine.dispatch(.connected) is awaiting microtask settlement.
@@ -1547,20 +1547,20 @@ void main() {
 
           // Nothing sent synchronously before the 16ms coalesce window elapses.
           async.elapse(const Duration(milliseconds: 15));
-          check(viewerCloseCode).isNull();
+          check(viewerCloseCode).isNull;
 
           // At 16ms, at most 1 readBlocked ClipboardFrame + 1 latest-write ClipboardFrame flush.
           async.elapse(const Duration(milliseconds: 1));
           viewerSub.resume();
           async.flushMicrotasks();
 
-          check(viewerCloseCode).isNull();
+          check(viewerCloseCode).isNull;
           check(registry.connectedClientCount).equals(1);
           final clips = [...viewerFrames.whereType<ClipboardFrame>()];
           check(clips).length.equals(2);
-          check(clips[0].readBlocked).isTrue();
+          check(clips[0].readBlocked).isTrue;
           check(clips[0].text).equals('');
-          check(clips[1].readBlocked).isFalse();
+          check(clips[1].readBlocked).isFalse;
           check(clips[1].text).equals('yank-69');
 
           // Unsubscribing clears any pending clipboard state before timer fires.
@@ -1587,7 +1587,7 @@ void main() {
           );
           async.flushMicrotasks();
           async.elapse(const Duration(milliseconds: 20));
-          check(viewerFrames.whereType<ClipboardFrame>()).isEmpty();
+          check(viewerFrames.whereType<ClipboardFrame>()).isEmpty;
 
           unawaited(pty.finish(0));
           unawaited(viewerSub.cancel());
@@ -1713,7 +1713,7 @@ void main() {
         // In pty2 0.5.7 (unix.dart:L457-L462), fast-exiting children reaped
         // before Isolate.run(_waitForExitCode) calls waitpid return -1 (ECHILD).
         check(const [0, -1]).contains(exitCode);
-        check(capturedSnapshots).isNotEmpty();
+        check(capturedSnapshots).isNotEmpty;
         final finalRow = capturedSnapshots.last.characters
             .sublist(0, 12)
             .join();
@@ -1838,7 +1838,7 @@ void main() {
           initialCols: 40,
           initialRows: 10,
         );
-        check(unsubscribed.kill()).isTrue();
+        check(unsubscribed.kill()).isTrue;
         await unsubscribed.exitCode.timeout(const Duration(seconds: 3));
 
         final pty = Pty2Session.start(
@@ -1981,13 +1981,13 @@ void main() {
         check(code, because: 'stderr=$stderrLines').equals(0);
         check(
           stderrLines,
-        ).any((l) => l.contains('Started "/bin/sh -c while [ ! -f'));
+        ).any(.it()..contains('Started "/bin/sh -c while [ ! -f'));
         check(
           stderrLines,
-        ).any((l) => l.contains('Registered session "fast-exit-test"'));
+        ).any(.it()..contains('Registered session "fast-exit-test"'));
         check(
           stderrLines,
-        ).any((l) => l.contains('Child process exited with code 0'));
+        ).any(.it()..contains('Child process exited with code 0'));
         check(stopwatch.elapsedMilliseconds).isLessThan(4000);
       },
       timeout: const Timeout(Duration(seconds: 60)),
@@ -2225,8 +2225,8 @@ void main() {
             'TERMUI_CAST_IAP_KEY_FILE': keyFile.path,
           },
         )!;
-        check(localOverride.iapServiceAccount).isNull();
-        check(localOverride.iapServiceAccountKey).isNull();
+        check(localOverride.iapServiceAccount).isNull;
+        check(localOverride.iapServiceAccountKey).isNull;
 
         final saOverride = CasterConfig.fromArgs(
           const [
@@ -2244,7 +2244,7 @@ void main() {
         check(
           saOverride.iapServiceAccount,
         ).equals('override@proj.iam.gserviceaccount.com');
-        check(saOverride.iapServiceAccountKey).isNull();
+        check(saOverride.iapServiceAccountKey).isNull;
 
         final keyConfig = CasterConfig.fromArgs(
           const ['--', 'zsh'],
@@ -2543,7 +2543,7 @@ void main() {
         check(chunks.single.requestId).equals(88);
         check(chunks.single.rows.length).equals(2);
         check(chunks.single.rows[0].characters.join()).equals(wide120);
-        check(chunks.single.rows[1].characters).isEmpty();
+        check(chunks.single.rows[1].characters).isEmpty;
       },
     );
 
@@ -2645,7 +2645,7 @@ void main() {
           async.flushMicrotasks();
 
           final snapshots = [...clientInbox.whereType<BufferSnapshotFrame>()];
-          check(snapshots).isNotEmpty();
+          check(snapshots).isNotEmpty;
           check(snapshots.last.snapshot.scrollback.totalLines).equals(6);
 
           clientInbox.clear();
@@ -2793,7 +2793,7 @@ void main() {
           check(probeCalls).equals(2);
           check(
             logs,
-          ).any((l) => l.contains('Server revision changed (rev-a -> rev-b)'));
+          ).any(.it()..contains('Server revision changed (rev-a -> rev-b)'));
 
           async.elapse(const Duration(milliseconds: 500));
           async.flushMicrotasks();
@@ -2819,7 +2819,7 @@ void main() {
           async.flushMicrotasks();
           check(
             logs,
-          ).any((l) => l.contains('Server revision changed (rev-b -> rev-c)'));
+          ).any(.it()..contains('Server revision changed (rev-b -> rev-c)'));
 
           async.elapse(const Duration(milliseconds: 500));
           async.flushMicrotasks();
@@ -3355,7 +3355,7 @@ void main() {
         await service.start();
         await firstBaselineProbed.future.timeout(const Duration(seconds: 3));
         check(wsUpgrades).equals(1);
-        check(headAuthHeaders).isNotEmpty();
+        check(headAuthHeaders).isNotEmpty;
         check(headAuthHeaders.first).equals('Bearer iap-jwt-2');
 
         // Roll server revision to rev-2 -> default HEAD /v1/caster prober detects it and reconnects!
@@ -3468,7 +3468,7 @@ void main() {
           ),
         );
 
-        check(trackedTimers).isNotEmpty();
+        check(trackedTimers).isNotEmpty;
         final leaked = [
           for (final (dur, timer) in trackedTimers)
             if (timer.isActive) dur,
@@ -3476,7 +3476,7 @@ void main() {
         check(
           leaked,
           because: 'All >= 5s probe/socket timers must be cancelled on exit',
-        ).isEmpty();
+        ).isEmpty;
       },
     );
 
@@ -3616,7 +3616,7 @@ void main() {
           ),
         );
 
-        check(trackedTimers).isNotEmpty();
+        check(trackedTimers).isNotEmpty;
         final leaked = [
           for (final (dur, timer) in trackedTimers)
             if (timer.isActive) dur,
@@ -3624,7 +3624,7 @@ void main() {
         check(
           leaked,
           because: 'No >= 5s revision or reconnect timer may leak after exit',
-        ).isEmpty();
+        ).isEmpty;
       },
     );
 
@@ -3702,9 +3702,9 @@ void main() {
             async.elapse(const Duration(milliseconds: 20));
           }
           // AuthoritativeTerminal stays dirty and does not advance seq while paused!
-          check(service.terminal.isDirty).isTrue();
+          check(service.terminal.isDirty).isTrue;
           check(service.terminal.seq).equals(1);
-          check(server1Frames).isEmpty();
+          check(server1Frames).isEmpty;
 
           // Resume the uplink -> _onOutboundResume schedules a single coalesced delta flush!
           sub1.resume();
@@ -3733,7 +3733,7 @@ void main() {
             );
             async.flushMicrotasks();
           }
-          check(logs).any((l) => l.contains('Outbound frame queue overflow'));
+          check(logs).any(.it()..contains('Outbound frame queue overflow'));
           check(
             service.stateMachine.state,
           ).equals(CasterLifecycleState.reconnectBackoff);
@@ -3810,7 +3810,7 @@ void main() {
           final pid = int.parse(pidFile.readAsStringSync().trim());
           await Future<void>.delayed(const Duration(milliseconds: 100));
           final alive = Process.killPid(pid, ProcessSignal.sigcont);
-          check(alive).isFalse();
+          check(alive).isFalse;
         }
       },
       skip: Platform.isWindows ? 'Requires POSIX /bin/sh and chmod' : null,
@@ -3847,7 +3847,7 @@ void main() {
           );
           async.flushMicrotasks();
           check(stubbornPty.killSignals).deepEquals([ProcessSignal.sigterm]);
-          check(stopCompleted).isFalse();
+          check(stopCompleted).isFalse;
 
           // Elapse 2s escalation timeout -> sends SIGKILL and completes stop().
           async.elapse(const Duration(seconds: 2));
@@ -3855,7 +3855,7 @@ void main() {
           check(
             stubbornPty.killSignals,
           ).deepEquals([ProcessSignal.sigterm, ProcessSignal.sigkill]);
-          check(stopCompleted).isTrue();
+          check(stopCompleted).isTrue;
         });
       },
     );
@@ -3938,11 +3938,11 @@ void main() {
           async.elapse(const Duration(milliseconds: 4));
           pty.emitText('SUB2\x1b[?2026l');
           async.flushMicrotasks();
-          check(serverFrames).isEmpty();
+          check(serverFrames).isEmpty;
           async.elapse(const Duration(milliseconds: 4));
           pty.emitText('\x1b[?2026h\x1b[1;1HSUB3\x1b[?2026l');
           async.flushMicrotasks();
-          check(serverFrames).isEmpty();
+          check(serverFrames).isEmpty;
           async.elapse(const Duration(milliseconds: 8));
           check(serverFrames.length).equals(1);
           check(
@@ -3966,7 +3966,7 @@ void main() {
           );
           async.flushMicrotasks();
           async.elapse(const Duration(milliseconds: 25));
-          check(serverFrames).isEmpty();
+          check(serverFrames).isEmpty;
 
           pty.emitText('HALF2\x1b[?2026l');
           async.flushMicrotasks();
@@ -3994,10 +3994,10 @@ void main() {
           );
           async.flushMicrotasks();
           async.elapse(const Duration(milliseconds: 49));
-          check(serverFrames).isEmpty();
+          check(serverFrames).isEmpty;
           async.elapse(const Duration(milliseconds: 1));
           check(serverFrames.length).equals(1);
-          check(service.terminal.synchronizedOutput).isFalse();
+          check(service.terminal.synchronizedOutput).isFalse;
           serverFrames.clear();
 
           // Subsequent output flushes at the normal 16ms coalesce interval.
@@ -4009,12 +4009,12 @@ void main() {
           // Stopping while ?2026h is active cancels _syncOutputTimeoutTimer and leaves no pending timers.
           pty.emitText('\x1b[?2026h\x1b[3;1HSTOPPING');
           async.flushMicrotasks();
-          check(async.pendingTimers).isNotEmpty();
+          check(async.pendingTimers).isNotEmpty;
           unawaited(service.stop());
           async.flushMicrotasks();
           unawaited(sub.cancel());
           async.flushMicrotasks();
-          check(async.pendingTimers).isEmpty();
+          check(async.pendingTimers).isEmpty;
         });
       },
     );
@@ -4417,7 +4417,7 @@ void main() {
           check(receivedAudio).length.equals(5);
           check(receivedAudio.first.payload)
               .isA<CastClipAudioPayload>()
-              .has((p) => p.startOffset, 'startOffset')
+              .has('startOffset', (p) => p.startOffset)
               .equals(const Duration(milliseconds: 150));
           check(
             (receivedAudio.first.payload as CastClipAudioPayload).busId,
@@ -4484,7 +4484,7 @@ void main() {
           check(streamAudio2).length.equals(2);
           check(streamAudio2.last.payload)
               .isA<CastClipAudioPayload>()
-              .has((p) => p.streamId, 'streamId')
+              .has('streamId', (p) => p.streamId)
               .equals(4);
 
           unawaited(pausedService.stop());
@@ -4556,7 +4556,7 @@ void main() {
           ).length.equals(6);
           check(
             slotAudio.where((f) => f.payload is CastWaveformQueryAudioPayload),
-          ).isEmpty();
+          ).isEmpty;
           check(
             slotAudio[6].payload,
           ).equals(const CastStopAudioPayload(clipId: 1));
@@ -4600,8 +4600,8 @@ void main() {
           unawaited(service.stop());
           unawaited(sub.cancel());
           async.flushMicrotasks();
-          check(routerSession.isDisposed).isFalse();
-          check(backend.killed).isFalse();
+          check(routerSession.isDisposed).isFalse;
+          check(backend.killed).isFalse;
 
           unawaited(localPort.dispose());
           unawaited(router.dispose());
@@ -4757,8 +4757,8 @@ void _registerRouterAuthFailTest() {
         async.flushMicrotasks();
 
         check(exitedCode).equals(78);
-        check(backend.killed).isFalse();
-        check(routerSession.isDisposed).isFalse();
+        check(backend.killed).isFalse;
+        check(routerSession.isDisposed).isFalse;
 
         unawaited(sub.cancel());
         unawaited(router.dispose());
@@ -4898,7 +4898,7 @@ void _registerTitleBellBurstTest() {
           unawaited(s.cancel());
         }
         async.flushMicrotasks();
-        check(async.pendingTimers).isEmpty();
+        check(async.pendingTimers).isEmpty;
       });
     },
   );
@@ -4991,7 +4991,7 @@ void _registerWaveformQueryReplyTest() {
         check(
           pty.writtenInputs.map(utf8.decode),
         ).deepEquals(['\x1b_Aa=waver,q=1;\x1b\\']);
-        check(sentFrames.whereType<AudioFrame>()).isEmpty();
+        check(sentFrames.whereType<AudioFrame>()).isEmpty;
         pty.writtenInputs.clear();
 
         // 2. With subscribers > 0, forwards CastWaveformQueryAudioPayload and accepts ONLY first matching reply.
@@ -5026,7 +5026,7 @@ void _registerWaveformQueryReplyTest() {
           ),
         );
         async.flushMicrotasks();
-        check(pty.writtenInputs).isEmpty();
+        check(pty.writtenInputs).isEmpty;
 
         // First matching viewer reply (q=2) writes a=waver; second viewer reply (q=2) is dropped!
         channelCtrl.local.sink.add(
@@ -5069,7 +5069,7 @@ void _registerWaveformQueryReplyTest() {
           ),
         );
         async.flushMicrotasks();
-        check(pty.writtenInputs).isEmpty();
+        check(pty.writtenInputs).isEmpty;
 
         unawaited(service.stop());
         unawaited(channelCtrl.local.sink.close());
@@ -5098,7 +5098,7 @@ void _registerWaveformQueryReplyTest() {
           ]);
           check(cliTokCfg).isNotNull();
           check(cliTokCfg!.token).equals('argv-secret');
-          check(cliTokCfg.keepAliveOnHup).isTrue();
+          check(cliTokCfg.keepAliveOnHup).isTrue;
           check(cliTokCfg.warnings).length.equals(1);
           check(cliTokCfg.warnings.single).contains('--token');
 
@@ -5109,8 +5109,8 @@ void _registerWaveformQueryReplyTest() {
             'sh',
           ]);
           check(fileCfg!.token).equals('file-secret-tok');
-          check(fileCfg.warnings).isEmpty();
-          check(fileCfg.keepAliveOnHup).isFalse();
+          check(fileCfg.warnings).isEmpty;
+          check(fileCfg.keepAliveOnHup).isFalse;
 
           final envFileCfg = CasterConfig.fromArgs(
             ['--', 'sh'],
@@ -5280,7 +5280,7 @@ void _registerWaveformQueryReplyTest() {
             async.flushMicrotasks();
             check(service.stateMachine.reconnectAttempt).equals(0);
             check(service.currentStatus.subscriberCount).equals(1);
-            check(statuses.any((s) => s.subscriberCount == 1)).isTrue();
+            check(statuses.any((s) => s.subscriberCount == 1)).isTrue;
 
             // Shell title during cooldown survives _cancelFrameTimers on resize.
             s3Frames.clear();
@@ -5351,11 +5351,11 @@ void _registerWaveformQueryReplyTest() {
             unawaited(service.done.then((_) => completed = true));
             exitCompleter.complete(0);
             async.flushMicrotasks();
-            check(completed).isFalse();
+            check(completed).isFalse;
 
             async.elapse(const Duration(milliseconds: 500));
             async.flushMicrotasks();
-            check(completed).isTrue();
+            check(completed).isTrue;
             check(
               serverFrames.whereType<SessionClosedFrame>().single.reason,
             ).equals(SessionCloseReason.exited);
@@ -5597,7 +5597,7 @@ void _registerWaveformQueryReplyTest() {
             async.elapse(const Duration(milliseconds: 5));
             async.elapse(const Duration(milliseconds: 5));
             final chunks = [...serverFrames.whereType<KittyImageChunkFrame>()];
-            check(chunks).isNotEmpty();
+            check(chunks).isNotEmpty;
             check(chunks.length).equals(chunks.first.chunkCount);
             for (var i = 0; i < chunks.length; i++) {
               check(chunks[i].chunkIndex).equals(i);
@@ -5656,9 +5656,9 @@ void _registerWaveformQueryReplyTest() {
       'CasterConfig.fromArgs defaults local Kitty media flags to true and honors --no-kitty-* and env vars',
       () {
         final defaults = CasterConfig.fromArgs(const ['--', 'bash'])!;
-        check(defaults.allowLocalKittyMedia).isTrue();
-        check(defaults.allowLocalKittyShm).isTrue();
-        check(defaults.allowLocalKittyFiles).isTrue();
+        check(defaults.allowLocalKittyMedia).isTrue;
+        check(defaults.allowLocalKittyShm).isTrue;
+        check(defaults.allowLocalKittyFiles).isTrue;
 
         final cliOptOut = CasterConfig.fromArgs(const [
           '--no-kitty-temp-file',
@@ -5667,9 +5667,9 @@ void _registerWaveformQueryReplyTest() {
           '--',
           'bash',
         ])!;
-        check(cliOptOut.allowLocalKittyMedia).isFalse();
-        check(cliOptOut.allowLocalKittyShm).isFalse();
-        check(cliOptOut.allowLocalKittyFiles).isFalse();
+        check(cliOptOut.allowLocalKittyMedia).isFalse;
+        check(cliOptOut.allowLocalKittyShm).isFalse;
+        check(cliOptOut.allowLocalKittyFiles).isFalse;
 
         final envOptOut = CasterConfig.fromArgs(
           const ['--', 'bash'],
@@ -5679,9 +5679,9 @@ void _registerWaveformQueryReplyTest() {
             'TERMUI_CAST_KITTY_FILE': 'no',
           },
         )!;
-        check(envOptOut.allowLocalKittyMedia).isFalse();
-        check(envOptOut.allowLocalKittyShm).isFalse();
-        check(envOptOut.allowLocalKittyFiles).isFalse();
+        check(envOptOut.allowLocalKittyMedia).isFalse;
+        check(envOptOut.allowLocalKittyShm).isFalse;
+        check(envOptOut.allowLocalKittyFiles).isFalse;
 
         // Explicit CLI flag overrides env var.
         final cliOverridesEnv = CasterConfig.fromArgs(
@@ -5692,9 +5692,9 @@ void _registerWaveformQueryReplyTest() {
             'TERMUI_CAST_KITTY_FILE': '0',
           },
         )!;
-        check(cliOverridesEnv.allowLocalKittyMedia).isFalse();
-        check(cliOverridesEnv.allowLocalKittyShm).isFalse();
-        check(cliOverridesEnv.allowLocalKittyFiles).isTrue();
+        check(cliOverridesEnv.allowLocalKittyMedia).isFalse;
+        check(cliOverridesEnv.allowLocalKittyShm).isFalse;
+        check(cliOverridesEnv.allowLocalKittyFiles).isTrue;
       },
     );
 
@@ -5761,9 +5761,9 @@ void _registerWaveformQueryReplyTest() {
 
           check(startedConfigs).length.equals(2);
           final childConfig = startedConfigs[1];
-          check(childConfig.allowLocalKittyMedia).isFalse();
-          check(childConfig.allowLocalKittyShm).isTrue();
-          check(childConfig.allowLocalKittyFiles).isFalse();
+          check(childConfig.allowLocalKittyMedia).isFalse;
+          check(childConfig.allowLocalKittyShm).isTrue;
+          check(childConfig.allowLocalKittyFiles).isFalse;
 
           unawaited(supervisor.stop(killPty: true));
           async.flushMicrotasks();
@@ -5858,7 +5858,7 @@ void _registerWaveformQueryReplyTest() {
           check(
             serverFrames.whereType<KittyImageChunkFrame>().length,
           ).equals(4);
-          check(serverFrames.whereType<KittyStateFrame>()).isEmpty();
+          check(serverFrames.whereType<KittyStateFrame>()).isEmpty;
 
           // Drain remaining 0x1B and 0x1E frames across ticks.
           for (var i = 0; i < 8; i++) {
@@ -5888,7 +5888,7 @@ void _registerWaveformQueryReplyTest() {
                 .whereType<CastKittyAnimationPlayback>()
                 .single
                 .isReplay,
-          ).isFalse();
+          ).isFalse;
 
           // Second viewer joins -> RequestKeyframeFrame uses snapshotCurrent (isReplay: true).
           serverSide.sink.add(
@@ -5918,7 +5918,7 @@ void _registerWaveformQueryReplyTest() {
                 .whereType<CastKittyAnimationPlayback>()
                 .single
                 .isReplay,
-          ).isTrue();
+          ).isTrue;
 
           // Resize triggers snapshot + full 0x1E replay (after 0x1B completes).
           serverFrames.clear();
@@ -6020,7 +6020,7 @@ void _registerWaveformQueryReplyTest() {
             ),
           );
           async.flushMicrotasks();
-          check(service.terminal.allowRgb24Kitty).isTrue();
+          check(service.terminal.allowRgb24Kitty).isTrue;
           serverFrames.clear();
 
           // Upload an incompressible >4 MiB 1600x1200 RGB24 image (>4 chunks)
@@ -6063,7 +6063,7 @@ void _registerWaveformQueryReplyTest() {
           final v11Chunks = serverFrames
               .whereType<KittyImageChunkFrame>()
               .toList();
-          check(v11Chunks).isNotEmpty();
+          check(v11Chunks).isNotEmpty;
           check(v11Chunks.first.format).equals(24);
           final v11AnimFrame1 = serverFrames
               .whereType<KittyStateFrame>()
@@ -6092,13 +6092,13 @@ void _registerWaveformQueryReplyTest() {
             ),
           );
           async.flushMicrotasks();
-          check(service.terminal.allowRgb24Kitty).isFalse();
+          check(service.terminal.allowRgb24Kitty).isFalse;
           final initialV10Chunks = serverFrames
               .whereType<KittyImageChunkFrame>()
               .toList();
           check(initialV10Chunks.length).equals(4);
           check(initialV10Chunks.first.format).equals(32);
-          check(service.terminal.hasPendingKittyChunks).isTrue();
+          check(service.terminal.hasPendingKittyChunks).isTrue;
 
           // Legacy v10 viewer disconnects mid-transfer -> SubscriberCountFrame(1,
           // allowRgb24Kitty: true) without RequestKeyframeFrame or PTY output
@@ -6114,14 +6114,14 @@ void _registerWaveformQueryReplyTest() {
             ),
           );
           async.flushMicrotasks();
-          check(service.terminal.allowRgb24Kitty).isTrue();
+          check(service.terminal.allowRgb24Kitty).isTrue;
           for (var i = 0; i < 10; i++) {
             async.elapse(const Duration(milliseconds: 5));
           }
           final upgradedChunks = serverFrames
               .whereType<KittyImageChunkFrame>()
               .toList();
-          check(upgradedChunks).isNotEmpty();
+          check(upgradedChunks).isNotEmpty;
           check(upgradedChunks.first.chunkIndex).equals(0);
           check(upgradedChunks.first.format).equals(24);
           check(

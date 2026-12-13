@@ -58,13 +58,13 @@ void main() {
         check(releaseBlock).isNotNull();
         check(debugBlock).isNotNull();
 
-        check(_archsArm64Re.hasMatch(profileBlock!)).isTrue();
-        check(_excludedX8664Re.hasMatch(profileBlock)).isTrue();
-        check(_archsArm64Re.hasMatch(releaseBlock!)).isTrue();
-        check(_excludedX8664Re.hasMatch(releaseBlock)).isTrue();
+        check(_archsArm64Re.hasMatch(profileBlock!)).isTrue;
+        check(_excludedX8664Re.hasMatch(profileBlock)).isTrue;
+        check(_archsArm64Re.hasMatch(releaseBlock!)).isTrue;
+        check(_excludedX8664Re.hasMatch(releaseBlock)).isTrue;
 
-        check(_archsArm64Re.hasMatch(debugBlock!)).isFalse();
-        check(_excludedX8664Re.hasMatch(debugBlock)).isFalse();
+        check(_archsArm64Re.hasMatch(debugBlock!)).isFalse;
+        check(_excludedX8664Re.hasMatch(debugBlock)).isFalse;
       },
     );
 
@@ -133,7 +133,7 @@ void main() {
         check(yaml).contains(
           r'AUDIO_SO="${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so"',
         );
-        check(yaml).not((it) => it.contains('for audio_so in'));
+        check(yaml).not(.it()..contains('for audio_so in'));
         check(yaml).contains(
           '-ForbiddenEntries @("soloud_cli.dll", "data/flutter_assets/fonts/NotoColorEmoji-COLRv1.ttf")',
         );
@@ -146,7 +146,7 @@ void main() {
         check(buildLines.length).equals(3);
         for (final line in buildLines) {
           check(line).contains('--split-debug-info=');
-          check(line).not((it) => it.contains('--obfuscate'));
+          check(line).not(.it()..contains('--obfuscate'));
         }
         check(yaml).contains(r'fterm-${TARGET}-symbols.tar.gz');
         check(yaml).contains(r'fterm-$($env:TARGET)-symbols.zip');

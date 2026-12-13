@@ -179,7 +179,7 @@ void main() {
         await pumpEventQueue();
 
         // Every frame sent to the v9 caster uses wire version 9.
-        check(casterRaw).isNotEmpty();
+        check(casterRaw).isNotEmpty;
         for (final raw in casterRaw) {
           check(raw[0]).equals(BufferFrameCodec.legacyProtocolVersion);
         }
@@ -218,7 +218,7 @@ void main() {
             )
             .whereType<SessionDirectoryFrame>()
             .last;
-        check(initialDir.sessions.single.allowSpawn).isTrue();
+        check(initialDir.sessions.single.allowSpawn).isTrue;
         for (final raw in clientRaw) {
           check(raw[0]).equals(BufferFrameCodec.protocolVersion);
         }
@@ -267,7 +267,7 @@ void main() {
             )
             .whereType<SessionDirectoryFrame>()
             .last;
-        check(takeoverDir.sessions.single.allowSpawn).isTrue();
+        check(takeoverDir.sessions.single.allowSpawn).isTrue;
 
         // v9 replacement caster sends snapshot, delta, bell, audio, kitty chunk,
         // shader frame, clipboard, shell title; v10 client receives every frame adapted to v10.
@@ -564,7 +564,7 @@ void main() {
             )
             .whereType<SessionDirectoryFrame>()
             .last;
-        check(v9Dir.sessions.single.allowSpawn).isTrue();
+        check(v9Dir.sessions.single.allowSpawn).isTrue;
         final v10Dir = v10ClientRaw
             .map(
               (b) => BufferFrameCodec.decode(
@@ -574,7 +574,7 @@ void main() {
             )
             .whereType<SessionDirectoryFrame>()
             .last;
-        check(v10Dir.sessions.single.allowSpawn).isTrue();
+        check(v10Dir.sessions.single.allowSpawn).isTrue;
 
         // v10 caster sends snapshot (0x09), delta (0x0A), KittyImageChunk (0x1B),
         // ShaderFrame (0x1C), and BellFrame (0x18).
@@ -1079,7 +1079,7 @@ void main() {
               );
               await pumpEventQueue();
 
-              check(takeoverCloseCodes).isEmpty();
+              check(takeoverCloseCodes).isEmpty;
               final afterKittyState = _decodeAllAtVersion(
                 clientRaw,
                 clientVersion,
@@ -1104,7 +1104,7 @@ void main() {
                 clientRaw,
                 clientVersion,
               );
-              check(afterRejected.whereType<KittyStateFrame>()).isEmpty();
+              check(afterRejected.whereType<KittyStateFrame>()).isEmpty;
             }
           },
         );

@@ -27,8 +27,8 @@ void _defineThemeSettingsTests() {
       check(json['smartCursorColor']).equals(true);
       check(json['backgroundOpacity']).equals(1.0);
       check(json['animationMode']).equals('focused');
-      check(json.containsKey('backgroundShaderChain')).isFalse();
-      check(json.containsKey('foregroundShaderChain')).isFalse();
+      check(json.containsKey('backgroundShaderChain')).isFalse;
+      check(json.containsKey('foregroundShaderChain')).isFalse;
 
       final parsed = TerminalThemeSettings.fromJson(json);
       check(parsed).equals(settings);
@@ -69,8 +69,8 @@ void _defineThemeSettingsTests() {
           'darkThemeId': 'gruvbox_dark',
         });
         check(legacyParsed.backgroundOpacity).equals(1.0);
-        check(legacyParsed.backgroundShaderChain).isEmpty();
-        check(legacyParsed.foregroundShaderChain).isEmpty();
+        check(legacyParsed.backgroundShaderChain).isEmpty;
+        check(legacyParsed.foregroundShaderChain).isEmpty;
         check(legacyParsed.animationMode).equals(ShaderAnimationMode.focused);
       },
     );
@@ -94,15 +94,15 @@ void _defineThemeSettingsTests() {
         check(parsed.appearanceMode).equals(ThemeAppearanceMode.system);
         check(parsed.darkThemeId).equals('termui_dark');
         check(parsed.minimumContrast).equals(1.0);
-        check(parsed.boldIsBright).isFalse();
+        check(parsed.boldIsBright).isFalse;
         check(parsed.faintOpacity).equals(0.25);
-        check(parsed.smartCursorColor).isTrue();
-        check(parsed.customOverrides.isEmpty).isTrue();
+        check(parsed.smartCursorColor).isTrue;
+        check(parsed.customOverrides.isEmpty).isTrue;
         check(parsed.backgroundOpacity).equals(1.0);
         check(
           parsed.backgroundShaderChain,
         ).deepEquals(const <String>['wallpaper_wave']);
-        check(parsed.foregroundShaderChain).isEmpty();
+        check(parsed.foregroundShaderChain).isEmpty;
         check(parsed.animationMode).equals(ShaderAnimationMode.focused);
 
         final fromNan = TerminalThemeSettings.fromJson({
@@ -168,7 +168,7 @@ void _defineThemeSettingsTests() {
         const legacyJson = '{"dockPosition":"left","copyOnSelect":false}';
         final parsed = CastWorkspaceSettings.fromJsonString(legacyJson);
         check(parsed.dockPosition).equals(DockPosition.left);
-        check(parsed.copyOnSelect).isFalse();
+        check(parsed.copyOnSelect).isFalse;
         check(
           parsed.themeSettings.appearanceMode,
         ).equals(ThemeAppearanceMode.system);
@@ -359,7 +359,7 @@ void _defineColorResolverTests() {
           cellFg: TerminalColorTheme.termuiLight.cursorColor.argb,
           cellBg: 0,
         );
-        check(cursorCol).not((it) => it.equals(textCol));
+        check(cursorCol).not(.it()..equals(textCol));
         check(
           TerminalContrast.contrastRatio(
             Color.argb(textCol),
@@ -611,7 +611,7 @@ void _defineMultiViewerThemeTests() {
           grapheme: portHcDark.buffer.getCharacter(0, liveRow),
         );
         check(lightFg).equals(TerminalColorTheme.solarizedLight.ansi[1].argb);
-        check(hcFg).not((it) => it.equals(lightFg));
+        check(hcFg).not(.it()..equals(lightFg));
         check(
           TerminalContrast.contrastRatio(
             Color.argb(hcFg),

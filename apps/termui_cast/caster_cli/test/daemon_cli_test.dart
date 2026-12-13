@@ -228,7 +228,7 @@ void main() {
           '/bin/sh',
         ]);
         check(cfg).isNotNull();
-        check(cfg!.keepAliveOnHup).isTrue();
+        check(cfg!.keepAliveOnHup).isTrue;
 
         final overridden = CasterConfig.fromArgs(<String>[
           '--daemon',
@@ -237,8 +237,8 @@ void main() {
           '/bin/sh',
         ]);
         check(overridden).isNotNull();
-        check(overridden!.daemon).isTrue();
-        check(overridden.keepAliveOnHup).isFalse();
+        check(overridden!.daemon).isTrue;
+        check(overridden.keepAliveOnHup).isFalse;
 
         final direct = CasterConfig(
           sessionId: const SessionId('direct-daemon'),
@@ -246,8 +246,8 @@ void main() {
           daemon: true,
           command: const <String>['/bin/sh'],
         );
-        check(direct.daemon).isTrue();
-        check(direct.keepAliveOnHup).isTrue();
+        check(direct.daemon).isTrue;
+        check(direct.keepAliveOnHup).isTrue;
       },
     );
 
@@ -369,8 +369,8 @@ void main() {
         );
 
         check(code).equals(0);
-        check('$outBuf').isEmpty();
-        check('$errBuf').isEmpty();
+        check('$outBuf').isEmpty;
+        check('$errBuf').isEmpty;
         check(capturedExec).isNotNull();
         check(capturedArgs).isNotNull();
         check(
@@ -418,7 +418,7 @@ void main() {
         );
         check(helpCode).equals(0);
         check('$helpOut').contains('--daemon');
-        check('$helpErr').isEmpty();
+        check('$helpErr').isEmpty;
 
         final badOut = StringBuffer();
         final badErr = StringBuffer();
@@ -429,7 +429,7 @@ void main() {
           daemonSpawner: failIfSpawned,
         );
         check(badCode).equals(64);
-        check('$badErr').isNotEmpty();
+        check('$badErr').isNotEmpty;
       },
     );
 
@@ -483,8 +483,8 @@ void main() {
         final code = await cliFuture.timeout(const Duration(seconds: 5));
 
         check(code).equals(-1);
-        check('$outBuf').isEmpty();
-        check('$errBuf').isEmpty();
+        check('$outBuf').isEmpty;
+        check('$errBuf').isEmpty;
 
         // Contrast: non-daemon mode emits warnings, IAP errors, and PTY startup errors.
         final fgErr = StringBuffer();
@@ -607,7 +607,7 @@ void main() {
         pty.kill();
 
         check(parentExit, because: 'ptyOutput=$ptyOutput').equals(0);
-        check('$ptyOutput'.trim()).isEmpty();
+        check('$ptyOutput'.trim()).isEmpty;
 
         // Detached daemon must still register, render output, and exit cleanly on input.
         await _waitForSessionAndText(
@@ -699,7 +699,7 @@ void main() {
           inputToExit: 'EXIT\n',
           triggerReconnectAfterFirstRegister: () async {
             await stderrSub.cancel();
-            check(Process.killPid(proc.pid, .sighup)).isTrue();
+            check(Process.killPid(proc.pid, .sighup)).isTrue;
           },
         );
         final exitCode = await proc.exitCode.timeout(
