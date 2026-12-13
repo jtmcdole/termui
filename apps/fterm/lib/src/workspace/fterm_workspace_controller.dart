@@ -67,6 +67,7 @@ import 'local_host_driver.dart';
 import 'relay_connection_machine.dart';
 import 'shader_guard_machine.dart';
 import 'split_tree_model.dart';
+import 'tab_color_palette.dart';
 import 'workspace_lifecycle_machine.dart';
 import 'workspace_overlay_machine.dart';
 import 'workspace_overlay_types.dart';
@@ -116,6 +117,22 @@ final class FtermTabState {
   /// Optional user-pinned custom tab title (`Ctrl+\ r`).
   String? pinnedTitle;
 
+  /// Optional assigned palette color / group name (e.g. `Charple`, `Prod`).
+  String? colorName;
+
+  /// Optional direct or fallback packed ARGB color (`0xAARRGGBB`).
+  int? customColorArgb;
+
+  /// Whether the user explicitly cleared this tab's color (suppresses
+  /// auto-color rules on this tab until a color is assigned again).
+  bool colorExplicitlyCleared;
+
+  /// Auto-color palette group name latched under [TabAutoColorMode.onOpen].
+  String? latchedAutoColorName;
+
+  /// Auto-color ARGB latched under [TabAutoColorMode.onOpen].
+  int? latchedAutoColorArgb;
+
   /// Unread `BEL` badge counter accumulated while this tab is backgrounded.
   int unreadBellCount = 0;
 
@@ -124,6 +141,11 @@ final class FtermTabState {
     required this.tabId,
     required this.splitTree,
     this.pinnedTitle,
+    this.colorName,
+    this.customColorArgb,
+    this.colorExplicitlyCleared = false,
+    this.latchedAutoColorName,
+    this.latchedAutoColorArgb,
   });
 
   /// Whether a user-pinned title currently overrides live shell titles.
@@ -2026,9 +2048,12 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
     _panes[paneId] = pane;
     final tabId = _allocateTabId();
-    _tabs.add(
-      FtermTabState(tabId: tabId, splitTree: SplitTreeModel.single(paneId)),
+    final tab = FtermTabState(
+      tabId: tabId,
+      splitTree: SplitTreeModel.single(paneId),
     );
+    _tabs.add(tab);
+    _latchAutoColorIfNeeded(tab);
     _activeTabIndex = _tabs.length - 1;
     _syncFocusedPaneStates();
     _overlayMachine.open(FtermOverlay.none);
@@ -2056,9 +2081,12 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
     _panes[paneId] = pane;
     final tabId = _allocateTabId();
-    _tabs.add(
-      FtermTabState(tabId: tabId, splitTree: SplitTreeModel.single(paneId)),
+    final tab = FtermTabState(
+      tabId: tabId,
+      splitTree: SplitTreeModel.single(paneId),
     );
+    _tabs.add(tab);
+    _latchAutoColorIfNeeded(tab);
     _activeTabIndex = _tabs.length - 1;
     _syncFocusedPaneStates();
     _overlayMachine.open(FtermOverlay.none);
@@ -2126,9 +2154,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       );
       _editorPanes[paneId] = editor;
       final tabId = _allocateTabId();
-      _tabs.add(
-        FtermTabState(tabId: tabId, splitTree: SplitTreeModel.single(paneId)),
+      final tab = FtermTabState(
+        tabId: tabId,
+        splitTree: SplitTreeModel.single(paneId),
       );
+      _tabs.add(tab);
+      _latchAutoColorIfNeeded(tab);
       _activeTabIndex = _tabs.length - 1;
       _syncFocusedPaneStates();
       _overlayMachine.open(FtermOverlay.none);
@@ -2752,6 +2783,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     } else {
       tab.pinnedTitle = trimmed;
     }
+    _latchAutoColorIfNeeded(tab, forceReevaluate: true);
     final pane = _panes[tab.splitTree.focusedPaneId];
     if (pane?.remotePort case final remote?) {
       final wireTitle = clearPin
@@ -2764,6 +2796,442 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _overlayMachine.open(FtermOverlay.none);
     _persistWebWorkspaceResumeSnapshot();
     _notifyChromeChanged();
+  }
+
+  /// Active customizable tab color palette from user preferences.
+  TabColorPalette get tabColorPalette => _preferences.tabColorPalette;
+
+  /// Global tab background opacity multiplier in `[0.0, 1.0]`.
+  double get tabColorOpacity => _preferences.tabColorOpacity;
+
+  /// Ordered tab-title auto-coloring rules (`PATTERN=COLOR_OR_NAME`).
+  TabAutoColorRules get tabAutoColorRules => _preferences.tabAutoColorRules;
+
+  /// Policy controlling when [tabAutoColorRules] evaluate against tab titles.
+  TabAutoColorMode get tabAutoColorMode => _preferences.tabAutoColorMode;
+
+  /// Updates and persists the customizable [TabColorPalette], reconciling
+  /// auto-color rules and open tabs for any renamed or removed swatches.
+  void updateTabColorPalette(
+    TabColorPalette palette, {
+    String? renamedFrom,
+    String? renamedTo,
+  }) {
+    if (_disposed || palette.isEmpty) return;
+    final previous = _preferences.tabColorPalette;
+    if (palette == previous) return;
+    final nextRules = _reconcileAutoColorRules(
+      previous: previous,
+      next: palette,
+      renamedFrom: renamedFrom,
+      renamedTo: renamedTo,
+    );
+    final tabsChanged = _reconcileTabColorNames(
+      previous: previous,
+      next: palette,
+      renamedFrom: renamedFrom,
+      renamedTo: renamedTo,
+    );
+    _reconcileLatchedAutoColors(
+      previous: previous,
+      next: palette,
+      renamedFrom: renamedFrom,
+      renamedTo: renamedTo,
+    );
+    updatePreferences(
+      _preferences.copyWith(
+        tabColorPalette: palette,
+        tabAutoColorRules: nextRules,
+      ),
+    );
+    if (tabsChanged) _persistWebWorkspaceResumeSnapshot();
+  }
+
+  /// Resets the tab color palette back to the built-in CharmTone defaults.
+  void resetTabColorPalette() =>
+      updateTabColorPalette(TabColorPalette.defaults);
+
+  TabAutoColorRules _reconcileAutoColorRules({
+    required TabColorPalette previous,
+    required TabColorPalette next,
+    String? renamedFrom,
+    String? renamedTo,
+  }) {
+    final current = _preferences.tabAutoColorRules;
+    if (current.isEmpty) return current;
+    final fromLower = renamedFrom?.trim().toLowerCase();
+    var changed = false;
+    final updated = <TabAutoColorRule>[];
+    for (final rule in current.rules) {
+      final nextRef = _reconcileRuleColorRef(
+        ref: rule.colorRef,
+        previous: previous,
+        next: next,
+        fromLower: fromLower,
+        renamedTo: renamedTo,
+      );
+      if (nextRef != rule.colorRef) changed = true;
+      updated.add(TabAutoColorRule(pattern: rule.pattern, colorRef: nextRef));
+    }
+    return changed ? TabAutoColorRules.fromRules(updated) : current;
+  }
+
+  static String _reconcileRuleColorRef({
+    required String ref,
+    required TabColorPalette previous,
+    required TabColorPalette next,
+    required String? fromLower,
+    required String? renamedTo,
+  }) {
+    if (ref.startsWith('#')) return ref;
+    if (fromLower != null &&
+        renamedTo != null &&
+        ref.toLowerCase() == fromLower) {
+      return next.findByName(renamedTo)?.name ?? renamedTo;
+    }
+    if (next.findByName(ref) != null) return ref;
+    return previous.findByName(ref)?.hex ?? ref;
+  }
+
+  bool _reconcileTabColorNames({
+    required TabColorPalette previous,
+    required TabColorPalette next,
+    String? renamedFrom,
+    String? renamedTo,
+  }) {
+    final fromLower = renamedFrom?.trim().toLowerCase();
+    final renamedEntry = renamedTo != null ? next.findByName(renamedTo) : null;
+    var changed = false;
+    for (final tab in _tabs) {
+      if (_reconcileSingleTabColor(
+        tab,
+        previous: previous,
+        next: next,
+        fromLower: fromLower,
+        renamedTo: renamedTo,
+        renamedEntry: renamedEntry,
+      )) {
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  static bool _reconcileSingleTabColor(
+    FtermTabState tab, {
+    required TabColorPalette previous,
+    required TabColorPalette next,
+    required String? fromLower,
+    required String? renamedTo,
+    required TabColorEntry? renamedEntry,
+  }) {
+    final assigned = tab.colorName;
+    if (assigned == null) return false;
+    if (fromLower != null &&
+        renamedTo != null &&
+        assigned.toLowerCase() == fromLower) {
+      tab
+        ..colorName = renamedEntry?.name ?? renamedTo
+        ..customColorArgb = renamedEntry?.argb ?? tab.customColorArgb;
+      return true;
+    }
+    if (next.findByName(assigned) case final live?) {
+      if (tab.customColorArgb == live.argb) return false;
+      tab.customColorArgb = live.argb;
+      return true;
+    }
+    final prior = previous.findByName(assigned);
+    if (prior == null) return false;
+    tab
+      ..colorName = null
+      ..customColorArgb = prior.argb;
+    return true;
+  }
+
+  void _reconcileLatchedAutoColors({
+    required TabColorPalette previous,
+    required TabColorPalette next,
+    String? renamedFrom,
+    String? renamedTo,
+  }) {
+    final fromLower = renamedFrom?.trim().toLowerCase();
+    final renamedEntry = renamedTo != null ? next.findByName(renamedTo) : null;
+    for (final tab in _tabs) {
+      _reconcileSingleLatchedColor(
+        tab,
+        previous: previous,
+        next: next,
+        fromLower: fromLower,
+        renamedTo: renamedTo,
+        renamedEntry: renamedEntry,
+      );
+    }
+  }
+
+  static void _reconcileSingleLatchedColor(
+    FtermTabState tab, {
+    required TabColorPalette previous,
+    required TabColorPalette next,
+    required String? fromLower,
+    required String? renamedTo,
+    required TabColorEntry? renamedEntry,
+  }) {
+    final latched = tab.latchedAutoColorName;
+    if (latched == null) return;
+    if (fromLower != null &&
+        renamedTo != null &&
+        latched.toLowerCase() == fromLower) {
+      tab
+        ..latchedAutoColorName = renamedEntry?.name ?? renamedTo
+        ..latchedAutoColorArgb = renamedEntry?.argb ?? tab.latchedAutoColorArgb;
+      return;
+    }
+    if (next.findByName(latched) case final live?) {
+      tab.latchedAutoColorArgb = live.argb;
+      return;
+    }
+    final prior = previous.findByName(latched);
+    tab
+      ..latchedAutoColorName = null
+      ..latchedAutoColorArgb = prior?.argb ?? tab.latchedAutoColorArgb;
+  }
+
+  /// Updates and persists the ordered [TabAutoColorRules].
+  void updateTabAutoColorRules(TabAutoColorRules rules) {
+    if (_disposed) return;
+    if (rules == _preferences.tabAutoColorRules) return;
+    updatePreferences(_preferences.copyWith(tabAutoColorRules: rules));
+    _syncLatchedAutoColors();
+  }
+
+  /// Updates and persists [TabAutoColorMode] (`off`, `onOpen`, or `live`).
+  void setTabAutoColorMode(TabAutoColorMode mode) {
+    if (_disposed) return;
+    if (mode == _preferences.tabAutoColorMode) return;
+    updatePreferences(_preferences.copyWith(tabAutoColorMode: mode));
+    _syncLatchedAutoColors();
+  }
+
+  void _syncLatchedAutoColors() {
+    for (final tab in _tabs) {
+      tab
+        ..latchedAutoColorName = null
+        ..latchedAutoColorArgb = null;
+      if (_preferences.tabAutoColorMode == .onOpen) {
+        _latchAutoColorIfNeeded(tab, forceReevaluate: true);
+      }
+    }
+    _notifyChromeChanged();
+  }
+
+  /// Updates and persists the global tab background opacity multiplier.
+  void setTabColorOpacity(double opacity) {
+    if (_disposed) return;
+    final clamped = opacity.isFinite ? opacity.clamp(0.0, 1.0).toDouble() : 1.0;
+    if (clamped == _preferences.tabColorOpacity) return;
+    updatePreferences(_preferences.copyWith(tabColorOpacity: clamped));
+  }
+
+  /// Assigns a palette [colorName] and/or direct [customColorArgb] to
+  /// [tabIndex] (or [activeTabIndex]).
+  void setTabColor({int? tabIndex, String? colorName, int? customColorArgb}) {
+    if (_disposed) return;
+    final idx = tabIndex ?? activeTabIndex;
+    if (idx < 0 || idx >= _tabs.length) return;
+    final tab = _tabs[idx];
+    final cleanName = colorName != null
+        ? TabColorPalette.normalizeName(colorName)
+        : null;
+    final matched = cleanName != null
+        ? _preferences.tabColorPalette.findByName(cleanName)
+        : null;
+    final resolvedName = matched?.name ?? cleanName;
+    final resolvedArgb = (customColorArgb ?? matched?.argb) != null
+        ? (customColorArgb ?? matched!.argb) & 0xFFFFFFFF
+        : null;
+    if (resolvedArgb == null) return;
+    if (tab.colorName == resolvedName &&
+        tab.customColorArgb == resolvedArgb &&
+        !tab.colorExplicitlyCleared) {
+      return;
+    }
+    tab
+      ..colorName = resolvedName
+      ..customColorArgb = resolvedArgb
+      ..colorExplicitlyCleared = false;
+    _persistWebWorkspaceResumeSnapshot();
+    _notifyChromeChanged();
+  }
+
+  /// Clears any explicit or auto-matched tab color on [tabIndex] (or
+  /// [activeTabIndex]).
+  void clearTabColor({int? tabIndex}) {
+    if (_disposed) return;
+    final idx = tabIndex ?? activeTabIndex;
+    if (idx < 0 || idx >= _tabs.length) return;
+    final tab = _tabs[idx];
+    final hadAuto = _resolveAutoColor(tab) != null;
+    if (tab.colorName == null &&
+        tab.customColorArgb == null &&
+        tab.latchedAutoColorName == null &&
+        tab.latchedAutoColorArgb == null &&
+        !hadAuto &&
+        tab.colorExplicitlyCleared) {
+      return;
+    }
+    tab
+      ..colorName = null
+      ..customColorArgb = null
+      ..latchedAutoColorName = null
+      ..latchedAutoColorArgb = null
+      ..colorExplicitlyCleared = true;
+    _persistWebWorkspaceResumeSnapshot();
+    _notifyChromeChanged();
+  }
+
+  /// Resolves the effective packed ARGB background color for [tab] (with
+  /// [tabColorOpacity] applied), or `null` when [tab] uses the default chrome.
+  int? resolveTabColor(FtermTabState tab) {
+    final baseArgb = _resolveBaseTabColorArgb(tab);
+    if (baseArgb == null) return null;
+    return TabColorPalette.applyOpacity(baseArgb, _preferences.tabColorOpacity);
+  }
+
+  /// Resolves the unscaled base packed ARGB color for [tab] (before applying
+  /// [tabColorOpacity]), or `null` when [tab] uses the default chrome.
+  int? resolveBaseTabColor(FtermTabState tab) => _resolveBaseTabColorArgb(tab);
+
+  /// Resolves the active palette/group name for [tab], or `null` if unnamed or
+  /// uncolored.
+  String? resolveTabColorName(FtermTabState tab) {
+    if (tab.colorName case final assigned?) {
+      final live = _preferences.tabColorPalette.findByName(assigned);
+      if (live != null) return live.name;
+      if (tab.customColorArgb != null) return assigned;
+    }
+    if (tab.customColorArgb != null || tab.colorExplicitlyCleared) return null;
+    return _resolveAutoColor(tab)?.colorName;
+  }
+
+  int? _resolveBaseTabColorArgb(FtermTabState tab) {
+    if (tab.colorName case final assigned?) {
+      final live = _preferences.tabColorPalette.findByName(assigned);
+      if (live != null) return live.argb;
+      if (tab.customColorArgb case final fallback?) return fallback;
+    }
+    if (tab.customColorArgb case final direct?) return direct;
+    if (tab.colorExplicitlyCleared) return null;
+    return _resolveAutoColor(tab)?.argb;
+  }
+
+  ({String? colorName, int argb})? _resolveAutoColor(FtermTabState tab) {
+    final mode = _preferences.tabAutoColorMode;
+    if (mode == .off || _preferences.tabAutoColorRules.isEmpty) return null;
+    if (mode == .onOpen) {
+      if (tab.latchedAutoColorName case final latchedName?) {
+        final live = _preferences.tabColorPalette.findByName(latchedName);
+        if (live != null) return (colorName: live.name, argb: live.argb);
+        if (tab.latchedAutoColorArgb case final fallback?) {
+          return (colorName: latchedName, argb: fallback);
+        }
+      }
+      if (tab.latchedAutoColorArgb case final latchedArgb?) {
+        return (colorName: null, argb: latchedArgb);
+      }
+      return null;
+    }
+    final title = tab.resolveTitle(_panes, editorPanes: _editorPanes);
+    return _preferences.tabAutoColorRules.match(
+      title,
+      palette: _preferences.tabColorPalette,
+    );
+  }
+
+  void _latchAutoColorIfNeeded(
+    FtermTabState tab, {
+    bool forceReevaluate = false,
+  }) {
+    if (_preferences.tabAutoColorMode != .onOpen ||
+        _preferences.tabAutoColorRules.isEmpty ||
+        tab.colorExplicitlyCleared ||
+        tab.colorName != null ||
+        tab.customColorArgb != null) {
+      return;
+    }
+    if (!forceReevaluate &&
+        (tab.latchedAutoColorName != null ||
+            tab.latchedAutoColorArgb != null)) {
+      return;
+    }
+    final title = tab.resolveTitle(_panes, editorPanes: _editorPanes);
+    final match = _preferences.tabAutoColorRules.match(
+      title,
+      palette: _preferences.tabColorPalette,
+    );
+    if (match != null) {
+      tab
+        ..latchedAutoColorName = match.colorName
+        ..latchedAutoColorArgb = match.argb;
+    } else if (forceReevaluate) {
+      tab
+        ..latchedAutoColorName = null
+        ..latchedAutoColorArgb = null;
+    }
+  }
+
+  /// Stably clusters tabs sharing the same resolved color group in order of
+  /// first appearance, placing uncolored tabs at the end in relative order.
+  void groupTabsByColor() {
+    if (_disposed || _tabs.length <= 1) return;
+    final groupOrder = <String>[];
+    final buckets = <String, List<FtermTabState>>{};
+    final uncolored = <FtermTabState>[];
+    for (final tab in _tabs) {
+      final key = _colorGroupKeyFor(tab);
+      if (key == null) {
+        uncolored.add(tab);
+        continue;
+      }
+      final bucket = buckets[key];
+      if (bucket == null) {
+        groupOrder.add(key);
+        buckets[key] = <FtermTabState>[tab];
+      } else {
+        bucket.add(tab);
+      }
+    }
+    if (groupOrder.isEmpty) return;
+    final reordered = <FtermTabState>[
+      for (final key in groupOrder) ...buckets[key]!,
+      ...uncolored,
+    ];
+    if (_sameTabOrder(_tabs, reordered)) return;
+    final activeId = activeTab?.tabId;
+    _tabs
+      ..clear()
+      ..addAll(reordered);
+    if (activeId != null) {
+      final nextActive = _tabs.indexWhere((t) => t.tabId == activeId);
+      if (nextActive >= 0) _activeTabIndex = nextActive;
+    }
+    _persistWebWorkspaceResumeSnapshot();
+    _notifyChromeChanged();
+  }
+
+  String? _colorGroupKeyFor(FtermTabState tab) {
+    final name = resolveTabColorName(tab);
+    if (name != null) return 'name:${name.toLowerCase()}';
+    final argb = _resolveBaseTabColorArgb(tab);
+    if (argb != null) return 'argb:${argb & 0xFFFFFFFF}';
+    return null;
+  }
+
+  static bool _sameTabOrder(List<FtermTabState> a, List<FtermTabState> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
   }
 
   /// Toggles live relay sharing for [paneId] (or focused pane).
@@ -2887,12 +3355,19 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _overlayMachine.rememberSettingsSection(section);
   }
 
-  /// Opens [FtermOverlay.settings] focused on [initialSection], or switches
-  /// directly to [initialSection] when Settings is already visible.
+  /// Opens [FtermOverlay.settings] focused on [initialSection], optional
+  /// [initialPanelId], and optional [initialAutoColorTitle] (to open the
+  /// Auto-Color Rule modal pre-populated with a tab's current title).
   void openSettingsOverlay({
     FtermSettingsSection initialSection = FtermSettingsSection.interface,
+    String? initialPanelId,
+    String? initialAutoColorTitle,
   }) {
-    if (_overlayMachine.openSettings(initialSection: initialSection)) {
+    if (_overlayMachine.openSettings(
+      initialSection: initialSection,
+      initialPanelId: initialPanelId,
+      initialAutoColorTitle: initialAutoColorTitle,
+    )) {
       _notifyChromeChanged();
     }
   }
@@ -2901,6 +3376,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// [openSettingsOverlay], or `null` if none is pending.
   FtermSettingsSection? consumeRequestedSettingsSection() =>
       _overlayMachine.consumeRequestedSettingsSection();
+
+  /// Returns and clears the most recent panel ID requested via
+  /// [openSettingsOverlay], or `null` if none is pending.
+  String? consumeRequestedSettingsPanelId() =>
+      _overlayMachine.consumeRequestedSettingsPanelId();
+
+  /// Returns and clears the pending tab title requested via
+  /// [openSettingsOverlay] to open the Auto-Color Rule modal, or `null`.
+  String? consumeRequestedAutoColorTitle() =>
+      _overlayMachine.consumeRequestedAutoColorTitle();
 
   /// Session-only recently executed Command Palette command IDs, newest first
   /// (capped at 20 entries).
@@ -4302,6 +4787,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _syncKittyLocalMediaPolicies();
     _syncKittyGpuCacheLimits();
     _syncPaneCliShaderPolicies();
+    _syncLatchedAutoColors();
     _fontSelectionSeq++;
     fontCatalog.syncFromPreferences(_preferences);
     updateViewModel.onPreferencesChanged();
@@ -4586,9 +5072,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     pane.port.sendInput(Uint8List.fromList(utf8.encode(encoded)));
   }
 
-  void _handlePaneTitleChanged(String _, String _) {
+  void _handlePaneTitleChanged(String paneId, String _) {
     if (_disposed) return;
     _titleEventsCount += 1;
+    final tabIdx = _findTabIndexContainingPane(paneId);
+    if (tabIdx >= 0) {
+      _latchAutoColorIfNeeded(_tabs[tabIdx]);
+    }
     _notifyChromeChanged();
   }
 
@@ -4916,14 +5406,19 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       liveIds,
       leafPaneIds.length,
     );
-    return FtermTabState(
+    final tab = FtermTabState(
       tabId: _allocateTabId(),
       splitTree: SplitTreeModel(
         root: rootNode,
         focusedPaneId: leafPaneIds[focusIdx],
       ),
       pinnedTitle: savedTab.pinnedTitle,
+      colorName: savedTab.colorName,
+      customColorArgb: savedTab.customColorArgb,
+      colorExplicitlyCleared: savedTab.colorExplicitlyCleared,
     );
+    _latchAutoColorIfNeeded(tab);
+    return tab;
   }
 
   static int _remapFocusedLeafIndex(
@@ -5063,6 +5558,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       root: captured,
       focusedLeafIndex: focusIdx < 0 ? 0 : focusIdx,
       pinnedTitle: tab.pinnedTitle,
+      colorName: tab.colorName,
+      customColorArgb: tab.customColorArgb,
+      colorExplicitlyCleared: tab.colorExplicitlyCleared,
     );
   }
 
@@ -5093,12 +5591,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         remoteSessionId: info.id,
       );
       _panes[paneId] = pane;
-      _tabs.add(
-        FtermTabState(
-          tabId: _allocateTabId(),
-          splitTree: SplitTreeModel.single(paneId),
-        ),
+      final tab = FtermTabState(
+        tabId: _allocateTabId(),
+        splitTree: SplitTreeModel.single(paneId),
       );
+      _tabs.add(tab);
+      _latchAutoColorIfNeeded(tab);
     }
     if (_tabs.isNotEmpty) {
       _activeTabIndex = _activeTabIndex.clamp(0, _tabs.length - 1);
