@@ -1614,10 +1614,10 @@ void main() {
     );
 
     test(
-      'asyncLocalKittyMedia overlapping upload rollback restores original image and clears failed a=T placement',
+      'asyncLocalKittyMedia overlapping upload rollback restores latest committed image and clears failed a=T placement',
       () async {
         final replies = <String>[];
-        final failCompleter = Completer<String>();
+        var failCompleter = Completer<String>();
         final vt = VirtualTerminal(
           width: 20,
           height: 10,
@@ -1630,6 +1630,7 @@ void main() {
             }
           },
         );
+        addTearDown(vt.dispose);
         addTearDown(shutdownKittyMediaWorker);
 
         // Seed real image i=450 synchronously first.
@@ -1639,7 +1640,8 @@ void main() {
         );
         expect(vt.imageRegistry.lookupImage(450)?.rgbaPixels, equals(origRgba));
 
-        // Start two overlapping async uploads on i=450: first valid, second missing a=T.
+        // 1. Overlapping valid q=0 upload (f1) + failing a=T: f1 commits and
+        //    emits OK first, then failing a=T rolls back to f1 and clears p=7.
         final f1 = File(
           '${Directory.systemTemp.path}/tty-graphics-protocol-overlap1-$pid.rgba',
         )..writeAsBytesSync(const [1, 2, 3, 255]);
@@ -1661,9 +1663,47 @@ void main() {
           const Duration(seconds: 5),
         );
         expect(errReply, startsWith('\x1b_Gi=450,p=7;ENOENT:'));
-        // Must restore original committed image (not 0-byte placeholder) and remove p=7.
-        expect(vt.imageRegistry.lookupImage(450)?.rgbaPixels, equals(origRgba));
+        expect(
+          replies,
+          equals([
+            '\x1b_Gi=450;OK\x1b\\',
+            '\x1b_Gi=450;OK\x1b\\',
+            '\x1b_Gi=450,p=7;ENOENT:file not found\x1b\\',
+          ]),
+        );
+        expect(
+          vt.imageRegistry.lookupImage(450)?.rgbaPixels,
+          equals(const [1, 2, 3, 255]),
+        );
         expect(vt.imageRegistry.lookupPlacement(450, 7), isNull);
+        expect(vt.buffer.getCharacter(0, 1), equals(' '));
+
+        // 2. Two overlapping failing async uploads preserve the prior committed
+        //    image rather than leaking the first upload's 0-byte placeholder.
+        replies.clear();
+        var enoentCount = 0;
+        failCompleter = Completer<String>();
+        vt.onReply = (reply) {
+          replies.add(reply);
+          if (reply.contains('ENOENT')) {
+            enoentCount++;
+            if (enoentCount == 2 && !failCompleter.isCompleted) {
+              failCompleter.complete(reply);
+            }
+          }
+        };
+        vt.writeString(
+          '\x1b_Ga=t,f=32,s=1,v=1,i=450,t=t;'
+          '${base64Encode(utf8.encode(missingPath))}\x1b\\'
+          '\x1b[2;1H\x1b_Ga=T,f=32,s=1,v=1,c=2,r=1,C=1,i=450,p=8,t=t;'
+          '${base64Encode(utf8.encode(missingPath))}\x1b\\',
+        );
+        await failCompleter.future.timeout(const Duration(seconds: 5));
+        expect(
+          vt.imageRegistry.lookupImage(450)?.rgbaPixels,
+          equals(const [1, 2, 3, 255]),
+        );
+        expect(vt.imageRegistry.lookupPlacement(450, 8), isNull);
         expect(vt.buffer.getCharacter(0, 1), equals(' '));
       },
     );
