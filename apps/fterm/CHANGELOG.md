@@ -1,3 +1,9 @@
+## 0.12.1
+
+ - **FEAT**(fterm): wire Tab Colors settings panel, tab context menu, and Command Palette.
+ - **FEAT**(fterm): add Blender HSV color picker, auto-color rule modal, and UI primitives.
+ - **FEAT**(fterm): add tab color palette, auto-color rules, persistence, and workspace state.
+
 ## 0.12.0
 
 > Note: This release has breaking changes.

@@ -11,6 +11,29 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`fterm` - `v0.12.1`](#fterm---v0121)
+
+---
+
+#### `fterm` - `v0.12.1`
+
+ - **FEAT**(fterm): wire Tab Colors settings panel, tab context menu, and Command Palette.
+ - **FEAT**(fterm): add Blender HSV color picker, auto-color rule modal, and UI primitives.
+ - **FEAT**(fterm): add tab color palette, auto-color rules, persistence, and workspace state.
+
+
+## 2026-12-13
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - [`termui_flutter` - `v0.21.0`](#termui_flutter---v0210)
 
 Packages with other changes:

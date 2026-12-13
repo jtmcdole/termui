@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 /// pair of this constant against the bumped `apps/fterm/pubspec.yaml` version
 /// and adds a refresh reminder to the release PR whenever a minor or major
 /// release advances ahead of these cards.
-const String whatsNewContentVersion = '0.11.1';
+const String whatsNewContentVersion = '0.12.1';
 
 /// Optional interactive footer rendered at the bottom of a [WhatsNewHighlight]
 /// card inside the What's New modal.
@@ -56,6 +56,27 @@ final class WhatsNewHighlight {
 /// [whatsNewContentVersion].
 const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
   WhatsNewHighlight(
+    id: 'tab-colors-and-tracking',
+    icon: Icons.palette_outlined,
+    title: 'Custom Tab Colors & Auto-Color Tracking',
+    description:
+        'Tint tabs from a customizable Charm-inspired palette with a '
+        'Blender-style HSV picker, adjustable background opacity, and exact, '
+        'glob, or regex auto-color rules with Off, On Open, or Live title '
+        'tracking under Settings > Interface.',
+    action: .openSettings,
+  ),
+  WhatsNewHighlight(
+    id: 'kitty-gpu-performance',
+    icon: Icons.speed,
+    title: 'Zero-Decode Kitty RGB24 & GPU Texture Recycling',
+    description:
+        'Preserves raw format=24 RGB24 Kitty frames end-to-end (including '
+        'termui_cast wire protocol v11), unpacks them directly on GPU without '
+        'CPU ui.Image decoding, recycles evicted GPU textures via a '
+        'frame-quarantined pool, and prunes detached pane caches immediately.',
+  ),
+  WhatsNewHighlight(
     id: 'custom-fonts',
     icon: Icons.format_size,
     title: 'Custom Bundled, System & Google Fonts',
@@ -63,7 +84,6 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
         'Pick from bundled fonts, installed OS fonts, or Google Fonts '
         'monospace families under Settings > Typography with a live specimen '
         'preview and instant glyph-atlas hot-swap.',
-    action: .openSettings,
   ),
   WhatsNewHighlight(
     id: 'tls-custom-ca-tokens',
@@ -73,24 +93,6 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
         'Terminate HTTPS/WSS directly in termui_cast_server with ACME '
         'HTTP-01 and live tokens.yaml reloads, and trust custom PEM CA '
         'bundles on desktop from the Connect to Relay dialog.',
-  ),
-  WhatsNewHighlight(
-    id: 'linux-desktop-and-kitty',
-    icon: Icons.layers_outlined,
-    title: 'Linux Desktop Integration, Remote Shells & 16 MP Kitty',
-    description:
-        'Install the bundled Linux .desktop entry and icons, launch remote '
-        'shells from the Command Palette or + menu, and render up to 16 MP '
-        'Kitty images with configurable GPU cache and faster Windows startup.',
-  ),
-  WhatsNewHighlight(
-    id: 'companion-binary-updates',
-    icon: Icons.system_update_alt,
-    title: 'Companion Binary Upgrades & Downloads',
-    description:
-        'Portable desktop installs detect local bin/termui_cast and '
-        'bin/termui_cast_server binaries to upgrade them alongside fterm, '
-        'and let you download missing companions under Settings > Updates.',
   ),
   WhatsNewHighlight(
     id: 'command-palette',
