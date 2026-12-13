@@ -851,6 +851,37 @@ void main() {
         });
       },
     );
+
+    test(
+      'surfaces synchronous onAuthTimeout errors from after timer to the enclosing Zone',
+      () {
+        final uncaught = <Object>[];
+        runZonedGuarded(
+          () {
+            fakeAsync((async) {
+              final machine = CasterConnectionMachine(
+                random: Random(0),
+                authTimeout: const Duration(seconds: 2),
+                onAuthTimeout: (_) => throw StateError('auth timeout boom'),
+              );
+              unawaited(machine.dispatch(.start));
+              async.flushMicrotasks();
+              async.elapse(const Duration(seconds: 2));
+              async.flushMicrotasks();
+              machine.dispose();
+            });
+          },
+          (error, _) {
+            uncaught.add(error);
+          },
+        );
+        check(uncaught).length.equals(1);
+        check(uncaught.single)
+            .isA<StateError>()
+            .has('message', (e) => e.message)
+            .equals('auth timeout boom');
+      },
+    );
   });
 
   group('CasterService FakeAsync coalescing, resize, input, and reconnect', () {

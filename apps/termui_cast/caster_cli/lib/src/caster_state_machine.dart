@@ -104,6 +104,20 @@ final class _PeriodicRevisionProbe {
   const _PeriodicRevisionProbe(this.generation);
 }
 
+final class _ZoneAsyncErrorObserver
+    extends MachineObserver<_CasterHsmState, CasterLifecycleEvent> {
+  const _ZoneAsyncErrorObserver();
+
+  @override
+  void onAsyncError(
+    HsmState<_CasterHsmState, CasterLifecycleEvent> state,
+    Object error,
+    StackTrace stackTrace,
+  ) {
+    Zone.current.handleUncaughtError(error, stackTrace);
+  }
+}
+
 /// Hierarchical state machine governing caster connection, jittered backoff,
 /// registration confirmation, and streaming-scoped server revision probing.
 final class CasterConnectionMachine {
@@ -218,7 +232,10 @@ final class CasterConnectionMachine {
         ],
       ),
     );
-    final (compiled, errors) = blueprint.compile(onTerminated: _onTerminated);
+    final (compiled, errors) = blueprint.compile(
+      onTerminated: _onTerminated,
+      observer: const _ZoneAsyncErrorObserver(),
+    );
     if (compiled == null || errors.isNotEmpty) {
       throw StateError('Failed to compile CasterConnectionMachine: $errors');
     }
