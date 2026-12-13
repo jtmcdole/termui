@@ -498,8 +498,10 @@ final class RemoteTerminalPort implements TerminalPort {
     for (var i = 0; i < count; i++) {
       final lineIdx = startLine + i;
       if (lineIdx < oldestLine || lineIdx >= totalLines) continue;
-      final cached = _decodedScrollbackCache[lineIdx];
+      final cached = _decodedScrollbackCache.remove(lineIdx);
       if (cached != null) {
+        _decodedScrollbackCache[lineIdx] = cached;
+        cache.rowAt(lineIdx);
         result[i] = cached;
         continue;
       }

@@ -237,9 +237,15 @@ final class SessionSlot {
     machine = compiled!..start();
   }
 
-  /// Updates the live scrollback cache row limit for this session slot.
+  /// Updates the live scrollback cache row limit for this session slot,
+  /// synchronizing prefetch/retry timers and requesting visual recomposition.
   void setMaxScrollbackCachedRows(int maxRows) {
+    final prev = scrollbackCache.maxCachedRows;
     scrollbackCache.setMaxCachedRows(maxRows);
+    if (scrollbackCache.maxCachedRows == prev) return;
+    _markFullSync();
+    prefetchScrollbackIfNeeded();
+    onVisualChange();
   }
 
   /// Effective column width of the hydrated buffer or directory summary.

@@ -678,5 +678,127 @@ void main() {
         check(after.single?.characters.join().trim()).equals('new-0');
       },
     );
+
+    test(
+      'RemoteTerminalPort decoded cache hits promote ScrollbackPageCache LRU across page boundaries under small caps',
+      () async {
+        final ch = StreamChannelController<Uint8List>();
+        final transport = WsClientTransport(
+          serverUri: Uri.parse('wss://relay.example/v1/client'),
+          token: 'secret',
+          channelFactory: () async => ch.local,
+        );
+        final repo = CastClientRepository(
+          transport: transport,
+          enableReconnect: false,
+          maxScrollbackCachedRows: 128,
+        );
+        addTearDown(repo.dispose);
+
+        final port = repo.openTerminalPort(sessionId);
+        addTearDown(port.dispose);
+
+        port.scrollbackCache
+          ..updateWindow(
+            const ScrollbackWindow(clearSeq: 0, oldestLine: 0, totalLines: 256),
+          )
+          ..ingestChunk(
+            ScrollbackChunkFrame(
+              sessionId: sessionId,
+              requestId: 1,
+              clearSeq: 0,
+              startLine: 128,
+              rows: [for (var i = 128; i < 256; i++) _row('R$i')],
+            ),
+          );
+
+        // First read populates _decodedScrollbackCache for 128..133.
+        check(
+          port.readScrollbackSlice(128, 6).every((line) => line != null),
+        ).isTrue;
+        // Read off-screen rows 200..255 so 128..133 fall behind in ScrollbackPageCache.
+        for (var i = 200; i < 256; i++) {
+          check(port.scrollbackCache.rowAt(i)).isNotNull;
+        }
+        // Second read of 128..133 hits _decodedScrollbackCache and MUST promote 128..133 in ScrollbackPageCache.
+        check(
+          port.readScrollbackSlice(128, 6).every((line) => line != null),
+        ).isTrue;
+
+        // Ingesting 110..127 into page 0 evicts 18 rows from page 1; 128..133 must survive!
+        port.scrollbackCache.ingestChunk(
+          ScrollbackChunkFrame(
+            sessionId: sessionId,
+            requestId: 2,
+            clearSeq: 0,
+            startLine: 110,
+            rows: [for (var i = 110; i < 128; i++) _row('R$i')],
+          ),
+        );
+        for (var i = 128; i < 134; i++) {
+          check(port.scrollbackCache.rowAt(i)).isNotNull;
+        }
+        check(
+          port.scrollbackCache.planRequests(
+            sessionId: sessionId,
+            startLine: 110,
+            endLine: 134,
+          ),
+        ).isEmpty;
+      },
+    );
+
+    test(
+      'SessionSlot.setMaxScrollbackCachedRows triggers visual change, 0->N prefetch, and N->0 retry timer cancellation',
+      () async {
+        var visualChanges = 0;
+        final requests = <RequestScrollbackFrame>[];
+        final slot = SessionSlot(
+          id: sessionId,
+          clock: clock,
+          requestTimeout: ScrollbackPageCache.requestTimeout,
+          maxScrollbackCachedRows: 0,
+          onVisualChange: () => visualChanges++,
+          onClearSelection: () {},
+          onRequestKeyframe: () {},
+          onRequestScrollback: requests.add,
+        );
+        addTearDown(slot.dispose);
+
+        await slot.machine.handle(.subscribe);
+        final snapshot = BufferSnapshot.fromBuffer(
+          sessionId: sessionId,
+          seq: 1,
+          buffer: Buffer.blank(10, 4),
+          cursor: CursorState.origin,
+          modes: TerminalModes.defaults,
+          scrollback: const ScrollbackWindow(
+            clearSeq: 0,
+            oldestLine: 0,
+            totalLines: 100,
+          ),
+        );
+        await slot.machine.handle(.snapshot, snapshot);
+        slot.scrollOffsetLines = 20;
+        visualChanges = 0;
+        requests.clear();
+        final fullSyncBefore = slot.fullSyncRevision;
+
+        // 0 -> 256: marks full sync, dispatches prefetch, notifies visual change.
+        slot.setMaxScrollbackCachedRows(256);
+        check(slot.fullSyncRevision).isGreaterThan(fullSyncBefore);
+        check(visualChanges).equals(1);
+        check(requests).isNotEmpty;
+        check(slot.scrollbackCache.hasInFlight).isTrue;
+
+        // 256 -> 0: clears in-flight requests, cancels retry timer, marks full sync, notifies visual change.
+        visualChanges = 0;
+        final fullSyncBeforeZero = slot.fullSyncRevision;
+        slot.setMaxScrollbackCachedRows(0);
+        check(slot.fullSyncRevision).isGreaterThan(fullSyncBeforeZero);
+        check(visualChanges).equals(1);
+        check(slot.scrollbackCache.hasInFlight).isFalse;
+      },
+    );
   });
 }
