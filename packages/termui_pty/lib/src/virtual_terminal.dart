@@ -307,6 +307,23 @@ final class VirtualTerminal implements TerminalHandler {
   /// Primary-screen scrollback ring buffer (`maxLines == 0` disables retention).
   ScrollbackBuffer get scrollback => _scrollback;
 
+  /// Updates the primary-screen scrollback capacity at runtime.
+  ///
+  /// Negative values are clamped to `0`. Shrinking clamps [viewportOffset],
+  /// prunes evicted semantic prompt markers, and evicts direct Kitty image
+  /// placements scrolled above the new limit.
+  void setMaxScrollbackLines(int maxLines) {
+    final target = math.max(0, maxLines);
+    if (target == _scrollback.maxLines) return;
+    _scrollback.setMaxLines(target);
+    _viewportOffset = _viewportOffset.clamp(0, _scrollback.retainedLines);
+    imageRegistry.viewportScrollOffset = _usingAltScreen ? 0 : _viewportOffset;
+    _purgeScrollbackDirectPlacements(evictAboveRow: -_scrollback.maxLines);
+    _pruneEvictedPromptLines();
+    _syncPrimaryShaderOverlays();
+    _notifyListeners();
+  }
+
   int _viewportOffset = 0;
 
   /// Current scrollback viewport offset (0 = active screen; >0 = scrolled
@@ -2176,11 +2193,11 @@ final class VirtualTerminal implements TerminalHandler {
     if (evicted.isNotEmpty) _removePlacementsWithCascade(evicted);
   }
 
-  void _purgeScrollbackDirectPlacements() {
+  void _purgeScrollbackDirectPlacements({int evictAboveRow = 0}) {
     final evicted = <(int, int)>{};
     for (final p in imageRegistry.allPlacements) {
       if (p.isVirtual || p.isRelative || p.isAltScreen) continue;
-      if (p.gridRow + p.rows <= 0) {
+      if (p.gridRow + p.rows <= evictAboveRow) {
         evicted.add((p.imageId & 0xFFFFFFFF, p.placementId & 0xFFFFFFFF));
       }
     }

@@ -148,10 +148,12 @@ final class ScrollbackLine {
   }
 }
 
-/// Fixed-capacity O(1) ring buffer of evicted primary-screen [ScrollbackLine]s.
+/// Resizable O(1) ring buffer of evicted primary-screen [ScrollbackLine]s.
 final class ScrollbackBuffer {
+  int _maxLines;
+
   /// Maximum number of retained scrollback lines (`0` disables retention).
-  final int maxLines;
+  int get maxLines => _maxLines;
 
   List<ScrollbackLine?> _ring = const [];
   int _head = 0;
@@ -161,7 +163,43 @@ final class ScrollbackBuffer {
   int _totalLines = 0;
 
   /// Creates a scrollback ring buffer retaining up to [maxLines] lines.
-  ScrollbackBuffer({required int maxLines}) : maxLines = math.max(0, maxLines);
+  ScrollbackBuffer({required int maxLines}) : _maxLines = math.max(0, maxLines);
+
+  /// Updates the maximum retained scrollback line count.
+  ///
+  /// Negative values are clamped to `0`. Shrinking below [retainedLines] evicts
+  /// the oldest lines without incrementing [clearSeq], and backing storage is
+  /// compacted when its capacity exceeds twice the new limit.
+  void setMaxLines(int nextMaxLines) {
+    final target = math.max(0, nextMaxLines);
+    if (target == _maxLines) return;
+    if (target == 0) {
+      _ring = const [];
+      _head = 0;
+      _count = 0;
+      _oldestLine = _totalLines;
+      _maxLines = 0;
+      return;
+    }
+    if (target < _count) {
+      final excess = _count - target;
+      for (var i = 0; i < excess; i++) {
+        _ring[(_head + i) % _ring.length] = null;
+      }
+      _head = (_head + excess) % _ring.length;
+      _oldestLine += excess;
+      _count = target;
+    }
+    if (_ring.length > target * 2) {
+      final compacted = List<ScrollbackLine?>.filled(target, null);
+      for (var i = 0; i < _count; i++) {
+        compacted[i] = _ring[(_head + i) % _ring.length];
+      }
+      _ring = compacted;
+      _head = 0;
+    }
+    _maxLines = target;
+  }
 
   /// Monotonic counter incremented whenever [clear] wipes the ring buffer.
   int get clearSeq => _clearSeq;
@@ -185,7 +223,7 @@ final class ScrollbackBuffer {
   void advanceDiscarded(int count) {
     if (count <= 0) return;
     _totalLines += count;
-    if (maxLines == 0) {
+    if (_maxLines == 0) {
       _oldestLine = _totalLines;
     }
   }
@@ -193,25 +231,30 @@ final class ScrollbackBuffer {
   /// Appends [line] to the ring, evicting the oldest line when full.
   void push(ScrollbackLine line) {
     _totalLines++;
-    if (maxLines == 0) {
+    if (_maxLines == 0) {
       _oldestLine = _totalLines;
       return;
     }
-    if (_count < maxLines) {
+    if (_count < _maxLines) {
       _ensureCapacity(_count + 1);
       _ring[(_head + _count) % _ring.length] = line;
       _count++;
       return;
     }
-    _ring[_head] = line;
+    if (_ring.length == _count) {
+      _ring[_head] = line;
+    } else {
+      _ring[(_head + _count) % _ring.length] = line;
+      _ring[_head] = null;
+    }
     _head = (_head + 1) % _ring.length;
     _oldestLine++;
   }
 
   void _ensureCapacity(int needed) {
     if (_ring.length >= needed) return;
-    final doubled = _ring.isEmpty ? math.min(maxLines, 64) : _ring.length * 2;
-    final nextCap = math.min(maxLines, math.max(needed, doubled));
+    final doubled = _ring.isEmpty ? math.min(_maxLines, 64) : _ring.length * 2;
+    final nextCap = math.min(_maxLines, math.max(needed, doubled));
     final nextRing = List<ScrollbackLine?>.filled(nextCap, null);
     for (var i = 0; i < _count; i++) {
       nextRing[i] = _ring[(_head + i) % _ring.length];
