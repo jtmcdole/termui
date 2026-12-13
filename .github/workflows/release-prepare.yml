@@ -1,17 +1,19 @@
 name: Prepare release
+
 on:
   workflow_dispatch:
     inputs:
-      prerelease:
-        description: 'Version as prerelease'
-        required: false
-        default: false
-        type: boolean
-      graduate:
-        description: 'Graduate prereleases to stable'
-        required: false
-        default: false
-        type: boolean
+      mode:
+        description: 'Release versioning mode'
+        required: true
+        default: standard
+        type: choice
+        options:
+          - standard
+          - prerelease
+          - graduate
+
+permissions: {}
 
 jobs:
   prepare-release:
@@ -21,15 +23,17 @@ jobs:
       pull-requests: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: subosito/flutter-action@v2
-      - uses: bluefireteam/melos-action@v3
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - uses: bluefireteam/melos-action@b79b63bcd183f823740a7976cbdb4b0fc95a0eb8 # v3.10.0
         with:
-          run-versioning: ${{ inputs.prerelease == false }}
-          run-versioning-prerelease: ${{ inputs.prerelease == true }}
-          run-versioning-graduate: ${{ inputs.graduate == true }}
+          dart-version: none # Bypass internal setup-dart (dart-lang/setup-dart#198)
+          run-versioning: ${{ inputs.mode == 'standard' }}
+          run-versioning-prerelease: ${{ inputs.mode == 'prerelease' }}
+          run-versioning-graduate: ${{ inputs.mode == 'graduate' }}
           publish-dry-run: true
           create-pr: true
           token: ${{ secrets.MY_PAT }}

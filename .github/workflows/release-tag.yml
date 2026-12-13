@@ -1,29 +1,38 @@
 name: Tag and start release
+
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+
+permissions: {}
 
 jobs:
   publish-packages:
     name: Create tags for release
+    if: startsWith(github.event.head_commit.message, 'chore(release):')
     permissions:
       actions: write
       contents: write
-    runs-on: [ ubuntu-latest ]
-    if: contains(github.event.head_commit.message, 'chore(release)')
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: subosito/flutter-action@v2
-      - uses: bluefireteam/melos-action@v3
+          persist-credentials: true # Required by melos-action to push release tags
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - uses: bluefireteam/melos-action@b79b63bcd183f823740a7976cbdb4b0fc95a0eb8 # v3.10.0
         id: melos
         with:
+          dart-version: none # Bypass internal setup-dart (dart-lang/setup-dart#198)
+          run-bootstrap: false
           tag: true
-      - run: |
-          for tag in ${{ steps.melos.outputs.tags }}; do
-            gh workflow run release-publish.yml --ref "$tag"
-          done
+      - name: Trigger publish workflow
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAGS: ${{ steps.melos.outputs.tags }}
+        run: |
+          for tag in $TAGS; do
+            gh workflow run release-publish.yml --ref "$tag"
+          done
 
