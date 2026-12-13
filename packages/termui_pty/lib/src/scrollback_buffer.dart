@@ -181,16 +181,20 @@ final class ScrollbackBuffer {
       _maxLines = 0;
       return;
     }
+    final shouldCompact =
+        _ring.length > target && _ring.length - target > target;
     if (target < _count) {
       final excess = _count - target;
-      for (var i = 0; i < excess; i++) {
-        _ring[(_head + i) % _ring.length] = null;
+      if (!shouldCompact) {
+        for (var i = 0; i < excess; i++) {
+          _ring[(_head + i) % _ring.length] = null;
+        }
       }
       _head = (_head + excess) % _ring.length;
       _oldestLine += excess;
       _count = target;
     }
-    if (_ring.length > target * 2) {
+    if (shouldCompact) {
       final compacted = List<ScrollbackLine?>.filled(target, null);
       for (var i = 0; i < _count; i++) {
         compacted[i] = _ring[(_head + i) % _ring.length];

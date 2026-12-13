@@ -199,6 +199,23 @@ void main() {
         for (final l in ring.slice(2, 2)) _lineText(l),
       ], equals(['L2', 'L3']));
     });
+
+    test(
+      'handles large 64-bit maxLines sentinel without overflow or eager allocation',
+      () {
+        final buf = ScrollbackBuffer(maxLines: 4);
+        buf.push(_line('A'));
+        buf.push(_line('B'));
+
+        buf.setMaxLines(0x7FFFFFFFFFFFFFFF);
+
+        expect(buf.maxLines, equals(0x7FFFFFFFFFFFFFFF));
+        expect(buf.retainedLines, equals(2));
+        expect([
+          for (var i = 0; i < buf.retainedLines; i++) _lineText(buf[i]!),
+        ], equals(['A', 'B']));
+      },
+    );
   });
 
   group('VirtualTerminal.setMaxScrollbackLines', () {
@@ -270,6 +287,120 @@ void main() {
         expect(notifications, greaterThan(0));
       },
     );
+
+    test(
+      'shrink to 0 preserves straddling direct placements and advances discarded lines on subsequent output',
+      () {
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 3,
+          maxScrollbackLines: 10,
+        );
+        addTearDown(vt.dispose);
+
+        for (var i = 0; i < 6; i++) {
+          vt.writeString('\x1b]133;A\x07row-$i\r\n');
+        }
+        // Fully above active screen (gridRow + rows == 0 -> evicted at 0).
+        vt.imageRegistry.registerPlacement(
+          const KittyPlacement(
+            imageId: 10,
+            placementId: 1,
+            gridCol: 0,
+            gridRow: -1,
+            cols: 2,
+            rows: 1,
+          ),
+        );
+        // Straddles top edge onto active row 0 (gridRow + rows == 1 -> kept).
+        vt.imageRegistry.registerPlacement(
+          const KittyPlacement(
+            imageId: 11,
+            placementId: 1,
+            gridCol: 0,
+            gridRow: -1,
+            cols: 2,
+            rows: 2,
+          ),
+        );
+
+        vt.viewportOffset = 3;
+        final clearSeqBefore = vt.scrollback.clearSeq;
+        vt.setMaxScrollbackLines(0);
+
+        expect(vt.scrollback.maxLines, equals(0));
+        expect(vt.scrollback.retainedLines, equals(0));
+        expect(vt.scrollback.clearSeq, equals(clearSeqBefore));
+        expect(vt.scrollback.oldestLine, equals(vt.scrollback.totalLines));
+        expect(vt.viewportOffset, equals(0));
+        expect(vt.imageRegistry.viewportScrollOffset, equals(0));
+        expect(
+          vt.imageRegistry.allPlacements.map((p) => p.imageId),
+          equals([11]),
+        );
+
+        final totalBefore = vt.scrollback.totalLines;
+        vt.writeString('after-zero-1\r\nafter-zero-2\r\n');
+        expect(vt.scrollback.retainedLines, equals(0));
+        expect(vt.scrollback.totalLines, greaterThan(totalBefore));
+        expect(vt.scrollback.oldestLine, equals(vt.scrollback.totalLines));
+      },
+    );
+
+    test(
+      'shrink while alternate screen is active preserves alt-screen placements and restores clamped viewport',
+      () {
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 3,
+          maxScrollbackLines: 20,
+        );
+        addTearDown(vt.dispose);
+
+        for (var i = 0; i < 8; i++) {
+          vt.writeString('prim-$i\r\n');
+        }
+        vt.imageRegistry.registerPlacement(
+          const KittyPlacement(
+            imageId: 20,
+            placementId: 1,
+            gridCol: 0,
+            gridRow: -5,
+            cols: 2,
+            rows: 1,
+          ),
+        );
+
+        // Enter alternate screen (?1049h) and register an alt-screen placement.
+        vt.writeString('\x1b[?1049h');
+        vt.imageRegistry.registerPlacement(
+          const KittyPlacement(
+            imageId: 21,
+            placementId: 1,
+            gridCol: 0,
+            gridRow: 0,
+            cols: 2,
+            rows: 1,
+            isAltScreen: true,
+          ),
+        );
+
+        vt.setMaxScrollbackLines(2);
+
+        expect(vt.scrollback.maxLines, equals(2));
+        expect(vt.scrollback.retainedLines, equals(2));
+        expect(vt.imageRegistry.viewportScrollOffset, equals(0));
+        expect(
+          vt.imageRegistry.allPlacements.map((p) => p.imageId),
+          equals([21]),
+        );
+
+        // Exit alternate screen (?1049l): primary buffer retains 2 lines.
+        vt.writeString('\x1b[?1049l');
+        expect(vt.scrollback.retainedLines, equals(2));
+        expect(vt.viewportOffset, equals(0));
+      },
+    );
   });
 
   group('PtyRouterSession.setMaxScrollbackLines', () {
@@ -296,12 +427,16 @@ void main() {
         greaterThanOrEqualTo(6),
       );
 
+      var portNotifications = 0;
+      port.addListener(() => portNotifications++);
+
       session.setMaxScrollbackLines(2);
       expect(session.terminal.scrollback.maxLines, equals(2));
       expect(
         port.scrollbackWindow.totalLines - port.scrollbackWindow.oldestLine,
         equals(2),
       );
+      expect(portNotifications, greaterThan(0));
 
       await session.dispose();
       // Safe no-op after disposal.

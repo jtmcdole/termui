@@ -317,7 +317,6 @@ final class VirtualTerminal implements TerminalHandler {
     if (target == _scrollback.maxLines) return;
     _scrollback.setMaxLines(target);
     _viewportOffset = _viewportOffset.clamp(0, _scrollback.retainedLines);
-    imageRegistry.viewportScrollOffset = _usingAltScreen ? 0 : _viewportOffset;
     _purgeScrollbackDirectPlacements(evictAboveRow: -_scrollback.maxLines);
     _pruneEvictedPromptLines();
     _syncPrimaryShaderOverlays();
