@@ -27,8 +27,8 @@ dependencies:
   termui_cast_client_core: ^0.7.0
   termui_cast_protocol: ^0.8.0
   termui_caster_cli: ^0.7.0
-  termui_flutter: ^0.20.0
-  termui_pty: ^0.18.0
+  termui_flutter: ^0.21.0
+  termui_pty: ^0.18.1
   web: ^1.1.0
 
 dev_dependencies:

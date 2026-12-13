@@ -1,3 +1,10 @@
+## 0.21.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(termui_flutter): address PR #645 review feedback.
+ - **BREAKING** **FIX**(termui_flutter): prune detached Kitty RGB24 registries and tighten GpuKittyQuad assert.
+
 ## 0.20.0
 
 > Note: This release has breaking changes.
