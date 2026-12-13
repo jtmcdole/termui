@@ -4,6 +4,13 @@ import '../../workspace/fterm_workspace_controller.dart';
 import '../fterm_overlays.dart';
 import 'settings_catalog.dart';
 
+/// Shared snappy animation timing for `fterm` popup context and settings menus
+/// (120ms open / 90ms close instead of Flutter's default 300ms).
+const AnimationStyle ftermPopupMenuAnimationStyle = AnimationStyle(
+  duration: Duration(milliseconds: 120),
+  reverseDuration: Duration(milliseconds: 90),
+);
+
 /// Returns a crisp foreground text/icon color that contrasts cleanly against
 /// [background] (used for accent-filled Blender controls).
 Color settingsContrastingOnColor(Color background) =>
@@ -30,6 +37,10 @@ final class SettingsPanelFilter {
   /// Optional category breadcrumb prefixed to panel headers during search.
   final String? categoryBreadcrumb;
 
+  /// Optional lookup returning a [GlobalKey] attached to a panel for
+  /// deep-link scrolling via `Scrollable.ensureVisible`.
+  final GlobalKey? Function(String panelId)? panelAnchorKey;
+
   /// Creates a panel filter configuration.
   const SettingsPanelFilter({
     this.isPanelExpanded = _alwaysExpanded,
@@ -37,6 +48,7 @@ final class SettingsPanelFilter {
     this.onlyPanelId,
     this.visibleItemIds,
     this.categoryBreadcrumb,
+    this.panelAnchorKey,
   });
 
   /// Default filter showing all panels and items expanded with no collapsing.
@@ -45,9 +57,13 @@ final class SettingsPanelFilter {
       onTogglePanel = null,
       onlyPanelId = null,
       visibleItemIds = null,
-      categoryBreadcrumb = null;
+      categoryBreadcrumb = null,
+      panelAnchorKey = null;
 
   static bool _alwaysExpanded(String _) => true;
+
+  /// Returns the scroll anchor [GlobalKey] for panel [id], if registered.
+  GlobalKey? anchorKeyFor(String id) => panelAnchorKey?.call(id);
 
   /// Whether the panel with identifier [id] should be rendered.
   bool showPanel(String id) => onlyPanelId == null || onlyPanelId == id;
@@ -122,6 +138,10 @@ final class BlenderSettingsPanel extends StatelessWidget {
   /// Panel body rendered when [expanded] is `true`.
   final Widget child;
 
+  /// Optional [GlobalKey] attached around this panel for programmatic scroll
+  /// targeting without overriding `ValueKey('settings-panel-$id')`.
+  final GlobalKey? scrollAnchorKey;
+
   /// Creates a Blender-inspired collapsible settings panel.
   const BlenderSettingsPanel({
     super.key,
@@ -133,13 +153,14 @@ final class BlenderSettingsPanel extends StatelessWidget {
     this.categoryBreadcrumb,
     this.onToggleExpanded,
     this.trailing,
+    this.scrollAnchorKey,
   });
 
   @override
   Widget build(BuildContext context) {
     final headerBg = Color.lerp(palette.surfaceAlt, palette.foreground, 0.04)!;
     final bodyBg = Color.lerp(palette.surface, palette.surfaceAlt, 0.55)!;
-    return Container(
+    final panel = Container(
       key: ValueKey('settings-panel-$id'),
       decoration: BoxDecoration(
         color: bodyBg,
@@ -209,6 +230,9 @@ final class BlenderSettingsPanel extends StatelessWidget {
         ],
       ),
     );
+    return scrollAnchorKey == null
+        ? panel
+        : KeyedSubtree(key: scrollAnchorKey, child: panel);
   }
 }
 
@@ -651,6 +675,134 @@ final class BlenderSliderRow extends StatelessWidget {
   );
 }
 
+/// Visual emphasis variant for [BlenderButton].
+enum BlenderButtonVariant {
+  /// Accent-filled button matching the active Blender sidebar tab.
+  primary,
+
+  /// Neutral bordered surface button matching inactive Blender sidebar tabs.
+  secondary,
+
+  /// Danger-filled destructive confirmation button.
+  danger,
+
+  /// Borderless subtle button for secondary cancel/reset actions.
+  ghost,
+}
+
+/// Compact rectangular-rounded Blender-style button matching the Settings
+/// sidebar rail styling (`borderRadius: 5`, 26px height, crisp 1px border).
+final class BlenderButton extends StatelessWidget {
+  /// Optional key placed on the interactive [InkWell].
+  final Key? buttonKey;
+
+  /// Button text label.
+  final String label;
+
+  /// Optional leading icon rendered at 14px.
+  final IconData? icon;
+
+  /// Visual variant controlling background, border, and foreground colors.
+  final BlenderButtonVariant variant;
+
+  /// Active overlay palette.
+  final FtermOverlayPalette palette;
+
+  /// Tap callback (`null` disables the button).
+  final VoidCallback? onPressed;
+
+  /// Creates a compact Blender-style button.
+  const BlenderButton({
+    super.key,
+    this.buttonKey,
+    required this.label,
+    required this.palette,
+    required this.onPressed,
+    this.icon,
+    this.variant = .secondary,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onPressed != null;
+    final (bg, fg, borderColor, weight) = switch (variant) {
+      .primary => (
+        palette.accent,
+        settingsContrastingOnColor(palette.accent),
+        palette.accent,
+        FontWeight.w600,
+      ),
+      .secondary => (
+        palette.surfaceAlt,
+        palette.foreground.withValues(alpha: 0.92),
+        palette.border,
+        FontWeight.w500,
+      ),
+      .danger => (
+        palette.danger,
+        settingsContrastingOnColor(palette.danger),
+        palette.danger,
+        FontWeight.w600,
+      ),
+      .ghost => (
+        Colors.transparent,
+        palette.foreground.withValues(alpha: 0.8),
+        Colors.transparent,
+        FontWeight.w500,
+      ),
+    };
+    final effectiveBg = enabled || bg.a == 0
+        ? bg
+        : bg.withValues(alpha: bg.a * 0.45);
+    final effectiveFg = enabled ? fg : fg.withValues(alpha: fg.a * 0.42);
+    final effectiveBorder = enabled || borderColor.a == 0
+        ? borderColor
+        : borderColor.withValues(alpha: borderColor.a * 0.45);
+
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      child: Material(
+        color: effectiveBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: .circular(5),
+          side: variant == .ghost
+              ? .none
+              : BorderSide(color: effectiveBorder, width: 1.0),
+        ),
+        clipBehavior: .antiAlias,
+        child: InkWell(
+          key: buttonKey,
+          onTap: onPressed,
+          child: Padding(
+            padding: const .symmetric(horizontal: 10, vertical: 5),
+            child: Row(
+              mainAxisSize: .min,
+              children: [
+                if (icon case final iconData?) ...[
+                  Icon(iconData, size: 14, color: effectiveFg),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: .ellipsis,
+                  style: TextStyle(
+                    color: effectiveFg,
+                    fontSize: 11.5,
+                    fontWeight: weight,
+                    height: 1.2,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Compact Blender-styled single-line text input decoration.
 InputDecoration blenderInputDecoration({
   required FtermOverlayPalette palette,
@@ -783,6 +935,13 @@ final class BlenderSidebarRail extends StatelessWidget {
                 key: const ValueKey('settings-prefs-menu'),
                 tooltip: 'Settings Actions',
                 color: palette.surfaceAlt,
+                elevation: 8,
+                popUpAnimationStyle: ftermPopupMenuAnimationStyle,
+                menuPadding: const .symmetric(vertical: 4),
+                shape: RoundedRectangleBorder(
+                  borderRadius: .circular(6),
+                  side: BorderSide(color: palette.border),
+                ),
                 constraints: const BoxConstraints(minWidth: 210),
                 onSelected: onMenuAction,
                 onCanceled: onMenuCanceled,
@@ -791,6 +950,7 @@ final class BlenderSidebarRail extends StatelessWidget {
                     key: const ValueKey('settings-reload-storage'),
                     value: .reloadFromStorage,
                     height: 34,
+                    padding: const .symmetric(horizontal: 12),
                     child: Row(
                       children: [
                         Icon(
@@ -816,6 +976,7 @@ final class BlenderSidebarRail extends StatelessWidget {
                     key: const ValueKey('settings-reset-defaults-menu-item'),
                     value: .resetAllToDefaults,
                     height: 34,
+                    padding: const .symmetric(horizontal: 12),
                     child: Row(
                       children: [
                         Icon(Icons.restore, size: 15, color: palette.danger),
