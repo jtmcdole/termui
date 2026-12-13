@@ -3378,75 +3378,20 @@ void main() {
     testWidgets(
       'formatRgb24 decodes ui.Image when shaderConfig.enabled is false even with flutterGpu controller',
       (tester) async {
-        final atlas = GlyphAtlasController(
-          fontFamily: 'monospace',
-          fontSize: 14.0,
-        );
-        addTearDown(atlas.dispose);
-        final seedImage = await tester.runAsync(() async {
-          final recorder = ui.PictureRecorder();
-          ui.Canvas(recorder).drawRect(
-            const ui.Rect.fromLTWH(0, 0, 4, 4),
-            ui.Paint()..color = const ui.Color(0xFF336699),
-          );
-          final picture = recorder.endRecording();
-          final image = await picture.toImage(4, 4);
-          picture.dispose();
-          return image;
-        });
-        addTearDown(() => seedImage?.dispose());
-        final backend = _ConfigurableFakeDirectShaderBackend(
-          outputFactory: () => seedImage!.clone(),
-        );
-        final ctrl = TerminalShaderController(backendFactory: (_) => backend);
-        addTearDown(ctrl.dispose);
-
-        final rgb = Uint8List(4 * 4 * 3)..fillRange(0, 4 * 4 * 3, 42);
-        final frame = KittyImageData(
+        final registry = KittyImageRegistry();
+        final frame = _registerTestKittyImage(
+          registry,
           imageId: 1,
-          pixelWidth: 4,
-          pixelHeight: 4,
-          rgbaPixels: rgb,
+          fillByte: 42,
           gridCols: 2,
-          gridRows: 1,
-          format: KittyImageData.formatRgb24,
         );
-        final registry = KittyImageRegistry()
-          ..registerImage(frame)
-          ..registerPlacement(
-            const KittyPlacement(
-              imageId: 1,
-              placementId: 1,
-              gridCol: 0,
-              gridRow: 0,
-              cols: 2,
-              rows: 1,
-              zIndex: 1,
-            ),
-          );
         final buf = Buffer(8, 4)
           ..registerKittyRegistry(const tui_geom.Rect(0, 0, 8, 4), registry);
-        final list = ValueNotifier<int>(0);
-        addTearDown(list.dispose);
-
-        await tester.pumpWidget(
-          _testApp(
-            home: SizedBox(
-              width: 300,
-              height: 200,
-              child: TerminalSurface(
-                bufferProvider: () => buf,
-                bufferListenable: list,
-                atlasController: atlas,
-                shaderController: ctrl,
-                shaderConfig: const TerminalShaderConfig(enabled: false),
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        final surfaceState = tester.state<TerminalSurfaceState>(
-          find.byType(TerminalSurface),
+        final harness = await _pumpDirectGpuSurface(
+          tester,
+          bufferProvider: () => buf,
+          shaderConfig: const TerminalShaderConfig(enabled: false),
+          settle: false,
         );
         final customPaintFinder = find.descendant(
           of: find.byType(TerminalSurface),
@@ -3470,87 +3415,30 @@ void main() {
             tester.widget<CustomPaint>(customPaintFinder.first).painter
                 as TuiAtlasPainter;
         expect(painter.kittyImages[frame], isNotNull);
-        expect(surfaceState.debugKittyRawRgb24Count, equals(0));
+        expect(harness.surface.debugKittyRawRgb24Count, equals(0));
       },
     );
 
     testWidgets(
       'formatRgb24 decodes ui.Image on dynamic Canvas fallback via OSC 66 and resumes direct GPU on recovery',
       (tester) async {
-        final atlas = GlyphAtlasController(
-          fontFamily: 'monospace',
-          fontSize: 14.0,
-        );
-        addTearDown(atlas.dispose);
-        final seedImage = await tester.runAsync(() async {
-          final recorder = ui.PictureRecorder();
-          ui.Canvas(recorder).drawRect(
-            const ui.Rect.fromLTWH(0, 0, 4, 4),
-            ui.Paint()..color = const ui.Color(0xFF336699),
-          );
-          final picture = recorder.endRecording();
-          final image = await picture.toImage(4, 4);
-          picture.dispose();
-          return image;
-        });
-        addTearDown(() => seedImage?.dispose());
-        final backend = _ConfigurableFakeDirectShaderBackend(
-          outputFactory: () => seedImage!.clone(),
-        );
-        final ctrl = TerminalShaderController(backendFactory: (_) => backend);
-        addTearDown(ctrl.dispose);
-
-        final rgb1 = Uint8List(4 * 4 * 3)..fillRange(0, 4 * 4 * 3, 33);
-        final frame1 = KittyImageData(
+        final registry = KittyImageRegistry();
+        final frame1 = _registerTestKittyImage(
+          registry,
           imageId: 1,
-          pixelWidth: 4,
-          pixelHeight: 4,
-          rgbaPixels: rgb1,
+          fillByte: 33,
           gridCols: 2,
-          gridRows: 1,
-          format: KittyImageData.formatRgb24,
         );
-        final registry = KittyImageRegistry()
-          ..registerImage(frame1)
-          ..registerPlacement(
-            const KittyPlacement(
-              imageId: 1,
-              placementId: 1,
-              gridCol: 0,
-              gridRow: 0,
-              cols: 2,
-              rows: 1,
-              zIndex: 1,
-            ),
-          );
         var buf = Buffer(8, 4)
           ..registerKittyRegistry(const tui_geom.Rect(0, 0, 8, 4), registry);
-        final list = ValueNotifier<int>(0);
-        addTearDown(list.dispose);
-
-        await tester.pumpWidget(
-          _testApp(
-            home: SizedBox(
-              width: 300,
-              height: 200,
-              child: TerminalSurface(
-                bufferProvider: () => buf,
-                bufferListenable: list,
-                atlasController: atlas,
-                shaderController: ctrl,
-                shaderConfig: const TerminalShaderConfig(),
-              ),
-            ),
-          ),
+        final harness = await _pumpDirectGpuSurface(
+          tester,
+          bufferProvider: () => buf,
         );
-        await tester.pumpAndSettle();
-
-        final surfaceState = tester.state<TerminalSurfaceState>(
-          find.byType(TerminalSurface),
-        );
-        final hostState = tester.state<TerminalShaderHostState>(
-          find.byType(TerminalShaderHost),
-        );
+        final surfaceState = harness.surface;
+        final hostState = harness.host!;
+        final backend = harness.backend;
+        final list = harness.list;
 
         // 1. Direct GPU mode active: formatRgb24 bypasses ui.Image decode.
         expect(hostState.debugIsDirectModeActive, isTrue);
@@ -3607,29 +3495,13 @@ void main() {
         expect(hostState.debugIsDirectModeActive, isTrue);
 
         final rgb2 = Uint8List(4 * 4 * 3)..fillRange(0, 4 * 4 * 3, 77);
-        final frame2 = KittyImageData(
+        registry.unregisterImage(1);
+        _registerTestKittyImage(
+          registry,
           imageId: 2,
-          pixelWidth: 4,
-          pixelHeight: 4,
-          rgbaPixels: rgb2,
+          pixels: rgb2,
           gridCols: 2,
-          gridRows: 1,
-          format: KittyImageData.formatRgb24,
         );
-        registry
-          ..unregisterImage(1)
-          ..registerImage(frame2)
-          ..registerPlacement(
-            const KittyPlacement(
-              imageId: 2,
-              placementId: 1,
-              gridCol: 0,
-              gridRow: 0,
-              cols: 2,
-              rows: 1,
-              zIndex: 1,
-            ),
-          );
         list.value++;
         await tester.pump();
 
@@ -3650,389 +3522,326 @@ void main() {
     testWidgets(
       'detaching a registry with both decoded ui.Image and raw RGB24 keeps revision tracking for the decoded image',
       (tester) async {
-        final atlas = GlyphAtlasController(
-          fontFamily: 'monospace',
-          fontSize: 14.0,
+        final mixedReg = KittyImageRegistry();
+        _registerTestKittyImage(
+          mixedReg,
+          imageId: 1,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          fillByte: 200,
+          format: KittyImageData.formatRgba32,
         );
-        addTearDown(atlas.dispose);
-        final seedImage = await tester.runAsync(() async {
-          final recorder = ui.PictureRecorder();
-          ui.Canvas(recorder).drawRect(
-            const ui.Rect.fromLTWH(0, 0, 4, 4),
-            ui.Paint()..color = const ui.Color(0xFF336699),
-          );
-          final picture = recorder.endRecording();
-          final image = await picture.toImage(4, 4);
-          picture.dispose();
-          return image;
-        });
-        addTearDown(() => seedImage?.dispose());
-        final backend = _ConfigurableFakeDirectShaderBackend(
-          outputFactory: () => seedImage!.clone(),
+        _registerTestKittyImage(
+          mixedReg,
+          imageId: 2,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          fillByte: 120,
+          gridCol: 2,
         );
-        final ctrl = TerminalShaderController(backendFactory: (_) => backend);
-        addTearDown(ctrl.dispose);
-
-        final mixedReg = KittyImageRegistry()
-          ..registerImage(
-            KittyImageData(
-              imageId: 1,
-              pixelWidth: 2,
-              pixelHeight: 2,
-              rgbaPixels: Uint8List(2 * 2 * 4)..fillRange(0, 16, 200),
-              gridCols: 1,
-              gridRows: 1,
-              format: KittyImageData.formatRgba32,
-            ),
-          )
-          ..registerPlacement(
-            const KittyPlacement(
-              imageId: 1,
-              placementId: 1,
-              gridCol: 0,
-              gridRow: 0,
-              cols: 1,
-              rows: 1,
-              zIndex: 1,
-            ),
-          )
-          ..registerImage(
-            KittyImageData(
-              imageId: 2,
-              pixelWidth: 2,
-              pixelHeight: 2,
-              rgbaPixels: Uint8List(2 * 2 * 3)..fillRange(0, 12, 120),
-              gridCols: 1,
-              gridRows: 1,
-              format: KittyImageData.formatRgb24,
-            ),
-          )
-          ..registerPlacement(
-            const KittyPlacement(
-              imageId: 2,
-              placementId: 1,
-              gridCol: 2,
-              gridRow: 0,
-              cols: 1,
-              rows: 1,
-              zIndex: 1,
-            ),
-          );
         var buf = Buffer(8, 4)
           ..registerKittyRegistry(const tui_geom.Rect(0, 0, 8, 4), mixedReg);
-        final list = ValueNotifier<int>(0);
-        addTearDown(list.dispose);
-
-        await tester.pumpWidget(
-          _testApp(
-            home: SizedBox(
-              width: 300,
-              height: 200,
-              child: TerminalSurface(
-                bufferProvider: () => buf,
-                bufferListenable: list,
-                atlasController: atlas,
-                shaderController: ctrl,
-                shaderConfig: const TerminalShaderConfig(),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        final surfaceState = tester.state<TerminalSurfaceState>(
-          find.byType(TerminalSurface),
+        final harness = await _pumpDirectGpuSurface(
+          tester,
+          bufferProvider: () => buf,
         );
 
         // Wait for the RGBA32 image to finish decoding so mixedReg is in _registryByData.
         for (var i = 0; i < 60; i++) {
-          if (backend.lastBatch?.kittyQuads.length == 2) break;
+          if (harness.backend.lastBatch?.kittyQuads.length == 2) break;
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 5)),
           );
           await tester.pump();
         }
-        expect(surfaceState.debugKittyRawRgb24Count, equals(1));
-        expect(surfaceState.debugKittyTrackedRegistryCount, equals(1));
+        expect(harness.surface.debugKittyRawRgb24Count, equals(1));
+        expect(harness.surface.debugKittyTrackedRegistryCount, equals(1));
 
         // Detach mixedReg: rawRgb24ById is pruned, but _lastPrunedRevision
         // remains tracked because mixedReg still owns a decoded ui.Image.
         buf = Buffer(8, 4);
-        list.value++;
+        harness.list.value++;
         await tester.pump();
-        expect(surfaceState.debugKittyRawRgb24Count, equals(0));
-        expect(surfaceState.debugKittyTrackedRegistryCount, equals(1));
+        expect(harness.surface.debugKittyRawRgb24Count, equals(0));
+        expect(harness.surface.debugKittyTrackedRegistryCount, equals(1));
 
         // Unregistering the decoded image on mixedReg then prunes it on the next buffer update.
         mixedReg.clearImages();
-        list.value++;
+        harness.list.value++;
         await tester.pump();
-        expect(surfaceState.debugKittyTrackedRegistryCount, equals(0));
+        expect(harness.surface.debugKittyTrackedRegistryCount, equals(0));
       },
     );
 
     testWidgets(
       'setSkipRawRgb24Decode(false) prunes RGB24-only registries while preserving revision tracking for decoded ui.Image registries',
       (tester) async {
-        final atlas = GlyphAtlasController(
-          fontFamily: 'monospace',
-          fontSize: 14.0,
+        final decodedReg = KittyImageRegistry();
+        _registerTestKittyImage(
+          decodedReg,
+          imageId: 1,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          fillByte: 180,
+          format: KittyImageData.formatRgba32,
         );
-        addTearDown(atlas.dispose);
-        final seedImage = await tester.runAsync(() async {
-          final recorder = ui.PictureRecorder();
-          ui.Canvas(recorder).drawRect(
-            const ui.Rect.fromLTWH(0, 0, 4, 4),
-            ui.Paint()..color = const ui.Color(0xFF336699),
-          );
-          final picture = recorder.endRecording();
-          final image = await picture.toImage(4, 4);
-          picture.dispose();
-          return image;
-        });
-        addTearDown(() => seedImage?.dispose());
-        final backend = _ConfigurableFakeDirectShaderBackend(
-          outputFactory: () => seedImage!.clone(),
+        final rgbOnlyReg = KittyImageRegistry();
+        _registerTestKittyImage(
+          rgbOnlyReg,
+          imageId: 2,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          fillByte: 90,
         );
-        final ctrl = TerminalShaderController(
-          backendFactory: (kind) => kind == ShaderBackendKind.disabled
-              ? DisabledShaderBackend()
-              : backend,
-        );
-        addTearDown(ctrl.dispose);
-
-        final decodedReg = KittyImageRegistry()
-          ..registerImage(
-            KittyImageData(
-              imageId: 1,
-              pixelWidth: 2,
-              pixelHeight: 2,
-              rgbaPixels: Uint8List(2 * 2 * 4)..fillRange(0, 16, 180),
-              gridCols: 1,
-              gridRows: 1,
-              format: KittyImageData.formatRgba32,
-            ),
-          )
-          ..registerPlacement(
-            const KittyPlacement(
-              imageId: 1,
-              placementId: 1,
-              gridCol: 0,
-              gridRow: 0,
-              cols: 1,
-              rows: 1,
-              zIndex: 1,
-            ),
-          );
-        final rgbOnlyReg = KittyImageRegistry()
-          ..registerImage(
-            KittyImageData(
-              imageId: 2,
-              pixelWidth: 2,
-              pixelHeight: 2,
-              rgbaPixels: Uint8List(2 * 2 * 3)..fillRange(0, 12, 90),
-              gridCols: 1,
-              gridRows: 1,
-              format: KittyImageData.formatRgb24,
-            ),
-          )
-          ..registerPlacement(
-            const KittyPlacement(
-              imageId: 2,
-              placementId: 1,
-              gridCol: 0,
-              gridRow: 0,
-              cols: 1,
-              rows: 1,
-              zIndex: 1,
-            ),
-          );
         final buf = Buffer(8, 4)
           ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 4), decodedReg)
           ..registerKittyRegistry(const tui_geom.Rect(4, 0, 4, 4), rgbOnlyReg);
-        final list = ValueNotifier<int>(0);
-        addTearDown(list.dispose);
-
-        await tester.pumpWidget(
-          _testApp(
-            home: SizedBox(
-              width: 300,
-              height: 200,
-              child: TerminalSurface(
-                bufferProvider: () => buf,
-                bufferListenable: list,
-                atlasController: atlas,
-                shaderController: ctrl,
-                shaderConfig: const TerminalShaderConfig(),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        final surfaceState = tester.state<TerminalSurfaceState>(
-          find.byType(TerminalSurface),
+        final harness = await _pumpDirectGpuSurface(
+          tester,
+          bufferProvider: () => buf,
+          allowDisabledBackend: true,
         );
 
         // Wait for decodedReg's RGBA32 image to settle in _registryByData.
         for (var i = 0; i < 60; i++) {
-          if (backend.lastBatch?.kittyQuads.length == 2) break;
+          if (harness.backend.lastBatch?.kittyQuads.length == 2) break;
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 5)),
           );
           await tester.pump();
         }
-        expect(surfaceState.debugKittyRawRgb24Count, equals(1));
-        expect(surfaceState.debugKittyTrackedRegistryCount, equals(2));
+        expect(harness.surface.debugKittyRawRgb24Count, equals(1));
+        expect(harness.surface.debugKittyTrackedRegistryCount, equals(2));
 
         // Clear both registries without pumping so buf.hasKittyImages is false,
         // then switch backend off flutterGpu: setSkipRawRgb24Decode(false) must
         // prune rgbOnlyReg while keeping decodedReg tracked until its next prune.
         decodedReg.clearImages();
         rgbOnlyReg.clearImages();
-        await ctrl.setBackendOverride(ShaderBackendKind.disabled);
+        await harness.ctrl.setBackendOverride(ShaderBackendKind.disabled);
         await tester.pump();
-        expect(surfaceState.debugKittyRawRgb24Count, equals(0));
-        expect(surfaceState.debugKittyTrackedRegistryCount, equals(1));
+        expect(harness.surface.debugKittyRawRgb24Count, equals(0));
+        expect(harness.surface.debugKittyTrackedRegistryCount, equals(1));
 
         // Next buffer update prunes decodedReg's cleared ui.Image via _lastPrunedRevision.
-        list.value++;
+        harness.list.value++;
         await tester.pump();
-        expect(surfaceState.debugKittyTrackedRegistryCount, equals(0));
+        expect(harness.surface.debugKittyTrackedRegistryCount, equals(0));
       },
     );
 
     testWidgets(
       'detaching a raw RGB24 registry releases maxKittyGpuBytes budget for subsequent registries',
       (tester) async {
-        final atlas = GlyphAtlasController(
-          fontFamily: 'monospace',
-          fontSize: 14.0,
-        );
-        addTearDown(atlas.dispose);
-        final seedImage = await tester.runAsync(() async {
-          final recorder = ui.PictureRecorder();
-          ui.Canvas(recorder).drawRect(
-            const ui.Rect.fromLTWH(0, 0, 4, 4),
-            ui.Paint()..color = const ui.Color(0xFF336699),
-          );
-          final picture = recorder.endRecording();
-          final image = await picture.toImage(4, 4);
-          picture.dispose();
-          return image;
-        });
-        addTearDown(() => seedImage?.dispose());
-        final backend = _ConfigurableFakeDirectShaderBackend(
-          outputFactory: () => seedImage!.clone(),
-        );
-        final ctrl = TerminalShaderController(backendFactory: (_) => backend);
-        addTearDown(ctrl.dispose);
-
         // 4x4 RGB24 = 48 bytes; budget is 60 bytes.
-        final regA = KittyImageRegistry()
-          ..registerImage(
-            KittyImageData(
-              imageId: 1,
-              pixelWidth: 4,
-              pixelHeight: 4,
-              rgbaPixels: Uint8List(4 * 4 * 3)..fillRange(0, 48, 11),
-              gridCols: 1,
-              gridRows: 1,
-              format: KittyImageData.formatRgb24,
-            ),
-          )
-          ..registerPlacement(
-            const KittyPlacement(
-              imageId: 1,
-              placementId: 1,
-              gridCol: 0,
-              gridRow: 0,
-              cols: 1,
-              rows: 1,
-              zIndex: 1,
-            ),
-          );
+        final regA = KittyImageRegistry();
+        _registerTestKittyImage(regA, imageId: 1, fillByte: 11);
         var buf = Buffer(8, 4)
           ..registerKittyRegistry(const tui_geom.Rect(0, 0, 8, 4), regA);
-        final list = ValueNotifier<int>(0);
-        addTearDown(list.dispose);
-
-        await tester.pumpWidget(
-          _testApp(
-            home: SizedBox(
-              width: 300,
-              height: 200,
-              child: TerminalSurface(
-                bufferProvider: () => buf,
-                bufferListenable: list,
-                atlasController: atlas,
-                shaderController: ctrl,
-                shaderConfig: const TerminalShaderConfig(),
-                maxKittyGpuBytes: 60,
-              ),
-            ),
-          ),
+        final harness = await _pumpDirectGpuSurface(
+          tester,
+          bufferProvider: () => buf,
+          maxKittyGpuBytes: 60,
         );
-        await tester.pumpAndSettle();
-        final surfaceState = tester.state<TerminalSurfaceState>(
-          find.byType(TerminalSurface),
-        );
-        expect(surfaceState.debugKittyRawRgb24Count, equals(1));
+        expect(harness.surface.debugKittyRawRgb24Count, equals(1));
 
         // Detach regA (releasing its 48 bytes) and attach regB with two 24-byte
         // RGB24 images (48 bytes total <= 60). Both must fit without eviction.
-        final regB = KittyImageRegistry()
-          ..registerImage(
-            KittyImageData(
-              imageId: 2,
-              pixelWidth: 4,
-              pixelHeight: 2,
-              rgbaPixels: Uint8List(4 * 2 * 3)..fillRange(0, 24, 22),
-              gridCols: 1,
-              gridRows: 1,
-              format: KittyImageData.formatRgb24,
-            ),
-          )
-          ..registerPlacement(
-            const KittyPlacement(
-              imageId: 2,
-              placementId: 1,
-              gridCol: 0,
-              gridRow: 0,
-              cols: 1,
-              rows: 1,
-              zIndex: 1,
-            ),
-          )
-          ..registerImage(
-            KittyImageData(
-              imageId: 3,
-              pixelWidth: 4,
-              pixelHeight: 2,
-              rgbaPixels: Uint8List(4 * 2 * 3)..fillRange(0, 24, 33),
-              gridCols: 1,
-              gridRows: 1,
-              format: KittyImageData.formatRgb24,
-            ),
-          )
-          ..registerPlacement(
-            const KittyPlacement(
-              imageId: 3,
-              placementId: 1,
-              gridCol: 2,
-              gridRow: 0,
-              cols: 1,
-              rows: 1,
-              zIndex: 1,
-            ),
-          );
+        final regB = KittyImageRegistry();
+        _registerTestKittyImage(
+          regB,
+          imageId: 2,
+          pixelWidth: 4,
+          pixelHeight: 2,
+          fillByte: 22,
+        );
+        _registerTestKittyImage(
+          regB,
+          imageId: 3,
+          pixelWidth: 4,
+          pixelHeight: 2,
+          fillByte: 33,
+          gridCol: 2,
+        );
         buf = Buffer(8, 4)
           ..registerKittyRegistry(const tui_geom.Rect(0, 0, 8, 4), regB);
-        list.value++;
+        harness.list.value++;
         await tester.pump();
-        expect(surfaceState.debugKittyRawRgb24Count, equals(2));
-        expect(surfaceState.debugKittyTrackedRegistryCount, equals(1));
+        expect(harness.surface.debugKittyRawRgb24Count, equals(2));
+        expect(harness.surface.debugKittyTrackedRegistryCount, equals(1));
+      },
+    );
+
+    testWidgets(
+      '_clearRegistryFallback prunes _lastPrunedRevision when fallback clears without new cached image',
+      (tester) async {
+        final reg = KittyImageRegistry();
+        _registerTestKittyImage(reg, imageId: 1, fillByte: 55);
+        final buf = Buffer(8, 4)
+          ..registerKittyRegistry(const tui_geom.Rect(0, 0, 8, 4), reg);
+        final harness = await _pumpDirectGpuSurface(
+          tester,
+          bufferProvider: () => buf,
+        );
+        expect(harness.surface.debugKittyRawRgb24Count, equals(1));
+        expect(harness.surface.debugKittyTrackedRegistryCount, equals(1));
+
+        // Replace image 1 with an async placeholder so image 1 moves to
+        // fallbackRawRgb24ByRegistry.
+        reg.unregisterImage(1);
+        _registerTestKittyImage(reg, imageId: 2, pixels: Uint8List(0));
+        harness.list.value++;
+        await tester.pump();
+        expect(harness.surface.debugKittyFallbackRawRgb24Count, equals(1));
+        expect(harness.surface.debugKittyRawRgb24Count, equals(0));
+        expect(harness.surface.debugKittyTrackedRegistryCount, equals(1));
+
+        // Replace placeholder with a truncated 1-byte RGB24 payload:
+        // _ensureSingleRegistry clears fallbackRawRgb24ByRegistry without
+        // caching a new image, and _clearRegistryFallback must prune
+        // _lastPrunedRevision.
+        reg.registerImage(
+          KittyImageData(
+            imageId: 2,
+            pixelWidth: 4,
+            pixelHeight: 4,
+            rgbaPixels: Uint8List(1),
+            gridCols: 1,
+            gridRows: 1,
+            format: KittyImageData.formatRgb24,
+          ),
+        );
+        harness.list.value++;
+        await tester.pump();
+        expect(harness.surface.debugKittyFallbackRawRgb24Count, equals(0));
+        expect(harness.surface.debugKittyRawRgb24Count, equals(0));
+        expect(harness.surface.debugKittyTrackedRegistryCount, equals(0));
       },
     );
   });
+}
+
+typedef _DirectGpuSurfaceHarness = ({
+  TerminalSurfaceState surface,
+  TerminalShaderHostState? host,
+  _ConfigurableFakeDirectShaderBackend backend,
+  TerminalShaderController ctrl,
+  ValueNotifier<int> list,
+});
+
+Future<_DirectGpuSurfaceHarness> _pumpDirectGpuSurface(
+  WidgetTester tester, {
+  required Buffer Function() bufferProvider,
+  TerminalShaderConfig shaderConfig = const TerminalShaderConfig(),
+  int maxKittyGpuBytes = kittyGpuCacheMaxBytes,
+  bool allowDisabledBackend = false,
+  bool settle = true,
+}) async {
+  final atlas = GlyphAtlasController(fontFamily: 'monospace', fontSize: 14.0);
+  addTearDown(atlas.dispose);
+  final seedImage = await tester.runAsync(() async {
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder).drawRect(
+      const ui.Rect.fromLTWH(0, 0, 4, 4),
+      ui.Paint()..color = const ui.Color(0xFF336699),
+    );
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(4, 4);
+    picture.dispose();
+    return image;
+  });
+  addTearDown(() => seedImage?.dispose());
+  final backend = _ConfigurableFakeDirectShaderBackend(
+    outputFactory: () => seedImage!.clone(),
+  );
+  final ctrl = TerminalShaderController(
+    backendFactory: allowDisabledBackend
+        ? (kind) => kind == ShaderBackendKind.disabled
+              ? DisabledShaderBackend()
+              : backend
+        : (_) => backend,
+  );
+  addTearDown(ctrl.dispose);
+  final list = ValueNotifier<int>(0);
+  addTearDown(list.dispose);
+
+  await tester.pumpWidget(
+    _testApp(
+      home: SizedBox(
+        width: 300,
+        height: 200,
+        child: TerminalSurface(
+          bufferProvider: bufferProvider,
+          bufferListenable: list,
+          atlasController: atlas,
+          shaderController: ctrl,
+          shaderConfig: shaderConfig,
+          maxKittyGpuBytes: maxKittyGpuBytes,
+        ),
+      ),
+    ),
+  );
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+  }
+
+  final surface = tester.state<TerminalSurfaceState>(
+    find.byType(TerminalSurface),
+  );
+  final hostFinder = find.byType(TerminalShaderHost);
+  final host = hostFinder.evaluate().isEmpty
+      ? null
+      : tester.state<TerminalShaderHostState>(hostFinder);
+  return (
+    surface: surface,
+    host: host,
+    backend: backend,
+    ctrl: ctrl,
+    list: list,
+  );
+}
+
+KittyImageData _registerTestKittyImage(
+  KittyImageRegistry registry, {
+  required int imageId,
+  int pixelWidth = 4,
+  int pixelHeight = 4,
+  int fillByte = 33,
+  int format = KittyImageData.formatRgb24,
+  Uint8List? pixels,
+  int gridCol = 0,
+  int gridCols = 1,
+  int gridRows = 1,
+}) {
+  final bpp = format == KittyImageData.formatRgb24 ? 3 : 4;
+  final data = KittyImageData(
+    imageId: imageId,
+    pixelWidth: pixelWidth,
+    pixelHeight: pixelHeight,
+    rgbaPixels:
+        pixels ??
+        (Uint8List(pixelWidth * pixelHeight * bpp)
+          ..fillRange(0, pixelWidth * pixelHeight * bpp, fillByte)),
+    gridCols: gridCols,
+    gridRows: gridRows,
+    format: format,
+  );
+  registry
+    ..registerImage(data)
+    ..registerPlacement(
+      KittyPlacement(
+        imageId: imageId,
+        placementId: 1,
+        gridCol: gridCol,
+        gridRow: 0,
+        cols: gridCols,
+        rows: gridRows,
+        zIndex: 1,
+      ),
+    );
+  return data;
 }
 
 final class _ConfigurableFakeShaderBackend
