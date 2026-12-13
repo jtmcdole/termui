@@ -1,3 +1,11 @@
+## 0.18.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(kitty): address PR #628 review feedback for RGB24 passthrough.
+ - **BREAKING** **PERF**(kitty): preserve raw format=24 RGB24 pixel buffers end-to-end.
+ - **BREAKING** **FIX**(termui_pty): serialize terminal replies behind async local Kitty reads (#631).
+
 ## 0.17.4
 
  - **FEAT**(kitty): align 16 MP payload limits and make GPU cache configurable (#617).

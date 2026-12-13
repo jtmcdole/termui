@@ -1,3 +1,10 @@
+## 0.24.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(kitty): address PR #628 review feedback for RGB24 passthrough.
+ - **BREAKING** **PERF**(kitty): preserve raw format=24 RGB24 pixel buffers end-to-end.
+
 ## 0.23.2
 
  - **REFACTOR**(termui): reduce cognitive complexity in IntervalTree (#438).

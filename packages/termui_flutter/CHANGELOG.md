@@ -1,3 +1,17 @@
+## 0.20.0
+
+> Note: This release has breaking changes.
+
+ - **PERF**(termui_flutter): recycle evicted Kitty GPU textures via frame-quarantined pool.
+ - **FIX**(termui_flutter): decouple pool sync into FlutterGpuShaderBackend and drop oversized entries first.
+ - **FIX**(termui_flutter): preserve fitting recycled textures on shrink and test pool sync.
+ - **FIX**(termui_flutter): address PR #629 review feedback for direct GPU RGB24 unpack.
+ - **FIX**(kitty): address PR #628 review feedback for RGB24 passthrough.
+ - **FIX**(termui_flutter): prevent recycle pool livelock and fix cache eviction callbacks.
+ - **FEAT**(termui_flutter): sync KittyTextureRecyclePool limits with Kitty GPU cache budget.
+ - **BREAKING** **PERF**(flutter_gpu): unpack Kitty RGB24 frames directly on GPU without ui.Image decode.
+ - **BREAKING** **PERF**(kitty): preserve raw format=24 RGB24 pixel buffers end-to-end.
+
 ## 0.19.6
 
  - **FIX**(termui_flutter): release per-pane GPU textures on unmount and fallback recovery (#637).
