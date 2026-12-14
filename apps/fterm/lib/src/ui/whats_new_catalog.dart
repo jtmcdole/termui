@@ -55,6 +55,18 @@ final class WhatsNewHighlight {
 /// Ordered highlight cards rendered in the What's New modal for
 /// [whatsNewContentVersion].
 const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
+  .new(
+    id: 'configurable-scrollback-length',
+    icon: Icons.history,
+    title: 'Configurable Scrollback Length',
+    description:
+        'Adjust primary-screen scrollback retention (0 to 100,000 lines, '
+        'default 5,000) with a live slider and inline numeric input under '
+        'Settings > System or in the Command Palette, override per session '
+        'via --scrollback-lines, and propagate overrides to new remote '
+        'shells over authenticated wss:// relays (protocol v12).',
+    action: .openSettings,
+  ),
   WhatsNewHighlight(
     id: 'tab-colors-and-tracking',
     icon: Icons.palette_outlined,
@@ -64,7 +76,6 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
         'Blender-style HSV picker, adjustable background opacity, and exact, '
         'glob, or regex auto-color rules with Off, On Open, or Live title '
         'tracking under Settings > Interface.',
-    action: .openSettings,
   ),
   WhatsNewHighlight(
     id: 'kitty-gpu-performance',

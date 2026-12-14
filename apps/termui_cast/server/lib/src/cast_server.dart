@@ -159,6 +159,7 @@ final class CastServer {
         authTimeout: config.authTimeout,
         maxPendingAuth: maxPendingAuth,
         maxTotalPeers: maxTotalPeers,
+        trustProxyClientAuth: config.trustProxyClientAuth,
         onLog: onLog,
       );
       tokensWatcher = _startTokensWatcher(
@@ -449,7 +450,14 @@ final class CastServer {
       if (path == '/v1/caster') {
         handler.attachCasterChannel(channel, closeWithCode: closeWithCode);
       } else {
-        handler.attachClientChannel(channel, closeWithCode: closeWithCode);
+        final isTransportSecure = config.isClientTransportSecure(
+          forwardedProtoHeader: request.headers.value('x-forwarded-proto'),
+        );
+        handler.attachClientChannel(
+          channel,
+          closeWithCode: closeWithCode,
+          isTransportSecure: isTransportSecure,
+        );
       }
     } on Object catch (error) {
       handler.onLog?.call('WebSocket upgrade failed on $path: $error');

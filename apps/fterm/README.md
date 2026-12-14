@@ -10,6 +10,7 @@ See [SPEC.md](../SPEC.md) for the custom terminal escape sequences (audio, shade
 - **Desktop window geometry persistence**: Restores your last remembered window size, position, and maximized state across restarts on macOS, Linux, and Windows. On Windows, the runner reads saved geometry before window creation and keeps the window cloaked via `DWMWA_CLOAK` until the first rendered shell frame commits. Configure **Remember Last**, **Custom Default** (width, height, optional X/Y, maximized, Use Current Window, and Reset), or **System Default** under **Settings > Interface > Window** (`fterm.preferences.v1`).
 - **Per-pane relay sharing (`Ctrl+\ b`)**: Toggle relay broadcast on any local desktop pane (`killPty: false` on stop) while filtering self-cast `SessionId`s out of the Session Picker.
 - **Remote shell spawning**: Start new remote shells on casters running with `--allow-spawn` via the Command Palette (`> New Remote Shell`) or by right-clicking the tab bar `+` button. Active remote tabs target that tab's host directly, while local tabs list every spawnable remote session and append session IDs when titles collide.
+- **Scrollback length (`0..100,000`, default `5,000`)**: Configure primary-screen scrollback retention under **Settings > System > Graphics & Performance** or via the Command Palette (`fterm.preferences.v1`). Updates apply live to open local desktop panes and remote client caches (`0` disables retention), and attach as a spawn override for new remote shells when connected over authenticated `wss://`. Override per session on desktop with `--scrollback-lines`, `FTERM_SCROLLBACK_LINES`, or `TERMUI_CAST_SCROLLBACK_LINES`.
 - **Binary split trees & single shared atlas**: Horizontal (`Ctrl+\ |`, `Ctrl+\ %`, `Cmd+D`) and vertical (`Ctrl+\ -`, `Ctrl+\ "`, `Cmd+Shift+D`) splits with `1px` draggable dividers, `hjkl`/arrow navigation, `Ctrl+\ z` zoom, and `TerminalSurface` leaves sharing one `GlyphAtlas`.
 - **Smallest-viewport sizing**: Intersects viewport dimensions across active local and remote subscribers before resizing PTYs, dimming excess canvas margins cleanly.
 - **Audio & Web CSP**: Lazy first-gesture `FlutterAudioEngine` setup with stereo-panned `BEL` chimes, `ESC _ A` (`APC A`) tones/clips, and external `web/audio_unlock.js` (zero inline scripts).
@@ -80,7 +81,7 @@ Pass tokens on Web via `#token=...` URL fragments or `--dart-define=TERMUI_CAST_
 
 ## Run on Native Desktop (macOS, Linux, Windows)
 
-Launch on `macos`, `linux`, or `windows` using `--dart-define`, runtime environment variables, or CLI flags (`--server` / `--url`, `--token`, `--caster-token`):
+Launch on `macos`, `linux`, or `windows` using `--dart-define`, runtime environment variables, or CLI flags (`--server` / `--url`, `--token`, `--caster-token`, `--scrollback-lines` / `FTERM_SCROLLBACK_LINES` / `TERMUI_CAST_SCROLLBACK_LINES`):
 
 ```bash
 # Runtime environment variables (replace -d macos with -d linux or -d windows)

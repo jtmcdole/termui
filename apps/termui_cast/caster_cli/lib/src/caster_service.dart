@@ -939,9 +939,18 @@ final class CasterService {
 
   /// Optional callback invoked when a viewer sends a permitted [SpawnSessionFrame].
   ///
-  /// [RegisterSessionFrame.allowSpawn] is advertised as `true` only when both
-  /// `config.allowSpawn` is `true` and [onSpawnRequested] is non-null.
+  /// [RegisterSessionFrame.allowSpawn] is advertised as `true` only when
+  /// `config.allowSpawn` is `true` and either [onSpawnSessionRequested] or
+  /// [onSpawnRequested] is non-null.
   final Future<void> Function()? onSpawnRequested;
+
+  /// Optional callback invoked when a viewer sends a permitted [SpawnSessionFrame],
+  /// receiving the optional clamped `maxScrollbackLines` override.
+  ///
+  /// Mutually exclusive with [onSpawnRequested]; passing both throws an
+  /// [ArgumentError].
+  final Future<void> Function({int? maxScrollbackLines})?
+  onSpawnSessionRequested;
 
   /// Maximum duration allowed for `AuthAcceptedFrame` after sending `AuthFrame`.
   final Duration authTimeout;
@@ -1035,6 +1044,7 @@ final class CasterService {
     bool? isWindows,
     void Function(String message)? onLog,
     Future<void> Function()? onSpawnRequested,
+    Future<void> Function({int? maxScrollbackLines})? onSpawnSessionRequested,
     Duration authTimeout = const Duration(seconds: 5),
     Duration frameCoalesceInterval = const Duration(milliseconds: 16),
     Duration baseReconnectDelay = const Duration(milliseconds: 200),
@@ -1070,6 +1080,7 @@ final class CasterService {
          isWindows: isWindows,
          onLog: onLog,
          onSpawnRequested: onSpawnRequested,
+         onSpawnSessionRequested: onSpawnSessionRequested,
          authTimeout: authTimeout,
          frameCoalesceInterval: frameCoalesceInterval,
          baseReconnectDelay: baseReconnectDelay,
@@ -1098,6 +1109,7 @@ final class CasterService {
     bool? isWindows,
     void Function(String message)? onLog,
     Future<void> Function()? onSpawnRequested,
+    Future<void> Function({int? maxScrollbackLines})? onSpawnSessionRequested,
     Duration authTimeout = const Duration(seconds: 5),
     Duration frameCoalesceInterval = const Duration(milliseconds: 16),
     Duration baseReconnectDelay = const Duration(milliseconds: 200),
@@ -1128,6 +1140,7 @@ final class CasterService {
       isWindows: isWindows,
       onLog: onLog,
       onSpawnRequested: onSpawnRequested,
+      onSpawnSessionRequested: onSpawnSessionRequested,
       authTimeout: authTimeout,
       frameCoalesceInterval: frameCoalesceInterval,
       baseReconnectDelay: baseReconnectDelay,
@@ -1154,6 +1167,7 @@ final class CasterService {
     bool? isWindows,
     this.onLog,
     this.onSpawnRequested,
+    this.onSpawnSessionRequested,
     required this.authTimeout,
     required Duration frameCoalesceInterval,
     required Duration baseReconnectDelay,
@@ -1175,6 +1189,11 @@ final class CasterService {
        _uploadIdleTimeout = uploadIdleTimeout,
        _ptyKillTimeout = ptyKillTimeout,
        _frameCoalesceInterval = frameCoalesceInterval {
+    if (onSpawnRequested != null && onSpawnSessionRequested != null) {
+      throw ArgumentError(
+        'Cannot specify both onSpawnRequested and onSpawnSessionRequested.',
+      );
+    }
     final resolvedTokenProvider = _resolveTokenProvider(
       config,
       iapTokenProvider,
@@ -1970,8 +1989,8 @@ final class CasterService {
           }
           _emitStatus();
         }
-      case SpawnSessionFrame(:final sessionId):
-        _onSpawnSessionFrame(sessionId);
+      case SpawnSessionFrame frame:
+        _onSpawnSessionFrame(frame);
       case ErrorFrame(:final code, :final message):
         _onErrorFrame(code, message);
       default:
@@ -1979,13 +1998,22 @@ final class CasterService {
     }
   }
 
-  bool get _canFulfillSpawn => config.allowSpawn && onSpawnRequested != null;
+  bool get _canFulfillSpawn =>
+      config.allowSpawn &&
+      (onSpawnSessionRequested != null || onSpawnRequested != null);
 
-  void _onSpawnSessionFrame(SessionId sessionId) {
-    if (sessionId != config.sessionId || !_canFulfillSpawn) return;
-    final callback = onSpawnRequested!;
+  void _onSpawnSessionFrame(SpawnSessionFrame frame) {
+    if (frame.sessionId != config.sessionId || !_canFulfillSpawn) return;
+    final clampedScrollback = frame.maxScrollbackLines?.clamp(
+      0,
+      CasterConfig.maxScrollbackLinesLimit,
+    );
+    final withOptions = onSpawnSessionRequested;
+    final Future<void> Function() invoke = withOptions != null
+        ? () => withOptions(maxScrollbackLines: clampedScrollback)
+        : onSpawnRequested!;
     unawaited(
-      Future<void>.sync(callback).catchError((Object error) {
+      Future<void>.sync(invoke).catchError((Object error) {
         onLog?.call('Spawn session request failed: $error');
       }),
     );

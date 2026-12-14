@@ -73,6 +73,10 @@ final class CastLaunchConfig {
   /// (`FTERM_AUTOMATION_TOKEN` environment variable only).
   final String? automationTokenOverride;
 
+  /// Optional startup scrollback line limit override (`--scrollback-lines`,
+  /// `FTERM_SCROLLBACK_LINES`, or `TERMUI_CAST_SCROLLBACK_LINES`).
+  final int? scrollbackLines;
+
   /// Creates an explicit launch configuration.
   CastLaunchConfig({
     Uri? serverUri,
@@ -93,6 +97,7 @@ final class CastLaunchConfig {
     this.automationAllowPty = false,
     this.automationPort,
     this.automationTokenOverride,
+    this.scrollbackLines,
   }) : serverUri = serverUri ?? defaultServerUri,
        relaunchArgs = relaunchArgs.isEmpty
            ? const []

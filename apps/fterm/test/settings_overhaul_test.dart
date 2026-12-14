@@ -456,6 +456,8 @@ void main() {
         await tester.tap(_k('settings-tab-system'));
         await tester.pump();
         expect(_k('settings-panel-system-sound'), findsOneWidget);
+        await tester.ensureVisible(_k('settings-audio-mute'));
+        await tester.pump();
         await tester.tap(_k('settings-audio-mute'));
         await tester.pump();
         expect(ws.preferences.audioMuted, isTrue);

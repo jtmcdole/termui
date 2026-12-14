@@ -177,6 +177,7 @@ final class SessionSlot {
     required this.id,
     required Clock clock,
     required Duration requestTimeout,
+    int maxScrollbackCachedRows = ScrollbackPageCache.defaultMaxCachedRows,
     required this.onVisualChange,
     required this.onClearSelection,
     required this.onRequestKeyframe,
@@ -184,6 +185,7 @@ final class SessionSlot {
   }) : scrollbackCache = ScrollbackPageCache(
          clock: clock,
          requestTimeout: requestTimeout,
+         maxCachedRows: maxScrollbackCachedRows,
        ) {
     final blueprint =
         MachineBlueprint<ClientSessionSyncState, SessionSyncEvent>(
@@ -233,6 +235,17 @@ final class SessionSlot {
         );
     final (compiled, _) = blueprint.compile();
     machine = compiled!..start();
+  }
+
+  /// Updates the live scrollback cache row limit for this session slot,
+  /// synchronizing prefetch/retry timers and requesting visual recomposition.
+  void setMaxScrollbackCachedRows(int maxRows) {
+    final prev = scrollbackCache.maxCachedRows;
+    scrollbackCache.setMaxCachedRows(maxRows);
+    if (scrollbackCache.maxCachedRows == prev) return;
+    _markFullSync();
+    prefetchScrollbackIfNeeded();
+    onVisualChange();
   }
 
   /// Effective column width of the hydrated buffer or directory summary.
@@ -552,16 +565,22 @@ final class SessionSlot {
   }
 
   void _prefetchAfterSnapshot() {
-    if (modes.altScreen || scrollbackCache.retainedLines == 0) return;
+    final maxCached = scrollbackCache.maxCachedRows;
+    if (modes.altScreen ||
+        scrollbackCache.retainedLines == 0 ||
+        maxCached == 0) {
+      return;
+    }
     if (scrollOffsetLines > 0) {
       prefetchScrollbackIfNeeded();
       return;
     }
     if (!didInitialPrefetch) {
       didInitialPrefetch = true;
+      final tailCount = min(ScrollbackPageCache.pageSize, maxCached);
       final tailStart = max(
         scrollbackCache.oldestLine,
-        scrollbackCache.totalLines - ScrollbackPageCache.pageSize,
+        scrollbackCache.totalLines - tailCount,
       );
       _dispatchPlannedRequests(tailStart, scrollbackCache.totalLines);
       _syncRetryTimer();
@@ -687,11 +706,14 @@ final class SessionSlot {
   }
 
   /// Requests uncached scrollback pages intersecting `[startLine, endLine)` plus
-  /// a 1-page upward lookahead, keeping the retry timer armed.
+  /// a 1-page upward lookahead when cache capacity can retain both without
+  /// evicting visible pages, keeping the retry timer armed.
   void prefetchScrollbackForRange(int startLine, int endLine) {
+    final maxCached = scrollbackCache.maxCachedRows;
     if (state != .synchronized ||
         modes.altScreen ||
-        scrollbackCache.retainedLines == 0) {
+        scrollbackCache.retainedLines == 0 ||
+        maxCached == 0) {
       _syncRetryTimer();
       return;
     }
@@ -701,11 +723,18 @@ final class SessionSlot {
     );
     final clampedEnd = endLine.clamp(clampedStart, scrollbackCache.totalLines);
     _dispatchPlannedRequests(clampedStart, clampedEnd);
-    final lookaheadStart = max(
-      scrollbackCache.oldestLine,
-      clampedStart - ScrollbackPageCache.pageSize,
-    );
-    _dispatchPlannedRequests(lookaheadStart, clampedStart);
+    final visiblePages = clampedEnd > clampedStart
+        ? (clampedEnd - 1) ~/ ScrollbackPageCache.pageSize -
+              clampedStart ~/ ScrollbackPageCache.pageSize +
+              1
+        : 0;
+    if (maxCached >= (visiblePages + 1) * ScrollbackPageCache.pageSize) {
+      final lookaheadStart = max(
+        scrollbackCache.oldestLine,
+        clampedStart - ScrollbackPageCache.pageSize,
+      );
+      _dispatchPlannedRequests(lookaheadStart, clampedStart);
+    }
     _syncRetryTimer();
   }
 

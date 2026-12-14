@@ -183,13 +183,15 @@ final class CasterSupervisor {
     return sanitizeShellTitle(candidate);
   }
 
-  Future<void> _handleSpawnRequest() async {
+  Future<void> _handleSpawnRequest({int? maxScrollbackLines}) async {
     if (_stopping || _doneCompleter.isCompleted) return;
     _pendingSpawns++;
     PtySession? pty;
     CasterService? childService;
     try {
-      final childConfig = _buildChildConfig();
+      final childConfig = _buildChildConfig(
+        maxScrollbackLines: maxScrollbackLines,
+      );
       pty = await _startPtySafely(childConfig, isPrimary: false);
       if (_stopping || _doneCompleter.isCompleted) {
         pty?.kill();
@@ -245,7 +247,7 @@ final class CasterSupervisor {
     }
   }
 
-  CasterConfig _buildChildConfig() {
+  CasterConfig _buildChildConfig({int? maxScrollbackLines}) {
     final spawnIndex = ++_spawnSequence;
     return CasterConfig(
       serverUri: primaryConfig.serverUri,
@@ -254,7 +256,9 @@ final class CasterSupervisor {
       title: buildChildTitle(primaryConfig.title, spawnIndex),
       initialCols: primaryConfig.initialCols,
       initialRows: primaryConfig.initialRows,
-      maxScrollbackLines: primaryConfig.maxScrollbackLines,
+      maxScrollbackLines:
+          maxScrollbackLines?.clamp(0, CasterConfig.maxScrollbackLinesLimit) ??
+          primaryConfig.maxScrollbackLines,
       colorScheme: primaryConfig.colorScheme,
       iapServiceAccount: primaryConfig.iapServiceAccount,
       iapKeyFilePath: primaryConfig.iapKeyFilePath,
@@ -307,7 +311,7 @@ final class CasterSupervisor {
       clock: _clock,
       isWindows: _isWindows,
       onLog: onLog,
-      onSpawnRequested: config.allowSpawn ? _handleSpawnRequest : null,
+      onSpawnSessionRequested: config.allowSpawn ? _handleSpawnRequest : null,
       authTimeout: _authTimeout,
       frameCoalesceInterval: _frameCoalesceInterval,
       baseReconnectDelay: _baseReconnectDelay,

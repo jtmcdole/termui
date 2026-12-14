@@ -218,55 +218,68 @@ void main() {
       check(inflated).deepEquals(rawPixels);
     });
 
-    test('rejects v9 version byte, wrong tags, and short frames', () {
-      final wire = BufferFrameCodec.encode(
-        const KittyStateFrame(
-          sessionId: sessionId,
-          payload: CastKittyAnimationClear(imageId: 1),
-        ),
-      );
+    test(
+      'rejects dropped v10/v9 version bytes, wrong tags, and short frames',
+      () {
+        final wire = BufferFrameCodec.encode(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationClear(imageId: 1),
+          ),
+        );
 
-      // Both v11 and legacy v10 support 0x1E KittyStateFrame; dropped v9 is rejected.
-      final v10Wire = BufferFrameCodec.encode(
-        const KittyStateFrame(
-          sessionId: sessionId,
-          payload: CastKittyAnimationClear(imageId: 1),
-        ),
-        protocolVersion: BufferFrameCodec.legacyProtocolVersion,
-      );
-      check(v10Wire[0]).equals(10);
-      check(BufferFrameCodec.decode(v10Wire)).isA<KittyStateFrame>();
+        // Both v12 and legacy v11 support 0x1E KittyStateFrame; dropped v10/v9 are rejected.
+        final v11Wire = BufferFrameCodec.encode(
+          const KittyStateFrame(
+            sessionId: sessionId,
+            payload: CastKittyAnimationClear(imageId: 1),
+          ),
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
+        );
+        check(v11Wire[0]).equals(11);
+        check(BufferFrameCodec.decode(v11Wire)).isA<KittyStateFrame>();
 
-      final v9Wire = Uint8List.fromList([9, ...wire.sublist(1)]);
-      check(
-        () => BufferFrameCodec.decode(v9Wire),
-      ).throws<UnsupportedProtocolVersionException>();
-      check(
-        BufferFrameCodec.inspectRelayKittyStateFrame(
-          v9Wire,
-          expectedSession: sessionId,
-        ),
-      ).isFalse;
-      check(
-        BufferFrameCodec.inspectRelayKittyStateFrame(
-          wire,
-          expectedSession: sessionId,
-          expectedProtocolVersion: 9,
-        ),
-      ).isFalse;
-      check(
-        BufferFrameCodec.inspectRelayKittyStateFrame(
-          Uint8List(1),
-          expectedSession: sessionId,
-        ),
-      ).isFalse;
-      check(
-        BufferFrameCodec.inspectRelayKittyStateFrame(
-          BufferFrameCodec.encode(const BellFrame(sessionId: sessionId)),
-          expectedSession: sessionId,
-        ),
-      ).isFalse;
-    });
+        final v10Wire = Uint8List.fromList([10, ...wire.sublist(1)]);
+        check(
+          () => BufferFrameCodec.decode(v10Wire),
+        ).throws<UnsupportedProtocolVersionException>();
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            v10Wire,
+            expectedSession: sessionId,
+          ),
+        ).isFalse;
+        final v9Wire = Uint8List.fromList([9, ...wire.sublist(1)]);
+        check(
+          () => BufferFrameCodec.decode(v9Wire),
+        ).throws<UnsupportedProtocolVersionException>();
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            v9Wire,
+            expectedSession: sessionId,
+          ),
+        ).isFalse;
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            wire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: 10,
+          ),
+        ).isFalse;
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            Uint8List(1),
+            expectedSession: sessionId,
+          ),
+        ).isFalse;
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            BufferFrameCodec.encode(const BellFrame(sessionId: sessionId)),
+            expectedSession: sessionId,
+          ),
+        ).isFalse;
+      },
+    );
 
     test(
       'gates 0x1E inspection on kittyStateProtocolVersion and expectedProtocolVersion',
@@ -278,8 +291,9 @@ void main() {
             sessionId: sessionId,
             payload: CastKittyAnimationClear(imageId: 1),
           ),
-          protocolVersion: BufferFrameCodec.kittyStateProtocolVersion,
+          protocolVersion: BufferFrameCodec.legacyProtocolVersion,
         );
+        final v10Wire = Uint8List.fromList([10, ...wire.sublist(1)]);
         final v9Wire = Uint8List.fromList([9, ...wire.sublist(1)]);
 
         // expectedProtocolVersion: null accepts supported versions >= floor.
@@ -292,34 +306,48 @@ void main() {
         ).isTrue;
         check(
           BufferFrameCodec.inspectRelayKittyStateFrame(
+            v10Wire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: null,
+          ),
+        ).isFalse;
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
             v9Wire,
             expectedSession: sessionId,
             expectedProtocolVersion: null,
           ),
         ).isFalse;
 
-        // Explicit floor version accepts matching frames and rejects lower ones.
+        // Explicit legacy version accepts matching v11 frames and rejects dropped versions.
         check(
           BufferFrameCodec.inspectRelayKittyStateFrame(
             wire,
             expectedSession: sessionId,
-            expectedProtocolVersion: BufferFrameCodec.kittyStateProtocolVersion,
+            expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         ).isTrue;
         check(
           BufferFrameCodec.inspectRelayKittyStateFrame(
-            v9Wire,
+            v10Wire,
             expectedSession: sessionId,
-            expectedProtocolVersion: BufferFrameCodec.kittyStateProtocolVersion,
+            expectedProtocolVersion: BufferFrameCodec.legacyProtocolVersion,
           ),
         ).isFalse;
 
-        // Explicit protocolVersion mismatch rejects v10 frame when v11 expected.
+        // Explicit protocolVersion mismatch rejects v11 frame when v12 expected.
         check(
           BufferFrameCodec.inspectRelayKittyStateFrame(
             wire,
             expectedSession: sessionId,
             expectedProtocolVersion: BufferFrameCodec.protocolVersion,
+          ),
+        ).isFalse;
+        check(
+          BufferFrameCodec.inspectRelayKittyStateFrame(
+            v10Wire,
+            expectedSession: sessionId,
+            expectedProtocolVersion: 10,
           ),
         ).isFalse;
         check(

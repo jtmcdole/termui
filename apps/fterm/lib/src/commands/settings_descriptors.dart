@@ -1208,6 +1208,37 @@ final FtermEnumSettingDescriptor<GpuDriverPreference> _systemGpuDriver =
       write: (ws, pref) => ws.setGpuDriverPreference(pref),
     );
 
+String _formatScrollbackLines(double value) {
+  final rounded = value.round();
+  return rounded == 0 ? 'Off' : '$rounded';
+}
+
+final FtermSliderSettingDescriptor _systemScrollbackLines = .new(
+  id: 'system-scrollback-lines',
+  paletteId: 'system.scrollback_lines',
+  section: .system,
+  panelId: 'system-graphics',
+  panelTitle: 'Graphics & Performance',
+  label: 'Scrollback Lines',
+  paletteCategory: 'System',
+  keywords:
+      'scrollback history buffer lines memory retention cache limit slider '
+      '0 1000 5000 10000 50000 100000',
+  icon: Icons.history,
+  visibility: .always,
+  min: FtermPreferences.minScrollbackLines.toDouble(),
+  max: FtermPreferences.maxScrollbackLines.toDouble(),
+  step: 1000.0,
+  divisions:
+      (FtermPreferences.maxScrollbackLines -
+          FtermPreferences.minScrollbackLines) ~/
+      1000,
+  usesCustomSettingsWidget: true,
+  formatValue: _formatScrollbackLines,
+  read: (ws) => ws.effectiveScrollbackLines.toDouble(),
+  write: (ws, value) => ws.setScrollbackLines(value.round()),
+);
+
 bool _isPosixDesktop(FtermCapabilityContext ctx) =>
     ctx.isLinuxDesktop || ctx.isMacOsDesktop;
 
@@ -1573,6 +1604,7 @@ final List<FtermDescriptor> allSettingDescriptors =
       // System
       _systemPerfHud,
       _systemGpuDriver,
+      _systemScrollbackLines,
       _systemKittyTempFile,
       _systemKittyFileMedium,
       _systemKittySharedMemory,
@@ -1632,6 +1664,7 @@ final List<FtermDescriptor> paletteSettingsToggleDescriptors =
       _systemAudioMute,
       _systemAudioVolume,
       _systemPerfHud,
+      _systemScrollbackLines,
       _systemKittyTempFile,
       _systemKittyFileMedium,
       _systemKittySharedMemory,

@@ -17,6 +17,9 @@ class PseudoTerminalView extends StatelessWidget {
   /// Optional callback invoked when the underlying PTY process exits.
   final void Function(int exitCode)? onExit;
 
+  /// Maximum number of retained primary-screen scrollback lines (`0` disables retention).
+  final int maxScrollbackLines;
+
   /// Creates a stubbed [PseudoTerminalView].
   const PseudoTerminalView({
     super.key,
@@ -25,6 +28,7 @@ class PseudoTerminalView extends StatelessWidget {
     this.defaultForeground,
     this.focusNode,
     this.onExit,
+    this.maxScrollbackLines = 0,
   });
 
   @override
