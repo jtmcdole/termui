@@ -197,7 +197,10 @@ void main() {
           },
         );
         expect(switchDark.statusCode, equals(200));
-        expect(_resultMap(switchDark)['theme'], equals('catppuccin_mocha'));
+        expect(
+          _resultMap(switchDark)['theme'],
+          equals('iterm2:catppuccin_mocha'),
+        );
         expect(_resultMap(switchDark)['appearanceMode'], equals('dark'));
         expect(ws.activeOverlay, equals(FtermOverlay.none));
 

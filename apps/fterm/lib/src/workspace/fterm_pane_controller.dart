@@ -625,10 +625,19 @@ final class FtermPaneController {
   }
 
   /// Updates the color resolver when theme or contrast settings change.
-  void setColorResolver(TerminalColorResolver nextResolver) {
+  ///
+  /// When [notifyHostColorScheme] is `false` (for example during transient
+  /// Command Palette theme previews), DEC `2031` host color-scheme
+  /// notifications are suppressed.
+  void setColorResolver(
+    TerminalColorResolver nextResolver, {
+    bool notifyHostColorScheme = true,
+  }) {
     if (_disposed) return;
     _colorResolver = nextResolver;
-    localHost?.setColorScheme(nextResolver.theme.brightness);
+    if (notifyHostColorScheme) {
+      localHost?.setColorScheme(nextResolver.theme.brightness);
+    }
     _recomposite(notify: true, forceFull: true);
   }
 

@@ -803,7 +803,7 @@ void _defineFileSettingsStorageWidgetTests() {
       expect(workspace, isNotNull);
       expect(
         tester.widget<TerminalSurface>(find.byType(TerminalSurface)).palette.id,
-        equals('catppuccin_mocha'),
+        equals('iterm2:catppuccin_mocha'),
       );
 
       // Mutating a setting in the workspace persists asynchronously to settings.json on disk.

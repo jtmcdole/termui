@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart' show XTypeGroup, openFile;
@@ -310,26 +311,96 @@ final class FtermOverlayPalette {
     this.warning = const Color(0xFFE0AF68),
   });
 
-  /// Derives overlay colors from [theme].
+  /// Derives overlay colors from [theme], clamping [foreground], [accent],
+  /// [danger], and [warning] to WCAG AA (`>= 4.5:1`) and opaque [muted] to
+  /// `>= 3.0:1` against both [surface] and [surfaceAlt].
   factory FtermOverlayPalette.fromTerminalTheme(tui.TerminalColorTheme theme) {
     final bg = Color(theme.background.argb);
-    final fg = Color(theme.foreground.argb);
-    final accent = Color(theme.resolveAnsi256(4).argb);
+    final rawFg = Color(theme.foreground.argb);
+    final rawAccent = Color(theme.resolveAnsi256(4).argb);
+    final rawDanger = Color(theme.resolveAnsi256(1).argb);
+    final rawWarning = Color(theme.resolveAnsi256(3).argb);
     final isDark = theme.brightness == tui.TerminalBrightness.dark;
-    return FtermOverlayPalette(
-      surface: isDark
-          ? Color.lerp(bg, const Color(0xFFFFFFFF), 0.06)!
-          : Color.lerp(bg, const Color(0xFF000000), 0.03)!,
-      surfaceAlt: isDark
-          ? Color.lerp(bg, const Color(0xFFFFFFFF), 0.11)!
-          : Color.lerp(bg, const Color(0xFF000000), 0.07)!,
-      foreground: fg,
-      muted: fg.withValues(alpha: 0.65),
-      accent: accent,
-      border: fg.withValues(alpha: 0.2),
-      danger: Color(theme.resolveAnsi256(1).argb),
-      warning: Color(theme.resolveAnsi256(3).argb),
+    final surface = isDark
+        ? Color.lerp(bg, const Color(0xFFFFFFFF), 0.06)!
+        : Color.lerp(bg, const Color(0xFF000000), 0.03)!;
+    final surfaceAlt = isDark
+        ? Color.lerp(bg, const Color(0xFFFFFFFF), 0.11)!
+        : Color.lerp(bg, const Color(0xFF000000), 0.07)!;
+    final fg = _clampOverlayContrast(rawFg, surface, surfaceAlt, minRatio: 4.5);
+    final mutedBase = Color.lerp(surfaceAlt, fg, 0.65)!;
+    final muted = _clampOverlayContrast(
+      mutedBase,
+      surface,
+      surfaceAlt,
+      minRatio: 3.0,
     );
+    return FtermOverlayPalette(
+      surface: surface,
+      surfaceAlt: surfaceAlt,
+      foreground: fg,
+      muted: muted,
+      accent: _clampOverlayContrast(
+        rawAccent,
+        surface,
+        surfaceAlt,
+        minRatio: 4.5,
+      ),
+      border: fg.withValues(alpha: 0.2),
+      danger: _clampOverlayContrast(
+        rawDanger,
+        surface,
+        surfaceAlt,
+        minRatio: 4.5,
+      ),
+      warning: _clampOverlayContrast(
+        rawWarning,
+        surface,
+        surfaceAlt,
+        minRatio: 4.5,
+      ),
+    );
+  }
+
+  static Color _clampOverlayContrast(
+    Color color,
+    Color surface,
+    Color surfaceAlt, {
+    required double minRatio,
+  }) {
+    final tuiColor = tui.Color.argb(color.toARGB32());
+    final tuiSurface = tui.Color.argb(surface.toARGB32());
+    final tuiSurfaceAlt = tui.Color.argb(surfaceAlt.toARGB32());
+    if (tui.TerminalContrast.contrastRatio(tuiColor, tuiSurface) >= minRatio &&
+        tui.TerminalContrast.contrastRatio(tuiColor, tuiSurfaceAlt) >=
+            minRatio) {
+      return color;
+    }
+    var adjusted = tui.TerminalContrast.enforceMinimumContrast(
+      tuiColor,
+      tuiSurfaceAlt,
+      minRatio: minRatio,
+    );
+    if (tui.TerminalContrast.contrastRatio(adjusted, tuiSurface) < minRatio) {
+      adjusted = tui.TerminalContrast.enforceMinimumContrast(
+        adjusted,
+        tuiSurface,
+        minRatio: minRatio,
+      );
+    }
+    if (tui.TerminalContrast.contrastRatio(adjusted, tuiSurfaceAlt) <
+        minRatio) {
+      final whiteMin = math.min(
+        tui.TerminalContrast.contrastRatio(tui.Colors.white, tuiSurface),
+        tui.TerminalContrast.contrastRatio(tui.Colors.white, tuiSurfaceAlt),
+      );
+      final blackMin = math.min(
+        tui.TerminalContrast.contrastRatio(tui.Colors.black, tuiSurface),
+        tui.TerminalContrast.contrastRatio(tui.Colors.black, tuiSurfaceAlt),
+      );
+      adjusted = whiteMin >= blackMin ? tui.Colors.white : tui.Colors.black;
+    }
+    return Color(adjusted.argb);
   }
 }
 
