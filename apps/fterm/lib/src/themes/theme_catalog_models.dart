@@ -180,6 +180,10 @@ final class ThemeOklabSignature {
       if (item is! num || !item.isFinite) return null;
       vals.add(item.toDouble());
     }
+    if (vals[0] < -0.01 || vals[0] > 1.01) return null;
+    for (var i = 1; i < 5; i++) {
+      if (vals[i] < -1.0 || vals[i] > 1.0) return null;
+    }
     return ThemeOklabSignature(
       bgL: vals[0],
       bgA: vals[1],
@@ -339,16 +343,10 @@ TerminalColorTheme rebuildThemeIdentity(
 
 /// Full catalog record combining a [TerminalColorTheme] with catalog metadata.
 final class ThemeCatalogEntry {
-  /// Stable unique identifier (`termui_dark`, `iterm2:<slug>`, or `user:<slug>`).
-  final String id;
-
-  /// Human-readable display name.
-  final String name;
-
   /// Origin of this entry (`builtIn`, `bundled`, or `user`).
   final FtermThemeSource source;
 
-  /// Underlying 21/22-color terminal palette (`theme.id == id`).
+  /// Underlying 21/22-color terminal palette.
   final TerminalColorTheme theme;
 
   /// Optional counterpart theme ID of opposite polarity.
@@ -371,8 +369,6 @@ final class ThemeCatalogEntry {
 
   /// Creates an immutable [ThemeCatalogEntry].
   const ThemeCatalogEntry({
-    required this.id,
-    required this.name,
     required this.source,
     required this.theme,
     this.pairedThemeId,
@@ -382,6 +378,12 @@ final class ThemeCatalogEntry {
     this.sourceUrl,
     this.canDelete = false,
   });
+
+  /// Stable unique identifier (`termui_dark`, `iterm2:<slug>`, or `user:<slug>`).
+  String get id => theme.id;
+
+  /// Human-readable display name.
+  String get name => theme.name;
 
   /// Polarity of [theme] (`dark` or `light`).
   TerminalBrightness get brightness => theme.brightness;
@@ -398,8 +400,6 @@ final class ThemeCatalogEntry {
   }) {
     final sig = ThemeOklabSignature.fromTheme(theme);
     return ThemeCatalogEntry(
-      id: theme.id,
-      name: theme.name,
       source: source,
       theme: theme,
       pairedThemeId: pairedThemeId,
@@ -422,42 +422,6 @@ final class ThemeCatalogEntry {
     'source': ?sourceUrl,
     'theme': theme.toJson(),
   };
-
-  /// Serializes summary fields returned by `GET /v1/themes`.
-  Map<String, Object?> toAutomationSummaryJson() => <String, Object?>{
-    'id': id,
-    'name': name,
-    'brightness': brightness.name,
-    'source': source.wireName,
-    'pairedThemeId': ?pairedThemeId,
-    'visualGroup': visualGroup.wireName,
-  };
-
-  /// Serializes full details returned by `GET /v1/themes/<theme_id>`.
-  Map<String, Object?> toAutomationDetailJson() {
-    final full = theme.toJson();
-    final colors = <String, Object?>{
-      'foreground': full['foreground'],
-      'background': full['background'],
-      'cursorColor': full['cursorColor'],
-      'cursorTextColor': full['cursorTextColor'],
-      'selectionBackground': full['selectionBackground'],
-      if (full.containsKey('selectionForeground'))
-        'selectionForeground': full['selectionForeground'],
-      'ansi': full['ansi'],
-    };
-    return <String, Object?>{
-      'id': id,
-      'name': name,
-      'brightness': brightness.name,
-      'source': source.wireName,
-      'pairedThemeId': ?pairedThemeId,
-      'visualGroup': visualGroup.wireName,
-      'license': ?license,
-      'sourceUrl': ?sourceUrl,
-      'colors': colors,
-    };
-  }
 }
 
 /// Builds catalog entries for all 6 [coreFtermBuiltInThemes].
@@ -490,42 +454,46 @@ final class ParsedThemeBundle {
   });
 }
 
+const int _defaultMaxUserBundleEntries = 2000;
+final RegExp _slugCharPattern = RegExp(r'[A-Za-z0-9+]');
+
 /// Parses a `v1` JSON catalog bundle string into [ParsedThemeBundle].
 ///
-/// Enforces `entry.id == entry.theme.id` and `entry.name == entry.theme.name`.
-/// When [enforceUserNamespace] is `true`, rewrites every entry ID (and its
-/// inner [TerminalColorTheme.id]) to `user:<slug>` and rewrites sibling
-/// `pairedThemeId` references accordingly (dropping unresolvable pairs).
+/// Enforces `entry.id == entry.theme.id`, `entry.name == entry.theme.name`,
+/// and valid opposite-brightness `pairedThemeId` links. When [source] is
+/// [FtermThemeSource.user], rewrites every entry ID (and its inner
+/// [TerminalColorTheme.id]) to `user:<slug>`, recomputes `oklab` and
+/// `visualGroup` from the palette, restricts `sourceUrl` to `http`/`https`,
+/// strips `license`, and enforces [maxEntries] (defaulting to `2000`).
 ParsedThemeBundle parseThemeBundleJson(
   String rawJson, {
   required FtermThemeSource source,
-  bool enforceUserNamespace = false,
   bool canDelete = false,
+  int? maxEntries,
+  int maxWarnings = 64,
 }) {
-  final Object? decoded;
-  try {
-    decoded = jsonDecode(rawJson);
-  } on FormatException catch (error) {
-    throw FormatException('Invalid theme bundle JSON: ${error.message}');
-  }
-  if (decoded is! Map<Object?, Object?>) {
-    throw const FormatException('Theme bundle root must be a JSON object.');
-  }
-  final schemaVersion = decoded['schemaVersion'];
-  if (schemaVersion != 1) {
-    throw FormatException('Unsupported theme bundle schema: $schemaVersion.');
-  }
+  final decoded = _decodeBundleRoot(rawJson);
   final rawThemes = decoded['themes'];
   if (rawThemes is! List<Object?>) {
     throw const FormatException('Theme bundle is missing "themes" array.');
   }
-  final commit = decoded['upstreamCommit'];
-  final warnings = <String>[];
+  final enforceUserNamespace = source == FtermThemeSource.user;
+  final entryLimit =
+      maxEntries ??
+      (enforceUserNamespace ? _defaultMaxUserBundleEntries : null);
+  final warnings = _WarningCollector(maxWarnings < 0 ? 0 : maxWarnings);
   final parsed = <ThemeCatalogEntry>[];
-  final originalToCanonical = <String, String>{};
+  final rawIdToCanonical = <String, String>{};
+  final innerIdToCanonical = <String, String>{};
   final seenIds = <String>{};
 
   for (var i = 0; i < rawThemes.length; i++) {
+    if (entryLimit != null && parsed.length >= entryLimit) {
+      warnings.add(
+        'Theme bundle exceeded maximum of $entryLimit entries; remaining entries skipped.',
+      );
+      break;
+    }
     final parsedItem = _parseBundleEntry(
       rawThemes[i],
       index: i,
@@ -541,22 +509,66 @@ ParsedThemeBundle parseThemeBundleJson(
       );
       continue;
     }
-    originalToCanonical[parsedItem.rawId] ??= parsedItem.entry.id;
-    originalToCanonical[parsedItem.innerId] ??= parsedItem.entry.id;
+    rawIdToCanonical[parsedItem.rawId] ??= parsedItem.entry.id;
+    rawIdToCanonical[parsedItem.entry.id] ??= parsedItem.entry.id;
+    innerIdToCanonical[parsedItem.innerId] ??= parsedItem.entry.id;
     parsed.add(parsedItem.entry);
   }
 
-  final normalized = enforceUserNamespace
-      ? _resolveUserBundlePairs(parsed, originalToCanonical, seenIds)
-      : parsed;
+  final normalized = _resolveBundlePairs(
+    parsed,
+    rawIdToCanonical: rawIdToCanonical,
+    innerIdToCanonical: innerIdToCanonical,
+    enforceUserNamespace: enforceUserNamespace,
+  );
+  final commit = decoded['upstreamCommit'];
 
   return ParsedThemeBundle(
     upstreamCommit: commit is String && commit.trim().isNotEmpty
         ? commit.trim()
         : null,
     entries: List<ThemeCatalogEntry>.unmodifiable(normalized),
-    warnings: List<String>.unmodifiable(warnings),
+    warnings: warnings.build(),
   );
+}
+
+Map<Object?, Object?> _decodeBundleRoot(String rawJson) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(rawJson);
+  } on FormatException catch (error) {
+    throw FormatException('Invalid theme bundle JSON: ${error.message}');
+  }
+  if (decoded is! Map<Object?, Object?>) {
+    throw const FormatException('Theme bundle root must be a JSON object.');
+  }
+  final schemaVersion = decoded['schemaVersion'];
+  if (schemaVersion != 1) {
+    throw FormatException('Unsupported theme bundle schema: $schemaVersion.');
+  }
+  return decoded;
+}
+
+final class _WarningCollector {
+  final int _maxWarnings;
+  final List<String> _messages = <String>[];
+  bool _truncated = false;
+
+  _WarningCollector(this._maxWarnings);
+
+  void add(String message) {
+    if (_maxWarnings == 0) return;
+    if (_messages.length < _maxWarnings) {
+      _messages.add(message);
+    } else {
+      _truncated = true;
+    }
+  }
+
+  List<String> build() => List<String>.unmodifiable(<String>[
+    ..._messages,
+    if (_truncated) 'Additional theme bundle warnings omitted.',
+  ]);
 }
 
 ({ThemeCatalogEntry entry, String rawId, String innerId})? _parseBundleEntry(
@@ -565,7 +577,7 @@ ParsedThemeBundle parseThemeBundleJson(
   required FtermThemeSource source,
   required bool enforceUserNamespace,
   required bool canDelete,
-  required List<String> warnings,
+  required _WarningCollector warnings,
 }) {
   if (raw is! Map<Object?, Object?>) {
     warnings.add('Theme entry at index $index is not a JSON object.');
@@ -587,23 +599,26 @@ ParsedThemeBundle parseThemeBundleJson(
       ? innerTheme
       : rebuildThemeIdentity(innerTheme, id: canonicalId, name: rawName);
 
-  final sig =
-      ThemeOklabSignature.tryFromJsonList(raw['oklab']) ??
-      ThemeOklabSignature.fromTheme(alignedTheme);
-  final group =
-      ThemeVisualGroup.tryFromWireName(raw['visualGroup']) ??
-      classifyVisualGroup(alignedTheme, sig);
+  final sig = enforceUserNamespace
+      ? ThemeOklabSignature.fromTheme(alignedTheme)
+      : ThemeOklabSignature.tryFromJsonList(raw['oklab']) ??
+            ThemeOklabSignature.fromTheme(alignedTheme);
+  final group = enforceUserNamespace
+      ? classifyVisualGroup(alignedTheme, sig)
+      : ThemeVisualGroup.tryFromWireName(raw['visualGroup']) ??
+            classifyVisualGroup(alignedTheme, sig);
 
   final entry = ThemeCatalogEntry(
-    id: canonicalId,
-    name: rawName,
     source: source,
     theme: alignedTheme,
     pairedThemeId: _readTrimmedString(raw['pairedThemeId']),
     visualGroup: group,
     oklab: sig,
-    license: _readTrimmedString(raw['license']),
-    sourceUrl: _readTrimmedString(raw['source']),
+    license: enforceUserNamespace ? null : _readTrimmedString(raw['license']),
+    sourceUrl: _readSafeSourceUrl(
+      raw['source'],
+      restrictSchemes: enforceUserNamespace,
+    ),
     canDelete: canDelete,
   );
   return (entry: entry, rawId: rawId, innerId: innerTheme.id);
@@ -613,51 +628,69 @@ String _enforceUserId(String rawId, String rawName) {
   final stripped = rawId.contains(':')
       ? rawId.substring(rawId.indexOf(':') + 1)
       : rawId;
-  final slug = normalizeThemeSlug(stripped.isEmpty ? rawName : stripped);
+  final hasSlugChars = _slugCharPattern.hasMatch(stripped);
+  final slug = normalizeThemeSlug(hasSlugChars ? stripped : rawName);
   return 'user:$slug';
 }
 
-List<ThemeCatalogEntry> _resolveUserBundlePairs(
-  List<ThemeCatalogEntry> entries,
-  Map<String, String> originalToCanonical,
-  Set<String> validIds,
-) => <ThemeCatalogEntry>[
-  for (final entry in entries)
-    ThemeCatalogEntry(
-      id: entry.id,
-      name: entry.name,
-      source: entry.source,
-      theme: entry.theme,
-      pairedThemeId: _remapPairId(
-        entry.pairedThemeId,
-        originalToCanonical,
-        validIds,
-        selfId: entry.id,
-      ),
-      visualGroup: entry.visualGroup,
-      oklab: entry.oklab,
-      license: entry.license,
-      sourceUrl: entry.sourceUrl,
-      canDelete: entry.canDelete,
-    ),
-];
-
-String? _remapPairId(
-  String? rawPair,
-  Map<String, String> originalToCanonical,
-  Set<String> validIds, {
-  required String selfId,
+List<ThemeCatalogEntry> _resolveBundlePairs(
+  List<ThemeCatalogEntry> entries, {
+  required Map<String, String> rawIdToCanonical,
+  required Map<String, String> innerIdToCanonical,
+  required bool enforceUserNamespace,
 }) {
+  final byId = <String, ThemeCatalogEntry>{
+    for (final entry in entries) entry.id: entry,
+  };
+  return <ThemeCatalogEntry>[
+    for (final entry in entries)
+      ThemeCatalogEntry(
+        source: entry.source,
+        theme: entry.theme,
+        pairedThemeId: _resolvePairId(
+          entry,
+          rawIdToCanonical: rawIdToCanonical,
+          innerIdToCanonical: innerIdToCanonical,
+          byId: byId,
+          enforceUserNamespace: enforceUserNamespace,
+        ),
+        visualGroup: entry.visualGroup,
+        oklab: entry.oklab,
+        license: entry.license,
+        sourceUrl: entry.sourceUrl,
+        canDelete: entry.canDelete,
+      ),
+  ];
+}
+
+String? _resolvePairId(
+  ThemeCatalogEntry entry, {
+  required Map<String, String> rawIdToCanonical,
+  required Map<String, String> innerIdToCanonical,
+  required Map<String, ThemeCatalogEntry> byId,
+  required bool enforceUserNamespace,
+}) {
+  final rawPair = entry.pairedThemeId;
   if (rawPair == null) return null;
-  final mapped = originalToCanonical[rawPair];
-  if (mapped != null && mapped != selfId && validIds.contains(mapped)) {
-    return mapped;
-  }
-  final candidate = _enforceUserId(rawPair, rawPair);
-  if (candidate != selfId && validIds.contains(candidate)) {
-    return candidate;
+  final mapped = enforceUserNamespace
+      ? rawIdToCanonical[rawPair] ?? innerIdToCanonical[rawPair]
+      : canonicalizeThemeId(rawPair);
+  final target = mapped == null ? null : byId[mapped];
+  if (target != null &&
+      target.id != entry.id &&
+      target.brightness != entry.brightness) {
+    return target.id;
   }
   return null;
+}
+
+String? _readSafeSourceUrl(Object? raw, {required bool restrictSchemes}) {
+  final trimmed = _readTrimmedString(raw);
+  if (trimmed == null || !restrictSchemes) return trimmed;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || uri.host.isEmpty) return null;
+  final scheme = uri.scheme.toLowerCase();
+  return scheme == 'http' || scheme == 'https' ? trimmed : null;
 }
 
 String? _readTrimmedString(Object? raw) {
@@ -668,7 +701,7 @@ String? _readTrimmedString(Object? raw) {
 
 /// Blends [fg] over [bg] at [t] (`0.0..1.0`) in sRGB for fallback selection fills.
 Color blendSrgbColors(Color bg, Color fg, double t) {
-  final clamped = t.clamp(0.0, 1.0);
+  final clamped = t.isNaN ? 0.0 : t.clamp(0.0, 1.0);
   final inv = 1.0 - clamped;
   return Color(
     (bg.r * inv + fg.r * clamped).round().clamp(0, 255),

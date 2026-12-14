@@ -1,4 +1,4 @@
-// TODO: Extract `_bundledLicenseAssets` and `ensureFtermLicensesRegistered`
+// TODO(#657): Extract `_bundledLicenseAssets` and `ensureFtermLicensesRegistered`
 // into a dedicated license registration module; this file has grown beyond
 // fonts to also register `fterm` and `iTerm2-Color-Schemes` licenses.
 

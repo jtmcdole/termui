@@ -18,7 +18,9 @@ final class ThemeParseException implements FormatException {
   const ThemeParseException(this.message, {this.source, this.offset});
 
   @override
-  String toString() => 'ThemeParseException: $message';
+  String toString() => offset == null
+      ? 'ThemeParseException: $message'
+      : 'ThemeParseException (at offset $offset): $message';
 }
 
 /// Pure-Dart parser and formatter for Ghostty key-value terminal theme files.
@@ -74,7 +76,6 @@ abstract final class GhosttyThemeParser {
     );
     final selectionForeground = _resolveOptionalKeywordOrHex(
       fields.rawSelectionFg,
-      fg: fg,
       bg: bg,
       key: 'selection-foreground',
     );
@@ -136,7 +137,7 @@ abstract final class GhosttyThemeParser {
         );
       }
       final key = line.substring(0, eq).trim().toLowerCase();
-      final value = line.substring(eq + 1).trim();
+      final value = _unquote(line.substring(eq + 1).trim());
       _applyKeyValue(fields, key, value, lineNumber: lineIndex + 1);
     }
     return fields;
@@ -152,9 +153,13 @@ abstract final class GhosttyThemeParser {
       case 'palette':
         _parsePaletteEntry(fields.palette, value, lineNumber: lineNumber);
       case 'background':
-        fields.background = _requireHex(value, key, lineNumber);
+        fields.background = value.isEmpty
+            ? null
+            : _requireHex(value, key, lineNumber);
       case 'foreground':
-        fields.foreground = _requireHex(value, key, lineNumber);
+        fields.foreground = value.isEmpty
+            ? null
+            : _requireHex(value, key, lineNumber);
       case 'cursor-color':
         fields.rawCursorColor = value;
       case 'cursor-text':
@@ -173,6 +178,10 @@ abstract final class GhosttyThemeParser {
     String value, {
     required int lineNumber,
   }) {
+    if (value.isEmpty) {
+      palette.clear();
+      return;
+    }
     final eq = value.indexOf('=');
     if (eq <= 0) {
       throw ThemeParseException(
@@ -186,13 +195,20 @@ abstract final class GhosttyThemeParser {
       );
     }
     final color = _requireHex(
-      value.substring(eq + 1).trim(),
+      _unquote(value.substring(eq + 1).trim()),
       'palette[$index]',
       lineNumber,
     );
     if (index < 16) {
       palette[index] = color;
     }
+  }
+
+  static String _unquote(String raw) {
+    if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+      return raw.substring(1, raw.length - 1).trim();
+    }
+    return raw;
   }
 
   static Color _requireHex(String raw, String key, int lineNumber) {
@@ -225,7 +241,6 @@ abstract final class GhosttyThemeParser {
 
   static Color? _resolveOptionalKeywordOrHex(
     String? raw, {
-    required Color fg,
     required Color bg,
     required String key,
   }) {

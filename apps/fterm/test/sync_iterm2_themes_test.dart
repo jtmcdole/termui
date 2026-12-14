@@ -101,6 +101,12 @@ void main() {
       expect(isPermissiveSpdxExpression('MIT'), isTrue);
       expect(isPermissiveSpdxExpression('Apache-2.0'), isTrue);
       expect(isPermissiveSpdxExpression('MIT OR Apache-2.0'), isTrue);
+      expect(
+        isPermissiveSpdxExpression(
+          'MIT OR GPL-3.0-only WITH Classpath-exception-2.0',
+        ),
+        isTrue,
+      );
       expect(isPermissiveSpdxExpression('(MIT OR Apache-2.0)'), isTrue);
       expect(isPermissiveSpdxExpression('GPL-3.0 OR MIT'), isTrue);
       expect(isPermissiveSpdxExpression('(MIT AND ISC)'), isTrue);
@@ -130,6 +136,10 @@ void main() {
       );
       expect(isPermissiveSpdxExpression('(MIT OR Apache-2.0'), isFalse);
       expect(isPermissiveSpdxExpression('MIT)'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT OR ()'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT OR AND GPL-3.0'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT OR (needs review)'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT OR '), isFalse);
     });
   });
 
@@ -184,6 +194,47 @@ void main() {
         ),
         throwsA(isA<ThemeParseException>()),
       );
+
+      expect(
+        const ThemeParseException('bad token', offset: 12).toString(),
+        equals('ThemeParseException (at offset 12): bad token'),
+      );
+      expect(
+        const ThemeParseException('bad token').toString(),
+        equals('ThemeParseException: bad token'),
+      );
+    });
+
+    test('parses double-quoted values, empty reset directives, and omitted selection fallback', () {
+      final quotedAndReset = StringBuffer()
+        ..writeln('background = #ff0000')
+        ..writeln('background =')
+        ..writeln('background = "#24283b"')
+        ..writeln('foreground = #00ff00')
+        ..writeln('foreground =')
+        ..writeln('foreground = "#c0caf5"')
+        ..writeln('palette = 0=#000000')
+        ..writeln('palette =')
+        ..writeln('palette = "0=#1d202f"')
+        ..writeln('palette = 1="#f7768e"');
+      for (var i = 2; i < 16; i++) {
+        quotedAndReset.writeln('palette = $i=#a9b1d6');
+      }
+
+      final parsed = GhosttyThemeParser.parse(
+        quotedAndReset.toString(),
+        id: 'user:quoted',
+        name: 'Quoted',
+      );
+      expect(parsed.background, equals(const Color(0x24, 0x28, 0x3B)));
+      expect(parsed.foreground, equals(const Color(0xC0, 0xCA, 0xF5)));
+      expect(parsed.ansi[0], equals(const Color(0x1D, 0x20, 0x2F)));
+      expect(parsed.ansi[1], equals(const Color(0xF7, 0x76, 0x8E)));
+      expect(
+        parsed.selectionBackground,
+        equals(blendSrgbColors(parsed.background, parsed.foreground, 0.25)),
+      );
+      expect(parsed.selectionForeground, isNull);
     });
 
     test('parses keys and palette slots in arbitrary jumbled order', () {
@@ -395,7 +446,6 @@ palette = 8=#414868
         final parsed = parseThemeBundleJson(
           rawBundle,
           source: FtermThemeSource.user,
-          enforceUserNamespace: true,
         );
         expect(parsed.entries, hasLength(2));
         expect(parsed.entries[0].id, equals('user:tokyonight_storm'));
@@ -444,11 +494,174 @@ palette = 8=#414868
       final parsed = parseThemeBundleJson(
         rawBundle,
         source: FtermThemeSource.user,
-        enforceUserNamespace: true,
       );
       expect(parsed.entries, hasLength(2));
       expect(parsed.warnings, hasLength(1));
       expect(parsed.entries[0].pairedThemeId, equals('user:tokyonight_day'));
+    });
+
+    test('parseThemeBundleJson hardens user fields, caps entries/warnings, and validates pairs', () {
+      final storm = GhosttyThemeParser.parse(
+        _sampleGhosttyDark,
+        id: 'iterm2:tokyonight_storm',
+        name: 'TokyoNight Storm',
+      );
+      final day = GhosttyThemeParser.parse(
+        _sampleGhosttyLight,
+        id: 'iterm2:tokyonight_day',
+        name: 'TokyoNight Day',
+      );
+      final rawUserBundle = jsonEncode(<String, Object?>{
+        'schemaVersion': 1,
+        'themes': <Object?>[
+          <String, Object?>{
+            'id': 'custom:東京',
+            'name': 'Tokyo',
+            'pairedThemeId': 'custom:day',
+            'oklab': <double>[1e305, 0.0, 0.0, 0.0, 0.0],
+            'visualGroup': 'high_contrast',
+            'license': 'MIT',
+            'source': 'javascript:alert(1)',
+            'theme': storm.toJson(),
+          },
+          <String, Object?>{
+            'id': 'iterm2:day',
+            'name': 'Day',
+            'pairedThemeId': 'custom:東京',
+            'source': 'https://example.com/day',
+            'theme': day.toJson(),
+          },
+          // Skipped duplicate whose prefix differs from iterm2:day.
+          <String, Object?>{
+            'id': 'custom:day',
+            'name': 'Day Dup',
+            'theme': day.toJson(),
+          },
+          // Same-brightness pair must be dropped.
+          <String, Object?>{
+            'id': 'custom:storm2',
+            'name': 'Storm Two',
+            'pairedThemeId': 'custom:東京',
+            'theme': storm.toJson(),
+          },
+        ],
+      });
+
+      final parsedUser = parseThemeBundleJson(
+        rawUserBundle,
+        source: FtermThemeSource.user,
+      );
+      expect(parsedUser.entries, hasLength(3));
+      final tokyo = parsedUser.entries[0];
+      expect(tokyo.id, equals('user:tokyo'));
+      expect(tokyo.theme.id, equals('user:tokyo'));
+      expect(tokyo.pairedThemeId, isNull);
+      expect(tokyo.visualGroup, isNot(equals(ThemeVisualGroup.highContrast)));
+      expect(tokyo.license, isNull);
+      expect(tokyo.sourceUrl, isNull);
+      expect(() => tokyo.toBundleJson(), returnsNormally);
+      expect(parsedUser.entries[1].pairedThemeId, equals('user:tokyo'));
+      expect(
+        parsedUser.entries[1].sourceUrl,
+        equals('https://example.com/day'),
+      );
+      expect(parsedUser.entries[2].pairedThemeId, isNull);
+
+      // Bundled mode also drops self-pairs, missing targets, and same-brightness pairs.
+      final rawBundled = jsonEncode(<String, Object?>{
+        'schemaVersion': 1,
+        'themes': <Object?>[
+          <String, Object?>{
+            'id': 'iterm2:dark_a',
+            'name': 'Dark A',
+            'pairedThemeId': 'iterm2:dark_b',
+            'theme': rebuildThemeIdentity(storm, id: 'iterm2:dark_a').toJson(),
+          },
+          <String, Object?>{
+            'id': 'iterm2:dark_b',
+            'name': 'Dark B',
+            'pairedThemeId': 'iterm2:dark_b',
+            'theme': rebuildThemeIdentity(storm, id: 'iterm2:dark_b').toJson(),
+          },
+        ],
+      });
+      final parsedBundled = parseThemeBundleJson(
+        rawBundled,
+        source: FtermThemeSource.bundled,
+      );
+      expect(parsedBundled.entries[0].pairedThemeId, isNull);
+      expect(parsedBundled.entries[1].pairedThemeId, isNull);
+
+      // Cap entries and warnings on malformed oversized arrays.
+      final noisyBundle = jsonEncode(<String, Object?>{
+        'schemaVersion': 1,
+        'themes': <Object?>[
+          for (var i = 0; i < 10; i++) 'bad_$i',
+          <String, Object?>{'id': 'a', 'name': 'A', 'theme': storm.toJson()},
+          <String, Object?>{'id': 'b', 'name': 'B', 'theme': day.toJson()},
+        ],
+      });
+      final capped = parseThemeBundleJson(
+        noisyBundle,
+        source: FtermThemeSource.user,
+        maxEntries: 1,
+        maxWarnings: 3,
+      );
+      expect(capped.entries, hasLength(1));
+      expect(capped.warnings, hasLength(4));
+      expect(capped.warnings.last, contains('omitted'));
+    });
+
+    test('ThemeOklabSignature.tryFromJsonList and blendSrgbColors handle bounds and NaN', () {
+      final valid = ThemeOklabSignature.tryFromJsonList(<num>[
+        0.2819,
+        0.0029,
+        -0.0354,
+        0.12,
+        -0.15,
+      ]);
+      expect(valid, isNotNull);
+      expect(valid!.bgL, closeTo(0.2819, 1e-6));
+
+      expect(ThemeOklabSignature.tryFromJsonList(<num>[0.1, 0.2]), isNull);
+      expect(
+        ThemeOklabSignature.tryFromJsonList(<Object?>[0.1, 'bad', 0, 0, 0]),
+        isNull,
+      );
+      expect(
+        ThemeOklabSignature.tryFromJsonList(<double>[
+          double.nan,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+        ]),
+        isNull,
+      );
+      expect(
+        ThemeOklabSignature.tryFromJsonList(<double>[
+          1e305,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+        ]),
+        isNull,
+      );
+      expect(
+        ThemeOklabSignature.tryFromJsonList(<double>[0.5, 2.0, 0.0, 0.0, 0.0]),
+        isNull,
+      );
+
+      const bg = Color(0x10, 0x20, 0x30);
+      const fg = Color(0x90, 0xA0, 0xB0);
+      expect(blendSrgbColors(bg, fg, 0.0), equals(bg));
+      expect(blendSrgbColors(bg, fg, 1.0), equals(fg));
+      expect(
+        blendSrgbColors(bg, fg, 0.25),
+        equals(const Color(0x30, 0x40, 0x50)),
+      );
+      expect(blendSrgbColors(bg, fg, double.nan), equals(bg));
     });
 
     test('ThemeOklabSignature.bgHueDegrees stays strictly in [0, 360) for tiny negative bgB', () {
@@ -500,6 +713,100 @@ BadLic:
       expect(run1.bundleJson, equals(run2.bundleJson));
       expect(run1.licenseText, equals(run2.licenseText));
       expect(run1.licenseText, contains('Apache License, Version 2.0'));
+      expect(
+        run1.licenseText,
+        contains(
+          'TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION',
+        ),
+      );
+      expect(run1.licenseText, contains('END OF TERMS AND CONDITIONS'));
+
+      // Empty --upstream-commit override throws rather than writing blank metadata.
+      expect(
+        () => compileCuratedBundle(
+          sourceDir: tempDir,
+          manifest: manifest,
+          upstreamCommitOverride: '   ',
+        ),
+        throwsFormatException,
+      );
+
+      // Path traversal names, slug collisions, and symlinks are rejected.
+      expect(
+        () => compileCuratedBundle(
+          sourceDir: tempDir,
+          manifest: CuratedManifest(
+            upstreamCommit: 'abc123',
+            themes: const [CuratedManifestEntry(name: '../escape')],
+          ),
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => compileCuratedBundle(
+          sourceDir: tempDir,
+          manifest: CuratedManifest(
+            upstreamCommit: 'abc123',
+            themes: const [
+              CuratedManifestEntry(name: 'Storm-A'),
+              CuratedManifestEntry(name: 'Storm_A'),
+            ],
+          ),
+        ),
+        throwsFormatException,
+      );
+
+      // Supplementary BSD/ISC/Zlib license texts are emitted when referenced.
+      for (final name in ['Bsd2', 'Bsd3', 'IscTheme', 'ZlibTheme']) {
+        File(p.join(tempDir.path, 'ghostty', name))
+            .writeAsStringSync(_sampleGhosttyDark);
+      }
+      File(p.join(tempDir.path, 'licenses.yml')).writeAsStringSync('''
+Storm:
+  license: MIT OR Apache-2.0
+  source: https://example.com/storm
+Day:
+  license: MIT
+  source: https://example.com/day
+BadLic:
+  license: CC-BY-4.0
+  source: https://example.com/ccby
+Bsd2:
+  license: BSD-2-Clause
+Bsd3:
+  license: BSD-3-Clause
+IscTheme:
+  license: ISC
+ZlibTheme:
+  license: Zlib
+''');
+      final multiLic = compileCuratedBundle(
+        sourceDir: tempDir,
+        manifest: CuratedManifest(
+          upstreamCommit: 'abc123',
+          themes: const [
+            CuratedManifestEntry(name: 'Bsd2'),
+            CuratedManifestEntry(name: 'Bsd3'),
+            CuratedManifestEntry(name: 'IscTheme'),
+            CuratedManifestEntry(name: 'ZlibTheme'),
+          ],
+        ),
+      );
+      expect(multiLic.licenseText, contains('BSD 2-Clause License'));
+      expect(multiLic.licenseText, contains('BSD 3-Clause License'));
+      expect(multiLic.licenseText, contains('ISC License'));
+      expect(multiLic.licenseText, contains('zlib License'));
+
+      if (!Platform.isWindows) {
+        final secretFile = File(p.join(tempDir.path, 'secret.txt'))
+          ..writeAsStringSync('SECRET');
+        Link(p.join(tempDir.path, 'LICENSE')).createSync(secretFile.path);
+        expect(
+          () => compileCuratedBundle(sourceDir: tempDir, manifest: manifest),
+          throwsFormatException,
+        );
+        Link(p.join(tempDir.path, 'LICENSE')).deleteSync();
+      }
 
       // Multi-line source URLs normalize onto a single comma-separated line.
       final multiLineLicenses = parseLicensesYaml('''
@@ -564,11 +871,27 @@ Storm2:
       expect(srgbTheme.brightness, equals(TerminalBrightness.dark));
       expect(p3Theme.brightness, equals(TerminalBrightness.dark));
       // Saturated red cursor (0.95, 0.3, 0.2) converts to higher sRGB red in P3.
-      expect(
-        p3Theme.cursorColor.r,
-        greaterThanOrEqualTo(srgbTheme.cursorColor.r),
-      );
+      expect(srgbTheme.cursorColor, equals(const Color(242, 77, 51)));
+      expect(p3Theme.cursorColor, equals(const Color(255, 56, 30)));
       expect(() => p3Theme.ansi[0] = Colors.red, throwsUnsupportedError);
+
+      // Omitted Selection Color falls back to blendSrgbColors(bg, fg, 0.25).
+      final noSelectionXml = _buildSampleItermColorsXml(useP3: false)
+          .replaceFirst(
+            RegExp(r'<key>Selection Color</key><dict>[\s\S]*?</dict>'),
+            '',
+          );
+      final noSelTheme = parseItermColorsXml(
+        noSelectionXml,
+        id: 'user:no_sel',
+        name: 'No Sel',
+      );
+      expect(
+        noSelTheme.selectionBackground,
+        equals(
+          blendSrgbColors(noSelTheme.background, noSelTheme.foreground, 0.25),
+        ),
+      );
 
       // Non-finite NaN component throws ThemeParseException (never UnsupportedError).
       final nanXml = _buildSampleItermColorsXml(useP3: false)
@@ -584,12 +907,15 @@ Storm2:
           .writeAsStringSync(_sampleGhosttyDark);
       File(p.join(tempDir.path, 'Custom.itermcolors'))
           .writeAsStringSync(_buildSampleItermColorsXml(useP3: true));
+      // Extensionless non-theme files (README/LICENSE) and oversized files are skipped safely.
+      File(p.join(tempDir.path, 'README')).writeAsStringSync('Not a theme');
+      File(p.join(tempDir.path, 'Huge.ghostty'))
+          .writeAsStringSync('a' * (300 * 1024));
 
       final userJson = compileUserBundle(sourceDir: tempDir);
       final parsed = parseThemeBundleJson(
         userJson,
         source: FtermThemeSource.user,
-        enforceUserNamespace: true,
       );
       expect(
         parsed.entries.map((e) => e.id).toSet(),
@@ -597,11 +923,20 @@ Storm2:
       );
     });
 
-    test('bundled assets/themes/curated_themes.json is valid and within size budget', () {
+    test('bundled assets/themes/curated_themes.json matches manifest and full license text', () {
+      final manifestFile = File('tool/curated_iterm2_themes.json');
       final bundleFile = File('assets/themes/curated_themes.json');
       final licenseFile = File('assets/themes/LICENSE-iterm2-themes.txt');
+      expect(manifestFile.existsSync(), isTrue);
       expect(bundleFile.existsSync(), isTrue);
       expect(licenseFile.existsSync(), isTrue);
+
+      final manifest = parseCuratedManifest(manifestFile.readAsStringSync());
+      expect(manifest.themes, hasLength(77));
+      expect(
+        () => parseCuratedManifest('{"upstreamCommit":"","themes":[]}'),
+        throwsFormatException,
+      );
 
       final rawJson = bundleFile.readAsStringSync();
       expect(rawJson.length, lessThanOrEqualTo(60 * 1024));
@@ -609,8 +944,18 @@ Storm2:
         rawJson,
         source: FtermThemeSource.bundled,
       );
-      expect(parsed.entries.length, inInclusiveRange(60, 85));
+      expect(parsed.upstreamCommit, equals(manifest.upstreamCommit));
+      expect(parsed.entries.length, equals(manifest.themes.length));
       expect(parsed.warnings, isEmpty);
+
+      final licenseText = licenseFile.readAsStringSync();
+      expect(
+        licenseText,
+        contains(
+          'TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION',
+        ),
+      );
+      expect(licenseText, contains('END OF TERMS AND CONDITIONS'));
 
       final ids = parsed.entries.map((e) => e.id).toSet();
       expect(ids, contains('iterm2:catppuccin_mocha'));

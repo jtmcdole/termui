@@ -42,10 +42,14 @@ import 'dart:math' as math;
 
 import 'package:fterm/src/themes/ghostty_theme_parser.dart';
 import 'package:fterm/src/themes/theme_catalog_models.dart';
+import 'package:fterm/src/themes/theme_user_store.dart'
+    show ThemeStoreQuotaException, maxThemeBundleBytes, maxUserThemeEntries;
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart';
 import 'package:xml/xml.dart';
 import 'package:yaml/yaml.dart';
+
+import 'spdx_license_texts.dart';
 
 /// Permissive SPDX license identifiers accepted for bundled `fterm` themes.
 ///
@@ -122,13 +126,16 @@ final class CompiledCuratedBundle {
   }) : entries = List<ThemeCatalogEntry>.unmodifiable(entries);
 }
 
-/// Returns `true` when [expression] is satisfied by at least one permissive
-/// SPDX license option in [permissiveSpdxLicenses].
+final RegExp _spdxTokenPattern = RegExp(r'^[A-Za-z0-9.-]+\+?$');
+const int _maxUserSourceFileBytes = 256 * 1024;
+
+/// Returns `true` when [expression] is syntactically valid and satisfied by at
+/// least one permissive SPDX license option in [permissiveSpdxLicenses].
 ///
 /// Evaluates `OR` disjuncts, `AND` conjuncts, and balanced parentheses with
 /// proper nesting so copyleft requirements cannot be bypassed inside
 /// parenthesized groups. Rejects `unknown`, `nonfree`, copyleft, `CC-BY-4.0`,
-/// and unbalanced parentheses.
+/// unbalanced parentheses, and malformed trailing `OR` disjuncts.
 bool isPermissiveSpdxExpression(String expression) {
   final stripped = _stripBalancedOuterParens(expression.trim());
   if (stripped == null || stripped.isEmpty) return false;
@@ -136,6 +143,7 @@ bool isPermissiveSpdxExpression(String expression) {
   final orParts = _splitTopLevelOperator(stripped, 'OR');
   if (orParts == null) return false;
   if (orParts.length > 1) {
+    if (!orParts.every(_isValidSpdxSyntax)) return false;
     return orParts.any(isPermissiveSpdxExpression);
   }
 
@@ -148,29 +156,64 @@ bool isPermissiveSpdxExpression(String expression) {
   return permissiveSpdxLicenses.contains(stripped);
 }
 
+bool _isValidSpdxSyntax(String expression) {
+  final stripped = _stripBalancedOuterParens(expression.trim());
+  if (stripped == null || stripped.isEmpty) return false;
+
+  final orParts = _splitTopLevelOperator(stripped, 'OR');
+  if (orParts == null) return false;
+  if (orParts.length > 1) {
+    return orParts.every(_isValidSpdxSyntax);
+  }
+
+  final andParts = _splitTopLevelOperator(stripped, 'AND');
+  if (andParts == null) return false;
+  if (andParts.length > 1) {
+    return andParts.every(_isValidSpdxSyntax);
+  }
+
+  final withParts = _splitTopLevelOperator(stripped, 'WITH');
+  if (withParts == null) return false;
+  if (withParts.length == 2) {
+    return _isValidSpdxIdentifier(withParts[0]) &&
+        _isValidSpdxIdentifier(withParts[1]);
+  }
+  if (withParts.length > 2) return false;
+
+  return _isValidSpdxIdentifier(stripped);
+}
+
+bool _isValidSpdxIdentifier(String token) {
+  if (token.isEmpty) return false;
+  if (token == 'AND' || token == 'OR' || token == 'WITH') return false;
+  return _spdxTokenPattern.hasMatch(token);
+}
+
 String? _stripBalancedOuterParens(String value) {
   var current = value;
   while (current.startsWith('(') && current.endsWith(')')) {
-    var depth = 0;
-    var wrapsAll = true;
-    for (var i = 0; i < current.length; i++) {
-      final ch = current.codeUnitAt(i);
-      if (ch == 0x28) {
-        depth++;
-      } else if (ch == 0x29) {
-        depth--;
-        if (depth < 0) return null;
-        if (depth == 0 && i < current.length - 1) {
-          wrapsAll = false;
-          break;
-        }
-      }
-    }
-    if (depth != 0) return null;
+    final wrapsAll = _checkOuterParenWrap(current);
+    if (wrapsAll == null) return null;
     if (!wrapsAll) break;
     current = current.substring(1, current.length - 1).trim();
   }
   return current;
+}
+
+bool? _checkOuterParenWrap(String value) {
+  var depth = 0;
+  for (var i = 0; i < value.length; i++) {
+    final ch = value.codeUnitAt(i);
+    if (ch == 0x28) {
+      depth++;
+      continue;
+    }
+    if (ch != 0x29) continue;
+    depth--;
+    if (depth < 0) return null;
+    if (depth == 0 && i < value.length - 1) return false;
+  }
+  return depth == 0 ? true : null;
 }
 
 List<String>? _splitTopLevelOperator(String expr, String operator) {
@@ -395,10 +438,10 @@ Color _displayP3ToSrgbColor(double p3R, double p3G, double p3B) {
   final lr = _srgbToLinear(p3R.clamp(0.0, 1.0));
   final lg = _srgbToLinear(p3G.clamp(0.0, 1.0));
   final lb = _srgbToLinear(p3B.clamp(0.0, 1.0));
-  // Standard linear Display P3 (D65) -> linear sRGB (D65) 3x3 matrix.
-  final sr = 1.2249401 * lr - 0.2246988 * lg - 0.0002413 * lb;
-  final sg = -0.0420569 * lr + 1.0419901 * lg + 0.0000668 * lb;
-  final sb = -0.0196376 * lr - 0.0786361 * lg + 1.0982737 * lb;
+  // Exact linear Display P3 (D65) -> linear sRGB (D65) 3x3 matrix.
+  final sr = 1.2249402 * lr - 0.2249402 * lg;
+  final sg = -0.0420570 * lr + 1.0420570 * lg;
+  final sb = -0.0196376 * lr - 0.0786360 * lg + 1.0982736 * lb;
   return Color(
     (_linearToSrgb(sr.clamp(0.0, 1.0)) * 255).round(),
     (_linearToSrgb(sg.clamp(0.0, 1.0)) * 255).round(),
@@ -420,18 +463,37 @@ CompiledCuratedBundle compileCuratedBundle({
   required CuratedManifest manifest,
   String? upstreamCommitOverride,
 }) {
-  final licensesFile = File(p.join(sourceDir.path, 'licenses.yml'));
-  if (!licensesFile.existsSync()) {
-    throw FormatException('Missing licenses.yml in ${sourceDir.path}');
+  final trimmedOverride = upstreamCommitOverride?.trim();
+  if (upstreamCommitOverride != null &&
+      (trimmedOverride == null || trimmedOverride.isEmpty)) {
+    throw const FormatException('--upstream-commit must not be empty');
   }
+  final canonicalSourceDir = _requireRegularDirectory(
+    sourceDir.path,
+    label: 'source directory',
+  );
+  final licensesFile = _requireContainedRegularFile(
+    canonicalSourceDir,
+    p.join(canonicalSourceDir, 'licenses.yml'),
+    label: 'licenses.yml',
+  );
+  final ghosttyDirPath = p.join(canonicalSourceDir, 'ghostty');
+  final canonicalGhosttyDir = _requireRegularDirectory(
+    ghosttyDirPath,
+    label: 'ghostty directory',
+  );
+  if (!p.isWithin(canonicalSourceDir, canonicalGhosttyDir)) {
+    throw FormatException('ghostty directory escapes $canonicalSourceDir');
+  }
+
   final licenses = parseLicensesYaml(licensesFile.readAsStringSync());
-  final commit = upstreamCommitOverride ?? manifest.upstreamCommit;
+  final commit = trimmedOverride ?? manifest.upstreamCommit;
   final idByName = _buildUniqueCuratedIds(manifest.themes);
   final parsedByName = <String, _RawCuratedTheme>{};
 
   for (final item in manifest.themes) {
     parsedByName[item.name] = _loadValidatedCuratedTheme(
-      sourceDir: sourceDir,
+      canonicalGhosttyDir: canonicalGhosttyDir,
       item: item,
       id: idByName[item.name]!,
       licenses: licenses,
@@ -446,7 +508,7 @@ CompiledCuratedBundle compileCuratedBundle({
   };
   final bundleJson = jsonEncode(payload);
   final licenseText = _buildLicenseAttributionText(
-    sourceDir: sourceDir,
+    canonicalSourceDir: canonicalSourceDir,
     commit: commit,
     entries: entries,
   );
@@ -456,6 +518,40 @@ CompiledCuratedBundle compileCuratedBundle({
     entries: entries,
   );
 }
+
+String _requireRegularDirectory(String dirPath, {required String label}) {
+  if (FileSystemEntity.typeSync(dirPath, followLinks: false) !=
+      FileSystemEntityType.directory) {
+    throw FormatException('Missing or non-regular $label: $dirPath');
+  }
+  return Directory(dirPath).resolveSymbolicLinksSync();
+}
+
+File _requireContainedRegularFile(
+  String canonicalRootDir,
+  String candidatePath, {
+  required String label,
+}) {
+  if (FileSystemEntity.typeSync(candidatePath, followLinks: false) !=
+      FileSystemEntityType.file) {
+    throw FormatException('Missing or non-regular $label at $candidatePath');
+  }
+  final file = File(candidatePath);
+  final resolved = file.resolveSymbolicLinksSync();
+  if (!p.isWithin(canonicalRootDir, resolved)) {
+    throw FormatException('$label escapes $canonicalRootDir: $candidatePath');
+  }
+  return file;
+}
+
+bool _isSafeSingleFilename(String name) =>
+    name.isNotEmpty &&
+    name != '.' &&
+    name != '..' &&
+    !name.contains('/') &&
+    !name.contains('\\') &&
+    !name.contains('\u0000') &&
+    !p.isAbsolute(name);
 
 Map<String, String> _buildUniqueCuratedIds(List<CuratedManifestEntry> items) {
   final idByName = <String, String>{};
@@ -490,11 +586,14 @@ final class _RawCuratedTheme {
 }
 
 _RawCuratedTheme _loadValidatedCuratedTheme({
-  required Directory sourceDir,
+  required String canonicalGhosttyDir,
   required CuratedManifestEntry item,
   required String id,
   required Map<String, UpstreamThemeLicense> licenses,
 }) {
+  if (!_isSafeSingleFilename(item.name)) {
+    throw FormatException('Invalid theme filename "${item.name}"');
+  }
   final licenseInfo = licenses[item.name];
   if (licenseInfo == null) {
     throw FormatException('Theme "${item.name}" missing from licenses.yml');
@@ -504,12 +603,11 @@ _RawCuratedTheme _loadValidatedCuratedTheme({
       'Theme "${item.name}" has disallowed license "${licenseInfo.license}"',
     );
   }
-  final ghosttyFile = File(p.join(sourceDir.path, 'ghostty', item.name));
-  if (!ghosttyFile.existsSync()) {
-    throw FormatException(
-      'Missing ghostty theme file for "${item.name}" at ${ghosttyFile.path}',
-    );
-  }
+  final ghosttyFile = _requireContainedRegularFile(
+    canonicalGhosttyDir,
+    p.join(canonicalGhosttyDir, item.name),
+    label: 'ghostty theme file for "${item.name}"',
+  );
   final theme = GhosttyThemeParser.parse(
     ghosttyFile.readAsStringSync(),
     id: id,
@@ -550,8 +648,6 @@ List<ThemeCatalogEntry> _assembleCuratedEntries(
     final signature = ThemeOklabSignature.fromTheme(current.theme);
     entries.add(
       ThemeCatalogEntry(
-        id: current.theme.id,
-        name: current.theme.name,
         theme: current.theme,
         source: FtermThemeSource.bundled,
         pairedThemeId: pairedThemeId,
@@ -565,8 +661,23 @@ List<ThemeCatalogEntry> _assembleCuratedEntries(
   return entries;
 }
 
+Set<String> _collectSpdxLicenseTokens(List<ThemeCatalogEntry> entries) {
+  final tokens = <String>{};
+  for (final entry in entries) {
+    final expr = entry.license;
+    if (expr == null || expr.isEmpty) continue;
+    final cleaned = expr.replaceAll('(', ' ').replaceAll(')', ' ');
+    for (final part in cleaned.split(RegExp(r'\s+'))) {
+      if (part.isNotEmpty && part != 'AND' && part != 'OR' && part != 'WITH') {
+        tokens.add(part);
+      }
+    }
+  }
+  return tokens;
+}
+
 String _buildLicenseAttributionText({
-  required Directory sourceDir,
+  required String canonicalSourceDir,
   required String commit,
   required List<ThemeCatalogEntry> entries,
 }) {
@@ -587,28 +698,37 @@ String _buildLicenseAttributionText({
     )
     ..writeln();
 
-  final repoLicense = File(p.join(sourceDir.path, 'LICENSE'));
-  if (repoLicense.existsSync()) {
-    buffer.writeln(repoLicense.readAsStringSync().trim());
+  final repoLicensePath = p.join(canonicalSourceDir, 'LICENSE');
+  final repoLicenseType = FileSystemEntity.typeSync(
+    repoLicensePath,
+    followLinks: false,
+  );
+  if (repoLicenseType == FileSystemEntityType.notFound) {
+    buffer.writeln(mitLicenseFallbackText.trimRight());
   } else {
-    buffer.writeln(_mitLicenseFallbackText);
+    final repoLicense = _requireContainedRegularFile(
+      canonicalSourceDir,
+      repoLicensePath,
+      label: 'upstream LICENSE',
+    );
+    buffer.writeln(repoLicense.readAsStringSync().trim());
   }
 
-  final hasApache = entries.any(
-    (e) => (e.license ?? '').contains('Apache-2.0'),
-  );
-  if (hasApache) {
+  final spdxTokens = _collectSpdxLicenseTokens(entries);
+  for (final MapEntry(key: licenseId, value: template)
+      in spdxLicenseTemplates.entries) {
+    if (!spdxTokens.contains(licenseId)) continue;
     buffer
       ..writeln()
       ..writeln(
         '========================================================================',
       )
-      ..writeln('Apache License, Version 2.0 (for Apache-2.0 licensed themes)')
+      ..writeln(template.title)
       ..writeln(
         '========================================================================',
       )
       ..writeln()
-      ..writeln(_apache2SummaryText);
+      ..writeln(template.text.trimRight());
   }
 
   buffer
@@ -631,11 +751,12 @@ String _buildLicenseAttributionText({
 /// Compiles loose Ghostty files and `.itermcolors` XML plists in [sourceDir]
 /// into a `v1` user JSON theme bundle.
 String compileUserBundle({required Directory sourceDir}) {
-  if (!sourceDir.existsSync()) {
-    throw FormatException('Source directory does not exist: ${sourceDir.path}');
-  }
+  final canonicalSourceDir = _requireRegularDirectory(
+    sourceDir.path,
+    label: 'source directory',
+  );
   final files =
-      sourceDir
+      Directory(canonicalSourceDir)
           .listSync(followLinks: false)
           .whereType<File>()
           .where((f) => !p.basename(f.path).startsWith('.'))
@@ -645,15 +766,30 @@ String compileUserBundle({required Directory sourceDir}) {
   final seenIds = <String>{};
   final entries = <ThemeCatalogEntry>[];
   for (final file in files) {
+    if (entries.length >= maxUserThemeEntries) {
+      stderr.writeln(
+        'Reached maximum of $maxUserThemeEntries user theme entries; skipping remaining files.',
+      );
+      break;
+    }
     final entry = _parseUserThemeFile(file, seenIds);
     if (entry != null) {
       entries.add(entry);
     }
   }
-  return jsonEncode(<String, Object?>{
+  final encoded = jsonEncode(<String, Object?>{
     'schemaVersion': 1,
     'themes': [for (final entry in entries) entry.toBundleJson()],
   });
+  final byteLength = utf8.encode(encoded).length;
+  if (byteLength > maxThemeBundleBytes) {
+    throw ThemeStoreQuotaException(
+      'Compiled user bundle exceeds $maxThemeBundleBytes bytes.',
+      byteLength: byteLength,
+      maxBytes: maxThemeBundleBytes,
+    );
+  }
+  return encoded;
 }
 
 ThemeCatalogEntry? _parseUserThemeFile(File file, Set<String> seenIds) {
@@ -663,19 +799,42 @@ ThemeCatalogEntry? _parseUserThemeFile(File file, Set<String> seenIds) {
   const ghosttyExts = <String>{'', '.ghostty', '.theme', '.conf'};
   if (!isIterm && !ghosttyExts.contains(ext)) return null;
 
+  final stat = file.statSync();
+  if (stat.size > _maxUserSourceFileBytes) {
+    stderr.writeln(
+      'Skipping oversized theme file "$basename" (${stat.size} B).',
+    );
+    return null;
+  }
+
+  final String content;
+  try {
+    content = file.readAsStringSync();
+  } on FileSystemException catch (error) {
+    stderr.writeln('Skipping unreadable file "$basename": ${error.message}');
+    return null;
+  }
+
   final rawName = ext.isEmpty
       ? basename
       : basename.substring(0, basename.length - ext.length);
   final slug = normalizeThemeSlug(rawName);
+  final TerminalColorTheme parsedTheme;
+  try {
+    parsedTheme = isIterm
+        ? parseItermColorsXml(content, id: 'user:$slug', name: rawName)
+        : GhosttyThemeParser.parse(content, id: 'user:$slug', name: rawName);
+  } on ThemeParseException catch (error) {
+    stderr.writeln('Skipping non-theme file "$basename": ${error.message}');
+    return null;
+  }
+
   final id = _nextUniqueUserId(slug, seenIds);
-  final content = file.readAsStringSync();
-  final theme = isIterm
-      ? parseItermColorsXml(content, id: id, name: rawName)
-      : GhosttyThemeParser.parse(content, id: id, name: rawName);
+  final theme = id == parsedTheme.id
+      ? parsedTheme
+      : rebuildThemeIdentity(parsedTheme, id: id);
   final signature = ThemeOklabSignature.fromTheme(theme);
   return ThemeCatalogEntry(
-    id: id,
-    name: rawName,
     theme: theme,
     source: FtermThemeSource.user,
     visualGroup: classifyVisualGroup(theme, signature),
@@ -795,39 +954,3 @@ Map<String, String> _parseCliArgs(List<String> args) {
   }
   return parsed;
 }
-
-const String _mitLicenseFallbackText = '''
-MIT License
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-''';
-
-const String _apache2SummaryText = '''
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use these files except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-''';
