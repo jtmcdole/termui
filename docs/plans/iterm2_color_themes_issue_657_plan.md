@@ -49,6 +49,8 @@ Excluding `CC-BY-4.0` avoids these catches for MVP. If demand appears later, we 
 
 This architecture splits **active color rendering** from **catalog browsing**. Active rendering needs one `TerminalColorTheme` (~400 bytes JSON), hydrated synchronously from built-ins or cached snapshots in `FtermPreferences`. `ThemeCatalogController` loads the full catalog lazily on first Settings, Command Palette, or Automation API use.
 
+When either persisted slot starts with `user:`, startup schedules a deferred post-Frame-1 load. External edits to custom theme files stay in sync and arm `Directory.watch`.
+
 ```mermaid
 flowchart TD
     subgraph W1["Wave 1: Core Contracts, Shared Models/Parser, Sync Tool & Assets [Sequential]"]
@@ -80,8 +82,8 @@ flowchart TD
 
 | Wave / Track | Execution Mode | Orchestrator / Role | Workspace Isolation | Owned Files / Scope | Verification Gate |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Wave 1** | Sequential | Coordinator / Single Agent | Primary workspace | `terminal_palette.dart`, `terminal_theme_settings.dart`, `theme_catalog_models.dart`, `ghostty_theme_parser.dart`, `theme_user_store.dart` + stubs, `sync_iterm2_themes.dart`, `curated_iterm2_themes.json`, `assets/themes/*`, `apps/fterm/pubspec.yaml`, root `pubspec.lock`, `font_loader.dart`, `about_repository.dart`, Wave 1 tests | `dart test` (`termui`, `client_core`) + `flutter test test/sync_iterm2_themes_test.dart test/about_overlay_test.dart` |
-| **Track 2A** | Parallel (Wave 2) | Subagent (`catalog-workspace`) | `workspace: "share"` | `theme_catalog_controller.dart`, `settings_storage.dart`, `fterm_workspace_controller.dart`, `fterm_pane_controller.dart`, `fterm_app.dart`, `desktop_launch_and_storage_test.dart`, `theme_catalog_controller_test.dart` | `flutter test test/theme_catalog_controller_test.dart test/desktop_launch_and_storage_test.dart` |
+| **Wave 1** | Sequential | Coordinator / Single Agent | Primary workspace | `terminal_palette.dart`, `terminal_theme_settings.dart`, `theme_catalog_models.dart`, `ghostty_theme_parser.dart`, `theme_user_store.dart` + stubs, `sync_iterm2_themes.dart`, `curated_iterm2_themes.json`, `assets/themes/*`, `apps/fterm/pubspec.yaml`, `font_loader.dart`, `about_repository.dart`, Wave 1 tests | `dart test` (`termui`, `client_core`) + `flutter test test/sync_iterm2_themes_test.dart test/about_overlay_test.dart` |
+| **Track 2A** | Parallel (Wave 2) | Subagent (`catalog-workspace`) | `workspace: "share"` | `theme_catalog_controller.dart`, `settings_storage.dart`, `fterm_workspace_controller.dart`, `fterm_pane_controller.dart`, `fterm_app.dart`, `desktop_launch_and_storage_test.dart`, `theme_catalog_controller_test.dart`, `automation_integration_test.dart` (`L200`) | `flutter test test/theme_catalog_controller_test.dart test/desktop_launch_and_storage_test.dart test/automation_integration_test.dart` |
 | **Track 2B** | Parallel (Wave 2) | Subagent (`user-store`) | `workspace: "share"` | `theme_user_store_kv.dart`, `theme_user_store_io.dart`, `theme_user_store_web.dart`, `theme_user_store_stub.dart`, `theme_user_store_test.dart` | `flutter test test/theme_user_store_test.dart` |
 | **Track 2C** | Parallel (Wave 2) | Subagent (`chrome-contrast`) | `workspace: "share"` | `fterm_overlays.dart`, `fterm_shell_scaffold.dart`, `theme_chrome_contrast_test.dart` | `flutter test test/theme_chrome_contrast_test.dart test/fterm_shell_widget_test.dart` |
 | **Wave 2 Verifier** | Parallel Critic | Subagent (`verifier`) | `workspace: "inherit"` | Audits zero file overlap, Web zero `dart:io` leaks, preference sync sites, complexity `<= 15` | `dart analyze --fatal-infos` + `flutter build web --wasm --no-web-resources-cdn` |
@@ -145,10 +147,55 @@ typedef TerminalThemeLookup = TerminalColorTheme? Function(String id);
 }
 ```
 
+#### Automation API Response Schemas (`GET /v1/themes` & `GET /v1/themes/<id>`)
+
+```json
+// GET /v1/themes (200 OK)
+{
+  "theme": "iterm2:tokyonight_storm",
+  "appearanceMode": "system",
+  "darkThemeId": "iterm2:tokyonight_storm",
+  "lightThemeId": "iterm2:tokyonight_day",
+  "themes": [
+    {
+      "id": "iterm2:tokyonight_storm",
+      "name": "TokyoNight Storm",
+      "brightness": "dark",
+      "source": "bundled",
+      "pairedThemeId": "iterm2:tokyonight_day",
+      "visualGroup": "cool_blue"
+    }
+  ]
+}
+
+// GET /v1/themes/iterm2%3Atokyonight_storm (200 OK)
+{
+  "id": "iterm2:tokyonight_storm",
+  "name": "TokyoNight Storm",
+  "brightness": "dark",
+  "source": "bundled",
+  "pairedThemeId": "iterm2:tokyonight_day",
+  "visualGroup": "cool_blue",
+  "license": "Apache-2.0",
+  "sourceUrl": "https://github.com/folke/tokyonight.nvim",
+  "colors": {
+    "foreground": "#C0CAF5",
+    "background": "#24283B",
+    "cursorColor": "#C0CAF5",
+    "cursorTextColor": "#1D202F",
+    "selectionBackground": "#364A82",
+    "selectionForeground": "#C0CAF5",
+    "ansi": ["#1D202F", "#F7768E", "...16 hex strings..."]
+  }
+}
+```
+
+Note: `selectionForeground` is optional (`null` or omitted on themes like `termui_dark`, giving 21 or 22 hex colors).
+
 #### Cartesian OKLab Visual Grouping & Similarity Formula
 
 - Store 5 Cartesian floats `(bgL, bgA, bgB, accentA, accentB)`: background OKLab from `theme.background`, and `(accentA, accentB)` from the highest-chroma ANSI `1..6` slot (preventing opposite-hue cancellation).
-- Classify `highContrast` when `contrastRatio(fg, bg) >= 12.0` and mean ANSI `1..6` contrast `>= 7.0`; otherwise classify `neutral` when `sqrt(bgA^2 + bgB^2) < 0.025`.
+- Classify `highContrast` when `contrastRatio(fg, bg) >= 12.0` and minimum ANSI `1..6` contrast `>= 7.0` (matching WCAG AAA and keeping `termui_dark` in `neutral`). Otherwise classify `neutral` when `sqrt(bgA^2 + bgB^2) < 0.025`.
 - Classify chromatic backgrounds by OKLab hue angle `atan2(bgB, bgA)` in `[0, 360)`: `warmEarth` `[0°, 120°)` / `[345°, 360°)`, `greenTeal` `[120°, 215°)`, `coolBlue` `[215°, 290°)`, and `purpleViolet` `[290°, 345°)`.
 - Rank "Similar to active" by dimensionless distance squared: `2.5 * deltaBgL^2 + 2.0 * (deltaBgA^2 + deltaBgB^2) + 0.5 * (deltaAccentA^2 + deltaAccentB^2)`.
 
@@ -162,20 +209,20 @@ Land pure-Dart OKLab/JSON helpers, `client_core` lookup injection, shared `fterm
 
 - [ ] [MODIFY] [terminal_palette.dart](../../packages/termui/lib/ui/terminal_palette.dart) & [terminal_palette_test.dart](../../packages/termui/test/ui/terminal_palette_test.dart)
   - Expose `TerminalContrast.srgbToOklab(Color)` (destructuring positional `_srgbToOklab` into a named record) and `TerminalContrast.inferBrightness(Color)`.
-  - Add `TerminalColorTheme.toJson()` and `TerminalColorTheme.tryFromJson(Object?)` reusing `CustomPaletteOverrides.formatHexRgb`/`parseHexRgb` with strict 16-color `ansi` validation and zero `dynamic`.
+  - Add `TerminalColorTheme.toJson()` and `TerminalColorTheme.tryFromJson(Object?)` reusing `CustomPaletteOverrides.formatHexRgb`/`parseHexRgb` with optional `selectionForeground` (21 or 22 hex colors), strict 16-color `ansi` validation, and zero `dynamic`.
 - [ ] [MODIFY] [terminal_theme_settings.dart](../../apps/termui_cast/client_core/lib/src/terminal_theme_settings.dart) & [terminal_theme_compositor_test.dart](../../apps/termui_cast/client_core/test/terminal_theme_compositor_test.dart)
   - Add `typedef TerminalThemeLookup` and optional `{TerminalThemeLookup? themeLookup}` to `resolveActiveTheme`, defaulting to `TerminalColorTheme.byId`.
 - [ ] [NEW] [theme_catalog_models.dart](../../apps/fterm/lib/src/themes/theme_catalog_models.dart), [ghostty_theme_parser.dart](../../apps/fterm/lib/src/themes/ghostty_theme_parser.dart), & [theme_user_store.dart](../../apps/fterm/lib/src/themes/theme_user_store.dart) (+ compiling placeholder `_io.dart`, `_web.dart`, `_stub.dart`)
   - Define `FtermThemeSource`, `ThemeVisualGroup`, `ThemeSortMode`, `ThemeOklabSignature`, `ThemeCatalogEntry`, `legacyThemeIdAliases`, OKLab bucket/distance helpers, and `parseThemeBundleJson`. Enforce `entry.id == entry.theme.id` and `entry.name == entry.theme.name`, rebuilding the inner `TerminalColorTheme` when enforcing `user:<slug>` IDs (rewriting sibling `pairedThemeId` to `user:<slug>` or dropping unresolvable pairs).
   - Implement `GhosttyThemeParser` (supporting optional `#` prefix, `#` comments, and Ghostty fallback keywords `cell-foreground`/`cell-background` for omitted cursor/selection keys).
   - Define `ThemeUserStore`, `NoopThemeUserStore`, `ThemeDirectoryChange`, `ThemeStoreQuotaException`, and conditional factory import so Wave 2 tracks compile independently.
-- [ ] [MODIFY] [pubspec.yaml](../../apps/fterm/pubspec.yaml), [pubspec.lock](../../pubspec.lock), [font_loader.dart](../../apps/fterm/lib/src/font_loader.dart), & [about_repository.dart](../../apps/fterm/lib/src/about/about_repository.dart)
-  - Declare `yaml` and `xml` under `dev_dependencies` (already in root `pubspec.lock` as transitive) and run `dart pub get` at workspace root. Add `assets/themes/curated_themes.json` and `assets/themes/LICENSE-iterm2-themes.txt` to `flutter.assets`. Register `'iTerm2-Color-Schemes'` in `ensureFtermLicensesRegistered()`, insert `'iTerm2-Color-Schemes': 5` in `AboutRepository._priorityRanks`, and shift `'termui'`..`'termui_caster_cli'` to `6..14`.
+- [ ] [MODIFY] [pubspec.yaml](../../apps/fterm/pubspec.yaml), [font_loader.dart](../../apps/fterm/lib/src/font_loader.dart), & [about_repository.dart](../../apps/fterm/lib/src/about/about_repository.dart)
+  - Declare `yaml: ^3.1.4` and `xml: ^7.2.0` under `dev_dependencies` and run `flutter pub get` at workspace root (`pubspec.lock` is gitignored). Add `assets/themes/curated_themes.json` and `assets/themes/LICENSE-iterm2-themes.txt` to `flutter.assets`. Register `'iTerm2-Color-Schemes'` in `ensureFtermLicensesRegistered()`, insert `'iTerm2-Color-Schemes': 5` in `AboutRepository._priorityRanks`, and shift `'termui'`..`'termui_caster_cli'` to `6..14`.
 - [ ] [NEW] [curated_iterm2_themes.json](../../apps/fterm/tool/curated_iterm2_themes.json), [sync_iterm2_themes.dart](../../apps/fterm/tool/sync_iterm2_themes.dart), `apps/fterm/assets/themes/*`, & [sync_iterm2_themes_test.dart](../../apps/fterm/test/sync_iterm2_themes_test.dart)
   - Build `--mode curated`: check `licenses.yml` via `package:yaml` (handling `MIT OR Apache-2.0`), check opposite-brightness `pairedWith`, enforce `_plus` slugs, and emit minified `curated_themes.json` + `LICENSE-iterm2-themes.txt`. Build `--mode user` for `ghostty` and XML `.itermcolors` (P3-to-sRGB via `package:xml`).
   - Run sync against a pinned `iTerm2-Color-Schemes` commit (~60 to 80 themes) and tune the `0.025` OKLab chroma cutoff. Test idempotency, license rejection, slug collisions, and `GhosttyThemeParser` in `sync_iterm2_themes_test.dart`.
 
-**Wave 1 Verification**: `dart pub get && (cd packages/termui && dart analyze --fatal-infos && dart test test/ui/terminal_palette_test.dart) && (cd apps/termui_cast/client_core && dart analyze --fatal-infos && dart test test/terminal_theme_compositor_test.dart) && (cd apps/fterm && dart format --output=none --set-exit-if-changed . && flutter analyze --no-pub && flutter test test/sync_iterm2_themes_test.dart test/about_overlay_test.dart)`
+**Wave 1 Verification**: `flutter pub get && (cd packages/termui && dart analyze --fatal-infos && dart test test/ui/terminal_palette_test.dart) && (cd apps/termui_cast/client_core && dart analyze --fatal-infos && dart test test/terminal_theme_compositor_test.dart) && (cd apps/fterm && dart format --output=none --set-exit-if-changed . && flutter analyze --no-pub && flutter test test/sync_iterm2_themes_test.dart test/about_overlay_test.dart)`
 
 ______________________________________________________________________
 
@@ -186,24 +233,24 @@ Implement the lazy catalog controller and startup caching, platform user theme s
 #### Track 2A: `ThemeCatalogController`, Cached Snapshots & Workspace Sync
 
 - **Depends on**: Wave 1
-- **Owns**: `apps/fterm/lib/src/themes/theme_catalog_controller.dart`, `apps/fterm/lib/src/settings_storage.dart`, `apps/fterm/lib/src/workspace/fterm_workspace_controller.dart`, `apps/fterm/lib/src/workspace/fterm_pane_controller.dart`, `apps/fterm/lib/src/fterm_app.dart`, `apps/fterm/test/theme_catalog_controller_test.dart`, `apps/fterm/test/desktop_launch_and_storage_test.dart`
+- **Owns**: `apps/fterm/lib/src/themes/theme_catalog_controller.dart`, `apps/fterm/lib/src/settings_storage.dart`, `apps/fterm/lib/src/workspace/fterm_workspace_controller.dart`, `apps/fterm/lib/src/workspace/fterm_pane_controller.dart`, `apps/fterm/lib/src/fterm_app.dart`, `apps/fterm/test/theme_catalog_controller_test.dart`, `apps/fterm/test/desktop_launch_and_storage_test.dart`, `apps/fterm/test/automation_integration_test.dart` (`L200` alias assertion only)
 - **Must Not Touch**: `theme_user_store_kv.dart`, `theme_user_store_io.dart`, `theme_user_store_web.dart`, `theme_user_store_stub.dart`, `fterm_overlays.dart`, `fterm_shell_scaffold.dart`, `apps/fterm/lib/src/ui/settings/**`, `apps/fterm/lib/src/ui/palette/**`, `apps/fterm/lib/src/automation/**`, `packages/**`
 
 - [ ] [NEW] [theme_catalog_controller.dart](../../apps/fterm/lib/src/themes/theme_catalog_controller.dart)
-  - Implement `ThemeCatalogController extends ChangeNotifier` bundling the 6 core built-ins plus lazily loaded curated and `user:*` entries, with `O(1)` ID and lowercase-name maps, `reloadUserThemes()`, `importThemeBytes()`, `deleteUserTheme()`, and `dispose()`.
+  - Implement `ThemeCatalogController extends ChangeNotifier` bundling the 6 core built-ins plus lazily loaded curated and `user:*` entries. Provide `O(1)` ID and lowercase-name maps (`built-in` > `curated` > `user`), `reloadUserThemes()`, `importThemeBytes(String filename, Uint8List bytes)`, `deleteUserTheme(String id)`, and `dispose()`.
   - Deduplicate concurrent `ensureLoaded()` calls via one in-flight `Future<void>? _loadFuture` (clearing on failure and guarding `_disposed` after every `await`).
 - [ ] [MODIFY] [settings_storage.dart](../../apps/fterm/lib/src/settings_storage.dart)
   - Add optional `cachedDarkTheme`, `cachedLightTheme` (base un-overridden `TerminalColorTheme` JSON), and `themeSortMode` to `FtermPreferences`. Clear cached slots on `resetSettingsToDefaults()` or switching to a core built-in.
 - [ ] [MODIFY] [fterm_pane_controller.dart](../../apps/fterm/lib/src/workspace/fterm_pane_controller.dart), [fterm_workspace_controller.dart](../../apps/fterm/lib/src/workspace/fterm_workspace_controller.dart), & [fterm_app.dart](../../apps/fterm/lib/src/fterm_app.dart)
   - Add `bool notifyHostColorScheme = true` to `FtermPaneController.setColorResolver` (`L628-633`).
-  - Expose public `themeCatalog`, `platformBrightness`, `isPersistedThemeMissing(String id)`, `setThemeSortMode(ThemeSortMode)`, `selectThemeForSlot(...)`, and optional `themeUserStore` / `themeCatalogLoader` constructor seams on `FtermWorkspaceController` and `FtermApp`.
-  - Wire `_resolveThemeById`: canonicalize aliases, then check built-ins, loaded catalog, and cached snapshots (only while `!themeCatalog.isLoaded` or degraded). Fall back synchronously to `TerminalColorTheme.byId` for `catppuccin_mocha`/`gruvbox_dark` while scheduling one background `ensureLoaded()`.
+  - Expose public `themeCatalog`, `platformBrightness`, `isPersistedThemeMissing(String id)` (`false` while `!isLoaded` or degraded; canonicalizes aliases first), `setThemeSortMode(ThemeSortMode)`, `selectThemeForSlot(...)`, and optional `themeUserStore` / `themeCatalogLoader` constructor seams on `FtermWorkspaceController` and `FtermApp`.
+  - Wire `_resolveThemeById`: canonicalize aliases, check built-ins, loaded catalog, and cached snapshots requiring `cached.id == canonicalId` (only while `!themeCatalog.isLoaded` or degraded). Fall back synchronously to `TerminalColorTheme.byId` for `catppuccin_mocha`/`gruvbox_dark`. In the constructor body and `_applyCurrentSettingsToRuntime`, schedule background `ensureLoaded()` whenever any persisted slot is an uncached non-core-built-in ID or starts with `user:` (post-Frame-1 refresh).
   - Subscribe `FtermWorkspaceController` to `themeCatalog.addListener(...)` (detached in `dispose()`) to reconcile both cached slots and refresh `_colorResolver` on live reloads or deletes. Sync both cached snapshots in constructor (`L548-551`), `updateWorkspaceSettings` (`L3586-3594`, persisting `_preferences`), `updatePreferences`, `_applyCurrentSettingsToRuntime` (`L4763-4795`), and `setPlatformBrightness` (`L4798-4803`).
-  - Implement `previewTheme(TerminalColorTheme)` applying `customOverrides`, updating panes (`notifyHostColorScheme: false`) and `_editorPanes`, and tracking `_hasThemePreview` so `_rollbackCommandPalettePreview()` restores `_colorResolver` and `_editorPanes` with `notifyHostColorScheme: false`.
-- [ ] [NEW] [theme_catalog_controller_test.dart](../../apps/fterm/test/theme_catalog_controller_test.dart) & [MODIFY] [desktop_launch_and_storage_test.dart](../../apps/fterm/test/desktop_launch_and_storage_test.dart)
-  - Test cached cold start (0 asset loads), `ensureLoaded()` deduplication, deleted-user-theme fallback, and legacy alias migration (`desktop_launch_and_storage_test.dart:780-807`). Also test reload/reset sync, `previewTheme` DEC `2031` suppression, and missing-ID preservation. Note: `automation_integration_test.dart:200` transitions in Track 4B.
+  - Implement `previewTheme(TerminalColorTheme)` and `_rollbackCommandPalettePreview()` so both update `_colorResolver`, `_panes` (`notifyHostColorScheme: false`), `_editorPanes` (`setTheme`), and `_notifyChromeChanged()`. Apply `customOverrides` during preview and guard rollback behind `_hasThemePreview`.
+- [ ] [NEW] [theme_catalog_controller_test.dart](../../apps/fterm/test/theme_catalog_controller_test.dart) & [MODIFY] [desktop_launch_and_storage_test.dart](../../apps/fterm/test/desktop_launch_and_storage_test.dart) & [automation_integration_test.dart](../../apps/fterm/test/automation_integration_test.dart)
+  - Test cached cold start (0 asset loads for `iterm2:*`), post-Frame-1 refresh for active `user:*` and uncached `iterm2:*` IDs, `cached.id == canonicalId` guard, and `ensureLoaded()` deduplication. Also test deleted-user-theme fallback, legacy alias migration (`desktop_launch_and_storage_test.dart:780-807`, `automation_integration_test.dart:200`), reload/reset sync, `previewTheme` + rollback DEC `2031` suppression, and missing-ID preservation.
 
-**Track 2A Verification**: `cd apps/fterm && dart format --output=none --set-exit-if-changed lib/src/themes/theme_catalog_controller.dart lib/src/settings_storage.dart lib/src/workspace/fterm_workspace_controller.dart lib/src/workspace/fterm_pane_controller.dart lib/src/fterm_app.dart test/theme_catalog_controller_test.dart test/desktop_launch_and_storage_test.dart && flutter analyze --no-pub && flutter test test/theme_catalog_controller_test.dart test/desktop_launch_and_storage_test.dart`
+**Track 2A Verification**: `cd apps/fterm && dart format --output=none --set-exit-if-changed lib/src/themes/theme_catalog_controller.dart lib/src/settings_storage.dart lib/src/workspace/fterm_workspace_controller.dart lib/src/workspace/fterm_pane_controller.dart lib/src/fterm_app.dart test/theme_catalog_controller_test.dart test/desktop_launch_and_storage_test.dart test/automation_integration_test.dart && flutter analyze --no-pub && flutter test test/theme_catalog_controller_test.dart test/desktop_launch_and_storage_test.dart test/automation_integration_test.dart`
 
 #### Track 2B: Platform `ThemeUserStore` Implementations (`kv`, `io`, `web`, `stub`)
 
@@ -215,8 +262,8 @@ Implement the lazy catalog controller and startup caching, platform user theme s
   - Implement pure-Dart `KeyValueThemeUserStore` (injectable `read`/`write` seams) persisting `fterm.user_themes.v1` with a `256 KiB` UTF-8 cap (`maxWebUserThemesBytes`). Translate quota errors to `ThemeStoreQuotaException` and support `deleteUserTheme(String id)` for Dart VM testing.
 - [ ] [MODIFY] [theme_user_store_io.dart](../../apps/fterm/lib/src/themes/theme_user_store_io.dart)
   - Scan `~/.config/fterm/themes/` (macOS/Linux) or `%APPDATA%\fterm\themes\` (Windows, fallback `%USERPROFILE%\AppData\Roaming\fterm\themes\`), returning `NoopThemeUserStore` under `FLUTTER_TEST` unless overridden.
-  - Accept extensionless, `.ghostty`, `.theme`, `.conf`, and `.json` files in sorted order; ignore dotfiles, directories, and symlinks. Enforce `16 KiB` / `256` loose-file caps, `2 MiB` / `2,000` bundle-entry caps, and `user:<slug>` IDs (rebuilding inner `theme.id`).
-  - Support `importThemeBytes`, `deleteUserTheme`, and lazy `Directory.watch` (`150 ms` debounce via injectable `watchDirectory` seam) with clean `dispose()`.
+  - Accept extensionless, `.ghostty`, `.theme`, `.conf`, and `.json` files in sorted order; ignore dotfiles, directories, and symlinked directories/targets (matching `shader_profile_store_io.dart:283-295, 318-347`). Check `stat.size` before buffering to cap loose files (`16 KiB`, max `256`) and JSON bundles (`2 MiB`, max `2,000` entries). Enforce `user:<slug>` IDs (rebuilding inner `theme.id`; first sorted file wins on duplicate slugs).
+  - Support `importThemeBytes(String filename, Uint8List bytes)` with strict filename sanitization (rejecting `.`, `..`, `/`, `\`). `deleteUserTheme(String id)` deletes loose files and sets `canDelete = false` on multi-theme desktop `.json` bundles. Start `Directory.watch` lazily (`150 ms` debounce, injectable `watchDirectory` seam) with clean `dispose()`.
 - [ ] [MODIFY] [theme_user_store_web.dart](../../apps/fterm/lib/src/themes/theme_user_store_web.dart) & [theme_user_store_stub.dart](../../apps/fterm/lib/src/themes/theme_user_store_stub.dart)
   - Wrap `KeyValueThemeUserStore` over `window.localStorage`, catching both `QuotaExceededError` (rethrowing `ThemeStoreQuotaException`) and browser privacy-mode `SecurityError`.
 - [ ] [NEW] [theme_user_store_test.dart](../../apps/fterm/test/theme_user_store_test.dart)
@@ -234,8 +281,8 @@ Implement the lazy catalog controller and startup caching, platform user theme s
   - Update `FtermOverlayPalette.fromTerminalTheme` (`L314-333`) to clamp `foreground`, `accent`, `danger`, and `warning` to `>= 4.5:1` against both `surface` and `surfaceAlt`.
   - Compute opaque `muted` as `Color.lerp(surfaceAlt, clampedFg, 0.65)!` and clamp to `>= 3.0:1` against both `surface` and `surfaceAlt` (never alpha-only `fg.withValues(alpha: 0.65)`).
 - [ ] [MODIFY] [fterm_shell_scaffold.dart](../../apps/fterm/lib/src/ui/fterm_shell_scaffold.dart)
-  - Clamp non-text icons, status dots, and borders (`L1533`, `L1555`, `L1567-1569`, `L2372`, `L2431-2468`, `L2528-2540`, `L2710`, `L3676-3677`) to WCAG 1.4.11 `>= 3.0:1` (keeping `termui_light` indicators untouched).
-  - Apply `TerminalContrast.ensureReadableTextOn` / `>= 4.5:1` on badge text-over-fill (`L1766-1776`, `L1882-1892`, `L2299-2352`, `L2413-2423`, `L2493-2504`), search match fills (`L1225-1226`), and dirty-editor text over `#641` tinted tabs (`_resolveTintedTabVisualColors` at `L1666-1674`).
+  - Clamp non-text icons, status dots, and borders (`L1533`, `L1555`, `L1567-1569`, `L2372`, `L2431-2468`, `L2528-2540`, `L2710`, `L3676-3677`) to WCAG 1.4.11 `>= 3.0:1` (keeping `termui_light` intact). Clamp search highlight fills (`L1225-1226`) to `>= 3.0:1` against `theme.background`.
+  - Apply `TerminalContrast.enforceMinimumContrast(..., minRatio: 4.5)` or `settingsContrastingOnColor` on solid badge text-over-fill (`L1766-1776`, `L1882-1892`, `L2413-2423`, `L2493-2504`) and dirty-editor text over `#641` tinted tabs (`_resolveTintedTabVisualColors` at `L1666-1674`). Alpha-blend the `0.18`-alpha `NEW` pill (`L2299-2352`) over `_chromeBackground(theme)` before clamping `accent` text to `>= 4.5:1`.
 - [ ] [NEW] [theme_chrome_contrast_test.dart](../../apps/fterm/test/theme_chrome_contrast_test.dart)
   - Sweep 100% of `curated_themes.json` and core built-ins asserting `>= 4.5:1` (`foreground`, `accent`, `danger`, `warning`) and opaque `>= 3.0:1` (`muted`) against `surface` and `surfaceAlt`. Add a mutation-resistant alpha test on `muted`.
 
@@ -243,7 +290,7 @@ Implement the lazy catalog controller and startup caching, platform user theme s
 
 **Wave 2 Verifier & Barrier Gate**:
 - Peer `verifier` audits Tracks 2A, 2B, and 2C for zero file overlap, clean Web conditional imports, preference sync sites, and cognitive complexity `<= 15`.
-- Wave barrier command: `cd apps/fterm && flutter analyze --no-pub && flutter test test/theme_catalog_controller_test.dart test/theme_user_store_test.dart test/theme_chrome_contrast_test.dart test/desktop_launch_and_storage_test.dart test/fterm_shell_widget_test.dart && flutter build web --wasm --no-web-resources-cdn`
+- Wave barrier command: `cd apps/fterm && flutter analyze --no-pub && flutter test test/theme_catalog_controller_test.dart test/theme_user_store_test.dart test/theme_chrome_contrast_test.dart test/desktop_launch_and_storage_test.dart test/fterm_shell_widget_test.dart test/automation_integration_test.dart && flutter build web --wasm --no-web-resources-cdn`
 
 ______________________________________________________________________
 
@@ -253,7 +300,7 @@ Replace the flat Settings theme dropdown with a standalone picker, ANSI specimen
 
 - [ ] [NEW] [settings_theme_picker.dart](../../apps/fterm/lib/src/ui/settings/settings_theme_picker.dart)
   - Implement `SettingsThemeSpecimenPreview` using resolved ANSI `0..15`, fg/bg, selection, and cursor colors (mirroring `termui_dark`'s reverse-video cursor check at `fterm_pane_controller.dart:1154-1157`, zero hardcoded `CharmColors`).
-  - Implement standalone `SettingsThemePicker` reusing `settings_primitives.dart`: memoized filter/sort (`Visual`, `Similar`, `A-Z`), search bar, polarity pills, and source pills. Each row shows 6-dot swatches and a delete icon on `User` rows, with `Import Theme...` (`XFile.readAsBytes()`) and a missing-theme notice.
+  - Implement standalone `SettingsThemePicker` reusing `settings_primitives.dart`: memoized filter/sort (`Visual`, `Similar`, `A-Z`), search bar, polarity pills, and source pills. Each row shows 6-dot swatches, plus delete on `canDelete` user rows or `Open Themes Folder` for desktop bundles, with `Import Theme...` (`XFile.readAsBytes()`) and a missing-theme notice.
 - [ ] [MODIFY] [settings_sections.dart](../../apps/fterm/lib/src/ui/settings/settings_sections.dart) & [settings_descriptors.dart](../../apps/fterm/lib/src/commands/settings_descriptors.dart)
   - Wire `SettingsThemeSpecimenPreview`, `Appearance Mode`, `Dark Theme` / `Light Theme` slot rows in `system` mode, and `SettingsThemePicker` inside `SettingsThemesSection`. Read `workspace.platformBrightness` for the active badge and show a one-click `Pair with <Counterpart>` chip.
   - Replace `_themePresetKeywords` in `settings_descriptors.dart` with concise static keywords (`theme color scheme palette dark light appearance`).
@@ -275,10 +322,10 @@ Deliver rollback-safe theme preview in the Command Palette and RESTful `/v1/them
 - **Must Not Touch**: `apps/fterm/lib/src/automation/**`, `apps/fterm/docs/**`, `apps/fterm/lib/src/workspace/**`, `apps/fterm/lib/src/ui/settings/**`
 
 - [ ] [MODIFY] [palette_models.dart](../../apps/fterm/lib/src/ui/palette/palette_models.dart) & [palette_command_registry.dart](../../apps/fterm/lib/src/ui/palette/palette_command_registry.dart)
-  - Add `bool keepOpen = false` on `PaletteItem`. Keep the 6 core built-ins (`theme.preset.<id>`) plus `theme.choose` (`Theme: Choose Color Theme...`, `keepOpen: true`).
+  - Add `bool keepOpen = false` on `PaletteItem` and preserve `keepOpen` inside `PaletteItem.copyWith` (so `queryPaletteCommands` keeps it). Keep the 6 core built-ins (`theme.preset.<id>`) plus `theme.choose` (`Theme: Choose Color Theme...`, `keepOpen: true`).
   - Handle commit semantics cleanly: matching `workspace.platformBrightness` in `system` mode keeps `system` and updates that slot. Opposite polarity switches `appearanceMode` to `.dark` or `.light` so the selection takes visible effect immediately.
 - [ ] [MODIFY] [fterm_command_palette_overlay.dart](../../apps/fterm/lib/src/ui/palette/fterm_command_palette_overlay.dart)
-  - Support inline theme-picker sub-mode triggered by `theme.choose` without dismissing (`L622-624`) or rolling back (`L614`). Await/listen to `themeCatalog.ensureLoaded()`, call `workspace.previewTheme(entry.theme)` on row focus, roll back on `Esc`, and call `commitCommandPalettePreview()` before persisting on `Enter` (no 1-frame flash).
+  - Support inline theme-picker sub-mode triggered by `theme.choose` inside overlay state (no `workspace/**` edits) without dismissing (`L622-624`) or rolling back (`L614`). Await/listen to `themeCatalog.ensureLoaded()` and preview via `workspace.previewTheme(entry.theme)`. Exit and roll back on `Esc` or prefix switch (`>`, `:`, `%`), and call `commitCommandPalettePreview()` before persisting on `Enter`.
 - [ ] [MODIFY] [palette_fuzzy_and_commands_test.dart](../../apps/fterm/test/palette_fuzzy_and_commands_test.dart), [command_palette_widget_test.dart](../../apps/fterm/test/command_palette_widget_test.dart), & [descriptor_parity_test.dart](../../apps/fterm/test/descriptor_parity_test.dart)
   - Test `keepOpen` inline theme picker, zero DEC `2031` emissions, and zero storage writes during preview and `Esc` rollback. Also test `Enter` commit + cache update, `descriptor_parity_test.dart:406` (`theme.choose`), and legacy MRU resilience.
 
@@ -291,11 +338,11 @@ Deliver rollback-safe theme preview in the Command Palette and RESTful `/v1/them
 - **Must Not Touch**: `apps/fterm/lib/src/ui/palette/**`, `apps/fterm/lib/src/workspace/**`, `apps/fterm/lib/src/ui/settings/**`
 
 - [ ] [MODIFY] [automation_router.dart](../../apps/fterm/lib/src/automation/automation_router.dart)
-  - Add `GET /v1/themes` (loading catalog, returning active IDs plus summaries) and parameterized `GET /v1/themes/<theme_id>`. Catch `ArgumentError` on `Uri.decodeComponent` (`400`), reject `/v1/themes/a/b` (`404`), return `405` on non-GET methods, resolve aliases, and return 22 hex colors + license metadata or `404`.
+  - Add `GET /v1/themes` (loading catalog, returning active IDs plus summaries) and parameterized `GET /v1/themes/<theme_id>`. Catch `ArgumentError` and `FormatException` on `Uri.decodeComponent` (`400`), reject `/v1/themes/a/b` (`404`), and return `405` on non-GET methods. Resolve aliases and return 21 or 22 hex colors plus license metadata, or `404`.
   - Update `GET /v1/ui` to add `darkThemeId`/`lightThemeId` while keeping `availableThemes` (active + core built-ins, deprecated).
-  - Update `POST /v1/ui` to await `themeCatalog.ensureLoaded()`, resolve legacy aliases and names, and reject combining `theme` with `darkThemeId` or `lightThemeId` (`400`). Omit `appearanceMode` with `theme` to keep polarity forcing; pass explicit `appearanceMode` to win while `theme` updates its polarity slot.
+  - Update `POST /v1/ui` to await `themeCatalog.ensureLoaded()`, resolve aliases and lowercase names (`built-in` > `curated` > `user`), and reject combining `theme` with `darkThemeId` or `lightThemeId` (`400`). Allow any valid theme ID in `darkThemeId`/`lightThemeId`. Omit `appearanceMode` with `theme` to force polarity, or pass explicit `appearanceMode` to win while `theme` updates its polarity slot.
 - [ ] [MODIFY] [automation_api.openapi.yaml](../../apps/fterm/docs/automation_api.openapi.yaml) & [automation_integration_test.dart](../../apps/fterm/test/automation_integration_test.dart)
-  - Document `/v1/themes`, `/v1/themes/{themeId}`, deprecated `availableThemes`, and new `POST /v1/ui` fields. Test URL-encoded IDs, `%ZZ` -> `400`, `POST /v1/themes/x` -> `405`, unknown ID -> `404`, legacy alias `catppuccin_mocha`, and multi-field precedence.
+  - Document `/v1/themes`, `/v1/themes/{themeId}`, optional `selectionForeground`, deprecated `availableThemes`, and new `POST /v1/ui` fields. Test URL-encoded IDs, `%FF` -> `400` over HTTP, `%ZZ` -> `400` directly against `AutomationRouter.handleRequest`, `POST /v1/themes/x` -> `405`, unknown ID -> `404`, legacy aliases, and multi-field precedence.
 
 **Track 4B Verification**: `cd apps/fterm && dart format --output=none --set-exit-if-changed lib/src/automation/automation_router.dart test/automation_integration_test.dart && flutter analyze --no-pub && flutter test test/automation_integration_test.dart`
 
@@ -313,18 +360,18 @@ ______________________________________________________________________
 - `fterm` targeted theme, UI, palette & automation suites: `cd apps/fterm && flutter test test/sync_iterm2_themes_test.dart test/about_overlay_test.dart test/theme_catalog_controller_test.dart test/theme_user_store_test.dart test/theme_chrome_contrast_test.dart test/desktop_launch_and_storage_test.dart test/fterm_shell_widget_test.dart test/settings_overhaul_test.dart test/descriptor_parity_test.dart test/palette_fuzzy_and_commands_test.dart test/command_palette_widget_test.dart test/automation_integration_test.dart`
 - Full `fterm` regression suite: `cd apps/fterm && flutter test`
 - Web WASM & asset gzip check: `cd apps/fterm && flutter build web --wasm --no-web-resources-cdn` (check that `utils/package_fterm_web.sh` produces `curated_themes.json.gz`)
-- Workspace format & analysis gate: `dart format --output=none --set-exit-if-changed . && dart analyze --fatal-infos` (covers `apps/fterm/tool/` and bans `<dynamic>`/`as dynamic`)
+- Workspace format, dynamic-ban & analysis gate: `dart format --output=none --set-exit-if-changed . && ! git grep -n -E '<dynamic>|,[[:space:]]*dynamic>|(^|[^[:alnum:]_])as[[:space:]]+dynamic([^[:alnum:]_]|$)' -- ':(glob)packages/**/*.dart' ':(glob)apps/**/*.dart' && dart analyze --fatal-infos` (matching `.github/workflows/format_analyze.yml:47-55`)
 
 ### Edge Cases & Failure Scenarios
 
-1. Cold start with cached `iterm2:*` dark and light snapshots performs `0` `rootBundle` loads and renders Frame 1 with zero flash on both Desktop and Web.
+1. Cold start with cached `iterm2:*` snapshots performs `0` `rootBundle` loads and renders Frame 1 with zero flash. When an active slot starts with `user:` (or is uncached), Frame 1 stays synchronous and a deferred post-Frame-1 load refreshes external edits and arms `Directory.watch`.
 2. Upgrading a saved `settings.json` with `darkThemeId: 'catppuccin_mocha'` (no cache yet) renders `catppuccin_mocha` on Frame 1. It then migrates asynchronously to `iterm2:catppuccin_mocha` and caches the snapshot for the next start.
 3. Deleting an active `user:*` theme (or saving an unknown ID) falls back to `termui_dark`/`termui_light` once loaded without resurrecting cached data. The saved ID stays intact and Settings shows a notice.
 4. Dropping a corrupt `ghostty` file, symlink, dotfile, `> 16 KiB` file, or `> 2 MiB` bundle into `~/.config/fterm/themes/` skips it safely. Valid themes stay loaded with a non-fatal warning.
 5. Web import exceeding `256 KiB` or hitting `QuotaExceededError` throws `ThemeStoreQuotaException` and leaves existing themes intact. Privacy-mode `SecurityError` degrades safely; import succeeds after deleting a user theme.
-6. Arrowing through themes in live preview updates panes and overlays with `0` `SettingsStorage` writes and `0` DEC `2031` host emissions. Pressing `Esc` restores `_colorResolver` and `_editorPanes` with `0` DEC `2031` emissions.
+6. Arrowing through themes in live preview updates panes and overlays with `0` `SettingsStorage` writes and `0` DEC `2031` host emissions. Pressing `Esc` or switching palette prefix restores `_colorResolver`, `_panes`, `_editorPanes`, and chrome with `0` DEC `2031` emissions.
 7. Sweeping 100% of `curated_themes.json` through `FtermOverlayPalette.fromTerminalTheme` passes `>= 4.5:1` (`foreground`, `accent`, `danger`, `warning`) and opaque `>= 3.0:1` (`muted`) over `surface` and `surfaceAlt`. `termui_light` `3.0:1` status dots stay intact.
-8. `GET /v1/themes/%ZZ` returns `400`, `POST /v1/themes/iterm2:tokyonight_storm` returns `405`, `GET /v1/themes/a/b` returns `404`, and `POST /v1/ui` rejects combining `theme` with `darkThemeId`/`lightThemeId` (`400`) while honoring `{"appearanceMode": "system", "theme": "..."}`.
+8. `GET /v1/themes/%FF` returns `400` over HTTP, `handleRequest('/v1/themes/%ZZ')` returns `400`, `POST /v1/themes/iterm2:tokyonight_storm` returns `405`, and `GET /v1/themes/a/b` returns `404`. `POST /v1/ui` rejects combining `theme` with `darkThemeId`/`lightThemeId` (`400`) while honoring `{"appearanceMode": "system", "theme": "..."}`.
 9. `reloadSettingsFromStorage()` and `resetSettingsToDefaults()` synchronize `cachedDarkTheme`, `cachedLightTheme`, and `themeSortMode` and clear stale caches cleanly.
 10. `SettingsThemesSection` renders inside both `820x620` and `520x480` viewports with zero overflow and mirrors `termui_dark`'s reverse-video cursor inside `SettingsThemeSpecimenPreview`.
 
