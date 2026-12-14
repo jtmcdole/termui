@@ -3,12 +3,14 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:termui/termui.dart' as tui;
+import 'package:termui_cast_client_core/termui_cast_client_core.dart'
+    show ThemeAppearanceMode;
 
 import '../../commands/fterm_capability_context.dart';
 import '../../commands/settings_descriptors.dart';
 import '../../file_drop_bridge.dart';
 import '../../settings_storage.dart';
-import '../../themes/theme_catalog_models.dart' show canonicalizeThemeId;
+import '../../themes/theme_catalog_models.dart';
 import '../../update/update_service.dart';
 import '../../update/update_view_model.dart';
 import '../../workspace/fterm_workspace_controller.dart';
@@ -17,6 +19,7 @@ import 'settings_descriptor_renderer.dart';
 import 'settings_font_picker.dart';
 import 'settings_primitives.dart';
 import 'settings_tab_colors_panel.dart';
+import 'settings_theme_picker.dart';
 
 Widget _renderSettingRow(
   String id, {
@@ -653,6 +656,9 @@ final class SettingsThemesSection extends StatefulWidget {
   /// Panel visibility, collapse state, and search-filter configuration.
   final SettingsPanelFilter filter;
 
+  /// Optional injectable file picker seam for testing `Import Theme...`.
+  final ThemeImportFilePicker? pickThemeImportFile;
+
   /// Creates the Themes settings section.
   const SettingsThemesSection({
     super.key,
@@ -662,6 +668,7 @@ final class SettingsThemesSection extends StatefulWidget {
     this.platformOverride,
     this.capabilities,
     this.filter = const SettingsPanelFilter.showAll(),
+    this.pickThemeImportFile,
   });
 
   @override
@@ -740,8 +747,10 @@ final class _SettingsThemesSectionState extends State<SettingsThemesSection> {
           _ThemesAppearancePanel(
             workspace: ws,
             palette: palette,
+            isWeb: widget.isWeb,
             capabilities: capabilities,
             filter: filter,
+            pickImportFile: widget.pickThemeImportFile,
           ),
         if (filter.showPanel('themes-background'))
           _ThemesBackgroundPanel(
@@ -760,81 +769,348 @@ final class _SettingsThemesSectionState extends State<SettingsThemesSection> {
   }
 }
 
-final class _ThemesAppearancePanel extends StatelessWidget {
+final class _ThemesAppearancePanel extends StatefulWidget {
   final FtermWorkspaceController workspace;
   final FtermOverlayPalette palette;
+  final bool isWeb;
   final FtermCapabilityContext capabilities;
   final SettingsPanelFilter filter;
+  final ThemeImportFilePicker? pickImportFile;
 
   const _ThemesAppearancePanel({
     required this.workspace,
     required this.palette,
+    required this.isWeb,
     required this.capabilities,
     required this.filter,
+    this.pickImportFile,
   });
 
-  void _selectPreset(String? id) {
-    if (id == null) return;
-    final preset = tui.TerminalColorTheme.byId(id);
-    if (preset == null) return;
-    final current = workspace.workspaceSettings.themeSettings;
-    final next = preset.brightness == .light
-        ? current.copyWith(appearanceMode: .light, lightThemeId: preset.id)
-        : current.copyWith(appearanceMode: .dark, darkThemeId: preset.id);
-    workspace.setThemeSettings(next);
+  @override
+  State<_ThemesAppearancePanel> createState() => _ThemesAppearancePanelState();
+}
+
+final class _ThemesAppearancePanelState extends State<_ThemesAppearancePanel> {
+  late tui.TerminalBrightness _systemEditingSlot;
+  late Listenable _mergedListenable;
+
+  @override
+  void initState() {
+    super.initState();
+    _systemEditingSlot = widget.workspace.platformBrightness;
+    _mergedListenable = Listenable.merge([
+      widget.workspace,
+      widget.workspace.themeCatalog,
+    ]);
   }
 
   @override
-  Widget build(BuildContext context) {
-    final activeTheme = workspace.activeTerminalTheme;
-    final presets = tui.TerminalColorTheme.presets;
-    String? selectedPresetId;
-    for (final preset in presets) {
-      if (canonicalizeThemeId(preset.id) == activeTheme.id) {
-        selectedPresetId = preset.id;
-        break;
-      }
+  void didUpdateWidget(_ThemesAppearancePanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.workspace, widget.workspace)) {
+      _systemEditingSlot = widget.workspace.platformBrightness;
+      _mergedListenable = Listenable.merge([
+        widget.workspace,
+        widget.workspace.themeCatalog,
+      ]);
     }
+  }
 
-    return BlenderSettingsPanel(
-      id: 'themes-appearance',
-      title: 'Theme & Appearance',
-      categoryBreadcrumb: filter.categoryBreadcrumb,
-      expanded: filter.panelExpanded('themes-appearance'),
-      onToggleExpanded: filter.toggleFor('themes-appearance'),
-      palette: palette,
-      child: SettingsSpacedColumn(
-        children: [
-          if (filter.showItem('themes-appearance-mode'))
-            _renderSettingRow(
-              'themes-appearance-mode',
-              workspace: workspace,
-              palette: palette,
-              capabilities: capabilities,
-            ),
-          if (filter.showItem('themes-preset'))
-            BlenderPropertyRow(
-              label: 'Theme Preset',
-              palette: palette,
-              control: BlenderDropdown<String>(
-                dropdownKey: const ValueKey('settings-theme-preset-dropdown'),
-                value: selectedPresetId,
+  tui.TerminalBrightness _effectiveEditingSlot(ThemeAppearanceMode mode) =>
+      switch (mode) {
+        ThemeAppearanceMode.dark => tui.TerminalBrightness.dark,
+        ThemeAppearanceMode.light => tui.TerminalBrightness.light,
+        ThemeAppearanceMode.system => _systemEditingSlot,
+      };
+
+  void _handleSelectEntry(ThemeCatalogEntry entry, ThemeAppearanceMode mode) {
+    if (mode == ThemeAppearanceMode.system) {
+      widget.workspace.selectThemeForSlot(
+        slot: _systemEditingSlot,
+        themeId: entry.id,
+        theme: entry.theme,
+      );
+      return;
+    }
+    final nextMode = entry.brightness == tui.TerminalBrightness.light
+        ? ThemeAppearanceMode.light
+        : ThemeAppearanceMode.dark;
+    widget.workspace.selectThemeForSlot(
+      slot: entry.brightness,
+      themeId: entry.id,
+      theme: entry.theme,
+      appearanceMode: nextMode,
+    );
+  }
+
+  ThemeCatalogEntry? _resolvePairingSuggestion({
+    required ThemeCatalogEntry? selectedEntry,
+    required tui.TerminalBrightness editingSlot,
+    required String darkThemeId,
+    required String lightThemeId,
+  }) {
+    if (selectedEntry == null || selectedEntry.brightness != editingSlot) {
+      return null;
+    }
+    final pairId = selectedEntry.pairedThemeId;
+    if (pairId == null) return null;
+    final counterpart = widget.workspace.themeCatalog.byId(pairId);
+    if (counterpart == null || counterpart.brightness == editingSlot) {
+      return null;
+    }
+    final oppositeSlotId = editingSlot == tui.TerminalBrightness.dark
+        ? canonicalizeThemeId(lightThemeId)
+        : canonicalizeThemeId(darkThemeId);
+    if (counterpart.id == oppositeSlotId) return null;
+    return counterpart;
+  }
+
+  tui.TerminalColorTheme _resolveSpecimenTheme({
+    required ThemeAppearanceMode mode,
+    required tui.TerminalBrightness editingSlot,
+    required ThemeCatalogEntry? selectedEntry,
+  }) {
+    final ws = widget.workspace;
+    if (mode != ThemeAppearanceMode.system ||
+        editingSlot == ws.platformBrightness) {
+      return ws.activeTerminalTheme;
+    }
+    final base = selectedEntry?.theme ?? ws.activeTerminalTheme;
+    final overrides = ws.workspaceSettings.themeSettings.customOverrides;
+    return overrides.isEmpty ? base : base.withOverrides(overrides);
+  }
+
+  String _themeDisplayName(String rawId) {
+    final canonical = canonicalizeThemeId(rawId);
+    if (widget.workspace.themeCatalog.byId(canonical) case final entry?) {
+      return entry.name;
+    }
+    return canonical;
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _mergedListenable,
+    builder: (context, _) {
+      final ws = widget.workspace;
+      final palette = widget.palette;
+      final filter = widget.filter;
+      final settings = ws.workspaceSettings.themeSettings;
+      final mode = settings.appearanceMode;
+      final editingSlot = _effectiveEditingSlot(mode);
+      final selectedSlotId = editingSlot == tui.TerminalBrightness.dark
+          ? canonicalizeThemeId(settings.darkThemeId)
+          : canonicalizeThemeId(settings.lightThemeId);
+      final selectedEntry = ws.themeCatalog.byId(selectedSlotId);
+      final pairSuggestion = _resolvePairingSuggestion(
+        selectedEntry: selectedEntry,
+        editingSlot: editingSlot,
+        darkThemeId: settings.darkThemeId,
+        lightThemeId: settings.lightThemeId,
+      );
+      final specimenTheme = _resolveSpecimenTheme(
+        mode: mode,
+        editingSlot: editingSlot,
+        selectedEntry: selectedEntry,
+      );
+
+      return BlenderSettingsPanel(
+        id: 'themes-appearance',
+        title: 'Theme & Appearance',
+        categoryBreadcrumb: filter.categoryBreadcrumb,
+        expanded: filter.panelExpanded('themes-appearance'),
+        onToggleExpanded: filter.toggleFor('themes-appearance'),
+        palette: palette,
+        child: SettingsSpacedColumn(
+          children: [
+            if (filter.showItem('themes-preset'))
+              SettingsThemeSpecimenPreview(
+                theme: specimenTheme,
                 palette: palette,
-                items: [
-                  for (final preset in presets)
-                    DropdownMenuItem<String>(
-                      key: ValueKey('settings-theme-${preset.id}'),
-                      value: preset.id,
-                      child: _ThemePresetMenuItem(
-                        preset: preset,
-                        palette: palette,
-                      ),
+                hasCustomCursorColor:
+                    settings.customOverrides.cursorColor != null,
+              ),
+            if (filter.showItem('themes-appearance-mode'))
+              _renderSettingRow(
+                'themes-appearance-mode',
+                workspace: ws,
+                palette: palette,
+                capabilities: widget.capabilities,
+              ),
+            if (filter.showItem('themes-preset') &&
+                mode == ThemeAppearanceMode.system)
+              _buildSystemSlotSelector(
+                palette: palette,
+                platformBrightness: ws.platformBrightness,
+                darkLabel: _themeDisplayName(settings.darkThemeId),
+                lightLabel: _themeDisplayName(settings.lightThemeId),
+              ),
+            if (filter.showItem('themes-preset') && pairSuggestion != null)
+              _buildPairingChip(
+                palette: palette,
+                editingSlot: editingSlot,
+                counterpart: pairSuggestion,
+              ),
+            if (filter.showItem('themes-preset'))
+              SettingsThemePicker(
+                workspace: ws,
+                palette: palette,
+                isWeb: widget.isWeb,
+                selectedThemeId: selectedSlotId,
+                pickImportFile: widget.pickImportFile,
+                onSelectEntry: (entry) => _handleSelectEntry(entry, mode),
+              ),
+          ],
+        ),
+      );
+    },
+  );
+
+  Widget _buildSystemSlotSelector({
+    required FtermOverlayPalette palette,
+    required tui.TerminalBrightness platformBrightness,
+    required String darkLabel,
+    required String lightLabel,
+  }) => Row(
+    children: [
+      Expanded(
+        child: _buildSlotCard(
+          key: const ValueKey('settings-theme-slot-dark'),
+          title: 'Dark Theme',
+          themeName: darkLabel,
+          isEditing: _systemEditingSlot == tui.TerminalBrightness.dark,
+          isActive: platformBrightness == tui.TerminalBrightness.dark,
+          palette: palette,
+          onTap: () =>
+              setState(() => _systemEditingSlot = tui.TerminalBrightness.dark),
+        ),
+      ),
+      const SizedBox(width: 8),
+      Expanded(
+        child: _buildSlotCard(
+          key: const ValueKey('settings-theme-slot-light'),
+          title: 'Light Theme',
+          themeName: lightLabel,
+          isEditing: _systemEditingSlot == tui.TerminalBrightness.light,
+          isActive: platformBrightness == tui.TerminalBrightness.light,
+          palette: palette,
+          onTap: () =>
+              setState(() => _systemEditingSlot = tui.TerminalBrightness.light),
+        ),
+      ),
+    ],
+  );
+
+  Widget _buildSlotCard({
+    required Key key,
+    required String title,
+    required String themeName,
+    required bool isEditing,
+    required bool isActive,
+    required FtermOverlayPalette palette,
+    required VoidCallback onTap,
+  }) => InkWell(
+    key: key,
+    borderRadius: BorderRadius.circular(4),
+    onTap: onTap,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: isEditing
+            ? palette.accent.withValues(alpha: 0.14)
+            : palette.surfaceAlt,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: isEditing ? palette.accent : palette.border,
+          width: isEditing ? 1.2 : 1.0,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: .min,
+        crossAxisAlignment: .start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: palette.muted,
+                  ),
+                ),
+              ),
+              if (isActive)
+                Container(
+                  key: ValueKey(
+                    'settings-theme-slot-active-${title.toLowerCase().split(' ').first}',
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.accent,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                  child: Text(
+                    'Active',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                      color: settingsContrastingOnColor(palette.accent),
                     ),
-                ],
-                onChanged: _selectPreset,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            themeName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: palette.foreground),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _buildPairingChip({
+    required FtermOverlayPalette palette,
+    required tui.TerminalBrightness editingSlot,
+    required ThemeCatalogEntry counterpart,
+  }) {
+    final targetSlot = editingSlot == tui.TerminalBrightness.dark
+        ? tui.TerminalBrightness.light
+        : tui.TerminalBrightness.dark;
+    final slotWord = targetSlot == tui.TerminalBrightness.light
+        ? 'Light'
+        : 'Dark';
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: OutlinedButton(
+        key: const ValueKey('settings-theme-pair-chip'),
+        onPressed: () => widget.workspace.selectThemeForSlot(
+          slot: targetSlot,
+          themeId: counterpart.id,
+          theme: counterpart.theme,
+        ),
+        child: Row(
+          mainAxisSize: .min,
+          children: [
+            const Icon(Icons.contrast, size: 14),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                'Set $slotWord Theme to ${counterpart.name}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -998,46 +1274,6 @@ final class _ThemesBackgroundPanel extends StatelessWidget {
       ],
     ),
   );
-}
-
-final class _ThemePresetMenuItem extends StatelessWidget {
-  final tui.TerminalColorTheme preset;
-  final FtermOverlayPalette palette;
-
-  const _ThemePresetMenuItem({required this.preset, required this.palette});
-
-  @override
-  Widget build(BuildContext context) {
-    final swatches = <Color>[
-      Color(preset.background.argb),
-      Color(preset.foreground.argb),
-      Color(preset.resolveAnsi256(4).argb),
-      Color(preset.resolveAnsi256(2).argb),
-    ];
-    return Row(
-      children: [
-        for (final color in swatches)
-          Container(
-            width: 8,
-            height: 8,
-            margin: const .only(right: 3),
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: .circular(2),
-              border: .all(color: palette.border, width: 0.6),
-            ),
-          ),
-        const SizedBox(width: 5),
-        Expanded(
-          child: Text(
-            preset.id,
-            overflow: .ellipsis,
-            style: TextStyle(color: palette.foreground, fontSize: 11.5),
-          ),
-        ),
-      ],
-    );
-  }
 }
 
 final class _FontSizePropertyRow extends StatelessWidget {

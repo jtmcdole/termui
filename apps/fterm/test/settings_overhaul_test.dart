@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -11,6 +12,11 @@ import 'package:fterm/src/fonts/system_font_service.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
+import 'package:fterm/src/themes/theme_catalog_controller.dart';
+import 'package:fterm/src/themes/theme_catalog_models.dart';
+import 'package:fterm/src/themes/theme_user_store.dart';
+import 'package:fterm/src/themes/theme_user_store_kv.dart';
+import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
 import 'package:fterm/src/ui/settings/fterm_settings_overlay.dart';
 import 'package:fterm/src/ui/settings/settings_catalog.dart';
@@ -19,6 +25,7 @@ import 'package:fterm/src/update/update_service.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_flutter/termui_flutter.dart'
     show DisabledShaderBackend, TerminalShaderController;
@@ -199,6 +206,8 @@ FtermWorkspaceController _buildWorkspace({
   UpdateService? updateService,
   ShaderProfileStore? shaderProfileStore,
   SystemFontService? systemFontService,
+  ThemeUserStore? themeUserStore,
+  ThemeCatalogBundleLoader? themeCatalogLoader,
 }) {
   final transport = WsClientTransport(
     serverUri: CastLaunchConfig.defaultServerUri,
@@ -217,6 +226,8 @@ FtermWorkspaceController _buildWorkspace({
     resizeDebounce: Duration.zero,
     shaderProfileStore: shaderProfileStore,
     systemFontService: systemFontService,
+    themeUserStore: themeUserStore,
+    themeCatalogLoader: themeCatalogLoader,
     shaderController: TerminalShaderController(
       backendFactory: (_) => const DisabledShaderBackend(),
     ),
@@ -446,9 +457,9 @@ void main() {
           equals(ThemeAppearanceMode.light),
         );
 
-        await tester.tap(_k('settings-theme-preset-dropdown'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('solarized_light').last);
+        await tester.ensureVisible(_k('settings-theme-row-solarized_light'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-row-solarized_light'));
         await tester.pumpAndSettle();
         expect(ws.activeTerminalTheme.id, equals('solarized_light'));
 
@@ -492,9 +503,9 @@ void main() {
           equals(ThemeAppearanceMode.dark),
         );
 
-        await tester.tap(_k('settings-theme-preset-dropdown'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('solarized_light').last);
+        await tester.ensureVisible(_k('settings-theme-row-solarized_light'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-row-solarized_light'));
         await tester.pumpAndSettle();
 
         expect(ws.activeTerminalTheme.id, equals('solarized_light'));
@@ -502,22 +513,7 @@ void main() {
           ws.workspaceSettings.themeSettings.appearanceMode,
           equals(ThemeAppearanceMode.light),
         );
-        final dropdown = tester.widget<DropdownButton<String>>(
-          _k('settings-theme-preset-dropdown'),
-        );
-        expect(dropdown.value, equals('solarized_light'));
-
-        // Selecting a legacy-aliased preset keeps dropdown value matched.
-        await tester.tap(_k('settings-theme-preset-dropdown'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('catppuccin_mocha').last);
-        await tester.pumpAndSettle();
-
-        expect(ws.activeTerminalTheme.id, equals('iterm2:catppuccin_mocha'));
-        final catppuccinDropdown = tester.widget<DropdownButton<String>>(
-          _k('settings-theme-preset-dropdown'),
-        );
-        expect(catppuccinDropdown.value, equals('catppuccin_mocha'));
+        expect(_k('settings-theme-row-solarized_light'), findsOneWidget);
 
         await _disposeWs(tester, ws);
       },
@@ -656,10 +652,14 @@ void main() {
         ws.openSettingsOverlay(initialSection: .themes);
         await _pumpSettings(tester, ws);
 
+        await tester.ensureVisible(_k('settings-wallpaper-edit'));
+        await tester.pump();
         await tester.tap(_k('settings-wallpaper-edit'));
         await tester.pump();
 
         final fieldFinder = _k('settings-wallpaper-path-field');
+        await tester.ensureVisible(fieldFinder);
+        await tester.pump();
         await tester.enterText(fieldFinder, '/unsaved/draft.png');
         await tester.pump();
 
@@ -672,6 +672,8 @@ void main() {
         );
 
         // Applying a missing wallpaper path displays the error inline on Themes.
+        await tester.ensureVisible(_k('settings-wallpaper-apply'));
+        await tester.pump();
         await tester.tap(_k('settings-wallpaper-apply'));
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump();
@@ -971,4 +973,440 @@ void main() {
       );
     });
   });
+
+  group('Wave 3: SettingsThemePicker, ANSI specimen, pairing & custom import', () {
+    String buildTestBundleJson() {
+      final storm = tui.TerminalColorTheme(
+        id: 'iterm2:tokyonight_storm',
+        name: 'TokyoNight Storm',
+        brightness: tui.TerminalBrightness.dark,
+        foreground: const tui.Color(0xC0, 0xCA, 0xF5),
+        background: const tui.Color(0x24, 0x28, 0x3B),
+        cursorColor: const tui.Color(0xC0, 0xCA, 0xF5),
+        cursorTextColor: const tui.Color(0x1D, 0x20, 0x2F),
+        selectionBackground: const tui.Color(0x36, 0x4A, 0x82),
+        selectionForeground: const tui.Color(0xC0, 0xCA, 0xF5),
+        ansi: tui.TerminalColorTheme.termuiDark.ansi,
+      );
+      final day = tui.TerminalColorTheme(
+        id: 'iterm2:tokyonight_day',
+        name: 'TokyoNight Day',
+        brightness: tui.TerminalBrightness.light,
+        foreground: const tui.Color(0x37, 0x60, 0xBF),
+        background: const tui.Color(0xE1, 0xE2, 0xE7),
+        cursorColor: const tui.Color(0x37, 0x60, 0xBF),
+        cursorTextColor: const tui.Color(0xE1, 0xE2, 0xE7),
+        selectionBackground: const tui.Color(0xB7, 0xC1, 0xE3),
+        ansi: tui.TerminalColorTheme.termuiLight.ansi,
+      );
+      final darkOnly = tui.TerminalColorTheme(
+        id: 'iterm2:vesper',
+        name: 'Vesper',
+        brightness: tui.TerminalBrightness.dark,
+        foreground: const tui.Color(0xFF, 0xFF, 0xFF),
+        background: const tui.Color(0x10, 0x10, 0x10),
+        cursorColor: const tui.Color(0xFF, 0xC7, 0x99),
+        cursorTextColor: const tui.Color(0x10, 0x10, 0x10),
+        selectionBackground: const tui.Color(0x33, 0x33, 0x33),
+        ansi: tui.TerminalColorTheme.termuiDark.ansi,
+      );
+      return jsonEncode(<String, Object?>{
+        'schemaVersion': 1,
+        'upstreamCommit': 'test-sha',
+        'themes': <Object?>[
+          ThemeCatalogEntry.fromTheme(
+            theme: storm,
+            source: FtermThemeSource.bundled,
+            pairedThemeId: day.id,
+          ).toBundleJson(),
+          ThemeCatalogEntry.fromTheme(
+            theme: day,
+            source: FtermThemeSource.bundled,
+            pairedThemeId: storm.id,
+          ).toBundleJson(),
+          ThemeCatalogEntry.fromTheme(
+            theme: darkOnly,
+            source: FtermThemeSource.bundled,
+          ).toBundleJson(),
+        ],
+      });
+    }
+
+    String buildGhosttySample() {
+      final buf = StringBuffer();
+      for (var i = 0; i < 16; i++) {
+        final hex = (0x20 + i * 12).toRadixString(16).padLeft(2, '0');
+        buf.writeln('palette = $i=#${hex}66aa');
+      }
+      buf.writeln('background = #1a1b26');
+      buf.writeln('foreground = #c0caf5');
+      return buf.toString();
+    }
+
+    testWidgets(
+      'renders ANSI specimen, system dark/light slots, pairing chip, unlinked dark-only fallback, and OKLab groups in 820x620 and 520x480 viewports',
+      (tester) async {
+        final ws = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: KeyValueThemeUserStore(
+            read: (_) => null,
+            write: (_, _) {},
+          ),
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+        ws.openSettingsOverlay(initialSection: .themes);
+
+        await _pumpSettings(tester, ws, surfaceSize: const Size(820, 620));
+        await ws.themeCatalog.ensureLoaded();
+        await tester.pumpAndSettle();
+
+        // Specimen preview renders with reverse-video cursor on termui_dark.
+        expect(_k('settings-theme-specimen-preview'), findsOneWidget);
+        final cursorBox = tester.widget<Container>(
+          _k('settings-theme-specimen-cursor'),
+        );
+        expect(
+          cursorBox.color,
+          equals(Color(tui.TerminalColorTheme.termuiDark.foreground.argb)),
+        );
+
+        // System mode shows Dark Theme & Light Theme slots + Active badge on dark.
+        expect(_k('settings-theme-slot-dark'), findsOneWidget);
+        expect(_k('settings-theme-slot-light'), findsOneWidget);
+        expect(_k('settings-theme-slot-active-dark'), findsOneWidget);
+
+        // OKLab visual group headers render by default.
+        expect(_k('settings-theme-group-neutral'), findsOneWidget);
+
+        // Search and select TokyoNight Storm into the dark slot; pairing chip appears.
+        await tester.enterText(_k('settings-theme-search-field'), 'tokyonight');
+        await tester.pump();
+        await tester.tap(_k('settings-theme-row-iterm2:tokyonight_storm'));
+        await tester.pumpAndSettle();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('iterm2:tokyonight_storm'),
+        );
+        expect(
+          ws.workspaceSettings.themeSettings.lightThemeId,
+          equals('termui_light'),
+        );
+        expect(_k('settings-theme-pair-chip'), findsOneWidget);
+
+        // One-click pairing chip assigns TokyoNight Day to light slot and hides chip.
+        await tester.tap(_k('settings-theme-pair-chip'));
+        await tester.pumpAndSettle();
+        expect(
+          ws.workspaceSettings.themeSettings.lightThemeId,
+          equals('iterm2:tokyonight_day'),
+        );
+        expect(_k('settings-theme-pair-chip'), findsNothing);
+
+        // Selecting an unlinked dark-only theme updates dark slot and leaves light slot intact.
+        await tester.enterText(_k('settings-theme-search-field'), 'vesper');
+        await tester.pump();
+        await tester.tap(_k('settings-theme-row-iterm2:vesper'));
+        await tester.pumpAndSettle();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('iterm2:vesper'),
+        );
+        expect(
+          ws.workspaceSettings.themeSettings.lightThemeId,
+          equals('iterm2:tokyonight_day'),
+        );
+        expect(_k('settings-theme-pair-chip'), findsNothing);
+
+        // Sort mode pills persist to preferences.
+        await tester.tap(_k('settings-theme-sort-similar'));
+        await tester.pump();
+        expect(ws.preferences.themeSortMode, equals(ThemeSortMode.similar));
+        await tester.tap(_k('settings-theme-sort-alphabetical'));
+        await tester.pump();
+        expect(
+          ws.preferences.themeSortMode,
+          equals(ThemeSortMode.alphabetical),
+        );
+
+        // Compact 520x480 viewport renders cleanly without overflow even with
+        // the counterpart shortcut chip visible.
+        await tester.enterText(_k('settings-theme-search-field'), 'tokyonight');
+        await tester.pump();
+        await tester.tap(_k('settings-theme-slot-light'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-row-iterm2:tokyonight_day'));
+        await tester.pumpAndSettle();
+        // Editing Light slot previews TokyoNight Day live even while OS is Dark,
+        // including its non-inverse cursorColor and visible cursorTextColor glyph.
+        final previewCard = tester.widget<Container>(
+          _k('settings-theme-specimen-preview'),
+        );
+        expect(
+          (previewCard.decoration! as BoxDecoration).color,
+          equals(const Color(0xFFE1E2E7)),
+        );
+        final lightCursorBox = tester.widget<Container>(
+          _k('settings-theme-specimen-cursor'),
+        );
+        expect(lightCursorBox.color, equals(const Color(0xFF3760BF)));
+        expect(
+          (lightCursorBox.child! as Text).style?.color,
+          equals(const Color(0xFFE1E2E7)),
+        );
+        // Counterpart chip now offers Set Dark Theme to TokyoNight Storm.
+        expect(_k('settings-theme-pair-chip'), findsOneWidget);
+        expect(find.text('Set Dark Theme to TokyoNight Storm'), findsOneWidget);
+
+        await tester.binding.setSurfaceSize(const Size(520, 480));
+        await tester.pumpAndSettle();
+        expect(_k('settings-theme-specimen-preview'), findsOneWidget);
+        expect(_k('settings-theme-pair-chip'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // Cross-polarity selection (putting a dark theme into Light slot) must
+        // NOT offer to overwrite the Dark slot with a light counterpart.
+        await tester.ensureVisible(
+          _k('settings-theme-row-iterm2:tokyonight_storm'),
+        );
+        await tester.pump();
+        await tester.tap(_k('settings-theme-row-iterm2:tokyonight_storm'));
+        await tester.pumpAndSettle();
+        expect(_k('settings-theme-pair-chip'), findsNothing);
+
+        await _disposeWs(tester, ws);
+      },
+    );
+
+    testWidgets(
+      'imports custom Ghostty theme via Import Theme... and deletes it cleanly',
+      (tester) async {
+        final kvBacking = <String, String>{};
+        final userStore = KeyValueThemeUserStore(
+          read: (k) => kvBacking[k],
+          write: (k, v) => kvBacking[k] = v,
+        );
+        final ws = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: userStore,
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+
+        await tester.binding.setSurfaceSize(const Size(820, 620));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: SettingsThemesSection(
+                  workspace: ws,
+                  palette: FtermOverlayPalette.fromTerminalTheme(
+                    ws.activeTerminalTheme,
+                  ),
+                  isWeb: false,
+                  pickThemeImportFile: () async => (
+                    filename: 'My Custom.ghostty',
+                    bytes: Uint8List.fromList(
+                      utf8.encode(buildGhosttySample()),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await ws.themeCatalog.ensureLoaded();
+        await tester.pumpAndSettle();
+
+        // Tap Import Theme... -> imports and selects user:my_custom.
+        await tester.ensureVisible(_k('settings-theme-import-button'));
+        await tester.tap(_k('settings-theme-import-button'));
+        await tester.pumpAndSettle();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:my_custom'),
+        );
+        expect(_k('settings-theme-import-status'), findsOneWidget);
+
+        // Filter to User source and delete user:my_custom.
+        await tester.ensureVisible(_k('settings-theme-source-user'));
+        await tester.tap(_k('settings-theme-source-user'));
+        await tester.pumpAndSettle();
+        expect(_k('settings-theme-row-user:my_custom'), findsOneWidget);
+        await tester.tap(_k('settings-theme-delete-user:my_custom'));
+        await tester.pumpAndSettle();
+
+        expect(ws.themeCatalog.byId('user:my_custom'), isNull);
+        expect(_k('settings-theme-row-user:my_custom'), findsNothing);
+
+        // Delete error from store is caught and surfaced inline without throwing.
+        final failingStore = _FailingDeleteThemeUserStore(
+          ThemeCatalogEntry.fromTheme(
+            theme: rebuildThemeIdentity(
+              tui.TerminalColorTheme.termuiDark,
+              id: 'user:locked_theme',
+              name: 'Locked Theme',
+            ),
+            source: FtermThemeSource.user,
+            canDelete: true,
+          ),
+        );
+        final errWs = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: failingStore,
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: SettingsThemesSection(
+                  workspace: errWs,
+                  palette: FtermOverlayPalette.fromTerminalTheme(
+                    errWs.activeTerminalTheme,
+                  ),
+                  isWeb: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await errWs.themeCatalog.ensureLoaded();
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(_k('settings-theme-source-user'));
+        await tester.tap(_k('settings-theme-source-user'));
+        await tester.pumpAndSettle();
+        await tester.tap(_k('settings-theme-delete-user:locked_theme'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<Text>(_k('settings-theme-import-status')).data,
+          contains('Delete failed'),
+        );
+        expect(tester.takeException(), isNull);
+
+        await _disposeWs(tester, errWs);
+        await _disposeWs(tester, ws);
+      },
+    );
+
+    testWidgets(
+      'shows missing-theme notice, polarity/search-clear/empty filters, import error status, and Open Themes Folder',
+      (tester) async {
+        final ws = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: KeyValueThemeUserStore(
+            read: (_) => null,
+            write: (_, _) {},
+          ),
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'user:deleted_custom',
+          ),
+        );
+
+        await tester.binding.setSurfaceSize(const Size(820, 620));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: SettingsThemesSection(
+                  workspace: ws,
+                  palette: FtermOverlayPalette.fromTerminalTheme(
+                    ws.activeTerminalTheme,
+                  ),
+                  isWeb: false,
+                  pickThemeImportFile: () async => (
+                    filename: 'broken.ghostty',
+                    bytes: Uint8List.fromList(utf8.encode('not valid theme')),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await ws.themeCatalog.ensureLoaded();
+        await tester.pumpAndSettle();
+
+        // Missing-theme notice renders once catalog loads cleanly.
+        expect(_k('settings-theme-missing-notice'), findsOneWidget);
+
+        // Polarity pills filter dark/light/all and search clear resets query.
+        await tester.tap(_k('settings-theme-polarity-light'));
+        await tester.pump();
+        expect(_k('settings-theme-row-iterm2:tokyonight_day'), findsOneWidget);
+        expect(_k('settings-theme-row-iterm2:tokyonight_storm'), findsNothing);
+
+        await tester.tap(_k('settings-theme-polarity-dark'));
+        await tester.pump();
+        expect(
+          _k('settings-theme-row-iterm2:tokyonight_storm'),
+          findsOneWidget,
+        );
+        expect(_k('settings-theme-row-iterm2:tokyonight_day'), findsNothing);
+
+        await tester.tap(_k('settings-theme-polarity-all'));
+        await tester.tap(_k('settings-theme-source-all'));
+        await tester.pump();
+
+        await tester.enterText(_k('settings-theme-search-field'), 'zzzz_none');
+        await tester.pump();
+        expect(_k('settings-theme-empty-state'), findsOneWidget);
+        await tester.tap(_k('settings-theme-search-clear'));
+        await tester.pump();
+        expect(_k('settings-theme-empty-state'), findsNothing);
+
+        // Invalid import surfaces inline error without crashing.
+        await tester.ensureVisible(_k('settings-theme-import-button'));
+        await tester.tap(_k('settings-theme-import-button'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<Text>(_k('settings-theme-import-status')).data,
+          contains('Import failed'),
+        );
+
+        // Open Themes Folder button invokes workspace.openThemesFolder().
+        await tester.ensureVisible(_k('settings-theme-open-folder-button'));
+        await tester.tap(_k('settings-theme-open-folder-button'));
+        await tester.pump();
+
+        await _disposeWs(tester, ws);
+      },
+    );
+  });
+}
+
+final class _FailingDeleteThemeUserStore implements ThemeUserStore {
+  final ThemeCatalogEntry _entry;
+
+  const _FailingDeleteThemeUserStore(this._entry);
+
+  @override
+  String? get themesDirectoryPath => null;
+
+  @override
+  Future<ThemeUserLoadResult> loadUserThemes() async =>
+      ThemeUserLoadResult(entries: <ThemeCatalogEntry>[_entry]);
+
+  @override
+  Future<List<ThemeCatalogEntry>> importThemeBytes(
+    String filename,
+    Uint8List bytes,
+  ) async => const <ThemeCatalogEntry>[];
+
+  @override
+  Future<bool> deleteUserTheme(String id) async =>
+      throw StateError('permission denied');
+
+  @override
+  Stream<ThemeDirectoryChange> watchChanges() =>
+      const Stream<ThemeDirectoryChange>.empty();
+
+  @override
+  void dispose() {}
 }

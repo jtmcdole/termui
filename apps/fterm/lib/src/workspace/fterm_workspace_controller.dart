@@ -5139,6 +5139,27 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     return true;
   }
 
+  /// Opens the user themes directory on desktop platforms, or copies its path
+  /// to the clipboard when no OS directory opener is registered.
+  Future<bool> openThemesFolder() async {
+    if (_disposed) return false;
+    final dirPath = themeCatalog.userStore.themesDirectoryPath;
+    if (dirPath == null || dirPath.trim().isEmpty) {
+      _setStatusBanner('Themes folder is unavailable on this platform.');
+      return false;
+    }
+    final handler = _openDirectoryHandler;
+    if (handler != null) {
+      await handler(dirPath);
+      return true;
+    }
+    unawaited(
+      Clipboard.setData(ClipboardData(text: dirPath)).catchError((_) {}),
+    );
+    _setStatusBanner('Themes folder copied: $dirPath');
+    return true;
+  }
+
   void _initShaderSubsystem() {
     _shaderParamsByPass = _decodeShaderParamsMap(
       _preferences.customShaderProfileJson,
