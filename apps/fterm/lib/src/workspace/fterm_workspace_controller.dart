@@ -6938,7 +6938,19 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (_disposed) return;
     _syncCachedThemeSnapshots(persist: true);
     if (!_hasThemePreview) {
-      _applyColorResolver();
+      final nextResolver = _buildColorResolver(
+        _workspaceSettings.themeSettings,
+        _platformBrightness,
+        preferences: _preferences,
+        catalog: themeCatalog,
+      );
+      if (nextResolver.theme != _colorResolver.theme) {
+        _applyColorResolverInstance(
+          nextResolver,
+          notifyHostColorScheme:
+              nextResolver.theme.brightness != _colorResolver.theme.brightness,
+        );
+      }
     }
     _notifyChromeChanged();
   }

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/automation/automation_models.dart';
+import 'package:fterm/src/automation/automation_router.dart';
 import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
@@ -61,6 +62,8 @@ void main() {
             resizeDebounce: Duration.zero,
             automationWindowBridge: windowBridge,
             automationFrameSettle: () async {},
+            themeCatalogLoader: () async =>
+                File('assets/themes/curated_themes.json').readAsStringSync(),
             onWorkspaceCreated: (ws) => workspace = ws,
           ),
         );
@@ -1051,6 +1054,379 @@ void main() {
           find.byKey(const ValueKey('automation-enable-switch')),
           findsNothing,
         );
+
+        await _disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'routes /v1/themes, /v1/themes/<id>, and /v1/ui theme catalog updates',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(900, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final storage = _MemorySettingsStorage()
+          ..setItem(
+            ftermPreferencesStorageKey,
+            const FtermPreferences(
+              shaderBackendOverride: ShaderBackendKind.disabled,
+            ).toJsonString(),
+          );
+        final windowBridge = _RecordingWindowBridge();
+        final hostDriver = _FakeLocalHostDriver();
+        final port = await _reserveFreeLoopbackPort(tester);
+        FtermWorkspaceController? workspace;
+
+        await tester.pumpWidget(
+          FtermApp(
+            config: CastLaunchConfig(
+              automationDriverEnabled: true,
+              automationPort: port,
+            ),
+            localHostDriver: hostDriver,
+            channelFactory: _neverConnectChannelFactory,
+            settingsStorage: storage,
+            resizeDebounce: Duration.zero,
+            automationWindowBridge: windowBridge,
+            automationFrameSettle: () async {},
+            themeCatalogLoader: () async =>
+                File('assets/themes/curated_themes.json').readAsStringSync(),
+            onWorkspaceCreated: (ws) => workspace = ws,
+          ),
+        );
+        await _settleApp(tester);
+
+        final ws = workspace!;
+        final token = ws.automationDriver.password;
+
+        // 1. GET /v1/themes returns active IDs and full catalog summaries.
+        final listRes = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/themes',
+          token: token,
+        );
+        expect(listRes.statusCode, equals(200));
+        final listBody = _resultMap(listRes);
+        expect(listBody['theme'], equals(ws.activeTerminalTheme.id));
+        expect(listBody['appearanceMode'], equals('system'));
+        expect(listBody['darkThemeId'], equals('termui_dark'));
+        expect(listBody['lightThemeId'], equals('termui_light'));
+        final summaries = (listBody['themes']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        final summaryIds = <String>{
+          for (final item in summaries) item['id']! as String,
+        };
+        expect(
+          summaryIds,
+          containsAll(<String>[
+            'termui_dark',
+            'termui_light',
+            'iterm2:tokyonight_storm',
+            'iterm2:tokyonight_day',
+            'iterm2:catppuccin_mocha',
+          ]),
+        );
+
+        // Non-GET on /v1/themes -> 405.
+        final postThemes = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/themes',
+          token: token,
+          body: const <String, Object?>{},
+        );
+        expect(postThemes.statusCode, equals(405));
+
+        // 2. GET /v1/themes/<id>: URL-encoded ID, legacy alias, built-in without
+        // selectionForeground.
+        final stormRes = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/themes/iterm2%3Atokyonight_storm',
+          token: token,
+        );
+        expect(stormRes.statusCode, equals(200));
+        final storm = _resultMap(stormRes);
+        expect(storm['id'], equals('iterm2:tokyonight_storm'));
+        expect(storm['name'], equals('TokyoNight Storm'));
+        expect(storm['brightness'], equals('dark'));
+        expect(storm['source'], equals('bundled'));
+        expect(storm['pairedThemeId'], equals('iterm2:tokyonight_day'));
+        expect(storm['visualGroup'], equals('cool_blue'));
+        expect(storm['license'], equals('Apache-2.0'));
+        expect(
+          storm['sourceUrl'],
+          equals('https://github.com/folke/tokyonight.nvim'),
+        );
+        final stormColors = storm['colors']! as Map<String, Object?>;
+        expect(stormColors['foreground'], equals('#C0CAF5'));
+        expect(stormColors['background'], equals('#24283B'));
+        expect(stormColors['selectionForeground'], equals('#C0CAF5'));
+        expect(stormColors['ansi']! as List<Object?>, hasLength(16));
+
+        final aliasRes = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/themes/catppuccin_mocha',
+          token: token,
+        );
+        expect(aliasRes.statusCode, equals(200));
+        expect(_resultMap(aliasRes)['id'], equals('iterm2:catppuccin_mocha'));
+
+        final builtInRes = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/themes/termui_dark',
+          token: token,
+        );
+        expect(builtInRes.statusCode, equals(200));
+        final builtInColors =
+            _resultMap(builtInRes)['colors']! as Map<String, Object?>;
+        expect(builtInColors.containsKey('selectionForeground'), isFalse);
+        expect(builtInColors['ansi']! as List<Object?>, hasLength(16));
+
+        // 3. Malformed percent-encoding, method enforcement, and 404 edge cases.
+        final invalidUtf8Res = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/themes/%FF',
+          token: token,
+        );
+        expect(invalidUtf8Res.statusCode, equals(400));
+
+        final directRouter = AutomationRouter(
+          workspace: ws,
+          windowBridge: windowBridge,
+          readPointerDispatcher: () => null,
+          awaitFrameSettle: () async {},
+        );
+        final invalidPercentRes = await tester.runAsync(
+          () => directRouter.handleRequest(
+            const AutomationHttpRequest(method: 'GET', path: '/v1/themes/%ZZ'),
+          ),
+        );
+        expect(invalidPercentRes!.statusCode, equals(400));
+
+        final postThemeDetail = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/themes/iterm2:tokyonight_storm',
+          token: token,
+          body: const <String, Object?>{},
+        );
+        expect(postThemeDetail.statusCode, equals(405));
+
+        final nestedPathRes = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/themes/a/b',
+          token: token,
+        );
+        expect(nestedPathRes.statusCode, equals(404));
+
+        final emptyTrailingRes = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/themes/',
+          token: token,
+        );
+        expect(emptyTrailingRes.statusCode, equals(404));
+
+        final missingThemeRes = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/themes/nonexistent',
+          token: token,
+        );
+        expect(missingThemeRes.statusCode, equals(404));
+
+        // 4. POST /v1/ui conflict rejection, multi-field precedence, and slot updates.
+        final conflictDark = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{
+            'theme': 'iterm2:tokyonight_storm',
+            'darkThemeId': 'termui_dark',
+          },
+        );
+        expect(conflictDark.statusCode, equals(400));
+
+        final conflictLight = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{
+            'theme': 'iterm2:tokyonight_storm',
+            'lightThemeId': 'termui_light',
+          },
+        );
+        expect(conflictLight.statusCode, equals(400));
+
+        final badMode = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{'appearanceMode': 'twilight'},
+        );
+        expect(badMode.statusCode, equals(400));
+
+        // First switch to light mode so the next call proves explicit
+        // appearanceMode: "system" overrides theme polarity.
+        final forceLight = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{'theme': 'termui_light'},
+        );
+        expect(forceLight.statusCode, equals(200));
+        expect(_resultMap(forceLight)['appearanceMode'], equals('light'));
+
+        // Explicit appearanceMode: "system" + case-insensitive name "TokyoNight Storm"
+        // honors system mode while updating the dark slot.
+        final systemWithTheme = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{
+            'appearanceMode': 'system',
+            'theme': 'TokyoNight Storm',
+          },
+        );
+        expect(systemWithTheme.statusCode, equals(200));
+        final systemUi = _resultMap(systemWithTheme);
+        expect(systemUi['appearanceMode'], equals('system'));
+        expect(systemUi['darkThemeId'], equals('iterm2:tokyonight_storm'));
+        expect(systemUi['lightThemeId'], equals('termui_light'));
+        expect(
+          ws.preferences.cachedDarkTheme?.id,
+          equals('iterm2:tokyonight_storm'),
+        );
+
+        // Set darkThemeId and lightThemeId directly alongside explicit appearanceMode.
+        final setSlots = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{
+            'darkThemeId': 'catppuccin_mocha',
+            'lightThemeId': 'TokyoNight Day',
+            'appearanceMode': 'light',
+          },
+        );
+        expect(setSlots.statusCode, equals(200));
+        final slotsUi = _resultMap(setSlots);
+        expect(slotsUi['appearanceMode'], equals('light'));
+        expect(slotsUi['theme'], equals('iterm2:tokyonight_day'));
+        expect(slotsUi['darkThemeId'], equals('iterm2:catppuccin_mocha'));
+        expect(slotsUi['lightThemeId'], equals('iterm2:tokyonight_day'));
+        final availableThemes = (slotsUi['availableThemes']! as List<Object?>)
+            .cast<String>();
+        expect(availableThemes.first, equals('iterm2:tokyonight_day'));
+        expect(availableThemes, hasLength(7));
+        expect(
+          ws.preferences.cachedDarkTheme?.id,
+          equals('iterm2:catppuccin_mocha'),
+        );
+        expect(
+          ws.preferences.cachedLightTheme?.id,
+          equals('iterm2:tokyonight_day'),
+        );
+
+        // GET /v1/ui reflects canonical darkThemeId and lightThemeId.
+        final getUiAfter = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+        );
+        expect(getUiAfter.statusCode, equals(200));
+        final uiAfter = _resultMap(getUiAfter);
+        expect(uiAfter['darkThemeId'], equals('iterm2:catppuccin_mocha'));
+        expect(uiAfter['lightThemeId'], equals('iterm2:tokyonight_day'));
+
+        // Additional edge cases: display-name lookup, encoded slash 404,
+        // appearanceMode-only, lightThemeId-only, and unknown theme 400.
+        final byDisplayName = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/themes/TokyoNight%20Storm',
+          token: token,
+        );
+        expect(byDisplayName.statusCode, equals(200));
+        expect(
+          _resultMap(byDisplayName)['id'],
+          equals('iterm2:tokyonight_storm'),
+        );
+
+        final encodedSlash = await _httpRequest(
+          tester,
+          method: 'GET',
+          port: port,
+          path: '/v1/themes/a%2Fb',
+          token: token,
+        );
+        expect(encodedSlash.statusCode, equals(404));
+
+        final modeOnly = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{'appearanceMode': 'dark'},
+        );
+        expect(modeOnly.statusCode, equals(200));
+        expect(_resultMap(modeOnly)['appearanceMode'], equals('dark'));
+
+        final lightOnly = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{'lightThemeId': 'solarized_light'},
+        );
+        expect(lightOnly.statusCode, equals(200));
+        expect(
+          _resultMap(lightOnly)['lightThemeId'],
+          equals('solarized_light'),
+        );
+
+        final unknownTheme = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{'theme': 'nonexistent_theme_xyz'},
+        );
+        expect(unknownTheme.statusCode, equals(400));
 
         await _disposeWidgetTree(tester);
       },
