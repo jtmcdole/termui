@@ -1,0 +1,133 @@
+iTerm2-Color-Schemes Bundled Themes Attribution & Licenses
+Upstream repository: https://github.com/mbadolato/iTerm2-Color-Schemes
+Pinned commit: fc1d21af4bdca222fcff1ec7f0e65c97094edd4e
+Bundled themes: 77
+
+========================================================================
+Collection License (MIT)
+========================================================================
+
+MIT License
+
+Copyright (c) 2011 to Present Mark Badolato
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+This license covers the iTerm-Color-Schemes repository collection of themes. 
+
+The copyright/license for each individual theme belongs to the author of that theme.
+
+========================================================================
+Apache License, Version 2.0 (for Apache-2.0 licensed themes)
+========================================================================
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use these files except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+
+========================================================================
+Per-Theme License & Source Attribution
+========================================================================
+
+- Alabaster [MIT] (https://github.com/mkaschenko/iterm2-theme-alabaster, https://github.com/tonsky/sublime-scheme-alabaster)
+- Andromeda [MIT] (https://github.com/EliverLara/Andromeda)
+- Atom One Dark [MIT] (https://github.com/atom/atom/tree/master/packages/one-dark-ui)
+- Atom One Light [MIT] (https://github.com/atom/atom/tree/master/packages/one-light-ui)
+- Aura [MIT] (https://github.com/daltonmenezes/aura-theme)
+- Ayu Mirage [MIT] (https://github.com/ayu-theme/vscode-ayu)
+- Carbonfox [MIT] (https://github.com/EdenEast/nightfox.nvim/tree/main/extra)
+- Catppuccin Frappe [MIT] (https://github.com/catppuccin/palette)
+- Catppuccin Latte [MIT] (https://github.com/catppuccin/palette)
+- Catppuccin Macchiato [MIT] (https://github.com/catppuccin/palette)
+- Catppuccin Mocha [MIT] (https://github.com/catppuccin/palette)
+- Cobalt Next [MIT] (https://github.com/davidleininger/cobaltnext-vscode)
+- Cobalt Next Dark [MIT] (https://github.com/davidleininger/cobaltnext-vscode)
+- Dawnfox [MIT] (https://github.com/EdenEast/nightfox.nvim/tree/main/extra)
+- Dayfox [MIT] (https://github.com/edeneast/nightfox.nvim)
+- Duskfox [MIT] (https://github.com/EdenEast/nightfox.nvim/tree/main/extra)
+- Edge Light [MIT] (https://github.com/sainnhe/edge)
+- Everforest Dark Hard [MIT] (https://github.com/icewind/everforest.iterm2)
+- Everforest Light Med [MIT] (https://github.com/icewind/everforest.iterm2)
+- Flexoki Dark [MIT] (https://github.com/kepano/flexoki)
+- Flexoki Light [MIT] (https://github.com/kepano/flexoki)
+- GitHub Dark Colorblind [MIT] (https://github.com/primer/github-vscode-theme)
+- GitHub Dark Default [MIT] (https://github.com/primer/github-vscode-theme)
+- GitHub Dark Dimmed [MIT] (https://github.com/primer/github-vscode-theme)
+- GitHub Dark High Contrast [MIT] (https://github.com/primer/github-vscode-theme)
+- GitHub Light Colorblind [MIT] (https://github.com/primer/github-vscode-theme)
+- GitHub Light Default [MIT] (https://github.com/primer/github-vscode-theme)
+- GitHub Light High Contrast [MIT] (https://github.com/primer/github-vscode-theme)
+- Gruvbox Dark [MIT] (https://github.com/morhetz/gruvbox/blob/697c00291db857ca0af00ec154e5bd514a79191f/package.json#L6)
+- Gruvbox Dark Hard [MIT] (https://github.com/morhetz/gruvbox/blob/697c00291db857ca0af00ec154e5bd514a79191f/package.json#L6)
+- Gruvbox Light [MIT] (https://github.com/morhetz/gruvbox/blob/697c00291db857ca0af00ec154e5bd514a79191f/package.json#L6)
+- Gruvbox Light Hard [MIT] (https://github.com/morhetz/gruvbox/blob/697c00291db857ca0af00ec154e5bd514a79191f/package.json#L6)
+- Gruvbox Material Dark [MIT] (https://github.com/sainnhe/gruvbox-material)
+- Gruvbox Material Light [MIT] (https://github.com/sainnhe/gruvbox-material)
+- Horizon [MIT] (https://github.com/jolaleye/horizon-theme-vscode)
+- Horizon Bright [MIT] (https://github.com/jolaleye/horizon-theme-vscode)
+- Iceberg Dark [MIT] (https://github.com/cocopon/iceberg.vim)
+- Iceberg Light [MIT] (https://github.com/cocopon/iceberg.vim)
+- Kanagawa Dragon [MIT] (https://github.com/rebelot/kanagawa.nvim)
+- Kanagawa Wave [MIT] (https://github.com/rebelot/kanagawa.nvim)
+- Material Ocean [MIT] (https://github.com/kaicataldo/material.vim)
+- Melange Dark [MIT] (https://github.com/savq/melange-nvim)
+- Melange Light [MIT] (https://github.com/savq/melange-nvim)
+- Nightfox [MIT] (https://github.com/edeneast/nightfox.nvim)
+- Nord [MIT] (https://github.com/nordtheme/iterm2)
+- Nord Light [MIT] (https://github.com/nordtheme/iterm2)
+- Nordfox [MIT] (https://github.com/EdenEast/nightfox.nvim/tree/main/extra)
+- Oceanic Material [MIT] (https://github.com/rahulpatel/oceanic-material-iterm)
+- One Half Dark [MIT] (https://github.com/sonph/onehalf)
+- One Half Light [MIT] (https://github.com/sonph/onehalf)
+- Oxocarbon [MIT] (https://github.com/nyoom-engineering/oxocarbon.nvim)
+- Penumbra Dark [MIT] (https://github.com/nealmckee/penumbra)
+- Penumbra Dark+ [MIT] (https://github.com/nealmckee/penumbra)
+- Penumbra Dark++ [MIT] (https://github.com/nealmckee/penumbra)
+- Penumbra Light [MIT] (https://github.com/nealmckee/penumbra)
+- Poimandres [MIT] (https://github.com/drcmda/poimandres-theme)
+- Poimandres White [MIT] (https://github.com/drcmda/poimandres-theme)
+- Rose Pine [MIT] (https://github.com/rose-pine/build)
+- Rose Pine Dawn [MIT] (https://github.com/rose-pine/build)
+- Rose Pine Moon [MIT] (https://github.com/rose-pine/build)
+- Selenized Dark [MIT] (https://github.com/jan-warchol/selenized)
+- Selenized Light [MIT] (https://github.com/jan-warchol/selenized)
+- Shades Of Purple [MIT] (https://github.com/ahmadawais/shades-of-purple-iterm2)
+- Snazzy [MIT] (https://github.com/sindresorhus/iterm2-snazzy)
+- Sonokai [MIT] (https://github.com/sainnhe/sonokai)
+- Terafox [MIT] (https://github.com/edeneast/nightfox.nvim)
+- TokyoNight [Apache-2.0] (https://github.com/folke/tokyonight.nvim)
+- TokyoNight Day [Apache-2.0] (https://github.com/folke/tokyonight.nvim)
+- TokyoNight Moon [Apache-2.0] (https://github.com/folke/tokyonight.nvim)
+- TokyoNight Storm [Apache-2.0] (https://github.com/folke/tokyonight.nvim)
+- Tomorrow [MIT] (https://github.com/chriskempson/tomorrow-theme)
+- Tomorrow Night [MIT] (https://github.com/chriskempson/tomorrow-theme/tree/master/iTerm2)
+- Tomorrow Night Blue [MIT] (https://github.com/chriskempson/tomorrow-theme/tree/master/iTerm2)
+- Tomorrow Night Bright [MIT] (https://github.com/chriskempson/tomorrow-theme/tree/master/iTerm2)
+- Vesper [MIT] (https://github.com/raunofreiberg/vesper)
+- Zacess High Contrast Dark [MIT] (https://github.com/zacesshq/themes/blob/main/LICENSE)
+- Zacess High Contrast Light [MIT] (https://github.com/zacesshq/themes/blob/main/LICENSE)

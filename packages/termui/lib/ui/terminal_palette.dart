@@ -615,6 +615,93 @@ final class TerminalColorTheme {
     );
   }
 
+  /// Serializes this theme into a JSON map with uppercase `#RRGGBB` hex colors.
+  ///
+  /// Omits `selectionForeground` when `null` (21 hex colors instead of 22).
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'name': name,
+    'brightness': brightness.name,
+    'foreground': CustomPaletteOverrides.formatHexRgb(foreground),
+    'background': CustomPaletteOverrides.formatHexRgb(background),
+    'cursorColor': CustomPaletteOverrides.formatHexRgb(cursorColor),
+    'cursorTextColor': CustomPaletteOverrides.formatHexRgb(cursorTextColor),
+    'selectionBackground': CustomPaletteOverrides.formatHexRgb(
+      selectionBackground,
+    ),
+    if (selectionForeground case final selFg?)
+      'selectionForeground': CustomPaletteOverrides.formatHexRgb(selFg),
+    'ansi': <String>[
+      for (var i = 0; i < 16; i++) CustomPaletteOverrides.formatHexRgb(ansi[i]),
+    ],
+  };
+
+  /// Parses a [TerminalColorTheme] from a JSON map, returning `null` if invalid.
+  static TerminalColorTheme? tryFromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final id = _readNonEmptyString(raw['id']);
+    final name = _readNonEmptyString(raw['name']);
+    final brightness = _parseBrightness(raw['brightness']);
+    final fg = _readHexColor(raw['foreground']);
+    final bg = _readHexColor(raw['background']);
+    final cursor = _readHexColor(raw['cursorColor']);
+    final cursorText = _readHexColor(raw['cursorTextColor']);
+    final selBg = _readHexColor(raw['selectionBackground']);
+    final ansi = _parseAnsiList(raw['ansi']);
+    if (id == null ||
+        name == null ||
+        brightness == null ||
+        fg == null ||
+        bg == null ||
+        cursor == null ||
+        cursorText == null ||
+        selBg == null ||
+        ansi == null) {
+      return null;
+    }
+    final rawSelFg = raw['selectionForeground'];
+    final selFg = rawSelFg == null ? null : _readHexColor(rawSelFg);
+    if (rawSelFg != null && selFg == null) return null;
+    return TerminalColorTheme(
+      id: id,
+      name: name,
+      brightness: brightness,
+      foreground: fg,
+      background: bg,
+      cursorColor: cursor,
+      cursorTextColor: cursorText,
+      selectionBackground: selBg,
+      selectionForeground: selFg,
+      ansi: ansi,
+    );
+  }
+
+  static String? _readNonEmptyString(Object? raw) {
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  static TerminalBrightness? _parseBrightness(Object? raw) => switch (raw) {
+    'dark' => TerminalBrightness.dark,
+    'light' => TerminalBrightness.light,
+    _ => null,
+  };
+
+  static Color? _readHexColor(Object? raw) =>
+      raw is String ? CustomPaletteOverrides.parseHexRgb(raw) : null;
+
+  static List<Color>? _parseAnsiList(Object? raw) {
+    if (raw is! List<Object?> || raw.length != 16) return null;
+    final colors = <Color>[];
+    for (final entry in raw) {
+      final color = _readHexColor(entry);
+      if (color == null) return null;
+      colors.add(color);
+    }
+    return List<Color>.unmodifiable(colors);
+  }
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
@@ -660,6 +747,19 @@ abstract final class TerminalContrast {
     final b = _linearizeSrgb(color.b / 255.0);
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
+
+  /// Returns OKLab coordinates `(l, a, b)` for [color] in sRGB.
+  static ({double l, double a, double b}) srgbToOklab(Color color) {
+    final (l, a, b) = _srgbToOklab(color);
+    return (l: l, a: a, b: b);
+  }
+
+  /// Classifies [background] using the WCAG 2.1 white/black contrast crossover (`~0.179` L).
+  static TerminalBrightness inferBrightness(Color background) =>
+      contrastRatio(Colors.white, background) >=
+          contrastRatio(Colors.black, background)
+      ? TerminalBrightness.dark
+      : TerminalBrightness.light;
 
   /// Returns WCAG 2.1 contrast ratio (`1.0..21.0`) between [a] and [b].
   static double contrastRatio(Color a, Color b) {

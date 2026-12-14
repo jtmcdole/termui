@@ -1,0 +1,624 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:fterm/src/themes/ghostty_theme_parser.dart';
+import 'package:fterm/src/themes/theme_catalog_models.dart';
+import 'package:path/path.dart' as p;
+import 'package:termui/termui.dart';
+
+import '../tool/sync_iterm2_themes.dart';
+
+const String _sampleGhosttyDark = '''
+# TokyoNight Storm sample
+palette = 0=#1d202f
+palette = 1=#f7768e
+palette = 2=#9ece6a
+palette = 3=#e0af68
+palette = 4=#7aa2f7
+palette = 5=#bb9af7
+palette = 6=#7dcfff
+palette = 7=#a9b1d6
+palette = 8=#414868
+palette = 9=#f7768e
+palette = 10=#9ece6a
+palette = 11=#e0af68
+palette = 12=#7aa2f7
+palette = 13=#bb9af7
+palette = 14=#7dcfff
+palette = 15=#c0caf5
+background = #24283b
+foreground = #c0caf5
+cursor-color = #c0caf5
+cursor-text = #1d202f
+selection-background = #364a82
+selection-foreground = #c0caf5
+''';
+
+const String _sampleGhosttyLight = '''
+palette = 0=e9e9ed
+palette = 1=f52a65
+palette = 2=587539
+palette = 3=8c6c3e
+palette = 4=2e7de9
+palette = 5=9854f1
+palette = 6=007197
+palette = 7=6172b0
+palette = 8=a1a6c5
+palette = 9=f52a65
+palette = 10=587539
+palette = 11=8c6c3e
+palette = 12=2e7de9
+palette = 13=9854f1
+palette = 14=007197
+palette = 15=3760bf
+background = e1e2e7
+foreground = 3760bf
+cursor-color = cell-foreground
+cursor-text = cell-background
+selection-background = b7c1e3
+selection-foreground = cell-foreground
+''';
+
+String _buildSampleItermColorsXml({required bool useP3}) {
+  final colorSpaceEntry = useP3
+      ? '<key>Color Space</key><string>P3</string>'
+      : '<key>Color Space</key><string>sRGB</string>';
+  String dict(double r, double g, double b) =>
+      '''
+<dict>
+  $colorSpaceEntry
+  <key>Red Component</key><real>$r</real>
+  <key>Green Component</key><real>$g</real>
+  <key>Blue Component</key><real>$b</real>
+</dict>''';
+
+  final ansiEntries = StringBuffer();
+  for (var i = 0; i < 16; i++) {
+    final c = (i / 15.0);
+    ansiEntries.writeln('<key>Ansi $i Color</key>${dict(c, 0.2, 1.0 - c)}');
+  }
+  return '''
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  $ansiEntries
+  <key>Background Color</key>${dict(0.1, 0.12, 0.18)}
+  <key>Foreground Color</key>${dict(0.9, 0.92, 0.96)}
+  <key>Cursor Color</key>${dict(0.95, 0.3, 0.2)}
+  <key>Cursor Text Color</key>${dict(0.05, 0.05, 0.08)}
+  <key>Selection Color</key>${dict(0.25, 0.35, 0.55)}
+  <key>Selected Text Color</key>${dict(1.0, 1.0, 1.0)}
+</dict>
+</plist>
+''';
+}
+
+void main() {
+  group('SPDX license validation', () {
+    test('accepts permissive single and OR expressions', () {
+      expect(isPermissiveSpdxExpression('MIT'), isTrue);
+      expect(isPermissiveSpdxExpression('Apache-2.0'), isTrue);
+      expect(isPermissiveSpdxExpression('MIT OR Apache-2.0'), isTrue);
+      expect(isPermissiveSpdxExpression('(MIT OR Apache-2.0)'), isTrue);
+      expect(isPermissiveSpdxExpression('GPL-3.0 OR MIT'), isTrue);
+      expect(isPermissiveSpdxExpression('(MIT AND ISC)'), isTrue);
+      expect(isPermissiveSpdxExpression('0BSD'), isTrue);
+      expect(isPermissiveSpdxExpression('BSD-3-Clause'), isTrue);
+      expect(isPermissiveSpdxExpression('ISC'), isTrue);
+      expect(isPermissiveSpdxExpression('CC0-1.0'), isTrue);
+      expect(isPermissiveSpdxExpression('Unlicense'), isTrue);
+      expect(isPermissiveSpdxExpression('Zlib'), isTrue);
+    });
+
+    test('rejects unknown, nonfree, copyleft, and CC-BY-4.0', () {
+      expect(isPermissiveSpdxExpression(''), isFalse);
+      expect(isPermissiveSpdxExpression('unknown'), isFalse);
+      expect(isPermissiveSpdxExpression('nonfree'), isFalse);
+      expect(isPermissiveSpdxExpression('GPL-2.0-or-later'), isFalse);
+      expect(isPermissiveSpdxExpression('GPL-3.0-only'), isFalse);
+      expect(isPermissiveSpdxExpression('LGPL-3.0-only'), isFalse);
+      expect(isPermissiveSpdxExpression('CC-BY-4.0'), isFalse);
+      expect(isPermissiveSpdxExpression('CC-BY-SA-4.0'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT AND GPL-3.0-only'), isFalse);
+      expect(
+        isPermissiveSpdxExpression(
+          'GPL-3.0-only AND (BSD-3-Clause OR MIT OR Apache-2.0)',
+        ),
+        isFalse,
+      );
+      expect(isPermissiveSpdxExpression('(MIT OR Apache-2.0'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT)'), isFalse);
+    });
+  });
+
+  group('GhosttyThemeParser', () {
+    test('parses # and bare hex, comments, and cell-foreground/background keywords', () {
+      final dark = GhosttyThemeParser.parse(
+        _sampleGhosttyDark,
+        id: 'iterm2:tokyonight_storm',
+        name: 'TokyoNight Storm',
+      );
+      expect(dark.brightness, equals(TerminalBrightness.dark));
+      expect(dark.background, equals(const Color(0x24, 0x28, 0x3B)));
+      expect(dark.foreground, equals(const Color(0xC0, 0xCA, 0xF5)));
+      expect(dark.selectionForeground, equals(const Color(0xC0, 0xCA, 0xF5)));
+      expect(dark.ansi[1], equals(const Color(0xF7, 0x76, 0x8E)));
+
+      final light = GhosttyThemeParser.parse(
+        _sampleGhosttyLight,
+        id: 'iterm2:tokyonight_day',
+        name: 'TokyoNight Day',
+      );
+      expect(light.brightness, equals(TerminalBrightness.light));
+      expect(light.cursorColor, equals(light.foreground));
+      expect(light.cursorTextColor, equals(light.background));
+      expect(light.selectionForeground, isNull);
+    });
+
+    test('round-trips via format() and throws ThemeParseException on missing slots', () {
+      final formatted = GhosttyThemeParser.format(
+        TerminalColorTheme.termuiDark,
+      );
+      final reparsed = GhosttyThemeParser.parse(
+        formatted,
+        id: TerminalColorTheme.termuiDark.id,
+        name: TerminalColorTheme.termuiDark.name,
+      );
+      expect(
+        reparsed.foreground,
+        equals(TerminalColorTheme.termuiDark.foreground),
+      );
+      expect(
+        reparsed.background,
+        equals(TerminalColorTheme.termuiDark.background),
+      );
+      expect(reparsed.ansi, equals(TerminalColorTheme.termuiDark.ansi));
+
+      expect(
+        () => GhosttyThemeParser.parse(
+          'background = #000000\nforeground = #ffffff\n',
+          id: 'bad',
+          name: 'Bad',
+        ),
+        throwsA(isA<ThemeParseException>()),
+      );
+    });
+
+    test('parses keys and palette slots in arbitrary jumbled order', () {
+      const jumbled = '''
+selection-background = #364a82
+foreground = #c0caf5
+palette = 15=#c0caf5
+# Mid-file comment and unknown Ghostty option
+window-padding-x = 8
+palette = 7=#a9b1d6
+background = #24283b
+palette = 0=#1d202f
+palette = 14=#7dcfff
+palette = 1=#f7768e
+cursor-text = #1d202f
+palette = 13=#bb9af7
+palette = 2=#9ece6a
+palette = 12=#7aa2f7
+palette = 3=#e0af68
+selection-foreground = #c0caf5
+palette = 11=#e0af68
+palette = 4=#7aa2f7
+palette = 10=#9ece6a
+palette = 5=#bb9af7
+cursor-color = #c0caf5
+palette = 9=#f7768e
+palette = 6=#7dcfff
+palette = 8=#414868
+''';
+      final ordered = GhosttyThemeParser.parse(
+        _sampleGhosttyDark,
+        id: 'iterm2:tokyonight_storm',
+        name: 'TokyoNight Storm',
+      );
+      final parsed = GhosttyThemeParser.parse(
+        jumbled,
+        id: 'iterm2:tokyonight_storm',
+        name: 'TokyoNight Storm',
+      );
+      expect(parsed.foreground, equals(ordered.foreground));
+      expect(parsed.background, equals(ordered.background));
+      expect(parsed.cursorColor, equals(ordered.cursorColor));
+      expect(parsed.cursorTextColor, equals(ordered.cursorTextColor));
+      expect(parsed.selectionBackground, equals(ordered.selectionBackground));
+      expect(parsed.selectionForeground, equals(ordered.selectionForeground));
+      expect(parsed.ansi, equals(ordered.ansi));
+    });
+
+    test('property: format/parse round-trips across random themes and line permutations (fixed seed)', () {
+      const seed = 0x5EED1234;
+      final rng = math.Random(seed);
+      Color randomColor() =>
+          Color(rng.nextInt(256), rng.nextInt(256), rng.nextInt(256));
+
+      for (var trial = 0; trial < 50; trial++) {
+        final bg = randomColor();
+        final theme = TerminalColorTheme(
+          id: 'user:prop_$trial',
+          name: 'Prop $trial',
+          brightness: TerminalContrast.inferBrightness(bg),
+          foreground: randomColor(),
+          background: bg,
+          cursorColor: randomColor(),
+          cursorTextColor: randomColor(),
+          selectionBackground: randomColor(),
+          selectionForeground: rng.nextBool() ? randomColor() : null,
+          ansi: [for (var i = 0; i < 16; i++) randomColor()],
+        );
+
+        final lines = GhosttyThemeParser.format(theme).trimRight().split('\n')
+          ..shuffle(rng);
+        final reparsed = GhosttyThemeParser.parse(
+          lines.join('\n'),
+          id: theme.id,
+          name: theme.name,
+        );
+        final reason = 'Failed at seed=$seed trial=$trial';
+        expect(reparsed.brightness, equals(theme.brightness), reason: reason);
+        expect(reparsed.foreground, equals(theme.foreground), reason: reason);
+        expect(reparsed.background, equals(theme.background), reason: reason);
+        expect(reparsed.cursorColor, equals(theme.cursorColor), reason: reason);
+        expect(
+          reparsed.cursorTextColor,
+          equals(theme.cursorTextColor),
+          reason: reason,
+        );
+        expect(
+          reparsed.selectionBackground,
+          equals(theme.selectionBackground),
+          reason: reason,
+        );
+        expect(
+          reparsed.selectionForeground,
+          equals(theme.selectionForeground),
+          reason: reason,
+        );
+        expect(reparsed.ansi, equals(theme.ansi), reason: reason);
+      }
+    });
+  });
+
+  group('Slug normalization, OKLab classification, and bundle parsing', () {
+    test('preserves + suffixes to avoid Penumbra Dark / + / ++ collisions', () {
+      expect(normalizeThemeSlug('Penumbra Dark'), equals('penumbra_dark'));
+      expect(
+        normalizeThemeSlug('Penumbra Dark+'),
+        equals('penumbra_dark_plus'),
+      );
+      expect(
+        normalizeThemeSlug('Penumbra Dark++'),
+        equals('penumbra_dark_plus_plus'),
+      );
+    });
+
+    test('classifies termui_dark as neutral and ranks OKLab similarity', () {
+      final darkSig = ThemeOklabSignature.fromTheme(
+        TerminalColorTheme.termuiDark,
+      );
+      expect(
+        classifyVisualGroup(TerminalColorTheme.termuiDark, darkSig),
+        equals(ThemeVisualGroup.neutral),
+      );
+      final lightSig = ThemeOklabSignature.fromTheme(
+        TerminalColorTheme.termuiLight,
+      );
+      expect(oklabDistanceSquared(darkSig, darkSig), equals(0.0));
+      expect(oklabDistanceSquared(darkSig, lightSig), greaterThan(0.5));
+    });
+
+    test('property: oklabDistanceSquared is non-negative, symmetric, and zero on identity (fixed seed)', () {
+      const seed = 0x0C1AB001;
+      final rng = math.Random(seed);
+      ThemeOklabSignature randomSig() => ThemeOklabSignature(
+        bgL: rng.nextDouble(),
+        bgA: (rng.nextDouble() - 0.5) * 0.6,
+        bgB: (rng.nextDouble() - 0.5) * 0.6,
+        accentA: (rng.nextDouble() - 0.5) * 0.6,
+        accentB: (rng.nextDouble() - 0.5) * 0.6,
+      );
+
+      for (var trial = 0; trial < 100; trial++) {
+        final a = randomSig();
+        final b = randomSig();
+        final reason = 'Failed at seed=$seed trial=$trial';
+        expect(oklabDistanceSquared(a, a), equals(0.0), reason: reason);
+        final ab = oklabDistanceSquared(a, b);
+        final ba = oklabDistanceSquared(b, a);
+        expect(ab, greaterThanOrEqualTo(0.0), reason: reason);
+        expect(ab, closeTo(ba, 1e-12), reason: reason);
+        if (a != b) {
+          expect(ab, greaterThan(0.0), reason: reason);
+        }
+      }
+    });
+
+    test('property: normalizeThemeSlug emits safe idempotent ASCII slugs (fixed seed)', () {
+      const seed = 0x51065106;
+      final rng = math.Random(seed);
+      const alphabet =
+          'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
+          ' +-_./:!@#()é日本語';
+      final validSlug = RegExp(r'^[a-z0-9]+(?:_[a-z0-9]+)*$');
+
+      for (var trial = 0; trial < 100; trial++) {
+        final length = rng.nextInt(32);
+        final input = String.fromCharCodes([
+          for (var i = 0; i < length; i++)
+            alphabet.codeUnitAt(rng.nextInt(alphabet.length)),
+        ]);
+        final slug = normalizeThemeSlug(input);
+        final reason = 'Failed at seed=$seed trial=$trial input="$input"';
+        expect(validSlug.hasMatch(slug), isTrue, reason: reason);
+        expect(normalizeThemeSlug(slug), equals(slug), reason: reason);
+      }
+    });
+
+    test(
+      'parseThemeBundleJson enforces user:<slug> on outer and inner theme IDs',
+      () {
+        final storm = GhosttyThemeParser.parse(
+          _sampleGhosttyDark,
+          id: 'iterm2:tokyonight_storm',
+          name: 'TokyoNight Storm',
+        );
+        final day = GhosttyThemeParser.parse(
+          _sampleGhosttyLight,
+          id: 'iterm2:tokyonight_day',
+          name: 'TokyoNight Day',
+        );
+        final rawBundle =
+            '''
+{
+  "schemaVersion": 1,
+  "themes": [
+    {
+      "id": "iterm2:tokyonight_storm",
+      "name": "TokyoNight Storm",
+      "pairedThemeId": "iterm2:tokyonight_day",
+      "theme": ${jsonEncode(storm.toJson())}
+    },
+    {
+      "id": "iterm2:tokyonight_day",
+      "name": "TokyoNight Day",
+      "pairedThemeId": "iterm2:nonexistent",
+      "theme": ${jsonEncode(day.toJson())}
+    }
+  ]
+}''';
+        final parsed = parseThemeBundleJson(
+          rawBundle,
+          source: FtermThemeSource.user,
+          enforceUserNamespace: true,
+        );
+        expect(parsed.entries, hasLength(2));
+        expect(parsed.entries[0].id, equals('user:tokyonight_storm'));
+        expect(parsed.entries[0].theme.id, equals('user:tokyonight_storm'));
+        expect(parsed.entries[0].pairedThemeId, equals('user:tokyonight_day'));
+        expect(parsed.entries[1].id, equals('user:tokyonight_day'));
+        expect(parsed.entries[1].pairedThemeId, isNull);
+      },
+    );
+
+    test('parseThemeBundleJson skips duplicate IDs without corrupting pairedThemeId mapping', () {
+      final storm = GhosttyThemeParser.parse(
+        _sampleGhosttyDark,
+        id: 'iterm2:tokyonight_storm',
+        name: 'TokyoNight Storm',
+      );
+      final day = GhosttyThemeParser.parse(
+        _sampleGhosttyLight,
+        id: 'iterm2:tokyonight_day',
+        name: 'TokyoNight Day',
+      );
+      // Second "tokyonight_storm" entry carries inner theme.id = "iterm2:tokyonight_day".
+      // Because it is a skipped duplicate, it must NOT overwrite the valid mapping
+      // for "iterm2:tokyonight_day" -> "user:tokyonight_day".
+      final rawBundle = jsonEncode(<String, Object?>{
+        'schemaVersion': 1,
+        'themes': <Object?>[
+          <String, Object?>{
+            'id': 'iterm2:tokyonight_storm',
+            'name': 'TokyoNight Storm',
+            'pairedThemeId': 'iterm2:tokyonight_day',
+            'theme': storm.toJson(),
+          },
+          <String, Object?>{
+            'id': 'iterm2:tokyonight_day',
+            'name': 'TokyoNight Day',
+            'theme': day.toJson(),
+          },
+          <String, Object?>{
+            'id': 'iterm2:tokyonight_storm',
+            'name': 'TokyoNight Storm Duplicate',
+            'theme': day.toJson(),
+          },
+        ],
+      });
+      final parsed = parseThemeBundleJson(
+        rawBundle,
+        source: FtermThemeSource.user,
+        enforceUserNamespace: true,
+      );
+      expect(parsed.entries, hasLength(2));
+      expect(parsed.warnings, hasLength(1));
+      expect(parsed.entries[0].pairedThemeId, equals('user:tokyonight_day'));
+    });
+
+    test('ThemeOklabSignature.bgHueDegrees stays strictly in [0, 360) for tiny negative bgB', () {
+      const tinyNeg = ThemeOklabSignature(
+        bgL: 0.5,
+        bgA: 0.1,
+        bgB: -1e-18,
+        accentA: 0.0,
+        accentB: 0.0,
+      );
+      expect(tinyNeg.bgHueDegrees, equals(0.0));
+      expect(tinyNeg.bgHueDegrees, lessThan(360.0));
+    });
+  });
+
+  group('sync_iterm2_themes tool', () {
+    test('curated compile is idempotent and rejects non-permissive licenses and same-brightness pairs', () {
+      final tempDir = Directory.systemTemp.createTempSync('sync_themes_test_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+
+      Directory(p.join(tempDir.path, 'ghostty')).createSync(recursive: true);
+      File(p.join(tempDir.path, 'ghostty', 'Storm'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      File(p.join(tempDir.path, 'ghostty', 'Day'))
+          .writeAsStringSync(_sampleGhosttyLight);
+      File(p.join(tempDir.path, 'ghostty', 'BadLic'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      File(p.join(tempDir.path, 'licenses.yml')).writeAsStringSync('''
+Storm:
+  license: MIT OR Apache-2.0
+  source: https://example.com/storm
+Day:
+  license: MIT
+  source: https://example.com/day
+BadLic:
+  license: CC-BY-4.0
+  source: https://example.com/ccby
+''');
+
+      final manifest = CuratedManifest(
+        upstreamCommit: 'abc123',
+        themes: const [
+          CuratedManifestEntry(name: 'Storm', pairedWith: 'Day'),
+          CuratedManifestEntry(name: 'Day', pairedWith: 'Storm'),
+        ],
+      );
+      final run1 = compileCuratedBundle(sourceDir: tempDir, manifest: manifest);
+      final run2 = compileCuratedBundle(sourceDir: tempDir, manifest: manifest);
+      expect(run1.bundleJson, equals(run2.bundleJson));
+      expect(run1.licenseText, equals(run2.licenseText));
+      expect(run1.licenseText, contains('Apache License, Version 2.0'));
+
+      // Multi-line source URLs normalize onto a single comma-separated line.
+      final multiLineLicenses = parseLicensesYaml('''
+MultiSource:
+  license: MIT
+  source: |
+    https://example.com/one
+    https://example.com/two
+''');
+      expect(
+        multiLineLicenses['MultiSource']?.source,
+        equals('https://example.com/one, https://example.com/two'),
+      );
+
+      // Disallowed license throws.
+      expect(
+        () => compileCuratedBundle(
+          sourceDir: tempDir,
+          manifest: CuratedManifest(
+            upstreamCommit: 'abc123',
+            themes: const [CuratedManifestEntry(name: 'BadLic')],
+          ),
+        ),
+        throwsFormatException,
+      );
+
+      // Same-brightness pair throws.
+      File(p.join(tempDir.path, 'ghostty', 'Storm2'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      File(p.join(tempDir.path, 'licenses.yml')).writeAsStringSync('''
+Storm:
+  license: MIT
+Storm2:
+  license: MIT
+''');
+      expect(
+        () => compileCuratedBundle(
+          sourceDir: tempDir,
+          manifest: CuratedManifest(
+            upstreamCommit: 'abc123',
+            themes: const [
+              CuratedManifestEntry(name: 'Storm', pairedWith: 'Storm2'),
+              CuratedManifestEntry(name: 'Storm2'),
+            ],
+          ),
+        ),
+        throwsFormatException,
+      );
+    });
+
+    test('parses sRGB and Display P3 .itermcolors XML and compiles --mode user bundle', () {
+      final srgbTheme = parseItermColorsXml(
+        _buildSampleItermColorsXml(useP3: false),
+        id: 'user:srgb_sample',
+        name: 'sRGB Sample',
+      );
+      final p3Theme = parseItermColorsXml(
+        _buildSampleItermColorsXml(useP3: true),
+        id: 'user:p3_sample',
+        name: 'P3 Sample',
+      );
+      expect(srgbTheme.brightness, equals(TerminalBrightness.dark));
+      expect(p3Theme.brightness, equals(TerminalBrightness.dark));
+      // Saturated red cursor (0.95, 0.3, 0.2) converts to higher sRGB red in P3.
+      expect(
+        p3Theme.cursorColor.r,
+        greaterThanOrEqualTo(srgbTheme.cursorColor.r),
+      );
+      expect(() => p3Theme.ansi[0] = Colors.red, throwsUnsupportedError);
+
+      // Non-finite NaN component throws ThemeParseException (never UnsupportedError).
+      final nanXml = _buildSampleItermColorsXml(useP3: false)
+          .replaceFirst('<real>0.1</real>', '<real>NaN</real>');
+      expect(
+        () => parseItermColorsXml(nanXml, id: 'user:nan', name: 'NaN'),
+        throwsA(isA<ThemeParseException>()),
+      );
+
+      final tempDir = Directory.systemTemp.createTempSync('user_bundle_test_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      File(p.join(tempDir.path, 'Storm.ghostty'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      File(p.join(tempDir.path, 'Custom.itermcolors'))
+          .writeAsStringSync(_buildSampleItermColorsXml(useP3: true));
+
+      final userJson = compileUserBundle(sourceDir: tempDir);
+      final parsed = parseThemeBundleJson(
+        userJson,
+        source: FtermThemeSource.user,
+        enforceUserNamespace: true,
+      );
+      expect(
+        parsed.entries.map((e) => e.id).toSet(),
+        equals({'user:storm', 'user:custom'}),
+      );
+    });
+
+    test('bundled assets/themes/curated_themes.json is valid and within size budget', () {
+      final bundleFile = File('assets/themes/curated_themes.json');
+      final licenseFile = File('assets/themes/LICENSE-iterm2-themes.txt');
+      expect(bundleFile.existsSync(), isTrue);
+      expect(licenseFile.existsSync(), isTrue);
+
+      final rawJson = bundleFile.readAsStringSync();
+      expect(rawJson.length, lessThanOrEqualTo(60 * 1024));
+      final parsed = parseThemeBundleJson(
+        rawJson,
+        source: FtermThemeSource.bundled,
+      );
+      expect(parsed.entries.length, inInclusiveRange(60, 85));
+      expect(parsed.warnings, isEmpty);
+
+      final ids = parsed.entries.map((e) => e.id).toSet();
+      expect(ids, contains('iterm2:catppuccin_mocha'));
+      expect(ids, contains('iterm2:gruvbox_dark'));
+      expect(ids, contains('iterm2:tokyonight_storm'));
+      expect(ids, contains('iterm2:penumbra_dark'));
+      expect(ids, contains('iterm2:penumbra_dark_plus'));
+      expect(ids, contains('iterm2:penumbra_dark_plus_plus'));
+    });
+  });
+}

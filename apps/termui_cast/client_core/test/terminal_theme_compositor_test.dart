@@ -144,6 +144,63 @@ void _defineThemeSettingsTests() {
       final resolved = settings.resolveActiveTheme(.dark);
       check(resolved.ansi[4]).equals(const Color(0x12, 0x34, 0x56));
     });
+
+    test(
+      'resolveActiveTheme uses injected TerminalThemeLookup and falls back safely',
+      () {
+        final customDark = TerminalColorTheme(
+          id: 'iterm2:tokyonight_storm',
+          name: 'TokyoNight Storm',
+          brightness: TerminalBrightness.dark,
+          foreground: const Color(0xC0, 0xCA, 0xF5),
+          background: const Color(0x24, 0x28, 0x3B),
+          cursorColor: const Color(0xC0, 0xCA, 0xF5),
+          cursorTextColor: const Color(0x1D, 0x20, 0x2F),
+          selectionBackground: const Color(0x36, 0x4A, 0x82),
+          selectionForeground: const Color(0xC0, 0xCA, 0xF5),
+          ansi: TerminalColorTheme.termuiDark.ansi,
+        );
+        const settings = TerminalThemeSettings(
+          appearanceMode: .dark,
+          darkThemeId: 'iterm2:tokyonight_storm',
+          lightThemeId: 'iterm2:missing_light',
+        );
+
+        // Lookup hit returns the injected external theme.
+        final hit = settings.resolveActiveTheme(
+          .dark,
+          themeLookup: (id) => id == customDark.id ? customDark : null,
+        );
+        check(hit.id).equals(customDark.id);
+        check(hit.background).equals(const Color(0x24, 0x28, 0x3B));
+
+        // Lookup miss falls back to core built-in matching platform brightness.
+        final missDark = settings.resolveActiveTheme(
+          .dark,
+          themeLookup: (_) => null,
+        );
+        check(missDark.id).equals(TerminalColorTheme.termuiDark.id);
+
+        const lightSettings = TerminalThemeSettings(
+          appearanceMode: .light,
+          lightThemeId: 'iterm2:missing_light',
+        );
+        final missLight = lightSettings.resolveActiveTheme(
+          .light,
+          themeLookup: (_) => null,
+        );
+        check(missLight.id).equals(TerminalColorTheme.termuiLight.id);
+
+        // Default lookup (omitted) still resolves TerminalColorTheme.byId.
+        const builtInSettings = TerminalThemeSettings(
+          appearanceMode: .dark,
+          darkThemeId: 'solarized_dark',
+        );
+        check(
+          builtInSettings.resolveActiveTheme(.dark).id,
+        ).equals(TerminalColorTheme.solarizedDark.id);
+      },
+    );
   });
 
   group('CastWorkspaceSettings themeSettings integration', () {

@@ -2,6 +2,9 @@ import 'dart:typed_data';
 
 import 'package:termui/termui.dart';
 
+/// Resolves a persisted theme [id] into a [TerminalColorTheme], or `null` if unknown.
+typedef TerminalThemeLookup = TerminalColorTheme? Function(String id);
+
 /// Selection of system brightness or explicit dark/light mode for terminal themes.
 enum ThemeAppearanceMode {
   /// Match the operating system brightness.
@@ -75,7 +78,12 @@ final class TerminalThemeSettings {
   });
 
   /// Resolves the active [TerminalColorTheme] for [platformBrightness] with [customOverrides] applied.
-  TerminalColorTheme resolveActiveTheme(TerminalBrightness platformBrightness) {
+  ///
+  /// Uses [themeLookup] when provided, defaulting to [TerminalColorTheme.byId].
+  TerminalColorTheme resolveActiveTheme(
+    TerminalBrightness platformBrightness, {
+    TerminalThemeLookup? themeLookup,
+  }) {
     final isDark = switch (appearanceMode) {
       .system => platformBrightness == .dark,
       .dark => true,
@@ -85,7 +93,8 @@ final class TerminalThemeSettings {
     final fallbackPreset = isDark
         ? TerminalColorTheme.termuiDark
         : TerminalColorTheme.termuiLight;
-    final preset = TerminalColorTheme.byId(themeId) ?? fallbackPreset;
+    final preset =
+        (themeLookup ?? TerminalColorTheme.byId)(themeId) ?? fallbackPreset;
     return preset.withOverrides(customOverrides);
   }
 
