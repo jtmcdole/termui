@@ -35,7 +35,9 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
   String? get themesDirectoryPath => null;
 
   @override
-  Future<ThemeUserLoadResult> loadUserThemes() async {
+  Future<ThemeUserLoadResult> loadUserThemes() async => _loadUserThemesSync();
+
+  ThemeUserLoadResult _loadUserThemesSync() {
     final String? raw;
     try {
       raw = _read(storageKey);
@@ -89,7 +91,7 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
       throw const FormatException('Theme filename must not be empty.');
     }
     final imported = _parseImportedBytes(trimmedName, bytes);
-    final existing = await _loadExistingEntriesForMutation();
+    final existing = _loadUserThemesSync().entries;
     final merged = <String, ThemeCatalogEntry>{
       for (final entry in existing) entry.id: entry,
       for (final entry in imported) entry.id: entry,
@@ -106,7 +108,7 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
 
   @override
   Future<bool> deleteUserTheme(String id) async {
-    final existing = await _loadExistingEntriesForMutation();
+    final existing = _loadUserThemesSync().entries;
     final remaining = <ThemeCatalogEntry>[
       for (final entry in existing)
         if (entry.id != id) entry,
@@ -124,11 +126,6 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
 
   @override
   void dispose() {}
-
-  Future<List<ThemeCatalogEntry>> _loadExistingEntriesForMutation() async {
-    final loaded = await loadUserThemes();
-    return loaded.entries;
-  }
 
   List<ThemeCatalogEntry> _parseImportedBytes(
     String filename,

@@ -4090,16 +4090,10 @@ final class _AutomationActiveIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bg = resolveShellChromeBackground(theme);
     final fg = Color(theme.foreground.argb);
-    final pillBg = Color.alphaBlend(
-      Color.lerp(bg, fg, 0.14)!.withValues(alpha: 0.88),
-      bg,
-    );
     final dotColor = _automationIndicatorDotColor(
       theme,
       allowPty: driver.allowPty,
-      background: pillBg,
     );
     return Tooltip(
       message: _formatAutomationIndicatorTooltip(driver),

@@ -12,8 +12,10 @@ ThemeUserStore createPlatformThemeUserStore() => WebThemeUserStore();
 /// Browser `window.localStorage`-backed [ThemeUserStore] wrapping
 /// [KeyValueThemeUserStore].
 ///
-/// Translates `QuotaExceededError` writes into [ThemeStoreQuotaException] and
-/// degrades gracefully when privacy-mode `SecurityError` blocks storage access.
+/// Delegates read error degradation (such as privacy-mode `SecurityError`) and
+/// `QuotaExceededError` translation (including `byteLength` and `maxBytes`) to
+/// [KeyValueThemeUserStore], while propagating write errors rather than
+/// silently discarding failed imports or deletes.
 final class WebThemeUserStore implements ThemeUserStore {
   late final KeyValueThemeUserStore _delegate;
 
@@ -24,8 +26,8 @@ final class WebThemeUserStore implements ThemeUserStore {
     int maxBytes = maxWebUserThemesBytes,
   }) {
     _delegate = KeyValueThemeUserStore(
-      read: _safeGetItem,
-      write: (key, value) => _safeSetItem(key, value, maxBytes: maxBytes),
+      read: (key) => web.window.localStorage.getItem(key),
+      write: (key, value) => web.window.localStorage.setItem(key, value),
       storageKey: storageKey,
       maxBytes: maxBytes,
     );
@@ -51,47 +53,4 @@ final class WebThemeUserStore implements ThemeUserStore {
 
   @override
   void dispose() => _delegate.dispose();
-
-  static String? _safeGetItem(String key) {
-    try {
-      return web.window.localStorage.getItem(key);
-    } on Object {
-      // Gracefully degrade on browser privacy-mode SecurityError or disabled
-      // storage.
-      return null;
-    }
-  }
-
-  static void _safeSetItem(String key, String value, {required int maxBytes}) {
-    try {
-      web.window.localStorage.setItem(key, value);
-    } on Object catch (error) {
-      if (_isQuotaExceededError(error)) {
-        throw ThemeStoreQuotaException(
-          'Browser localStorage quota exceeded while saving user themes.',
-          maxBytes: maxBytes,
-        );
-      }
-      if (_isSecurityError(error)) {
-        // Gracefully degrade in restricted browser privacy modes.
-        return;
-      }
-      rethrow;
-    }
-  }
-
-  static bool _isQuotaExceededError(Object error) {
-    final lower = error.toString().toLowerCase();
-    return lower.contains('quotaexceeded') ||
-        lower.contains('quota_exceeded') ||
-        lower.contains('quota exceeded') ||
-        lower.contains('ns_error_dom_quota_reached');
-  }
-
-  static bool _isSecurityError(Object error) {
-    final lower = error.toString().toLowerCase();
-    return lower.contains('securityerror') ||
-        lower.contains('security_err') ||
-        lower.contains('access is denied');
-  }
 }

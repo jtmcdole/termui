@@ -507,6 +507,18 @@ void main() {
         );
         expect(dropdown.value, equals('solarized_light'));
 
+        // Selecting a legacy-aliased preset keeps dropdown value matched.
+        await tester.tap(_k('settings-theme-preset-dropdown'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('catppuccin_mocha').last);
+        await tester.pumpAndSettle();
+
+        expect(ws.activeTerminalTheme.id, equals('iterm2:catppuccin_mocha'));
+        final catppuccinDropdown = tester.widget<DropdownButton<String>>(
+          _k('settings-theme-preset-dropdown'),
+        );
+        expect(catppuccinDropdown.value, equals('catppuccin_mocha'));
+
         await _disposeWs(tester, ws);
       },
     );

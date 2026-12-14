@@ -82,6 +82,8 @@ final class _UserThemesFailed extends _UserThemesLoadOutcome {
 /// Curated themes (`assets/themes/curated_themes.json`) and user themes
 /// ([ThemeUserStore]) are loaded on demand via [ensureLoaded].
 final class ThemeCatalogController extends ChangeNotifier {
+  static const int _maxUserWarnings = 64;
+
   static final Set<String> _coreBuiltInIdSet = Set<String>.unmodifiable(
     <String>{for (final theme in coreFtermBuiltInThemes) theme.id},
   );
@@ -107,8 +109,12 @@ final class ThemeCatalogController extends ChangeNotifier {
 
   String? _upstreamCommit;
   Future<void>? _loadFuture;
+  Future<void>? _activeUserReload;
   StreamSubscription<ThemeDirectoryChange>? _watchSubscription;
   int _userReloadSeq = 0;
+  int _appliedUserReloadSeq = 0;
+  bool _bundledLoaded = false;
+  bool _lastUserLoadOk = false;
   ThemeCatalogLoadState _loadState = const ThemeCatalogUnloaded();
   bool _disposed = false;
 
@@ -142,6 +148,21 @@ final class ThemeCatalogController extends ChangeNotifier {
   /// Whether the most recent curated or user theme load failed partially or
   /// completely.
   bool get isDegraded => _loadState is ThemeCatalogDegraded;
+
+  /// Whether the authoritative theme source for [id] has completed a clean
+  /// load.
+  ///
+  /// Core built-in IDs are always ready synchronously. `user:*` IDs reflect the
+  /// most recent user-store load or reload, and all other IDs reflect whether
+  /// the curated theme bundle loaded cleanly.
+  bool isSourceLoadedFor(String id) {
+    final canonicalId = canonicalizeThemeId(id);
+    if (isCoreBuiltInId(canonicalId)) return true;
+    if (canonicalId.startsWith('user:')) {
+      return _appliedUserReloadSeq > 0 && _lastUserLoadOk;
+    }
+    return _bundledLoaded;
+  }
 
   /// Non-fatal warnings collected while parsing curated or user theme sources.
   List<String> get warnings => _warnings;
@@ -188,14 +209,14 @@ final class ThemeCatalogController extends ChangeNotifier {
       final userOutcome = await _loadUserThemesInternal();
       if (_disposed) return;
 
+      await _awaitPendingUserReload(userSeq);
+      if (_disposed) return;
+
       final bool userOk;
       if (userSeq == _userReloadSeq) {
-        userOk = _applyUserThemesOutcome(userOutcome);
+        userOk = _applyUserThemesOutcome(userOutcome, userSeq);
       } else {
-        userOk = switch (_loadState) {
-          ThemeCatalogDegraded(:final userFailed) => !userFailed,
-          _ => true,
-        };
+        userOk = _appliedUserReloadSeq == _userReloadSeq && _lastUserLoadOk;
       }
 
       _loadState = bundledOk && userOk
@@ -215,6 +236,16 @@ final class ThemeCatalogController extends ChangeNotifier {
     }
   }
 
+  Future<void> _awaitPendingUserReload(int loadSeq) async {
+    while (!_disposed &&
+        loadSeq != _userReloadSeq &&
+        _appliedUserReloadSeq < _userReloadSeq) {
+      final pending = _activeUserReload;
+      if (pending == null) break;
+      await pending;
+    }
+  }
+
   Future<bool> _loadBundledThemes() async {
     try {
       final rawJson = await _bundleAssetLoader();
@@ -226,9 +257,11 @@ final class ThemeCatalogController extends ChangeNotifier {
       _bundledEntries = parsed.entries;
       _upstreamCommit = parsed.upstreamCommit;
       _bundledWarnings = parsed.warnings;
+      _bundledLoaded = true;
       return true;
     } on Object catch (error) {
       if (_disposed) return false;
+      _bundledLoaded = false;
       _bundledWarnings = List<String>.unmodifiable(<String>[
         'Failed to load curated themes: $error',
       ]);
@@ -248,18 +281,22 @@ final class ThemeCatalogController extends ChangeNotifier {
     }
   }
 
-  bool _applyUserThemesOutcome(_UserThemesLoadOutcome outcome) =>
-      switch (outcome) {
-        _UserThemesLoaded(:final entries, :final warnings) => () {
-          _userEntries = entries;
-          _userWarnings = warnings;
-          return true;
-        }(),
-        _UserThemesFailed(:final warning) => () {
-          _userWarnings = List<String>.unmodifiable(<String>[warning]);
-          return false;
-        }(),
-      };
+  bool _applyUserThemesOutcome(_UserThemesLoadOutcome outcome, int seq) {
+    final ok = switch (outcome) {
+      _UserThemesLoaded(:final entries, :final warnings) => () {
+        _userEntries = entries;
+        _userWarnings = warnings;
+        return true;
+      }(),
+      _UserThemesFailed(:final warning) => () {
+        _userWarnings = List<String>.unmodifiable(<String>[warning]);
+        return false;
+      }(),
+    };
+    _appliedUserReloadSeq = seq;
+    _lastUserLoadOk = ok;
+    return ok;
+  }
 
   void _ensureWatchingUserStore() {
     if (_disposed || _watchSubscription != null) return;
@@ -270,7 +307,7 @@ final class ThemeCatalogController extends ChangeNotifier {
         }
       },
       onError: (Object error) {
-        if (_disposed) return;
+        if (_disposed || _userWarnings.length >= _maxUserWarnings) return;
         _userWarnings = List<String>.unmodifiable(<String>[
           ..._userWarnings,
           'User theme watcher error: $error',
@@ -282,29 +319,41 @@ final class ThemeCatalogController extends ChangeNotifier {
   }
 
   /// Reloads user-supplied themes from [userStore] and notifies listeners.
-  Future<void> reloadUserThemes() async {
-    if (_disposed) return;
+  Future<void> reloadUserThemes() {
+    if (_disposed) return Future<void>.value();
     final seq = ++_userReloadSeq;
-    final outcome = await _loadUserThemesInternal();
-    if (_disposed || seq != _userReloadSeq) return;
-    final userOk = _applyUserThemesOutcome(outcome);
-    _loadState = switch (_loadState) {
-      ThemeCatalogLoaded() when !userOk => const ThemeCatalogDegraded(
-        bundledFailed: false,
-        userFailed: true,
-      ),
-      ThemeCatalogDegraded(:final bundledFailed)
-          when !bundledFailed && userOk =>
-        const ThemeCatalogLoaded(),
-      ThemeCatalogDegraded(:final bundledFailed) => ThemeCatalogDegraded(
-        bundledFailed: bundledFailed,
-        userFailed: !userOk,
-      ),
-      final other => other,
-    };
-    _rebuildIndex();
-    _rebuildWarnings();
-    notifyListeners();
+    final future = _runUserThemesReload(seq);
+    _activeUserReload = future;
+    return future;
+  }
+
+  Future<void> _runUserThemesReload(int seq) async {
+    try {
+      final outcome = await _loadUserThemesInternal();
+      if (_disposed || seq != _userReloadSeq) return;
+      final userOk = _applyUserThemesOutcome(outcome, seq);
+      _loadState = switch (_loadState) {
+        ThemeCatalogLoaded() when !userOk => const ThemeCatalogDegraded(
+          bundledFailed: false,
+          userFailed: true,
+        ),
+        ThemeCatalogDegraded(:final bundledFailed)
+            when !bundledFailed && userOk =>
+          const ThemeCatalogLoaded(),
+        ThemeCatalogDegraded(:final bundledFailed) => ThemeCatalogDegraded(
+          bundledFailed: bundledFailed,
+          userFailed: !userOk,
+        ),
+        final other => other,
+      };
+      _rebuildIndex();
+      _rebuildWarnings();
+      notifyListeners();
+    } finally {
+      if (_userReloadSeq == seq) {
+        _activeUserReload = null;
+      }
+    }
   }
 
   /// Imports raw UTF-8 theme bytes from [filename] into [userStore], reloads

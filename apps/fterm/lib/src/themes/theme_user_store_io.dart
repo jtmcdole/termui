@@ -169,6 +169,8 @@ final class IoThemeUserStore implements ThemeUserStore {
       return const ThemeUserLoadResult.empty();
     }
     if (dirType == FileSystemEntityType.link) {
+      _looseFileById = <String, String>{};
+      _hasScanned = false;
       return ThemeUserLoadResult(
         entries: const <ThemeCatalogEntry>[],
         warnings: <String>[
@@ -177,6 +179,8 @@ final class IoThemeUserStore implements ThemeUserStore {
       );
     }
     if (dirType != FileSystemEntityType.directory) {
+      _looseFileById = <String, String>{};
+      _hasScanned = false;
       return ThemeUserLoadResult(
         entries: const <ThemeCatalogEntry>[],
         warnings: <String>['Themes path is not a directory: ${directory.path}'],
@@ -237,9 +241,7 @@ final class IoThemeUserStore implements ThemeUserStore {
         throw StateError('ThemeUserStore has been disposed.');
       }
       await File(targetPath).writeAsBytes(bytes, flush: true);
-      if (!isJson && imported.isNotEmpty) {
-        _looseFileById[imported.first.id] = targetPath;
-      }
+      _hasScanned = false;
       return List<ThemeCatalogEntry>.unmodifiable(imported);
     });
   }
@@ -247,24 +249,56 @@ final class IoThemeUserStore implements ThemeUserStore {
   @override
   Future<bool> deleteUserTheme(String id) => _enqueue(() async {
     if (_disposed) return false;
-    if (!_hasScanned && !_looseFileById.containsKey(id)) {
-      await _loadUserThemesUnlocked();
-    }
-    if (_disposed) return false;
-    final path = _looseFileById[id];
-    if (path == null) {
-      return false;
-    }
-    final entityType = await FileSystemEntity.type(path, followLinks: false);
-    if (_disposed) return false;
-    if (entityType != FileSystemEntityType.file) {
+    final path = await _resolveDeletableLooseFile(id);
+    if (_disposed || path == null) return false;
+    try {
+      await File(path).delete();
+    } on PathNotFoundException {
       _looseFileById.remove(id);
       return false;
     }
-    await File(path).delete();
     _looseFileById.remove(id);
     return true;
   });
+
+  Future<String?> _resolveDeletableLooseFile(String id) async {
+    if (!await _isRealThemesDirectory()) return null;
+    var rescanned = false;
+    if (!_hasScanned || !_looseFileById.containsKey(id)) {
+      await _loadUserThemesUnlocked();
+      rescanned = true;
+    }
+    final path = await _verifiedLooseFilePath(id);
+    if (path != null || rescanned || _disposed) return path;
+    await _loadUserThemesUnlocked();
+    return _verifiedLooseFilePath(id);
+  }
+
+  Future<bool> _isRealThemesDirectory() async {
+    final dirType = await FileSystemEntity.type(
+      directory.path,
+      followLinks: false,
+    );
+    if (_disposed || dirType != FileSystemEntityType.directory) {
+      _looseFileById = <String, String>{};
+      _hasScanned = false;
+      return false;
+    }
+    return true;
+  }
+
+  Future<String?> _verifiedLooseFilePath(String id) async {
+    if (_disposed) return null;
+    final path = _looseFileById[id];
+    if (path == null) return null;
+    final entityType = await FileSystemEntity.type(path, followLinks: false);
+    if (_disposed) return null;
+    if (entityType != FileSystemEntityType.file) {
+      _looseFileById.remove(id);
+      return null;
+    }
+    return path;
+  }
 
   @override
   Stream<ThemeDirectoryChange> watchChanges() {
@@ -483,15 +517,23 @@ final class IoThemeUserStore implements ThemeUserStore {
     ];
   }
 
+  static final RegExp _invalidFilenameChars = RegExp(r'[<>:"|?*\x00-\x1F]');
+  static final RegExp _windowsReservedStem = RegExp(
+    r'^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$',
+    caseSensitive: false,
+  );
+
   String _validateImportFilename(String raw) {
     final trimmed = raw.trim();
+    final firstSegment = trimmed.split('.').first.trim();
     if (trimmed.isEmpty ||
         trimmed == '.' ||
         trimmed == '..' ||
         trimmed.startsWith('.') ||
         trimmed.contains('/') ||
         trimmed.contains('\\') ||
-        trimmed.contains('\x00')) {
+        _invalidFilenameChars.hasMatch(trimmed) ||
+        _windowsReservedStem.hasMatch(firstSegment)) {
       throw FormatException('Invalid theme filename: "$raw".');
     }
     if (!isSupportedUserThemeFilename(trimmed)) {
@@ -515,10 +557,12 @@ final class IoThemeUserStore implements ThemeUserStore {
   }
 
   Future<void> _ensureThemesDirectoryAsync() async {
+    if (_disposed) return;
     final dirType = await FileSystemEntity.type(
       directory.path,
       followLinks: false,
     );
+    if (_disposed) return;
     if (dirType == FileSystemEntityType.link) {
       throw FileSystemException(
         'Refusing to use symlinked themes directory.',
@@ -665,12 +709,15 @@ final class _ThemeDirectoryWatchSession {
     _pendingPaths.clear();
     final sub = _subscription;
     _subscription = null;
-    if (sub != null) {
-      await sub.cancel();
-    }
-    onClosed();
-    if (!_controller.isClosed) {
-      await _controller.close();
+    try {
+      if (sub != null) {
+        await sub.cancel();
+      }
+    } finally {
+      onClosed();
+      if (!_controller.isClosed) {
+        await _controller.close();
+      }
     }
   }
 }

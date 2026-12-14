@@ -670,6 +670,92 @@ void main() {
         expect(store.disposeCalls, equals(1));
       },
     );
+
+    test('keeps degraded state when concurrent reloadUserThemes fails during ensureLoaded and awaits in-flight reload', () async {
+      final load1 = Completer<ThemeUserLoadResult>();
+      final load2 = Completer<ThemeUserLoadResult>();
+      final load3 = Completer<ThemeUserLoadResult>();
+      final load4 = Completer<ThemeUserLoadResult>();
+      final load5 = Completer<ThemeUserLoadResult>();
+      var call = 0;
+      final store = _ManualQueueThemeUserStore(() {
+        call++;
+        return switch (call) {
+          1 => load1.future,
+          2 => load2.future,
+          3 => load3.future,
+          4 => load4.future,
+          _ => load5.future,
+        };
+      });
+      final catalog = ThemeCatalogController(
+        bundleAssetLoader: () async => defaultBundleJson,
+        userStore: store,
+      );
+      addTearDown(catalog.dispose);
+
+      // Case 1: Concurrent reloadUserThemes fails before ensureLoaded's user load finishes.
+      final ensure1 = catalog.ensureLoaded();
+      await Future<void>.delayed(Duration.zero);
+      final reload1 = catalog.reloadUserThemes();
+      load2.completeError(StateError('disk read failed'));
+      await reload1;
+      load1.complete(const ThemeUserLoadResult.empty());
+      await ensure1;
+
+      expect(
+        catalog.loadState,
+        isA<ThemeCatalogDegraded>()
+            .having((s) => s.bundledFailed, 'bundledFailed', isFalse)
+            .having((s) => s.userFailed, 'userFailed', isTrue),
+      );
+      expect(catalog.isLoaded, isFalse);
+      expect(catalog.isSourceLoadedFor('user:any'), isFalse);
+      expect(catalog.isSourceLoadedFor('iterm2:tokyonight_storm'), isTrue);
+
+      // Case 2: Retry ensureLoaded while a newer reloadUserThemes stays in flight
+      // past ensureLoaded's own user load; ensureLoaded awaits the newer reload.
+      final freshEntry = ThemeCatalogEntry.fromTheme(
+        theme: _makeTheme(
+          id: 'user:fresh_after_retry',
+          name: 'Fresh After Retry',
+          background: const tui.Color(0x18, 0x18, 0x24),
+        ),
+        source: FtermThemeSource.user,
+        canDelete: true,
+      );
+      final ensure2 = catalog.ensureLoaded();
+      await Future<void>.delayed(Duration.zero);
+      final reload2 = catalog.reloadUserThemes();
+      load3.complete(const ThemeUserLoadResult.empty());
+      await Future<void>.delayed(Duration.zero);
+      load4.complete(
+        ThemeUserLoadResult(entries: <ThemeCatalogEntry>[freshEntry]),
+      );
+      await Future.wait(<Future<void>>[ensure2, reload2]);
+
+      expect(catalog.loadState, isA<ThemeCatalogLoaded>());
+      expect(catalog.byId('user:fresh_after_retry'), isNotNull);
+      expect(catalog.isSourceLoadedFor('user:fresh_after_retry'), isTrue);
+    });
+
+    test('caps repeated user watcher errors at 64 warnings', () async {
+      final store = _FakeThemeUserStore();
+      final catalog = ThemeCatalogController(
+        bundleAssetLoader: () async => defaultBundleJson,
+        userStore: store,
+      );
+      addTearDown(catalog.dispose);
+
+      await catalog.ensureLoaded();
+      for (var i = 0; i < 80; i++) {
+        store.emitError(StateError('watcher error #$i'));
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(catalog.warnings, hasLength(64));
+      expect(catalog.warnings.first, contains('watcher error #0'));
+      expect(catalog.warnings.last, contains('watcher error #63'));
+    });
   });
 
   group('FtermPreferences theme caching & sort mode', () {
@@ -1095,6 +1181,132 @@ void main() {
         theme: tokyoLight,
         appearanceMode: ThemeAppearanceMode.light,
       );
+      expect(host.colorSchemeUpdates, equals(<tui.TerminalBrightness>[.light]));
+    });
+
+    test('evicts deleted user theme under bundled degradation and schedules load on updatePreferences cache clear', () async {
+      final userTheme = _makeTheme(
+        id: 'user:ephemeral_partial',
+        name: 'Ephemeral Partial',
+        background: const tui.Color(0x28, 0x20, 0x38),
+      );
+      final userStore = _FakeThemeUserStore(
+        entries: <ThemeCatalogEntry>[
+          ThemeCatalogEntry.fromTheme(
+            theme: userTheme,
+            source: FtermThemeSource.user,
+            canDelete: true,
+          ),
+        ],
+      );
+      final storage = _MemorySettingsStorage();
+      saveStoredSettings(
+        storage,
+        const CastWorkspaceSettings(
+          themeSettings: TerminalThemeSettings(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'user:ephemeral_partial',
+          ),
+        ),
+      );
+      saveStoredPreferences(
+        storage,
+        FtermPreferences(cachedDarkTheme: userTheme),
+      );
+      final ws = _createWorkspace(
+        storage: storage,
+        themeUserStore: userStore,
+        themeCatalogLoader: () async =>
+            throw StateError('bundled asset missing'),
+      );
+      addTearDown(ws.dispose);
+
+      await ws.themeCatalog.ensureLoaded();
+      expect(ws.themeCatalog.isDegraded, isTrue);
+      expect(ws.activeTerminalTheme.id, equals('user:ephemeral_partial'));
+      expect(ws.isPersistedThemeMissing('iterm2:tokyonight_storm'), isFalse);
+
+      // Deleting user theme while bundled catalog is degraded must evict cache.
+      expect(
+        await ws.themeCatalog.deleteUserTheme('user:ephemeral_partial'),
+        isTrue,
+      );
+      expect(ws.activeTerminalTheme.id, equals('termui_dark'));
+      expect(ws.preferences.cachedDarkTheme, isNull);
+      expect(ws.isPersistedThemeMissing('user:ephemeral_partial'), isTrue);
+
+      // Clearing a cached iterm2 snapshot via updatePreferences schedules catalog load.
+      final storage2 = _MemorySettingsStorage();
+      saveStoredSettings(
+        storage2,
+        const CastWorkspaceSettings(
+          themeSettings: TerminalThemeSettings(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'iterm2:tokyonight_storm',
+          ),
+        ),
+      );
+      saveStoredPreferences(
+        storage2,
+        FtermPreferences(cachedDarkTheme: tokyoDark),
+      );
+      var assetLoads = 0;
+      final ws2 = _createWorkspace(
+        storage: storage2,
+        themeCatalogLoader: () async {
+          assetLoads++;
+          return defaultBundleJson;
+        },
+      );
+      addTearDown(ws2.dispose);
+      expect(assetLoads, equals(0));
+
+      ws2.updatePreferences(
+        ws2.preferences.copyWith(clearCachedDarkTheme: true),
+      );
+      await ws2.themeCatalog.ensureLoaded();
+      expect(assetLoads, equals(1));
+      expect(ws2.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+      expect(
+        ws2.preferences.cachedDarkTheme?.id,
+        equals('iterm2:tokyonight_storm'),
+      );
+    });
+
+    test('rollbackThemePreview emits DEC 2031 when OS brightness flipped during preview in system mode', () async {
+      final storage = _MemorySettingsStorage();
+      saveStoredSettings(
+        storage,
+        const CastWorkspaceSettings(
+          themeSettings: TerminalThemeSettings(
+            appearanceMode: ThemeAppearanceMode.system,
+            darkThemeId: 'termui_dark',
+            lightThemeId: 'termui_light',
+          ),
+        ),
+      );
+      final driver = _RecordingLocalHostDriver();
+      final ws = _createWorkspace(
+        storage: storage,
+        localHostDriver: driver,
+        themeCatalogLoader: () async => defaultBundleJson,
+      );
+      addTearDown(ws.dispose);
+
+      await ws.openLocalShellTab();
+      final host = driver.hosts.single;
+      host.colorSchemeUpdates.clear();
+
+      ws.previewTheme(tokyoLight);
+      expect(host.colorSchemeUpdates, isEmpty);
+
+      // OS brightness changes from dark -> light while preview is active.
+      ws.setPlatformBrightness(tui.TerminalBrightness.light);
+      expect(host.colorSchemeUpdates, isEmpty);
+
+      // Rollback restores persisted light theme and notifies DEC 2031 clients.
+      ws.rollbackThemePreview();
+      expect(ws.activeTerminalTheme.id, equals('termui_light'));
       expect(host.colorSchemeUpdates, equals(<tui.TerminalBrightness>[.light]));
     });
   });

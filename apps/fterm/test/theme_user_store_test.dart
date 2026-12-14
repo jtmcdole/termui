@@ -468,11 +468,6 @@ void _defineIoThemeUserStoreTests() {
       final looseFile = File(p.join(themesDir.path, 'Lazy.ghostty'));
       await looseFile.writeAsString(_ghosttyPayload(background: '#202020'));
 
-      final externalTarget = File(p.join(themesDir.path, '.external'));
-      await externalTarget.writeAsString('secret');
-      final symlinkPath = p.join(themesDir.path, 'Linked.ghostty');
-      await Link(symlinkPath).create(externalTarget.path);
-
       final store = IoThemeUserStore(directory: themesDir);
       addTearDown(store.dispose);
 
@@ -480,14 +475,97 @@ void _defineIoThemeUserStoreTests() {
       expect(await store.deleteUserTheme('user:lazy'), isTrue);
       expect(await looseFile.exists(), isFalse);
 
-      // importThemeBytes refuses to overwrite a symlink target.
-      await expectLater(
-        store.importThemeBytes(
-          'Linked.ghostty',
-          _utf8Bytes(_ghosttyPayload(background: '#111111')),
-        ),
-        throwsA(isA<FileSystemException>()),
+      if (!Platform.isWindows) {
+        final externalTarget = File(p.join(themesDir.path, '.external'));
+        await externalTarget.writeAsString('secret');
+        final symlinkPath = p.join(themesDir.path, 'Linked.ghostty');
+        await Link(symlinkPath).create(externalTarget.path);
+        // importThemeBytes refuses to overwrite a symlink target.
+        await expectLater(
+          store.importThemeBytes(
+            'Linked.ghostty',
+            _utf8Bytes(_ghosttyPayload(background: '#111111')),
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+      }
+    });
+
+    test('deleteUserTheme refuses symlinked parent directory, respects sorted precedence, and rescans on miss', () async {
+      final themesDir = await Directory.systemTemp.createTemp(
+        'fterm_theme_store_hardening_',
       );
+      addTearDown(() async {
+        if (await themesDir.exists()) {
+          await themesDir.delete(recursive: true);
+        }
+      });
+
+      // 1. Sorted precedence: My Theme.conf wins over My Theme.ghostty even
+      // when My Theme.ghostty is imported second.
+      final confFile = File(p.join(themesDir.path, 'My Theme.conf'));
+      await confFile.writeAsString(_ghosttyPayload(background: '#111111'));
+      final store = IoThemeUserStore(directory: themesDir);
+      addTearDown(store.dispose);
+
+      await store.loadUserThemes();
+      await store.importThemeBytes(
+        'My Theme.ghostty',
+        _utf8Bytes(_ghosttyPayload(background: '#222222')),
+      );
+      expect(await store.deleteUserTheme('user:my_theme'), isTrue);
+      expect(await confFile.exists(), isFalse);
+      expect(
+        await File(p.join(themesDir.path, 'My Theme.ghostty')).exists(),
+        isTrue,
+      );
+
+      // 2. Rescans on cache miss for externally added file after initial scan.
+      final externalFile = File(p.join(themesDir.path, 'Added Later.ghostty'));
+      await externalFile.writeAsString(_ghosttyPayload(background: '#333333'));
+      expect(await store.deleteUserTheme('user:added_later'), isTrue);
+      expect(await externalFile.exists(), isFalse);
+
+      // 3. Rejects Windows reserved names and forbidden NTFS/ADS characters.
+      for (final badName in const <String>[
+        'CON.ghostty',
+        'NUL',
+        'LPT1.dark.json',
+        'foo:bar.ghostty',
+        'bad<name>.ghostty',
+      ]) {
+        await expectLater(
+          store.importThemeBytes(badName, _utf8Bytes(_ghosttyPayload())),
+          throwsFormatException,
+          reason: 'Expected "$badName" to be rejected',
+        );
+      }
+
+      // 4. Refuses to delete through a themes directory swapped to a symlink.
+      if (!Platform.isWindows) {
+        final swapRoot = await Directory.systemTemp.createTemp(
+          'fterm_theme_swap_root_',
+        );
+        addTearDown(() => swapRoot.delete(recursive: true));
+        final realSubdir = Directory(p.join(swapRoot.path, 'themes'));
+        await realSubdir.create(recursive: true);
+        final targetFile = File(p.join(realSubdir.path, 'Keep.ghostty'));
+        await targetFile.writeAsString(_ghosttyPayload());
+        final outsideDir = Directory(p.join(swapRoot.path, 'outside'));
+        await outsideDir.create(recursive: true);
+        final outsideSecret = File(p.join(outsideDir.path, 'Keep.ghostty'));
+        await outsideSecret.writeAsString('do-not-delete');
+
+        final swapStore = IoThemeUserStore(directory: realSubdir);
+        addTearDown(swapStore.dispose);
+        await swapStore.loadUserThemes();
+
+        await realSubdir.delete(recursive: true);
+        await Link(realSubdir.path).create(outsideDir.path);
+
+        expect(await swapStore.deleteUserTheme('user:keep'), isFalse);
+        expect(await outsideSecret.exists(), isTrue);
+      }
     });
 
     test(
@@ -816,5 +894,47 @@ void _defineKeyValueThemeUserStoreTests() {
         ),
       );
     });
+
+    test(
+      'preserves all concurrent imports and deletes without lost updates',
+      () async {
+        final backing = <String, String>{};
+        final store = KeyValueThemeUserStore(
+          read: (k) => backing[k],
+          write: (k, v) => backing[k] = v,
+        );
+
+        await Future.wait(<Future<Object?>>[
+          store.importThemeBytes(
+            'Alpha.ghostty',
+            _utf8Bytes(_ghosttyPayload(background: '#101010')),
+          ),
+          store.importThemeBytes(
+            'Beta.ghostty',
+            _utf8Bytes(_ghosttyPayload(background: '#202020')),
+          ),
+          store.importThemeBytes(
+            'Gamma.ghostty',
+            _utf8Bytes(_ghosttyPayload(background: '#303030')),
+          ),
+        ]);
+        final afterImports = await store.loadUserThemes();
+        expect(
+          afterImports.entries.map((e) => e.id),
+          unorderedEquals(<String>['user:alpha', 'user:beta', 'user:gamma']),
+        );
+
+        final deleted = await Future.wait(<Future<bool>>[
+          store.deleteUserTheme('user:alpha'),
+          store.deleteUserTheme('user:gamma'),
+        ]);
+        expect(deleted, equals(<bool>[true, true]));
+        final afterDeletes = await store.loadUserThemes();
+        expect(
+          afterDeletes.entries.map((e) => e.id),
+          equals(<String>['user:beta']),
+        );
+      },
+    );
   });
 }

@@ -345,6 +345,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Catalog controller managing built-in, curated, and user color themes.
   final ThemeCatalogController themeCatalog;
   bool _hasThemePreview = false;
+  tui.TerminalBrightness? _previewBaseBrightness;
   int _fontSelectionSeq = 0;
   final AutomationWindowBridge _windowBridge;
   WindowGeometry? _lastRestoredWindowGeometry;
@@ -717,7 +718,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     if (catalog.byId(canonicalId) case final entry?) {
       return entry.theme;
     }
-    if (catalog.isLoaded) return null;
+    if (catalog.isSourceLoadedFor(canonicalId)) return null;
     if (preferences.cachedDarkTheme case final cached?
         when cached.id == canonicalId) {
       return cached;
@@ -1143,14 +1144,15 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Current operating system / host brightness polarity (`dark` or `light`).
   tui.TerminalBrightness get platformBrightness => _platformBrightness;
 
-  /// Whether persisted theme [id] cannot be resolved once [themeCatalog] has
-  /// loaded cleanly.
+  /// Whether persisted theme [id] cannot be resolved once its backing source
+  /// in [themeCatalog] has loaded cleanly.
   ///
-  /// Returns `false` while [themeCatalog] is unloaded or degraded so valid
-  /// themes are never flagged as missing prematurely.
+  /// Returns `false` while that source is unloaded or degraded so valid themes
+  /// are never flagged as missing prematurely.
   bool isPersistedThemeMissing(String id) {
-    if (!themeCatalog.isLoaded) return false;
-    return themeCatalog.byId(canonicalizeThemeId(id)) == null;
+    final canonicalId = canonicalizeThemeId(id);
+    if (!themeCatalog.isSourceLoadedFor(canonicalId)) return false;
+    return themeCatalog.byId(canonicalId) == null;
   }
 
   /// Active `copyOnSelect` preference.
@@ -4314,6 +4316,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   void _onCommitCommandPalettePreview() {
     _commandPalettePreviewSnapshot = null;
     _hasThemePreview = false;
+    _previewBaseBrightness = null;
     _clearAllPaneSearchHighlights();
   }
 
@@ -4328,6 +4331,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// notifications.
   void previewTheme(tui.TerminalColorTheme theme) {
     if (_disposed) return;
+    if (!_hasThemePreview) {
+      _previewBaseBrightness = _colorResolver.theme.brightness;
+    }
     _hasThemePreview = true;
     final settings = _workspaceSettings.themeSettings;
     final previewResolver = TerminalColorResolver(
@@ -4339,11 +4345,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   /// Restores the persisted theme if a transient preview from [previewTheme]
-  /// is currently active, without emitting DEC `2031` host color-scheme
-  /// notifications.
+  /// is currently active.
+  ///
+  /// Suppresses DEC `2031` host color-scheme notifications unless the persisted
+  /// theme's brightness changed while previewing (for example via an OS
+  /// brightness flip in `system` mode).
   void rollbackThemePreview() {
     if (_disposed || !_hasThemePreview) return;
     _hasThemePreview = false;
+    final baseBrightness = _previewBaseBrightness;
+    _previewBaseBrightness = null;
     final persistedResolver = _buildColorResolver(
       _workspaceSettings.themeSettings,
       _platformBrightness,
@@ -4352,7 +4363,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     );
     _applyColorResolverInstance(
       persistedResolver,
-      notifyHostColorScheme: false,
+      notifyHostColorScheme:
+          baseBrightness != null &&
+          persistedResolver.theme.brightness != baseBrightness,
     );
     _notifyChromeChanged();
   }
@@ -4512,6 +4525,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }) {
     if (_disposed) return;
     _hasThemePreview = false;
+    _previewBaseBrightness = null;
     final canonicalId = canonicalizeThemeId(themeId);
     final current = _workspaceSettings.themeSettings;
     final nextThemeSettings = current.copyWith(
@@ -4540,6 +4554,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         _settingsSaver.savePreferences(_preferences);
       }
       _applyColorResolver();
+      _scheduleThemeCatalogLoadIfNeeded();
       _notifyChromeChanged();
       return;
     }
@@ -4564,6 +4579,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         );
     _workspaceSettings = next;
     _hasThemePreview = false;
+    _previewBaseBrightness = null;
     _syncCachedThemeSnapshots(persist: true);
     _applyColorResolver();
     _scheduleThemeCatalogLoadIfNeeded();
@@ -5531,6 +5547,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if ((cachedThemeChanged || reconciledCache) && !_hasThemePreview) {
       _applyColorResolver();
     }
+    if (cachedThemeChanged || reconciledCache) {
+      _scheduleThemeCatalogLoadIfNeeded();
+    }
     audioController
       ..setMuted(_preferences.audioMuted)
       ..setVolume(_preferences.audioVolume);
@@ -5891,6 +5910,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _lastShaderAssetError = null;
     _lastWallpaperError = null;
     _hasThemePreview = false;
+    _previewBaseBrightness = null;
     audioController
       ..setMuted(_preferences.audioMuted)
       ..setVolume(_preferences.audioVolume);
@@ -6930,7 +6950,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (themeCatalog.byId(canonicalId) case final entry?) {
       return entry.theme;
     }
-    if (!themeCatalog.isLoaded) {
+    if (!themeCatalog.isSourceLoadedFor(canonicalId)) {
       return currentCached != null && currentCached.id == canonicalId
           ? currentCached
           : null;
