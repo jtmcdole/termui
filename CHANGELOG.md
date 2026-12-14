@@ -11,6 +11,46 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - [`termui_cast_client_core` - `v0.8.0`](#termui_cast_client_core---v080)
+ - [`termui_cast_protocol` - `v0.9.0`](#termui_cast_protocol---v090)
+ - [`termui_cast_server` - `v0.7.0`](#termui_cast_server---v070)
+ - [`termui_caster_cli` - `v0.8.0`](#termui_caster_cli---v080)
+
+Packages with other changes:
+
+ - [`fterm` - `v0.12.2`](#fterm---v0122)
+
+---
+
+#### `termui_cast_client_core` - `v0.8.0`
+
+ - **BREAKING** **FEAT**(termui_cast): add v12 TLS-authenticated spawn scrollback override and dynamic cache (#660).
+
+#### `termui_cast_protocol` - `v0.9.0`
+
+ - **BREAKING** **FEAT**(termui_cast): add v12 TLS-authenticated spawn scrollback override and dynamic cache (#660).
+
+#### `termui_cast_server` - `v0.7.0`
+
+ - **BREAKING** **FEAT**(termui_cast): add v12 TLS-authenticated spawn scrollback override and dynamic cache (#660).
+
+#### `termui_caster_cli` - `v0.8.0`
+
+ - **BREAKING** **FEAT**(termui_cast): add v12 TLS-authenticated spawn scrollback override and dynamic cache (#660).
+
+#### `fterm` - `v0.12.2`
+
+ - **FEAT**(fterm): add unified scrollback length setting and CLI override (#661).
+
+
+## 2026-12-14
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - There are no breaking changes in this release.
 
 Packages with other changes:

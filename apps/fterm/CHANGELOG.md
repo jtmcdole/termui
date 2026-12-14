@@ -1,3 +1,7 @@
+## 0.12.2
+
+ - **FEAT**(fterm): add unified scrollback length setting and CLI override (#661).
+
 ## 0.12.1
 
  - **FEAT**(fterm): wire Tab Colors settings panel, tab context menu, and Command Palette.
