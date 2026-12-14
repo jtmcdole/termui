@@ -1,3 +1,7 @@
+## 0.21.1
+
+ - **FEAT**(termui_pty): support live scrollback limit resizing (#659).
+
 ## 0.21.0
 
 > Note: This release has breaking changes.
