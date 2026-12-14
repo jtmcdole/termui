@@ -1,3 +1,7 @@
+## 0.18.2
+
+ - **FEAT**(termui_pty): support live scrollback limit resizing (#659).
+
 ## 0.18.1
 
  - **FIX**(termui_pty): address PR #643 review feedback for POSIX errno retries.

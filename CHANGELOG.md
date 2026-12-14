@@ -3,6 +3,32 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-14
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`termui_flutter` - `v0.21.1`](#termui_flutter---v0211)
+ - [`termui_pty` - `v0.18.2`](#termui_pty---v0182)
+
+---
+
+#### `termui_flutter` - `v0.21.1`
+
+ - **FEAT**(termui_pty): support live scrollback limit resizing (#659).
+
+#### `termui_pty` - `v0.18.2`
+
+ - **FEAT**(termui_pty): support live scrollback limit resizing (#659).
+
+
 ## 2026-12-13
 
 ### Changes
