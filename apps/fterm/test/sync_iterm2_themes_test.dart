@@ -1,14 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/themes/ghostty_theme_parser.dart';
 import 'package:fterm/src/themes/theme_catalog_models.dart';
+import 'package:fterm/src/themes/theme_user_store.dart';
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart';
 
 import '../tool/sync_iterm2_themes.dart';
+import '../tool/sync_iterm2_themes.dart' as sync_tool show main;
 
 const String _sampleGhosttyDark = '''
 # TokyoNight Storm sample
@@ -406,7 +410,7 @@ palette = 8=#414868
         ]);
         final slug = normalizeThemeSlug(input);
         final reason = 'Failed at seed=$seed trial=$trial input="$input"';
-        expect(validSlug.hasMatch(slug), isTrue, reason: reason);
+        expect(slug, matches(validSlug), reason: reason);
         expect(normalizeThemeSlug(slug), equals(slug), reason: reason);
       }
     });
@@ -443,10 +447,7 @@ palette = 8=#414868
     }
   ]
 }''';
-        final parsed = parseThemeBundleJson(
-          rawBundle,
-          source: FtermThemeSource.user,
-        );
+        final parsed = parseThemeBundleJson(rawBundle, source: .user);
         expect(parsed.entries, hasLength(2));
         expect(parsed.entries[0].id, equals('user:tokyonight_storm'));
         expect(parsed.entries[0].theme.id, equals('user:tokyonight_storm'));
@@ -491,10 +492,7 @@ palette = 8=#414868
           },
         ],
       });
-      final parsed = parseThemeBundleJson(
-        rawBundle,
-        source: FtermThemeSource.user,
-      );
+      final parsed = parseThemeBundleJson(rawBundle, source: .user);
       expect(parsed.entries, hasLength(2));
       expect(parsed.warnings, hasLength(1));
       expect(parsed.entries[0].pairedThemeId, equals('user:tokyonight_day'));
@@ -547,10 +545,7 @@ palette = 8=#414868
         ],
       });
 
-      final parsedUser = parseThemeBundleJson(
-        rawUserBundle,
-        source: FtermThemeSource.user,
-      );
+      final parsedUser = parseThemeBundleJson(rawUserBundle, source: .user);
       expect(parsedUser.entries, hasLength(3));
       final tokyo = parsedUser.entries[0];
       expect(tokyo.id, equals('user:tokyo'));
@@ -575,20 +570,17 @@ palette = 8=#414868
             'id': 'iterm2:dark_a',
             'name': 'Dark A',
             'pairedThemeId': 'iterm2:dark_b',
-            'theme': rebuildThemeIdentity(storm, id: 'iterm2:dark_a').toJson(),
+            'theme': storm.copyWith(id: 'iterm2:dark_a').toJson(),
           },
           <String, Object?>{
             'id': 'iterm2:dark_b',
             'name': 'Dark B',
             'pairedThemeId': 'iterm2:dark_b',
-            'theme': rebuildThemeIdentity(storm, id: 'iterm2:dark_b').toJson(),
+            'theme': storm.copyWith(id: 'iterm2:dark_b').toJson(),
           },
         ],
       });
-      final parsedBundled = parseThemeBundleJson(
-        rawBundled,
-        source: FtermThemeSource.bundled,
-      );
+      final parsedBundled = parseThemeBundleJson(rawBundled, source: .bundled);
       expect(parsedBundled.entries[0].pairedThemeId, isNull);
       expect(parsedBundled.entries[1].pairedThemeId, isNull);
 
@@ -603,7 +595,7 @@ palette = 8=#414868
       });
       final capped = parseThemeBundleJson(
         noisyBundle,
-        source: FtermThemeSource.user,
+        source: .user,
         maxEntries: 1,
         maxWarnings: 3,
       );
@@ -675,6 +667,191 @@ palette = 8=#414868
       expect(tinyNeg.bgHueDegrees, equals(0.0));
       expect(tinyNeg.bgHueDegrees, lessThan(360.0));
     });
+
+    test('wire parsers, legacy aliases, built-in catalog entries, and invalid bundle roots', () {
+      expect(
+        FtermThemeSource.fromWireName('built_in'),
+        equals(FtermThemeSource.builtIn),
+      );
+      expect(
+        FtermThemeSource.fromWireName('builtIn'),
+        equals(FtermThemeSource.builtIn),
+      );
+      expect(
+        FtermThemeSource.fromWireName('bundled'),
+        equals(FtermThemeSource.bundled),
+      );
+      expect(
+        FtermThemeSource.fromWireName('user'),
+        equals(FtermThemeSource.user),
+      );
+      expect(
+        FtermThemeSource.fromWireName('unknown'),
+        equals(FtermThemeSource.bundled),
+      );
+      expect(
+        FtermThemeSource.fromWireName('unknown', fallback: .user),
+        equals(FtermThemeSource.user),
+      );
+
+      expect(
+        ThemeVisualGroup.tryFromWireName('high_contrast'),
+        equals(ThemeVisualGroup.highContrast),
+      );
+      expect(
+        ThemeVisualGroup.tryFromWireName('coolBlue'),
+        equals(ThemeVisualGroup.coolBlue),
+      );
+      expect(
+        ThemeVisualGroup.tryFromWireName('purple_violet'),
+        equals(ThemeVisualGroup.purpleViolet),
+      );
+      expect(
+        ThemeVisualGroup.tryFromWireName('greenTeal'),
+        equals(ThemeVisualGroup.greenTeal),
+      );
+      expect(
+        ThemeVisualGroup.tryFromWireName('warm_earth'),
+        equals(ThemeVisualGroup.warmEarth),
+      );
+      expect(ThemeVisualGroup.tryFromWireName('unknown'), isNull);
+
+      expect(
+        ThemeSortMode.fromWireName('visual_groups'),
+        equals(ThemeSortMode.visualGroups),
+      );
+      expect(
+        ThemeSortMode.fromWireName('visualGroups'),
+        equals(ThemeSortMode.visualGroups),
+      );
+      expect(
+        ThemeSortMode.fromWireName('similar'),
+        equals(ThemeSortMode.similar),
+      );
+      expect(
+        ThemeSortMode.fromWireName('alphabetical'),
+        equals(ThemeSortMode.alphabetical),
+      );
+      expect(
+        ThemeSortMode.fromWireName('other'),
+        equals(ThemeSortMode.visualGroups),
+      );
+
+      expect(
+        canonicalizeThemeId('catppuccin_mocha'),
+        equals('iterm2:catppuccin_mocha'),
+      );
+      expect(
+        canonicalizeThemeId('gruvbox_dark'),
+        equals('iterm2:gruvbox_dark'),
+      );
+      expect(canonicalizeThemeId('termui_dark'), equals('termui_dark'));
+
+      final sigA = ThemeOklabSignature.fromTheme(TerminalColorTheme.termuiDark);
+      final sigB = ThemeOklabSignature.fromTheme(TerminalColorTheme.termuiDark);
+      expect(sigA, equals(sigB));
+      expect(sigA.hashCode, equals(sigB.hashCode));
+
+      final builtIns = buildCoreBuiltInCatalogEntries();
+      expect(builtIns, hasLength(6));
+      expect(builtIns.first.source, equals(FtermThemeSource.builtIn));
+      expect(builtIns.first.pairedThemeId, equals('termui_light'));
+
+      expect(
+        () => parseThemeBundleJson('{invalid', source: .bundled),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('Invalid theme bundle JSON'),
+          ),
+        ),
+      );
+      expect(
+        () => parseThemeBundleJson('[]', source: .bundled),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('must be a JSON object'),
+          ),
+        ),
+      );
+      expect(
+        () => parseThemeBundleJson(
+          '{"schemaVersion":2,"themes":[]}',
+          source: .bundled,
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('Unsupported theme bundle schema'),
+          ),
+        ),
+      );
+      expect(
+        () => parseThemeBundleJson('{"schemaVersion":1}', source: .bundled),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('missing "themes" array'),
+          ),
+        ),
+      );
+
+      final badThemeEntry = parseThemeBundleJson(
+        jsonEncode(<String, Object?>{
+          'schemaVersion': 1,
+          'themes': <Object?>[
+            <String, Object?>{'id': 'bad', 'theme': 'not-a-theme'},
+          ],
+        }),
+        source: .bundled,
+      );
+      expect(badThemeEntry.entries, isEmpty);
+      expect(badThemeEntry.warnings, hasLength(1));
+      expect(badThemeEntry.warnings.single, contains('invalid "theme" object'));
+    });
+
+    test('ThemeUserStore contract and NoopThemeUserStore basics', () async {
+      final fixedUtc = DateTime.utc(2026, 4, 1, 12);
+      final change = withClock(
+        Clock.fixed(fixedUtc),
+        () => ThemeDirectoryChange(paths: ['a.ghostty']),
+      );
+      expect(change.timestamp, equals(fixedUtc));
+      expect(() => change.paths.add('b'), throwsUnsupportedError);
+
+      const quota = ThemeStoreQuotaException(
+        'too big',
+        byteLength: 20,
+        maxBytes: 10,
+      );
+      expect(quota.byteLength, equals(20));
+      expect(quota.maxBytes, equals(10));
+      expect(quota.toString(), equals('ThemeStoreQuotaException: too big'));
+
+      final loadResult = ThemeUserLoadResult(
+        entries: buildCoreBuiltInCatalogEntries(),
+        warnings: ['warn'],
+      );
+      expect(loadResult.entries, hasLength(6));
+      expect(loadResult.warnings, equals(['warn']));
+      expect(() => loadResult.warnings.add('more'), throwsUnsupportedError);
+
+      expect(maxUserThemeEntries, equals(2000));
+
+      final store = createPlatformThemeUserStore();
+      expect(store, isA<NoopThemeUserStore>());
+      expect(store.themesDirectoryPath, isNull);
+      expect((await store.loadUserThemes()).entries, isEmpty);
+      expect(await store.importThemeBytes('a.ghostty', Uint8List(0)), isEmpty);
+      expect(await store.deleteUserTheme('user:x'), isFalse);
+      expect(await store.watchChanges().isEmpty, isTrue);
+      store.dispose();
+    });
   });
 
   group('sync_iterm2_themes tool', () {
@@ -728,10 +905,16 @@ BadLic:
           manifest: manifest,
           upstreamCommitOverride: '   ',
         ),
-        throwsFormatException,
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('--upstream-commit must not be empty'),
+          ),
+        ),
       );
 
-      // Path traversal names, slug collisions, and symlinks are rejected.
+      // Path traversal names and slug collisions are rejected before license lookup.
       expect(
         () => compileCuratedBundle(
           sourceDir: tempDir,
@@ -740,7 +923,13 @@ BadLic:
             themes: const [CuratedManifestEntry(name: '../escape')],
           ),
         ),
-        throwsFormatException,
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('Invalid theme filename'),
+          ),
+        ),
       );
       expect(
         () => compileCuratedBundle(
@@ -753,7 +942,13 @@ BadLic:
             ],
           ),
         ),
-        throwsFormatException,
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('Slug collision'),
+          ),
+        ),
       );
 
       // Supplementary BSD/ISC/Zlib license texts are emitted when referenced.
@@ -794,19 +989,10 @@ ZlibTheme:
       );
       expect(multiLic.licenseText, contains('BSD 2-Clause License'));
       expect(multiLic.licenseText, contains('BSD 3-Clause License'));
+      expect(multiLic.licenseText, isNot(contains('Google LLC')));
+      expect(multiLic.licenseText, contains('the copyright holder'));
       expect(multiLic.licenseText, contains('ISC License'));
       expect(multiLic.licenseText, contains('zlib License'));
-
-      if (!Platform.isWindows) {
-        final secretFile = File(p.join(tempDir.path, 'secret.txt'))
-          ..writeAsStringSync('SECRET');
-        Link(p.join(tempDir.path, 'LICENSE')).createSync(secretFile.path);
-        expect(
-          () => compileCuratedBundle(sourceDir: tempDir, manifest: manifest),
-          throwsFormatException,
-        );
-        Link(p.join(tempDir.path, 'LICENSE')).deleteSync();
-      }
 
       // Multi-line source URLs normalize onto a single comma-separated line.
       final multiLineLicenses = parseLicensesYaml('''
@@ -830,7 +1016,13 @@ MultiSource:
             themes: const [CuratedManifestEntry(name: 'BadLic')],
           ),
         ),
-        throwsFormatException,
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('disallowed license'),
+          ),
+        ),
       );
 
       // Same-brightness pair throws.
@@ -853,7 +1045,56 @@ Storm2:
             ],
           ),
         ),
-        throwsFormatException,
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('cannot pair with same-brightness'),
+          ),
+        ),
+      );
+    });
+
+    test('curated compile rejects symlinked upstream LICENSE', () {
+      final tempDir = Directory.systemTemp.createTempSync('sync_symlink_test_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+
+      Directory(p.join(tempDir.path, 'ghostty')).createSync(recursive: true);
+      File(p.join(tempDir.path, 'ghostty', 'Storm'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      File(p.join(tempDir.path, 'licenses.yml')).writeAsStringSync('''
+Storm:
+  license: MIT
+''');
+      final secretFile = File(p.join(tempDir.path, 'secret.txt'))
+        ..writeAsStringSync('SECRET');
+      try {
+        Link(p.join(tempDir.path, 'LICENSE')).createSync(secretFile.path);
+      } on FileSystemException catch (error) {
+        if (Platform.isWindows) {
+          markTestSkipped(
+            'Symlink creation requires elevated privileges on Windows: $error',
+          );
+          return;
+        }
+        rethrow;
+      }
+
+      expect(
+        () => compileCuratedBundle(
+          sourceDir: tempDir,
+          manifest: CuratedManifest(
+            upstreamCommit: 'abc123',
+            themes: const [CuratedManifestEntry(name: 'Storm')],
+          ),
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('non-regular upstream LICENSE'),
+          ),
+        ),
       );
     });
 
@@ -913,20 +1154,187 @@ Storm2:
           .writeAsStringSync('a' * (300 * 1024));
 
       final userJson = compileUserBundle(sourceDir: tempDir);
+      final parsed = parseThemeBundleJson(userJson, source: .user);
+      expect({
+        for (final e in parsed.entries) e.id,
+      }, equals({'user:storm', 'user:custom'}));
+    });
+
+    test(
+      'compileUserBundle trims whitespace-only and padded filename stems',
+      () {
+        final tempDir = Directory.systemTemp.createTempSync('user_ws_stem_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+
+        File(p.join(tempDir.path, ' .ghostty'))
+            .writeAsStringSync(_sampleGhosttyDark);
+        File(p.join(tempDir.path, '  My Theme  .ghostty'))
+            .writeAsStringSync(_sampleGhosttyLight);
+
+        final bundleJson = compileUserBundle(sourceDir: tempDir);
+        final parsed = parseThemeBundleJson(bundleJson, source: .user);
+        expect(parsed.warnings, isEmpty);
+        expect(parsed.entries, hasLength(2));
+        expect(
+          {for (final e in parsed.entries) e.id: e.name},
+          equals(<String, String>{
+            'user:theme': 'theme',
+            'user:my_theme': 'My Theme',
+          }),
+        );
+      },
+    );
+
+    test('CLI validates flags, rejects unknown or positional args, and compiles bundles', () async {
+      final prevExitCode = exitCode;
+      addTearDown(() => exitCode = prevExitCode);
+
+      final tempDir = Directory.systemTemp.createTempSync('sync_cli_test_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      Directory(p.join(tempDir.path, 'ghostty')).createSync(recursive: true);
+      File(p.join(tempDir.path, 'ghostty', 'Storm'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      File(p.join(tempDir.path, 'licenses.yml')).writeAsStringSync('''
+Storm:
+  license: MIT
+''');
+      final manifestPath = p.join(tempDir.path, 'manifest.json');
+      File(manifestPath).writeAsStringSync(
+        jsonEncode(<String, Object?>{
+          'upstreamCommit': 'manifest_sha',
+          'themes': const [
+            <String, Object?>{'name': 'Storm'},
+          ],
+        }),
+      );
+      final outPath = p.join(tempDir.path, 'out', 'curated.json');
+      final licPath = p.join(tempDir.path, 'out', 'LICENSE.txt');
+
+      // Unknown flags and stray positional args exit 2 without writing files.
+      exitCode = 0;
+      await sync_tool.main([
+        '--mode',
+        'curated',
+        '--source-dir',
+        tempDir.path,
+        '--manifest',
+        manifestPath,
+        '--output',
+        outPath,
+        '--license-output',
+        licPath,
+        '--totally-unknown-flag',
+        'ignored',
+      ]);
+      expect(exitCode, equals(2));
+      expect(File(outPath).existsSync(), isFalse);
+
+      // Dangling --upstream-commit followed by another flag or positional arg exits 2.
+      exitCode = 0;
+      await sync_tool.main([
+        '--mode',
+        'curated',
+        '--source-dir',
+        tempDir.path,
+        '--manifest',
+        manifestPath,
+        '--output',
+        outPath,
+        '--license-output',
+        licPath,
+        '--upstream-commit',
+        '--help',
+      ]);
+      expect(exitCode, equals(2));
+      expect(File(outPath).existsSync(), isFalse);
+
+      // Stray positional argument exits 2.
+      exitCode = 0;
+      await sync_tool.main([
+        '--mode',
+        'curated',
+        '--source-dir',
+        tempDir.path,
+        '--manifest',
+        manifestPath,
+        '--output',
+        outPath,
+        '--license-output',
+        licPath,
+        'stray-positional',
+      ]);
+      expect(exitCode, equals(2));
+      expect(File(outPath).existsSync(), isFalse);
+
+      // Help exits 0.
+      exitCode = 0;
+      await sync_tool.main(['--help']);
+      expect(exitCode, equals(0));
+
+      // Valid curated CLI run writes bundle with --upstream-commit override.
+      exitCode = 0;
+      await sync_tool.main([
+        '--mode',
+        'curated',
+        '--source-dir',
+        tempDir.path,
+        '--manifest',
+        manifestPath,
+        '--output',
+        outPath,
+        '--license-output',
+        licPath,
+        '--upstream-commit',
+        'override_sha',
+      ]);
+      expect(exitCode, equals(0));
       final parsed = parseThemeBundleJson(
-        userJson,
-        source: FtermThemeSource.user,
+        File(outPath).readAsStringSync(),
+        source: .bundled,
       );
-      expect(
-        parsed.entries.map((e) => e.id).toSet(),
-        equals({'user:storm', 'user:custom'}),
+      expect(parsed.upstreamCommit, equals('override_sha'));
+      expect(parsed.entries, hasLength(1));
+      expect(File(licPath).existsSync(), isTrue);
+
+      // --mode user requires --output and writes user bundle when provided.
+      final userDir = Directory(p.join(tempDir.path, 'user_themes'))
+        ..createSync();
+      File(p.join(userDir.path, 'Storm.ghostty'))
+          .writeAsStringSync(_sampleGhosttyDark);
+
+      exitCode = 0;
+      await sync_tool.main(['--mode', 'user', '--source-dir', userDir.path]);
+      expect(exitCode, equals(2));
+
+      final userOutPath = p.join(tempDir.path, 'out', 'user.json');
+      exitCode = 0;
+      await sync_tool.main([
+        '--mode',
+        'user',
+        '--source-dir',
+        userDir.path,
+        '--output',
+        userOutPath,
+      ]);
+      expect(exitCode, equals(0));
+      final parsedUser = parseThemeBundleJson(
+        File(userOutPath).readAsStringSync(),
+        source: .user,
       );
+      expect(parsedUser.entries, hasLength(1));
     });
 
     test('bundled assets/themes/curated_themes.json matches manifest and full license text', () {
-      final manifestFile = File('tool/curated_iterm2_themes.json');
-      final bundleFile = File('assets/themes/curated_themes.json');
-      final licenseFile = File('assets/themes/LICENSE-iterm2-themes.txt');
+      final ftermRoot = _locateFtermRoot();
+      final manifestFile = File(
+        p.join(ftermRoot, 'tool', 'curated_iterm2_themes.json'),
+      );
+      final bundleFile = File(
+        p.join(ftermRoot, 'assets', 'themes', 'curated_themes.json'),
+      );
+      final licenseFile = File(
+        p.join(ftermRoot, 'assets', 'themes', 'LICENSE-iterm2-themes.txt'),
+      );
       expect(manifestFile.existsSync(), isTrue);
       expect(bundleFile.existsSync(), isTrue);
       expect(licenseFile.existsSync(), isTrue);
@@ -940,10 +1348,7 @@ Storm2:
 
       final rawJson = bundleFile.readAsStringSync();
       expect(rawJson.length, lessThanOrEqualTo(60 * 1024));
-      final parsed = parseThemeBundleJson(
-        rawJson,
-        source: FtermThemeSource.bundled,
-      );
+      final parsed = parseThemeBundleJson(rawJson, source: .bundled);
       expect(parsed.upstreamCommit, equals(manifest.upstreamCommit));
       expect(parsed.entries.length, equals(manifest.themes.length));
       expect(parsed.warnings, isEmpty);
@@ -957,7 +1362,7 @@ Storm2:
       );
       expect(licenseText, contains('END OF TERMS AND CONDITIONS'));
 
-      final ids = parsed.entries.map((e) => e.id).toSet();
+      final ids = {for (final e in parsed.entries) e.id};
       expect(ids, contains('iterm2:catppuccin_mocha'));
       expect(ids, contains('iterm2:gruvbox_dark'));
       expect(ids, contains('iterm2:tokyonight_storm'));
@@ -966,4 +1371,17 @@ Storm2:
       expect(ids, contains('iterm2:penumbra_dark_plus_plus'));
     });
   });
+}
+
+String _locateFtermRoot() {
+  for (final candidate in [
+    File('pubspec.yaml'),
+    File(p.join('apps', 'fterm', 'pubspec.yaml')),
+  ]) {
+    if (candidate.existsSync() &&
+        candidate.readAsStringSync().contains('name: fterm')) {
+      return candidate.parent.path;
+    }
+  }
+  throw StateError('Unable to locate apps/fterm/pubspec.yaml');
 }

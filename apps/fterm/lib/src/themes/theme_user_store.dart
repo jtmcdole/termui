@@ -9,6 +9,8 @@ import 'theme_user_store_stub.dart'
     if (dart.library.io) 'theme_user_store_io.dart'
     as impl;
 
+export 'theme_catalog_models.dart' show maxUserThemeEntries;
+
 /// Maximum permitted byte size for a single loose Ghostty-format theme file
 /// (`16 KiB`).
 const int maxLooseThemeBytes = 16 * 1024;
@@ -19,10 +21,6 @@ const int maxLooseThemeFiles = 256;
 
 /// Maximum permitted byte size for a single user JSON theme bundle (`2 MiB`).
 const int maxThemeBundleBytes = 2 * 1024 * 1024;
-
-/// Maximum total number of user-supplied theme entries loaded across all loose
-/// files and bundles.
-const int maxUserThemeEntries = 2000;
 
 /// Maximum UTF-8 byte budget for persisted Web `localStorage` user themes
 /// (`256 KiB`).

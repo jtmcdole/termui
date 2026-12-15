@@ -151,7 +151,7 @@ void _defineThemeSettingsTests() {
         final customDark = TerminalColorTheme(
           id: 'iterm2:tokyonight_storm',
           name: 'TokyoNight Storm',
-          brightness: TerminalBrightness.dark,
+          brightness: .dark,
           foreground: const Color(0xC0, 0xCA, 0xF5),
           background: const Color(0x24, 0x28, 0x3B),
           cursorColor: const Color(0xC0, 0xCA, 0xF5),

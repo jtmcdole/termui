@@ -615,6 +615,42 @@ final class TerminalColorTheme {
     );
   }
 
+  /// Returns a copy of this theme with the provided fields replaced.
+  ///
+  /// Pass [clearSelectionForeground] as `true` to clear [selectionForeground]
+  /// to `null`. When [ansi] is supplied it must contain exactly 16 colors.
+  TerminalColorTheme copyWith({
+    String? id,
+    String? name,
+    TerminalBrightness? brightness,
+    Color? foreground,
+    Color? background,
+    Color? cursorColor,
+    Color? cursorTextColor,
+    Color? selectionBackground,
+    Color? selectionForeground,
+    bool clearSelectionForeground = false,
+    List<Color>? ansi,
+  }) {
+    if (ansi != null && ansi.length != 16) {
+      throw RangeError.value(ansi.length, 'ansi', 'must have length 16');
+    }
+    return TerminalColorTheme(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      brightness: brightness ?? this.brightness,
+      foreground: foreground ?? this.foreground,
+      background: background ?? this.background,
+      cursorColor: cursorColor ?? this.cursorColor,
+      cursorTextColor: cursorTextColor ?? this.cursorTextColor,
+      selectionBackground: selectionBackground ?? this.selectionBackground,
+      selectionForeground: clearSelectionForeground
+          ? null
+          : (selectionForeground ?? this.selectionForeground),
+      ansi: ansi == null ? this.ansi : List<Color>.unmodifiable(ansi),
+    );
+  }
+
   /// Serializes this theme into a JSON map with uppercase `#RRGGBB` hex colors.
   ///
   /// Omits `selectionForeground` when `null` (21 hex colors instead of 22).
@@ -683,8 +719,8 @@ final class TerminalColorTheme {
   }
 
   static TerminalBrightness? _parseBrightness(Object? raw) => switch (raw) {
-    'dark' => TerminalBrightness.dark,
-    'light' => TerminalBrightness.light,
+    'dark' => .dark,
+    'light' => .light,
     _ => null,
   };
 
@@ -742,10 +778,27 @@ final class TerminalColorTheme {
 abstract final class TerminalContrast {
   /// Returns relative luminance (`0.0..1.0`) per WCAG 2.1.
   static double relativeLuminance(Color color) {
-    final r = _linearizeSrgb(color.r / 255.0);
-    final g = _linearizeSrgb(color.g / 255.0);
-    final b = _linearizeSrgb(color.b / 255.0);
+    final r = srgbToLinear(color.r / 255.0);
+    final g = srgbToLinear(color.g / 255.0);
+    final b = srgbToLinear(color.b / 255.0);
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  /// Converts a normalized sRGB channel value (`0.0..1.0`) to linear light.
+  static double srgbToLinear(double channel) {
+    final clamped = channel.clamp(0.0, 1.0);
+    return clamped <= 0.04045
+        ? clamped / 12.92
+        : math.pow((clamped + 0.055) / 1.055, 2.4).toDouble();
+  }
+
+  /// Encodes a linear light channel (`0.0..1.0`) to an sRGB byte (`0..255`).
+  static int linearToSrgbByte(double linear) {
+    final clamped = linear.clamp(0.0, 1.0);
+    final gamma = clamped <= 0.0031308
+        ? 12.92 * clamped
+        : 1.055 * math.pow(clamped, 1.0 / 2.4).toDouble() - 0.055;
+    return (gamma * 255.0).round().clamp(0, 255);
   }
 
   /// Returns OKLab coordinates `(l, a, b)` for [color] in sRGB.
@@ -758,8 +811,8 @@ abstract final class TerminalContrast {
   static TerminalBrightness inferBrightness(Color background) =>
       contrastRatio(Colors.white, background) >=
           contrastRatio(Colors.black, background)
-      ? TerminalBrightness.dark
-      : TerminalBrightness.light;
+      ? .dark
+      : .light;
 
   /// Returns WCAG 2.1 contrast ratio (`1.0..21.0`) between [a] and [b].
   static double contrastRatio(Color a, Color b) {
@@ -831,26 +884,14 @@ abstract final class TerminalContrast {
         : Colors.black;
   }
 
-  static double _linearizeSrgb(double channel) => channel <= 0.04045
-      ? channel / 12.92
-      : math.pow((channel + 0.055) / 1.055, 2.4).toDouble();
-
-  static int _encodeSrgbByte(double linear) {
-    final clamped = linear.clamp(0.0, 1.0);
-    final gamma = clamped <= 0.0031308
-        ? 12.92 * clamped
-        : 1.055 * math.pow(clamped, 1.0 / 2.4).toDouble() - 0.055;
-    return (gamma * 255.0).round().clamp(0, 255);
-  }
-
   static double _cbrt(double x) => x >= 0
       ? math.pow(x, 1.0 / 3.0).toDouble()
       : -math.pow(-x, 1.0 / 3.0).toDouble();
 
   static (double l, double a, double b) _srgbToOklab(Color c) {
-    final r = _linearizeSrgb(c.r / 255.0);
-    final g = _linearizeSrgb(c.g / 255.0);
-    final b = _linearizeSrgb(c.b / 255.0);
+    final r = srgbToLinear(c.r / 255.0);
+    final g = srgbToLinear(c.g / 255.0);
+    final b = srgbToLinear(c.b / 255.0);
 
     final l = _cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
     final m = _cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
@@ -877,9 +918,9 @@ abstract final class TerminalContrast {
     final bLin = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
 
     return Color(
-      _encodeSrgbByte(rLin),
-      _encodeSrgbByte(gLin),
-      _encodeSrgbByte(bLin),
+      linearToSrgbByte(rLin),
+      linearToSrgbByte(gLin),
+      linearToSrgbByte(bLin),
     );
   }
 }

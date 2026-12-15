@@ -26,11 +26,11 @@ enum FtermThemeSource {
   /// Parses [raw] from its [wireName], returning [fallback] if unrecognized.
   static FtermThemeSource fromWireName(
     Object? raw, {
-    FtermThemeSource fallback = FtermThemeSource.bundled,
+    FtermThemeSource fallback = .bundled,
   }) => switch (raw) {
-    'built_in' || 'builtIn' => FtermThemeSource.builtIn,
-    'bundled' => FtermThemeSource.bundled,
-    'user' => FtermThemeSource.user,
+    'built_in' || 'builtIn' => .builtIn,
+    'bundled' => .bundled,
+    'user' => .user,
     _ => fallback,
   };
 }
@@ -65,12 +65,12 @@ enum ThemeVisualGroup {
 
   /// Parses [raw] from its [wireName], returning `null` if unrecognized.
   static ThemeVisualGroup? tryFromWireName(Object? raw) => switch (raw) {
-    'high_contrast' || 'highContrast' => ThemeVisualGroup.highContrast,
-    'neutral' => ThemeVisualGroup.neutral,
-    'cool_blue' || 'coolBlue' => ThemeVisualGroup.coolBlue,
-    'purple_violet' || 'purpleViolet' => ThemeVisualGroup.purpleViolet,
-    'green_teal' || 'greenTeal' => ThemeVisualGroup.greenTeal,
-    'warm_earth' || 'warmEarth' => ThemeVisualGroup.warmEarth,
+    'high_contrast' || 'highContrast' => .highContrast,
+    'neutral' => .neutral,
+    'cool_blue' || 'coolBlue' => .coolBlue,
+    'purple_violet' || 'purpleViolet' => .purpleViolet,
+    'green_teal' || 'greenTeal' => .greenTeal,
+    'warm_earth' || 'warmEarth' => .warmEarth,
     _ => null,
   };
 }
@@ -96,10 +96,10 @@ enum ThemeSortMode {
 
   /// Parses [raw] from its [wireName], falling back to [visualGroups].
   static ThemeSortMode fromWireName(Object? raw) => switch (raw) {
-    'visual_groups' || 'visualGroups' => ThemeSortMode.visualGroups,
-    'similar' => ThemeSortMode.similar,
-    'alphabetical' => ThemeSortMode.alphabetical,
-    _ => ThemeSortMode.visualGroups,
+    'visual_groups' || 'visualGroups' => .visualGroups,
+    'similar' => .similar,
+    'alphabetical' => .alphabetical,
+    _ => .visualGroups,
   };
 }
 
@@ -237,13 +237,13 @@ ThemeVisualGroup classifyVisualGroup(
   ThemeOklabSignature signature, {
   double neutralChromaCutoff = defaultNeutralChromaCutoff,
 }) {
-  if (_isHighContrastTheme(theme)) return ThemeVisualGroup.highContrast;
-  if (signature.bgChroma < neutralChromaCutoff) return ThemeVisualGroup.neutral;
+  if (_isHighContrastTheme(theme)) return .highContrast;
+  if (signature.bgChroma < neutralChromaCutoff) return .neutral;
   final hue = signature.bgHueDegrees;
-  if (hue >= 120.0 && hue < 215.0) return ThemeVisualGroup.greenTeal;
-  if (hue >= 215.0 && hue < 290.0) return ThemeVisualGroup.coolBlue;
-  if (hue >= 290.0 && hue < 345.0) return ThemeVisualGroup.purpleViolet;
-  return ThemeVisualGroup.warmEarth;
+  if (hue >= 120.0 && hue < 215.0) return .greenTeal;
+  if (hue >= 215.0 && hue < 290.0) return .coolBlue;
+  if (hue >= 290.0 && hue < 345.0) return .purpleViolet;
+  return .warmEarth;
 }
 
 bool _isHighContrastTheme(TerminalColorTheme theme) {
@@ -321,25 +321,6 @@ String normalizeThemeSlug(String rawName) {
       : slug;
   return trimmed.isEmpty ? 'theme' : trimmed;
 }
-
-/// Rebuilds [theme] with [id] and optional [name] replaced (since
-/// [TerminalColorTheme] has no `copyWith`).
-TerminalColorTheme rebuildThemeIdentity(
-  TerminalColorTheme theme, {
-  required String id,
-  String? name,
-}) => TerminalColorTheme(
-  id: id,
-  name: name ?? theme.name,
-  brightness: theme.brightness,
-  foreground: theme.foreground,
-  background: theme.background,
-  cursorColor: theme.cursorColor,
-  cursorTextColor: theme.cursorTextColor,
-  selectionBackground: theme.selectionBackground,
-  selectionForeground: theme.selectionForeground,
-  ansi: theme.ansi,
-);
 
 /// Full catalog record combining a [TerminalColorTheme] with catalog metadata.
 final class ThemeCatalogEntry {
@@ -430,7 +411,7 @@ List<ThemeCatalogEntry> buildCoreBuiltInCatalogEntries() =>
       for (final theme in coreFtermBuiltInThemes)
         ThemeCatalogEntry.fromTheme(
           theme: theme,
-          source: FtermThemeSource.builtIn,
+          source: .builtIn,
           pairedThemeId: coreBuiltInThemePairs[theme.id],
         ),
     ]);
@@ -454,7 +435,10 @@ final class ParsedThemeBundle {
   });
 }
 
-const int _defaultMaxUserBundleEntries = 2000;
+/// Maximum total number of user-supplied theme entries loaded across all loose
+/// files and bundles.
+const int maxUserThemeEntries = 2000;
+
 final RegExp _slugCharPattern = RegExp(r'[A-Za-z0-9+]');
 
 /// Parses a `v1` JSON catalog bundle string into [ParsedThemeBundle].
@@ -464,7 +448,8 @@ final RegExp _slugCharPattern = RegExp(r'[A-Za-z0-9+]');
 /// [FtermThemeSource.user], rewrites every entry ID (and its inner
 /// [TerminalColorTheme.id]) to `user:<slug>`, recomputes `oklab` and
 /// `visualGroup` from the palette, restricts `sourceUrl` to `http`/`https`,
-/// strips `license`, and enforces [maxEntries] (defaulting to `2000`).
+/// strips `license`, and enforces [maxEntries] (defaulting to
+/// [maxUserThemeEntries]).
 ParsedThemeBundle parseThemeBundleJson(
   String rawJson, {
   required FtermThemeSource source,
@@ -477,10 +462,9 @@ ParsedThemeBundle parseThemeBundleJson(
   if (rawThemes is! List<Object?>) {
     throw const FormatException('Theme bundle is missing "themes" array.');
   }
-  final enforceUserNamespace = source == FtermThemeSource.user;
+  final enforceUserNamespace = source == .user;
   final entryLimit =
-      maxEntries ??
-      (enforceUserNamespace ? _defaultMaxUserBundleEntries : null);
+      maxEntries ?? (enforceUserNamespace ? maxUserThemeEntries : null);
   final warnings = _WarningCollector(maxWarnings < 0 ? 0 : maxWarnings);
   final parsed = <ThemeCatalogEntry>[];
   final rawIdToCanonical = <String, String>{};
@@ -597,7 +581,7 @@ final class _WarningCollector {
   final alignedTheme =
       innerTheme.id == canonicalId && innerTheme.name == rawName
       ? innerTheme
-      : rebuildThemeIdentity(innerTheme, id: canonicalId, name: rawName);
+      : innerTheme.copyWith(id: canonicalId, name: rawName);
 
   final sig = enforceUserNamespace
       ? ThemeOklabSignature.fromTheme(alignedTheme)

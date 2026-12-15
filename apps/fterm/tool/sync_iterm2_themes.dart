@@ -38,8 +38,8 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
+import 'package:args/args.dart';
 import 'package:fterm/src/themes/ghostty_theme_parser.dart';
 import 'package:fterm/src/themes/theme_catalog_models.dart';
 import 'package:fterm/src/themes/theme_user_store.dart'
@@ -127,6 +127,8 @@ final class CompiledCuratedBundle {
 }
 
 final RegExp _spdxTokenPattern = RegExp(r'^[A-Za-z0-9.-]+\+?$');
+final RegExp _lineBreakPattern = RegExp(r'\r?\n');
+final RegExp _whitespacePattern = RegExp(r'\s+');
 const int _maxUserSourceFileBytes = 256 * 1024;
 
 /// Returns `true` when [expression] is syntactically valid and satisfied by at
@@ -282,13 +284,11 @@ Map<String, UpstreamThemeLicense> parseLicensesYaml(String yamlContent) {
 
 String? _normalizeSourceUrl(String? raw) {
   if (raw == null) return null;
-  final lines = raw
-      .split(RegExp(r'\r?\n'))
-      .map((line) => line.trim())
-      .where((line) => line.isNotEmpty)
-      .toList(growable: false);
-  if (lines.isEmpty) return null;
-  return lines.join(', ');
+  final lines = [
+    for (final line in raw.split(_lineBreakPattern))
+      if (line.trim() case final trimmed when trimmed.isNotEmpty) trimmed,
+  ];
+  return lines.isEmpty ? null : lines.join(', ');
 }
 
 /// Parses `tool/curated_iterm2_themes.json` into a [CuratedManifest].
@@ -389,7 +389,7 @@ TerminalColorTheme parseItermColorsXml(
 }
 
 Map<String, Color> _parsePlistColorDicts(XmlElement rootDict) {
-  final children = rootDict.childElements.toList(growable: false);
+  final children = [...rootDict.childElements];
   final colors = <String, Color>{};
   for (var i = 0; i + 1 < children.length; i += 2) {
     final keyEl = children[i];
@@ -404,7 +404,7 @@ Map<String, Color> _parsePlistColorDicts(XmlElement rootDict) {
 }
 
 Color? _parsePlistColorEntry(XmlElement dictEl) {
-  final children = dictEl.childElements.toList(growable: false);
+  final children = [...dictEl.childElements];
   double? r;
   double? g;
   double? b;
@@ -435,26 +435,19 @@ Color? _parsePlistColorEntry(XmlElement dictEl) {
 }
 
 Color _displayP3ToSrgbColor(double p3R, double p3G, double p3B) {
-  final lr = _srgbToLinear(p3R.clamp(0.0, 1.0));
-  final lg = _srgbToLinear(p3G.clamp(0.0, 1.0));
-  final lb = _srgbToLinear(p3B.clamp(0.0, 1.0));
+  final lr = TerminalContrast.srgbToLinear(p3R);
+  final lg = TerminalContrast.srgbToLinear(p3G);
+  final lb = TerminalContrast.srgbToLinear(p3B);
   // Exact linear Display P3 (D65) -> linear sRGB (D65) 3x3 matrix.
   final sr = 1.2249402 * lr - 0.2249402 * lg;
   final sg = -0.0420570 * lr + 1.0420570 * lg;
   final sb = -0.0196376 * lr - 0.0786360 * lg + 1.0982736 * lb;
   return Color(
-    (_linearToSrgb(sr.clamp(0.0, 1.0)) * 255).round(),
-    (_linearToSrgb(sg.clamp(0.0, 1.0)) * 255).round(),
-    (_linearToSrgb(sb.clamp(0.0, 1.0)) * 255).round(),
+    TerminalContrast.linearToSrgbByte(sr),
+    TerminalContrast.linearToSrgbByte(sg),
+    TerminalContrast.linearToSrgbByte(sb),
   );
 }
-
-double _srgbToLinear(double c) =>
-    c <= 0.04045 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
-
-double _linearToSrgb(double c) => c <= 0.0031308
-    ? 12.92 * c
-    : 1.055 * math.pow(c, 1.0 / 2.4).toDouble() - 0.055;
 
 /// Compiles the curated theme bundle and attribution text from [sourceDir]
 /// using [manifest].
@@ -520,8 +513,7 @@ CompiledCuratedBundle compileCuratedBundle({
 }
 
 String _requireRegularDirectory(String dirPath, {required String label}) {
-  if (FileSystemEntity.typeSync(dirPath, followLinks: false) !=
-      FileSystemEntityType.directory) {
+  if (FileSystemEntity.typeSync(dirPath, followLinks: false) != .directory) {
     throw FormatException('Missing or non-regular $label: $dirPath');
   }
   return Directory(dirPath).resolveSymbolicLinksSync();
@@ -532,8 +524,7 @@ File _requireContainedRegularFile(
   String candidatePath, {
   required String label,
 }) {
-  if (FileSystemEntity.typeSync(candidatePath, followLinks: false) !=
-      FileSystemEntityType.file) {
+  if (FileSystemEntity.typeSync(candidatePath, followLinks: false) != .file) {
     throw FormatException('Missing or non-regular $label at $candidatePath');
   }
   final file = File(candidatePath);
@@ -624,10 +615,12 @@ List<ThemeCatalogEntry> _assembleCuratedEntries(
   List<CuratedManifestEntry> manifestItems,
   Map<String, _RawCuratedTheme> parsedByName,
 ) {
-  final sortedItems = List<CuratedManifestEntry>.of(manifestItems)
-    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  final sortedItems = [
+    for (final item in manifestItems)
+      (item: item, sortKey: item.name.toLowerCase()),
+  ]..sort((a, b) => a.sortKey.compareTo(b.sortKey));
   final entries = <ThemeCatalogEntry>[];
-  for (final item in sortedItems) {
+  for (final (:item, sortKey: _) in sortedItems) {
     final current = parsedByName[item.name]!;
     String? pairedThemeId;
     if (item.pairedWith != null) {
@@ -645,14 +638,11 @@ List<ThemeCatalogEntry> _assembleCuratedEntries(
       }
       pairedThemeId = paired.theme.id;
     }
-    final signature = ThemeOklabSignature.fromTheme(current.theme);
     entries.add(
-      ThemeCatalogEntry(
+      ThemeCatalogEntry.fromTheme(
         theme: current.theme,
-        source: FtermThemeSource.bundled,
+        source: .bundled,
         pairedThemeId: pairedThemeId,
-        visualGroup: classifyVisualGroup(current.theme, signature),
-        oklab: signature,
         license: current.licenseInfo.license,
         sourceUrl: current.licenseInfo.source,
       ),
@@ -667,7 +657,7 @@ Set<String> _collectSpdxLicenseTokens(List<ThemeCatalogEntry> entries) {
     final expr = entry.license;
     if (expr == null || expr.isEmpty) continue;
     final cleaned = expr.replaceAll('(', ' ').replaceAll(')', ' ');
-    for (final part in cleaned.split(RegExp(r'\s+'))) {
+    for (final part in cleaned.split(_whitespacePattern)) {
       if (part.isNotEmpty && part != 'AND' && part != 'OR' && part != 'WITH') {
         tokens.add(part);
       }
@@ -703,7 +693,7 @@ String _buildLicenseAttributionText({
     repoLicensePath,
     followLinks: false,
   );
-  if (repoLicenseType == FileSystemEntityType.notFound) {
+  if (repoLicenseType == .notFound) {
     buffer.writeln(mitLicenseFallbackText.trimRight());
   } else {
     final repoLicense = _requireContainedRegularFile(
@@ -755,24 +745,30 @@ String compileUserBundle({required Directory sourceDir}) {
     sourceDir.path,
     label: 'source directory',
   );
-  final files =
-      Directory(canonicalSourceDir)
-          .listSync(followLinks: false)
-          .whereType<File>()
-          .where((f) => !p.basename(f.path).startsWith('.'))
-          .toList()
-        ..sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+  final files = <({File file, String basename})>[
+    for (final entity in Directory(
+      canonicalSourceDir,
+    ).listSync(followLinks: false))
+      if (entity is File)
+        if (p.basename(entity.path) case final basename
+            when !basename.startsWith('.'))
+          (file: entity, basename: basename),
+  ]..sort((a, b) => a.basename.compareTo(b.basename));
 
   final seenIds = <String>{};
   final entries = <ThemeCatalogEntry>[];
-  for (final file in files) {
+  for (final (:file, :basename) in files) {
     if (entries.length >= maxUserThemeEntries) {
       stderr.writeln(
         'Reached maximum of $maxUserThemeEntries user theme entries; skipping remaining files.',
       );
       break;
     }
-    final entry = _parseUserThemeFile(file, seenIds);
+    final entry = _parseUserThemeFile(
+      file,
+      basename: basename,
+      seenIds: seenIds,
+    );
     if (entry != null) {
       entries.add(entry);
     }
@@ -792,8 +788,11 @@ String compileUserBundle({required Directory sourceDir}) {
   return encoded;
 }
 
-ThemeCatalogEntry? _parseUserThemeFile(File file, Set<String> seenIds) {
-  final basename = p.basename(file.path);
+ThemeCatalogEntry? _parseUserThemeFile(
+  File file, {
+  required String basename,
+  required Set<String> seenIds,
+}) {
   final ext = p.extension(basename).toLowerCase();
   final isIterm = ext == '.itermcolors';
   const ghosttyExts = <String>{'', '.ghostty', '.theme', '.conf'};
@@ -815,10 +814,11 @@ ThemeCatalogEntry? _parseUserThemeFile(File file, Set<String> seenIds) {
     return null;
   }
 
-  final rawName = ext.isEmpty
+  final rawStem = ext.isEmpty
       ? basename
       : basename.substring(0, basename.length - ext.length);
-  final slug = normalizeThemeSlug(rawName);
+  final slug = normalizeThemeSlug(rawStem);
+  final rawName = rawStem.trim().isEmpty ? slug : rawStem.trim();
   final TerminalColorTheme parsedTheme;
   try {
     parsedTheme = isIterm
@@ -832,14 +832,8 @@ ThemeCatalogEntry? _parseUserThemeFile(File file, Set<String> seenIds) {
   final id = _nextUniqueUserId(slug, seenIds);
   final theme = id == parsedTheme.id
       ? parsedTheme
-      : rebuildThemeIdentity(parsedTheme, id: id);
-  final signature = ThemeOklabSignature.fromTheme(theme);
-  return ThemeCatalogEntry(
-    theme: theme,
-    source: FtermThemeSource.user,
-    visualGroup: classifyVisualGroup(theme, signature),
-    oklab: signature,
-  );
+      : parsedTheme.copyWith(id: id);
+  return ThemeCatalogEntry.fromTheme(theme: theme, source: .user);
 }
 
 String _nextUniqueUserId(String slug, Set<String> seenIds) {
@@ -854,54 +848,120 @@ String _nextUniqueUserId(String slug, Set<String> seenIds) {
 
 /// CLI entrypoint for `tool/sync_iterm2_themes.dart`.
 Future<void> main(List<String> args) async {
-  final options = _parseCliArgs(args);
-  final mode = options['mode'] ?? 'curated';
-  final sourceDirPath = options['source-dir'];
-  if (sourceDirPath == null || sourceDirPath.isEmpty) {
+  final parser = _buildArgParser();
+  final ArgResults results;
+  try {
+    results = parser.parse(args);
+  } on ArgParserException catch (error) {
+    stderr.writeln(error.message);
+    _printUsage(parser);
+    exitCode = 2;
+    return;
+  }
+
+  if (results.flag('help')) {
+    _printUsage(parser, sink: stdout);
+    return;
+  }
+  if (results.rest.isNotEmpty) {
     stderr.writeln(
-      'Usage: dart run tool/sync_iterm2_themes.dart '
-      '--mode <curated|user> --source-dir <dir> [--output <file>] '
-      '[--manifest <file>] [--license-output <file>]',
+      'Unexpected positional arguments: ${results.rest.join(' ')}',
     );
+    _printUsage(parser);
+    exitCode = 2;
+    return;
+  }
+
+  final mode = results.option('mode')!;
+  final sourceDirPath = results.option('source-dir');
+  if (sourceDirPath == null || sourceDirPath.isEmpty) {
+    _printUsage(parser);
+    exitCode = 2;
+    return;
+  }
+
+  final upstreamCommit = results.option('upstream-commit');
+  if (upstreamCommit != null && upstreamCommit.startsWith('-')) {
+    stderr.writeln('Invalid --upstream-commit value "$upstreamCommit"');
+    _printUsage(parser);
     exitCode = 2;
     return;
   }
 
   if (mode == 'curated') {
-    _runCuratedMode(options, Directory(sourceDirPath));
+    _runCuratedMode(results, Directory(sourceDirPath));
     return;
   }
-  if (mode == 'user') {
-    final outputPath = options['output'];
-    if (outputPath == null || outputPath.isEmpty) {
-      stderr.writeln('--output <file> is required in --mode user');
-      exitCode = 2;
-      return;
-    }
-    final jsonText = compileUserBundle(sourceDir: Directory(sourceDirPath));
-    final outFile = File(outputPath)..parent.createSync(recursive: true);
-    outFile.writeAsStringSync('$jsonText\n');
-    stdout.writeln('Wrote user theme bundle to ${outFile.path}');
+  final outputPath = results.option('output');
+  if (outputPath == null || outputPath.isEmpty) {
+    stderr.writeln('--output <file> is required in --mode user');
+    exitCode = 2;
     return;
   }
-  stderr.writeln('Unknown --mode "$mode" (expected curated or user)');
-  exitCode = 2;
+  final jsonText = compileUserBundle(sourceDir: Directory(sourceDirPath));
+  final outFile = File(outputPath)..parent.createSync(recursive: true);
+  outFile.writeAsStringSync('$jsonText\n');
+  stdout.writeln('Wrote user theme bundle to ${outFile.path}');
 }
 
-void _runCuratedMode(Map<String, String> options, Directory sourceDir) {
+ArgParser _buildArgParser() => ArgParser()
+  ..addOption(
+    'mode',
+    allowed: const ['curated', 'user'],
+    defaultsTo: 'curated',
+    help: 'Compilation mode (curated or user).',
+  )
+  ..addOption(
+    'source-dir',
+    valueHelp: 'dir',
+    help: 'Source directory containing upstream repo or user themes.',
+  )
+  ..addOption('output', valueHelp: 'file', help: 'Output JSON file path.')
+  ..addOption(
+    'manifest',
+    valueHelp: 'file',
+    help: 'Curated manifest JSON path (--mode curated).',
+  )
+  ..addOption(
+    'license-output',
+    valueHelp: 'file',
+    help: 'Output license attribution path (--mode curated).',
+  )
+  ..addOption(
+    'upstream-commit',
+    valueHelp: 'sha',
+    help: 'Override upstream commit SHA (--mode curated).',
+  )
+  ..addFlag('help', abbr: 'h', negatable: false, help: 'Show CLI usage.');
+
+void _printUsage(ArgParser parser, {IOSink? sink}) {
+  final out = sink ?? stderr;
+  out
+    ..writeln(
+      'Usage: dart run tool/sync_iterm2_themes.dart '
+      '--mode <curated|user> --source-dir <dir> [--output <file>] '
+      '[--manifest <file>] [--license-output <file>] '
+      '[--upstream-commit <sha>]',
+    )
+    ..writeln(parser.usage);
+}
+
+void _runCuratedMode(ArgResults results, Directory sourceDir) {
   final manifestPath =
-      options['manifest'] ?? p.join('tool', 'curated_iterm2_themes.json');
+      results.option('manifest') ??
+      p.join('tool', 'curated_iterm2_themes.json');
   final outputPath =
-      options['output'] ?? p.join('assets', 'themes', 'curated_themes.json');
+      results.option('output') ??
+      p.join('assets', 'themes', 'curated_themes.json');
   final licenseOutputPath =
-      options['license-output'] ??
+      results.option('license-output') ??
       p.join('assets', 'themes', 'LICENSE-iterm2-themes.txt');
 
   final manifest = parseCuratedManifest(File(manifestPath).readAsStringSync());
   final compiled = compileCuratedBundle(
     sourceDir: sourceDir,
     manifest: manifest,
-    upstreamCommitOverride: options['upstream-commit'],
+    upstreamCommitOverride: results.option('upstream-commit'),
   );
 
   final outFile = File(outputPath)..parent.createSync(recursive: true);
@@ -925,7 +985,7 @@ void _printBucketSummary(List<ThemeCatalogEntry> entries) {
   var lightCount = 0;
   for (final entry in entries) {
     counts[entry.visualGroup] = (counts[entry.visualGroup] ?? 0) + 1;
-    if (entry.theme.brightness == TerminalBrightness.dark) {
+    if (entry.theme.brightness == .dark) {
       darkCount++;
     } else {
       lightCount++;
@@ -935,22 +995,4 @@ void _printBucketSummary(List<ThemeCatalogEntry> entries) {
   for (final group in ThemeVisualGroup.values) {
     stdout.writeln('  ${group.wireName}: ${counts[group]}');
   }
-}
-
-Map<String, String> _parseCliArgs(List<String> args) {
-  final parsed = <String, String>{};
-  for (var i = 0; i < args.length; i++) {
-    final arg = args[i];
-    if (!arg.startsWith('--')) continue;
-    final body = arg.substring(2);
-    final eq = body.indexOf('=');
-    if (eq != -1) {
-      parsed[body.substring(0, eq)] = body.substring(eq + 1);
-      continue;
-    }
-    if (i + 1 < args.length && !args[i + 1].startsWith('--')) {
-      parsed[body] = args[++i];
-    }
-  }
-  return parsed;
 }

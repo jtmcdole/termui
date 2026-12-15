@@ -411,15 +411,13 @@ void _definePaletteAndContrastTests() {
 
         // termuiDark omits selectionForeground (21 colors); gruvboxDark includes it (22 colors).
         expect(
-          TerminalColorTheme.termuiDark.toJson().containsKey(
-            'selectionForeground',
-          ),
-          isFalse,
+          TerminalColorTheme.termuiDark.toJson(),
+          isNot(contains('selectionForeground')),
         );
         final withSelectionFg = TerminalColorTheme(
           id: 'custom_sel',
           name: 'Custom Selection',
-          brightness: TerminalBrightness.dark,
+          brightness: .dark,
           foreground: const Color(0xC0, 0xCA, 0xF5),
           background: const Color(0x24, 0x28, 0x3B),
           cursorColor: const Color(0xC0, 0xCA, 0xF5),
@@ -509,6 +507,65 @@ void _definePaletteAndContrastTests() {
           );
           expect(parsed.ansi, equals(theme.ansi), reason: reason);
         }
+      },
+    );
+
+    test('TerminalColorTheme.copyWith preserves and updates fields safely', () {
+      final original = TerminalColorTheme.gruvboxDark;
+      final identicalCopy = original.copyWith();
+      expect(identicalCopy, equals(original));
+
+      final customAnsi = [
+        for (var i = 0; i < 16; i++) Color(i * 10, i * 11, i * 12),
+      ];
+      final updated = original.copyWith(
+        id: 'custom_id',
+        name: 'Custom Name',
+        brightness: .light,
+        foreground: const Color(1, 2, 3),
+        background: const Color(4, 5, 6),
+        cursorColor: const Color(7, 8, 9),
+        cursorTextColor: const Color(10, 11, 12),
+        selectionBackground: const Color(13, 14, 15),
+        selectionForeground: const Color(16, 17, 18),
+        ansi: customAnsi,
+      );
+      expect(updated.id, equals('custom_id'));
+      expect(updated.name, equals('Custom Name'));
+      expect(updated.brightness, equals(TerminalBrightness.light));
+      expect(updated.foreground, equals(const Color(1, 2, 3)));
+      expect(updated.background, equals(const Color(4, 5, 6)));
+      expect(updated.cursorColor, equals(const Color(7, 8, 9)));
+      expect(updated.cursorTextColor, equals(const Color(10, 11, 12)));
+      expect(updated.selectionBackground, equals(const Color(13, 14, 15)));
+      expect(updated.selectionForeground, equals(const Color(16, 17, 18)));
+      expect(updated.ansi, equals(customAnsi));
+      expect(() => updated.ansi[0] = Colors.black, throwsUnsupportedError);
+
+      final cleared = updated.copyWith(clearSelectionForeground: true);
+      expect(cleared.selectionForeground, isNull);
+
+      expect(
+        () => original.copyWith(ansi: const [Colors.black]),
+        throwsRangeError,
+      );
+    });
+
+    test(
+      'TerminalContrast.srgbToLinear and linearToSrgbByte round-trip 0..255',
+      () {
+        for (var v = 0; v < 256; v++) {
+          final linear = TerminalContrast.srgbToLinear(v / 255.0);
+          expect(
+            TerminalContrast.relativeLuminance(Color(v, v, v)),
+            closeTo(linear, 1e-12),
+          );
+          expect(TerminalContrast.linearToSrgbByte(linear), equals(v));
+        }
+        expect(TerminalContrast.srgbToLinear(-0.5), equals(0.0));
+        expect(TerminalContrast.srgbToLinear(1.5), equals(1.0));
+        expect(TerminalContrast.linearToSrgbByte(-0.5), equals(0));
+        expect(TerminalContrast.linearToSrgbByte(1.5), equals(255));
       },
     );
   });
