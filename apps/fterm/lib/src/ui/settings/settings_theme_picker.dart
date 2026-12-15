@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:file_selector/file_selector.dart' show XTypeGroup, openFile;
+import 'package:file_selector/file_selector.dart'
+    show XFile, XTypeGroup, openFile;
 import 'package:material_ui/material_ui.dart';
 import 'package:termui/termui.dart' as tui;
 
 import '../../themes/theme_catalog_controller.dart';
 import '../../themes/theme_catalog_models.dart';
+import '../../themes/theme_user_store.dart'
+    show ThemeStoreQuotaException, maxLooseThemeBytes, maxThemeBundleBytes;
 import '../../workspace/fterm_workspace_controller.dart';
 import '../fterm_overlays.dart';
 import 'settings_primitives.dart';
@@ -15,6 +18,27 @@ import 'settings_primitives.dart';
 /// loose Ghostty theme files or `v1` JSON theme bundles.
 typedef ThemeImportFilePicker =
     Future<({String filename, Uint8List bytes})?> Function();
+
+/// Reads [file] for theme import after verifying its byte length against
+/// [maxThemeBundleBytes] (for `.json` bundles) or [maxLooseThemeBytes].
+@visibleForTesting
+Future<({String filename, Uint8List bytes})> readBoundedThemeImportFile(
+  XFile file,
+) async {
+  final isJson = file.name.trim().toLowerCase().endsWith('.json');
+  final maxBytes = isJson ? maxThemeBundleBytes : maxLooseThemeBytes;
+  final byteLength = await file.length();
+  if (byteLength > maxBytes) {
+    throw ThemeStoreQuotaException(
+      'Theme file "${file.name}" ($byteLength bytes) exceeds the '
+      '$maxBytes-byte limit.',
+      byteLength: byteLength,
+      maxBytes: maxBytes,
+    );
+  }
+  final bytes = await file.readAsBytes();
+  return (filename: file.name, bytes: bytes);
+}
 
 /// Compact live ANSI specimen preview card rendered directly from a resolved
 /// [tui.TerminalColorTheme] (foreground, background, cursor, selection, and
@@ -213,6 +237,10 @@ final class SettingsThemePicker extends StatefulWidget {
   /// Canonical theme ID currently assigned to the slot being edited.
   final String selectedThemeId;
 
+  /// Optional resolved theme for the slot being edited, used as the reference
+  /// signature for [ThemeSortMode.similar].
+  final tui.TerminalColorTheme? referenceTheme;
+
   /// Callback invoked when the user selects a catalog entry.
   final ValueChanged<ThemeCatalogEntry> onSelectEntry;
 
@@ -227,6 +255,7 @@ final class SettingsThemePicker extends StatefulWidget {
     required this.isWeb,
     required this.selectedThemeId,
     required this.onSelectEntry,
+    this.referenceTheme,
     this.pickImportFile,
   });
 
@@ -243,6 +272,7 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
   FtermThemeSource? _sourceFilter;
   ({String message, bool isError})? _statusNotice;
   bool _importing = false;
+  final Set<String> _deletingIds = <String>{};
 
   // Memoization cache for filtered/sorted row list.
   List<ThemeCatalogEntry>? _cachedSourceEntries;
@@ -273,6 +303,7 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
         widget.workspace.themeCatalog,
       ]);
       _cachedSourceEntries = null;
+      _deletingIds.clear();
       _scheduleEnsureLoaded();
     }
   }
@@ -410,9 +441,17 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
         picked.bytes,
       );
       if (!mounted) return;
-      if (imported.isNotEmpty) {
-        widget.onSelectEntry(imported.first);
+      if (imported.isEmpty) {
+        setState(() {
+          _statusNotice = (
+            message:
+                'Import failed: no themes were saved from "${picked.filename}".',
+            isError: true,
+          );
+        });
+        return;
       }
+      widget.onSelectEntry(imported.first);
       setState(() {
         _statusNotice = (
           message: imported.length == 1
@@ -446,27 +485,51 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
       acceptedTypeGroups: const [themeTypeGroup, allFilesGroup],
     );
     if (file == null) return null;
-    final bytes = await file.readAsBytes();
-    return (filename: file.name, bytes: bytes);
+    return readBoundedThemeImportFile(file);
   }
 
   Future<void> _handleDeleteUserTheme(ThemeCatalogEntry entry) async {
+    if (!_deletingIds.add(entry.id)) return;
+    final catalog = widget.workspace.themeCatalog;
+    setState(() => _statusNotice = null);
     try {
-      final deleted = await widget.workspace.themeCatalog.deleteUserTheme(
-        entry.id,
-      );
-      if (!mounted) return;
-      if (deleted) {
-        setState(() {
-          _statusNotice = (message: 'Deleted "${entry.name}".', isError: false);
-        });
+      final deleted = await catalog.deleteUserTheme(entry.id);
+      if (!mounted || !identical(widget.workspace.themeCatalog, catalog)) {
+        return;
       }
+      setState(() {
+        _statusNotice = deleted
+            ? (message: 'Deleted "${entry.name}".', isError: false)
+            : (message: 'Could not delete "${entry.name}".', isError: true);
+      });
     } on Object catch (error) {
-      if (!mounted) return;
+      if (!mounted || !identical(widget.workspace.themeCatalog, catalog)) {
+        return;
+      }
       setState(() {
         _statusNotice = (message: 'Delete failed: $error', isError: true);
       });
+    } finally {
+      _deletingIds.remove(entry.id);
+      if (mounted) {
+        setState(() {});
+      }
     }
+  }
+
+  tui.TerminalColorTheme _resolveReferenceTheme(
+    ThemeCatalogController catalog,
+    String canonicalSelected,
+  ) {
+    if (widget.referenceTheme case final explicit?) {
+      return explicit;
+    }
+    final active = widget.workspace.activeTerminalTheme;
+    if (canonicalSelected == active.id) return active;
+    final base = catalog.byId(canonicalSelected)?.theme ?? active;
+    final overrides =
+        widget.workspace.workspaceSettings.themeSettings.customOverrides;
+    return overrides.isEmpty ? base : base.withOverrides(overrides);
   }
 
   @override
@@ -477,13 +540,13 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
       builder: (context, _) {
         final catalog = widget.workspace.themeCatalog;
         final sortMode = widget.workspace.preferences.themeSortMode;
+        final canonicalSelected = canonicalizeThemeId(widget.selectedThemeId);
         final activeOklab = sortMode == ThemeSortMode.similar
             ? ThemeOklabSignature.fromTheme(
-                widget.workspace.activeTerminalTheme,
+                _resolveReferenceTheme(catalog, canonicalSelected),
               )
             : null;
         final rows = _resolveRows(catalog.entries, sortMode, activeOklab);
-        final canonicalSelected = canonicalizeThemeId(widget.selectedThemeId);
         final isMissing = widget.workspace.isPersistedThemeMissing(
           widget.selectedThemeId,
         );
@@ -790,15 +853,22 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
     ThemeCatalogEntry entry,
   ) {
     if (entry.canDelete) {
+      final deleting = _deletingIds.contains(entry.id);
       return Tooltip(
         message: 'Delete user theme',
         child: InkWell(
           key: ValueKey('settings-theme-delete-${entry.id}'),
           borderRadius: BorderRadius.circular(3),
-          onTap: () => unawaited(_handleDeleteUserTheme(entry)),
+          onTap: deleting
+              ? null
+              : () => unawaited(_handleDeleteUserTheme(entry)),
           child: Padding(
             padding: const EdgeInsets.all(2),
-            child: Icon(Icons.delete_outline, size: 14, color: palette.danger),
+            child: Icon(
+              Icons.delete_outline,
+              size: 14,
+              color: deleting ? palette.muted : palette.danger,
+            ),
           ),
         ),
       );

@@ -868,16 +868,13 @@ final class _ThemesAppearancePanelState extends State<_ThemesAppearancePanel> {
   tui.TerminalColorTheme _resolveSpecimenTheme({
     required ThemeAppearanceMode mode,
     required tui.TerminalBrightness editingSlot,
-    required ThemeCatalogEntry? selectedEntry,
   }) {
     final ws = widget.workspace;
     if (mode != ThemeAppearanceMode.system ||
         editingSlot == ws.platformBrightness) {
       return ws.activeTerminalTheme;
     }
-    final base = selectedEntry?.theme ?? ws.activeTerminalTheme;
-    final overrides = ws.workspaceSettings.themeSettings.customOverrides;
-    return overrides.isEmpty ? base : base.withOverrides(overrides);
+    return ws.resolveThemeForSlot(editingSlot);
   }
 
   String _themeDisplayName(String rawId) {
@@ -911,7 +908,6 @@ final class _ThemesAppearancePanelState extends State<_ThemesAppearancePanel> {
       final specimenTheme = _resolveSpecimenTheme(
         mode: mode,
         editingSlot: editingSlot,
-        selectedEntry: selectedEntry,
       );
 
       return BlenderSettingsPanel(
@@ -957,6 +953,7 @@ final class _ThemesAppearancePanelState extends State<_ThemesAppearancePanel> {
                 palette: palette,
                 isWeb: widget.isWeb,
                 selectedThemeId: selectedSlotId,
+                referenceTheme: specimenTheme,
                 pickImportFile: widget.pickImportFile,
                 onSelectEntry: (entry) => _handleSelectEntry(entry, mode),
               ),

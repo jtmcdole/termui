@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
@@ -21,6 +22,7 @@ import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
 import 'package:fterm/src/ui/settings/fterm_settings_overlay.dart';
 import 'package:fterm/src/ui/settings/settings_catalog.dart';
 import 'package:fterm/src/ui/settings/settings_sections.dart';
+import 'package:fterm/src/ui/settings/settings_theme_picker.dart';
 import 'package:fterm/src/update/update_service.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
@@ -208,6 +210,7 @@ FtermWorkspaceController _buildWorkspace({
   SystemFontService? systemFontService,
   ThemeUserStore? themeUserStore,
   ThemeCatalogBundleLoader? themeCatalogLoader,
+  Future<void> Function(String directoryPath)? openDirectoryHandler,
 }) {
   final transport = WsClientTransport(
     serverUri: CastLaunchConfig.defaultServerUri,
@@ -225,6 +228,7 @@ FtermWorkspaceController _buildWorkspace({
     updateService: updateService,
     resizeDebounce: Duration.zero,
     shaderProfileStore: shaderProfileStore,
+    openDirectoryHandler: openDirectoryHandler,
     systemFontService: systemFontService,
     themeUserStore: themeUserStore,
     themeCatalogLoader: themeCatalogLoader,
@@ -1177,6 +1181,38 @@ void main() {
       },
     );
 
+    Future<void> pumpThemesSection(
+      WidgetTester tester,
+      FtermWorkspaceController ws, {
+      bool isWeb = false,
+      ThemeImportFilePicker? pickThemeImportFile,
+      bool ensureLoaded = true,
+    }) async {
+      await tester.binding.setSurfaceSize(const Size(820, 620));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: SettingsThemesSection(
+                workspace: ws,
+                palette: FtermOverlayPalette.fromTerminalTheme(
+                  ws.activeTerminalTheme,
+                ),
+                isWeb: isWeb,
+                pickThemeImportFile: pickThemeImportFile,
+              ),
+            ),
+          ),
+        ),
+      );
+      if (ensureLoaded) {
+        await ws.themeCatalog.ensureLoaded();
+      }
+      await tester.pumpAndSettle();
+    }
+
     testWidgets(
       'imports custom Ghostty theme via Import Theme... and deletes it cleanly',
       (tester) async {
@@ -1191,32 +1227,14 @@ void main() {
           themeCatalogLoader: () async => buildTestBundleJson(),
         );
 
-        await tester.binding.setSurfaceSize(const Size(820, 620));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: SettingsThemesSection(
-                  workspace: ws,
-                  palette: FtermOverlayPalette.fromTerminalTheme(
-                    ws.activeTerminalTheme,
-                  ),
-                  isWeb: false,
-                  pickThemeImportFile: () async => (
-                    filename: 'My Custom.ghostty',
-                    bytes: Uint8List.fromList(
-                      utf8.encode(buildGhosttySample()),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+        await pumpThemesSection(
+          tester,
+          ws,
+          pickThemeImportFile: () async => (
+            filename: 'My Custom.ghostty',
+            bytes: Uint8List.fromList(utf8.encode(buildGhosttySample())),
           ),
         );
-        await ws.themeCatalog.ensureLoaded();
-        await tester.pumpAndSettle();
 
         // Tap Import Theme... -> imports and selects user:my_custom.
         await tester.ensureVisible(_k('settings-theme-import-button'));
@@ -1240,40 +1258,26 @@ void main() {
         expect(_k('settings-theme-row-user:my_custom'), findsNothing);
 
         // Delete error from store is caught and surfaced inline without throwing.
-        final failingStore = _FailingDeleteThemeUserStore(
-          ThemeCatalogEntry.fromTheme(
-            theme: rebuildThemeIdentity(
-              tui.TerminalColorTheme.termuiDark,
-              id: 'user:locked_theme',
-              name: 'Locked Theme',
+        final failingStore = _ConfigurableThemeUserStore(
+          entries: <ThemeCatalogEntry>[
+            ThemeCatalogEntry.fromTheme(
+              theme: rebuildThemeIdentity(
+                tui.TerminalColorTheme.termuiDark,
+                id: 'user:locked_theme',
+                name: 'Locked Theme',
+              ),
+              source: FtermThemeSource.user,
+              canDelete: true,
             ),
-            source: FtermThemeSource.user,
-            canDelete: true,
-          ),
+          ],
+          onDelete: (_) async => throw StateError('permission denied'),
         );
         final errWs = _buildWorkspace(
           systemFontService: _FakeSystemFontService(),
           themeUserStore: failingStore,
           themeCatalogLoader: () async => buildTestBundleJson(),
         );
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: SettingsThemesSection(
-                  workspace: errWs,
-                  palette: FtermOverlayPalette.fromTerminalTheme(
-                    errWs.activeTerminalTheme,
-                  ),
-                  isWeb: false,
-                ),
-              ),
-            ),
-          ),
-        );
-        await errWs.themeCatalog.ensureLoaded();
-        await tester.pumpAndSettle();
+        await pumpThemesSection(tester, errWs);
         await tester.ensureVisible(_k('settings-theme-source-user'));
         await tester.tap(_k('settings-theme-source-user'));
         await tester.pumpAndSettle();
@@ -1293,13 +1297,14 @@ void main() {
     testWidgets(
       'shows missing-theme notice, polarity/search-clear/empty filters, import error status, and Open Themes Folder',
       (tester) async {
+        final openedDirs = <String>[];
         final ws = _buildWorkspace(
           systemFontService: _FakeSystemFontService(),
-          themeUserStore: KeyValueThemeUserStore(
-            read: (_) => null,
-            write: (_, _) {},
+          themeUserStore: const _ConfigurableThemeUserStore(
+            themesDirectoryPath: '/tmp/fterm/themes',
           ),
           themeCatalogLoader: () async => buildTestBundleJson(),
+          openDirectoryHandler: (path) async => openedDirs.add(path),
         );
         ws.setThemeSettings(
           ws.workspaceSettings.themeSettings.copyWith(
@@ -1308,30 +1313,14 @@ void main() {
           ),
         );
 
-        await tester.binding.setSurfaceSize(const Size(820, 620));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: SettingsThemesSection(
-                  workspace: ws,
-                  palette: FtermOverlayPalette.fromTerminalTheme(
-                    ws.activeTerminalTheme,
-                  ),
-                  isWeb: false,
-                  pickThemeImportFile: () async => (
-                    filename: 'broken.ghostty',
-                    bytes: Uint8List.fromList(utf8.encode('not valid theme')),
-                  ),
-                ),
-              ),
-            ),
+        await pumpThemesSection(
+          tester,
+          ws,
+          pickThemeImportFile: () async => (
+            filename: 'broken.ghostty',
+            bytes: Uint8List.fromList(utf8.encode('not valid theme')),
           ),
         );
-        await ws.themeCatalog.ensureLoaded();
-        await tester.pumpAndSettle();
 
         // Missing-theme notice renders once catalog loads cleanly.
         expect(_k('settings-theme-missing-notice'), findsOneWidget);
@@ -1370,28 +1359,491 @@ void main() {
           contains('Import failed'),
         );
 
-        // Open Themes Folder button invokes workspace.openThemesFolder().
+        // Open Themes Folder button invokes openDirectoryHandler with store path.
         await tester.ensureVisible(_k('settings-theme-open-folder-button'));
         await tester.tap(_k('settings-theme-open-folder-button'));
-        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(openedDirs, equals(<String>['/tmp/fterm/themes']));
 
         await _disposeWs(tester, ws);
       },
     );
+
+    testWidgets(
+      'openThemesFolder catches handler errors, falls back to clipboard, and handles bundle folder action',
+      (tester) async {
+        final bundleEntry = ThemeCatalogEntry.fromTheme(
+          theme: rebuildThemeIdentity(
+            tui.TerminalColorTheme.termuiDark,
+            id: 'user:bundled_pack_item',
+            name: 'Bundled Pack Item',
+          ),
+          source: FtermThemeSource.user,
+          canDelete: false,
+        );
+        final openedDirs = <String>[];
+        final ws = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: _ConfigurableThemeUserStore(
+            themesDirectoryPath: '/tmp/fterm/themes',
+            entries: <ThemeCatalogEntry>[bundleEntry],
+          ),
+          themeCatalogLoader: () async => buildTestBundleJson(),
+          openDirectoryHandler: (path) async => openedDirs.add(path),
+        );
+        await pumpThemesSection(tester, ws);
+
+        await tester.ensureVisible(_k('settings-theme-source-user'));
+        await tester.tap(_k('settings-theme-source-user'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          _k('settings-theme-bundle-folder-user:bundled_pack_item'),
+        );
+        await tester.pumpAndSettle();
+        expect(openedDirs, equals(<String>['/tmp/fterm/themes']));
+
+        // Throwing handler returns false, sets statusBanner, and never leaks.
+        final failingWs = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: const _ConfigurableThemeUserStore(
+            themesDirectoryPath: '/tmp/fterm/themes',
+          ),
+          themeCatalogLoader: () async => buildTestBundleJson(),
+          openDirectoryHandler: (_) async => throw StateError('opener crashed'),
+        );
+        await pumpThemesSection(tester, failingWs);
+        await tester.ensureVisible(_k('settings-theme-open-folder-button'));
+        await tester.tap(_k('settings-theme-open-folder-button'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          failingWs.statusBanner,
+          contains('Failed to open themes folder'),
+        );
+        expect(await failingWs.openThemesFolder(), isFalse);
+
+        // Without custom handler under FLUTTER_TEST, falls back to clipboard copy.
+        final fallbackWs = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: const _ConfigurableThemeUserStore(
+            themesDirectoryPath: '/tmp/fterm/themes',
+          ),
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+        expect(await fallbackWs.openThemesFolder(), isTrue);
+        expect(
+          fallbackWs.statusBanner,
+          equals('Themes folder copied: /tmp/fterm/themes'),
+        );
+
+        // Null themesDirectoryPath reports unavailable and returns false.
+        final noopWs = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: const NoopThemeUserStore(),
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+        expect(await noopWs.openThemesFolder(), isFalse);
+        expect(noopWs.statusBanner, contains('unavailable'));
+
+        await _disposeWs(tester, noopWs);
+        await _disposeWs(tester, fallbackWs);
+        await _disposeWs(tester, failingWs);
+        await _disposeWs(tester, ws);
+      },
+    );
+
+    testWidgets(
+      'inactive system slot specimen uses unloaded cached snapshot and falls back to slot polarity when missing',
+      (tester) async {
+        final dayTheme = tui.TerminalColorTheme(
+          id: 'iterm2:tokyonight_day',
+          name: 'TokyoNight Day',
+          brightness: tui.TerminalBrightness.light,
+          foreground: const tui.Color(0x37, 0x60, 0xBF),
+          background: const tui.Color(0xE1, 0xE2, 0xE7),
+          cursorColor: const tui.Color(0x37, 0x60, 0xBF),
+          cursorTextColor: const tui.Color(0xE1, 0xE2, 0xE7),
+          selectionBackground: const tui.Color(0xB7, 0xC1, 0xE3),
+          ansi: tui.TerminalColorTheme.termuiLight.ansi,
+        );
+        final loaderCompleter = Completer<String>();
+        const customCursor = tui.Color(0xFF, 0x55, 0x00);
+        final storage = _MemStorage();
+        saveStoredSettings(
+          storage,
+          const CastWorkspaceSettings(
+            themeSettings: TerminalThemeSettings(
+              appearanceMode: ThemeAppearanceMode.system,
+              darkThemeId: 'termui_dark',
+              lightThemeId: 'iterm2:tokyonight_day',
+              customOverrides: tui.CustomPaletteOverrides(
+                cursorColor: customCursor,
+              ),
+            ),
+          ),
+        );
+        saveStoredPreferences(
+          storage,
+          FtermPreferences(cachedLightTheme: dayTheme),
+        );
+        final ws = _buildWorkspace(
+          storage: storage,
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: const _ConfigurableThemeUserStore(),
+          themeCatalogLoader: () => loaderCompleter.future,
+        );
+        expect(
+          ws.preferences.cachedLightTheme?.id,
+          equals('iterm2:tokyonight_day'),
+        );
+
+        await pumpThemesSection(tester, ws, ensureLoaded: false);
+        await tester.tap(_k('settings-theme-slot-light'));
+        await tester.pump();
+
+        // While catalog is still loading, preview uses cachedLightTheme + overrides.
+        final cachedPreview = tester.widget<Container>(
+          _k('settings-theme-specimen-preview'),
+        );
+        expect(
+          (cachedPreview.decoration! as BoxDecoration).color,
+          equals(const Color(0xFFE1E2E7)),
+        );
+        final cachedCursor = tester.widget<Container>(
+          _k('settings-theme-specimen-cursor'),
+        );
+        expect(cachedCursor.color, equals(Color(customCursor.argb)));
+
+        // Finish loading catalog and point inactive light slot to a deleted user theme
+        // with a stale cachedLightTheme to confirm fallback uses termuiLight, not dark.
+        loaderCompleter.complete(buildTestBundleJson());
+        await ws.themeCatalog.ensureLoaded();
+        await tester.pumpAndSettle();
+
+        final staleDeletedLight = rebuildThemeIdentity(
+          dayTheme,
+          id: 'user:deleted_light',
+          name: 'Deleted Light',
+        );
+        ws.updatePreferences(
+          ws.preferences.copyWith(cachedLightTheme: staleDeletedLight),
+        );
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            appearanceMode: ThemeAppearanceMode.system,
+            darkThemeId: 'termui_dark',
+            lightThemeId: 'user:deleted_light',
+            customOverrides: tui.CustomPaletteOverrides.empty,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(_k('settings-theme-missing-notice'), findsOneWidget);
+        final fallbackPreview = tester.widget<Container>(
+          _k('settings-theme-specimen-preview'),
+        );
+        expect(
+          (fallbackPreview.decoration! as BoxDecoration).color,
+          equals(Color(tui.TerminalColorTheme.termuiLight.background.argb)),
+        );
+
+        await _disposeWs(tester, ws);
+      },
+    );
+
+    testWidgets(
+      'Similar sort re-ranks against the edited inactive system slot and standalone selectedThemeId',
+      (tester) async {
+        final ws = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: const _ConfigurableThemeUserStore(),
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            appearanceMode: ThemeAppearanceMode.system,
+            darkThemeId: 'termui_dark',
+            lightThemeId: 'iterm2:tokyonight_day',
+          ),
+        );
+        await pumpThemesSection(tester, ws);
+
+        await tester.tap(_k('settings-theme-sort-similar'));
+        await tester.pumpAndSettle();
+
+        // Editing Dark slot ranks termui_dark ahead of TokyoNight Day.
+        expect(
+          tester.getTopLeft(_k('settings-theme-row-termui_dark')).dy,
+          lessThan(
+            tester
+                .getTopLeft(_k('settings-theme-row-iterm2:tokyonight_day'))
+                .dy,
+          ),
+        );
+
+        // Switching to inactive Light slot re-ranks TokyoNight Day ahead of termui_dark.
+        await tester.tap(_k('settings-theme-slot-light'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(_k('settings-theme-row-iterm2:tokyonight_day')).dy,
+          lessThan(tester.getTopLeft(_k('settings-theme-row-termui_dark')).dy),
+        );
+
+        // Picking solarized_light into the inactive slot re-sorts around solarized_light.
+        await tester.tap(_k('settings-theme-row-solarized_light'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(_k('settings-theme-row-solarized_light')).dy,
+          lessThan(
+            tester
+                .getTopLeft(_k('settings-theme-row-iterm2:tokyonight_day'))
+                .dy,
+          ),
+        );
+
+        // Standalone SettingsThemePicker without explicit referenceTheme also keys
+        // Similar sort on selectedThemeId instead of activeTerminalTheme.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: SettingsThemePicker(
+                  workspace: ws,
+                  palette: FtermOverlayPalette.fromTerminalTheme(
+                    ws.activeTerminalTheme,
+                  ),
+                  isWeb: false,
+                  selectedThemeId: 'iterm2:tokyonight_day',
+                  onSelectEntry: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(_k('settings-theme-row-iterm2:tokyonight_day')).dy,
+          lessThan(tester.getTopLeft(_k('settings-theme-row-termui_dark')).dy),
+        );
+
+        await _disposeWs(tester, ws);
+      },
+    );
+
+    testWidgets(
+      'readBoundedThemeImportFile rejects oversized files before readAsBytes and surfaces inline import error',
+      (tester) async {
+        final oversizedLoose = _SpyImportXFile(
+          fileName: 'huge.ghostty',
+          byteLength: maxLooseThemeBytes + 1,
+        );
+        await expectLater(
+          () => readBoundedThemeImportFile(oversizedLoose),
+          throwsA(isA<ThemeStoreQuotaException>()),
+        );
+        expect(oversizedLoose.readCalls, equals(0));
+
+        final oversizedBundle = _SpyImportXFile(
+          fileName: 'huge.json',
+          byteLength: maxThemeBundleBytes + 1,
+        );
+        await expectLater(
+          () => readBoundedThemeImportFile(oversizedBundle),
+          throwsA(isA<ThemeStoreQuotaException>()),
+        );
+        expect(oversizedBundle.readCalls, equals(0));
+
+        final validJsonBytes = Uint8List.fromList(
+          utf8.encode(buildTestBundleJson()),
+        );
+        final allowedBundle = _SpyImportXFile(
+          fileName: 'valid.json',
+          byteLength: maxLooseThemeBytes + 64,
+          bytes: validJsonBytes,
+        );
+        final readResult = await readBoundedThemeImportFile(allowedBundle);
+        expect(allowedBundle.readCalls, equals(1));
+        expect(readResult.filename, equals('valid.json'));
+        expect(readResult.bytes, equals(validJsonBytes));
+
+        // Wiring oversized file into picker surfaces inline error without reading bytes.
+        final ws = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: const _ConfigurableThemeUserStore(),
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+        await pumpThemesSection(
+          tester,
+          ws,
+          pickThemeImportFile: () => readBoundedThemeImportFile(oversizedLoose),
+        );
+        await tester.ensureVisible(_k('settings-theme-import-button'));
+        await tester.tap(_k('settings-theme-import-button'));
+        await tester.pumpAndSettle();
+        expect(oversizedLoose.readCalls, equals(0));
+        expect(
+          tester.widget<Text>(_k('settings-theme-import-status')).data,
+          contains('Import failed'),
+        );
+
+        await _disposeWs(tester, ws);
+      },
+    );
+
+    testWidgets(
+      'empty theme import reports error and delete guards concurrent taps and false results',
+      (tester) async {
+        // NoopThemeUserStore returns [] -> must report error, never "Imported 0 themes".
+        final noopWs = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: const NoopThemeUserStore(),
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+        final noopPalette = FtermOverlayPalette.fromTerminalTheme(
+          noopWs.activeTerminalTheme,
+        );
+        await pumpThemesSection(
+          tester,
+          noopWs,
+          pickThemeImportFile: () async => (
+            filename: 'Valid.ghostty',
+            bytes: Uint8List.fromList(utf8.encode(buildGhosttySample())),
+          ),
+        );
+        await tester.ensureVisible(_k('settings-theme-import-button'));
+        await tester.tap(_k('settings-theme-import-button'));
+        await tester.pumpAndSettle();
+        final emptyStatus = tester.widget<Text>(
+          _k('settings-theme-import-status'),
+        );
+        expect(
+          emptyStatus.data,
+          contains('Import failed: no themes were saved'),
+        );
+        expect(emptyStatus.data, isNot(contains('Imported 0')));
+        expect(emptyStatus.style?.color, equals(noopPalette.danger));
+
+        // Pending delete blocks second tap and reports error when store returns false.
+        final pendingDelete = Completer<bool>();
+        var deleteCalls = 0;
+        final pendingStore = _ConfigurableThemeUserStore(
+          entries: <ThemeCatalogEntry>[
+            ThemeCatalogEntry.fromTheme(
+              theme: rebuildThemeIdentity(
+                tui.TerminalColorTheme.termuiDark,
+                id: 'user:pending_theme',
+                name: 'Pending Theme',
+              ),
+              source: FtermThemeSource.user,
+              canDelete: true,
+            ),
+          ],
+          onDelete: (_) {
+            deleteCalls++;
+            return pendingDelete.future;
+          },
+        );
+        final delWs = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: pendingStore,
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+        final delPalette = FtermOverlayPalette.fromTerminalTheme(
+          delWs.activeTerminalTheme,
+        );
+        await pumpThemesSection(tester, delWs);
+        await tester.ensureVisible(_k('settings-theme-source-user'));
+        await tester.tap(_k('settings-theme-source-user'));
+        await tester.pumpAndSettle();
+
+        final deleteFinder = _k('settings-theme-delete-user:pending_theme');
+        await tester.tap(deleteFinder);
+        await tester.pump();
+        expect(tester.widget<InkWell>(deleteFinder).onTap, isNull);
+        await tester.tap(deleteFinder, warnIfMissed: false);
+        await tester.pump();
+        expect(deleteCalls, equals(1));
+
+        pendingDelete.complete(false);
+        await tester.pumpAndSettle();
+        final deleteStatus = tester.widget<Text>(
+          _k('settings-theme-import-status'),
+        );
+        expect(deleteStatus.data, contains('Could not delete "Pending Theme"'));
+        expect(deleteStatus.style?.color, equals(delPalette.danger));
+        expect(tester.widget<InkWell>(deleteFinder).onTap, isNotNull);
+
+        await _disposeWs(tester, delWs);
+        await _disposeWs(tester, noopWs);
+      },
+    );
+
+    test('SettingsCatalog.search matches built-in theme names and custom import keywords', () {
+      for (final query in const <String>[
+        'solarized',
+        'high contrast',
+        'import ghostty',
+      ]) {
+        final result = SettingsCatalog.search(
+          query,
+          isWeb: false,
+          isDesktopHost: true,
+          supportsUpdates: true,
+          isWindows: false,
+        );
+        expect(
+          result.panelMatches.expand((m) => m.matchedItemIds),
+          contains('themes-preset'),
+          reason: 'Expected "$query" to match themes-preset',
+        );
+      }
+    });
   });
 }
 
-final class _FailingDeleteThemeUserStore implements ThemeUserStore {
-  final ThemeCatalogEntry _entry;
+final class _SpyImportXFile extends XFile {
+  final String fileName;
+  final int byteLength;
+  final Uint8List bytes;
+  int readCalls = 0;
 
-  const _FailingDeleteThemeUserStore(this._entry);
+  _SpyImportXFile({
+    required this.fileName,
+    required this.byteLength,
+    Uint8List? bytes,
+  }) : bytes = bytes ?? Uint8List(0),
+       super('');
 
   @override
-  String? get themesDirectoryPath => null;
+  String get name => fileName;
+
+  @override
+  Future<int> length() async => byteLength;
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    readCalls++;
+    return bytes;
+  }
+}
+
+final class _ConfigurableThemeUserStore implements ThemeUserStore {
+  @override
+  final String? themesDirectoryPath;
+
+  final List<ThemeCatalogEntry> entries;
+  final Future<bool> Function(String id)? onDelete;
+
+  const _ConfigurableThemeUserStore({
+    this.themesDirectoryPath,
+    this.entries = const <ThemeCatalogEntry>[],
+    this.onDelete,
+  });
 
   @override
   Future<ThemeUserLoadResult> loadUserThemes() async =>
-      ThemeUserLoadResult(entries: <ThemeCatalogEntry>[_entry]);
+      ThemeUserLoadResult(entries: entries);
 
   @override
   Future<List<ThemeCatalogEntry>> importThemeBytes(
@@ -1401,7 +1853,7 @@ final class _FailingDeleteThemeUserStore implements ThemeUserStore {
 
   @override
   Future<bool> deleteUserTheme(String id) async =>
-      throw StateError('permission denied');
+      onDelete != null ? onDelete!(id) : false;
 
   @override
   Stream<ThemeDirectoryChange> watchChanges() =>

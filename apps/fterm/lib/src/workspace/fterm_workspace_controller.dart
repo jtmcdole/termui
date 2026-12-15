@@ -1155,6 +1155,27 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return themeCatalog.byId(canonicalId) == null;
   }
 
+  /// Resolves the effective [tui.TerminalColorTheme] (with custom overrides
+  /// applied) for brightness [slot], consulting [themeCatalog], unloaded
+  /// startup snapshots, legacy aliases, and the slot polarity fallback.
+  tui.TerminalColorTheme resolveThemeForSlot(tui.TerminalBrightness slot) {
+    final settings = _workspaceSettings.themeSettings;
+    final isDark = slot == tui.TerminalBrightness.dark;
+    final rawId = isDark ? settings.darkThemeId : settings.lightThemeId;
+    final fallback = isDark
+        ? tui.TerminalColorTheme.termuiDark
+        : tui.TerminalColorTheme.termuiLight;
+    final base =
+        _resolveThemeById(
+          rawId,
+          preferences: _preferences,
+          catalog: themeCatalog,
+        ) ??
+        fallback;
+    final overrides = settings.customOverrides;
+    return overrides.isEmpty ? base : base.withOverrides(overrides);
+  }
+
   /// Active `copyOnSelect` preference.
   bool get copyOnSelect => _workspaceSettings.copyOnSelect;
 
@@ -5139,8 +5160,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     return true;
   }
 
-  /// Opens the user themes directory on desktop platforms, or copies its path
-  /// to the clipboard when no OS directory opener is registered.
+  /// Opens the user themes directory in the OS file manager on desktop
+  /// platforms, or copies its path to the clipboard when unavailable.
   Future<bool> openThemesFolder() async {
     if (_disposed) return false;
     final dirPath = themeCatalog.userStore.themesDirectoryPath;
@@ -5150,9 +5171,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
     final handler = _openDirectoryHandler;
     if (handler != null) {
-      await handler(dirPath);
+      try {
+        await handler(dirPath);
+        return true;
+      } on Object catch (error) {
+        if (!_disposed) {
+          _setStatusBanner('Failed to open themes folder: $error');
+        }
+        return false;
+      }
+    }
+    if (await openDesktopDirectory(dirPath)) {
       return true;
     }
+    if (_disposed) return false;
     unawaited(
       Clipboard.setData(ClipboardData(text: dirPath)).catchError((_) {}),
     );

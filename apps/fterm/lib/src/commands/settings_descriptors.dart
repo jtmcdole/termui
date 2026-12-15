@@ -710,7 +710,9 @@ final FtermCustomSettingDescriptor _themesPreset = FtermCustomSettingDescriptor(
   panelId: 'themes-appearance',
   panelTitle: 'Theme & Appearance',
   title: 'Theme Preset',
-  keywords: 'theme color scheme palette dark light appearance',
+  keywords:
+      'theme color scheme palette dark light appearance solarized '
+      'high contrast custom import ghostty',
 );
 
 final FtermSliderSettingDescriptor _themesBgOpacity =
