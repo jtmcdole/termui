@@ -117,6 +117,33 @@ final class _FtermCommandPaletteOverlayState
   }
 
   @override
+  void didUpdateWidget(FtermCommandPaletteOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.workspace, widget.workspace)) return;
+    oldWidget.workspace.chromeNotifier.removeListener(
+      _handleWorkspaceChromeChanged,
+    );
+    widget.workspace.chromeNotifier.addListener(_handleWorkspaceChromeChanged);
+    if (_themeCatalogListening) {
+      oldWidget.workspace.themeCatalog.removeListener(
+        _handleThemeCatalogChanged,
+      );
+      widget.workspace.themeCatalog.addListener(_handleThemeCatalogChanged);
+    }
+    if (_inThemePicker) {
+      _themePickerUserInteracted = false;
+      final previousWorkspace = oldWidget.workspace;
+      scheduleMicrotask(previousWorkspace.rollbackThemePreview);
+      scheduleMicrotask(() {
+        if (!mounted || !_inThemePicker) return;
+        unawaited(widget.workspace.themeCatalog.ensureLoaded());
+      });
+      final query = _inputController.text.trim();
+      _loadThemePickerResults(query, selectActiveIfEmpty: query.isEmpty);
+    }
+  }
+
+  @override
   void dispose() {
     if (_inThemePicker) {
       _inThemePicker = false;
@@ -154,7 +181,6 @@ final class _FtermCommandPaletteOverlayState
   void _handleThemeCatalogChanged() {
     if (!mounted || !_inThemePicker) return;
     final query = _inputController.text.trim();
-    final wasEmpty = _items.isEmpty;
     final selectedId = _selectedIndex >= 0 && _selectedIndex < _items.length
         ? _items[_selectedIndex].id
         : null;
@@ -166,13 +192,19 @@ final class _FtermCommandPaletteOverlayState
         preserveItemId: snapToActive ? null : selectedId,
       );
     });
-    if (snapToActive && _selectedIndex > 0) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _inThemePicker) {
-          _scrollSelectedIntoView();
-        }
-      });
-    } else if (_items.isNotEmpty && (query.isNotEmpty || wasEmpty)) {
+    if (snapToActive) {
+      if (_selectedIndex > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _inThemePicker) {
+            _scrollSelectedIntoView();
+          }
+        });
+      }
+      return;
+    }
+    if (_items.isEmpty) {
+      widget.workspace.rollbackThemePreview();
+    } else {
       _applySelectedPreview();
     }
   }
@@ -889,17 +921,15 @@ final class _FtermCommandPaletteOverlayState
         (_mode == .quickSwitch && !item.id.startsWith('switch.'));
   }
 
-  void _finalizePreviewBeforeExecute(
-    PaletteItem item, {
-    required bool wasThemePicker,
-  }) {
-    if (wasThemePicker || _mode == .scrollbackJump || _mode == .textSearch) {
-      widget.workspace.commitCommandPalettePreview();
-    } else if (!item.keepOpen) {
-      widget.workspace.rollbackCommandPalettePreview();
-    }
+  void _finalizePreviewBeforeExecute({required bool wasThemePicker}) {
     if (wasThemePicker) {
       _exitThemePickerMode(rollbackPreview: false);
+      return;
+    }
+    if (_mode == .scrollbackJump || _mode == .textSearch) {
+      widget.workspace.commitCommandPalettePreview();
+    } else {
+      widget.workspace.rollbackCommandPalettePreview();
     }
   }
 
@@ -914,15 +944,14 @@ final class _FtermCommandPaletteOverlayState
     if (_isCommandRecordable(item, wasThemePicker: wasThemePicker)) {
       widget.workspace.recordRecentCommand(item.id);
     }
-    _finalizePreviewBeforeExecute(item, wasThemePicker: wasThemePicker);
+    _finalizePreviewBeforeExecute(wasThemePicker: wasThemePicker);
     if (action != null) {
       final result = action();
       if (result is Future<void>) {
         unawaited(result);
       }
     }
-    if (!item.keepOpen &&
-        widget.workspace.activeOverlay == FtermOverlay.commandPalette) {
+    if (widget.workspace.activeOverlay == FtermOverlay.commandPalette) {
       widget.workspace.dismissOverlay();
     }
   }

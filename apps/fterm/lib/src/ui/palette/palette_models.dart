@@ -127,10 +127,6 @@ final class PaletteItem {
   /// Optional inline slider specification rendered directly in this row.
   final PaletteSliderSpec? slider;
 
-  /// Whether executing this item keeps the Command Palette open (for example
-  /// to transition into an inline sub-picker without dismissing the overlay).
-  final bool keepOpen;
-
   /// Creates an immutable [PaletteItem].
   const PaletteItem({
     required this.id,
@@ -146,7 +142,6 @@ final class PaletteItem {
     this.onExecute,
     this.onPreview,
     this.slider,
-    this.keepOpen = false,
   });
 
   /// Returns a copy with updated match indices or section grouping.
@@ -168,6 +163,5 @@ final class PaletteItem {
     onExecute: onExecute,
     onPreview: onPreview,
     slider: slider,
-    keepOpen: keepOpen,
   );
 }

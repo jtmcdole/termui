@@ -13,8 +13,11 @@ import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/themes/theme_catalog_controller.dart';
 import 'package:fterm/src/themes/theme_catalog_models.dart';
+import 'package:fterm/src/themes/theme_user_store.dart';
+import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
 import 'package:fterm/src/ui/fterm_shortcut_dispatcher.dart';
+import 'package:fterm/src/ui/palette/fterm_command_palette_overlay.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
 import 'package:material_ui/material_ui.dart';
@@ -333,6 +336,35 @@ final class _FakeShaderProfileStore implements ShaderProfileStore {
   void dispose() {}
 }
 
+final class _FakeThemeUserStore implements ThemeUserStore {
+  List<ThemeCatalogEntry> entries;
+
+  _FakeThemeUserStore(this.entries);
+
+  @override
+  String? get themesDirectoryPath => null;
+
+  @override
+  Future<ThemeUserLoadResult> loadUserThemes() async =>
+      ThemeUserLoadResult(entries: entries);
+
+  @override
+  Future<List<ThemeCatalogEntry>> importThemeBytes(
+    String filename,
+    Uint8List bytes,
+  ) async => const <ThemeCatalogEntry>[];
+
+  @override
+  Future<bool> deleteUserTheme(String id) async => false;
+
+  @override
+  Stream<ThemeDirectoryChange> watchChanges() =>
+      const Stream<ThemeDirectoryChange>.empty();
+
+  @override
+  void dispose() {}
+}
+
 Future<
   ({
     FtermWorkspaceController workspace,
@@ -348,6 +380,7 @@ _mountShell(
   Size surfaceSize = const Size(960, 720),
   void Function(_FakeScrollbackPort port, List<int> prompts)? onPopulatePort,
   ThemeCatalogBundleLoader? themeCatalogLoader,
+  ThemeUserStore? themeUserStore,
 }) async {
   await tester.binding.setSurfaceSize(surfaceSize);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -384,6 +417,7 @@ _mountShell(
     shaderController: shaderController,
     shaderProfileStore: profileStore,
     themeCatalogLoader: themeCatalogLoader,
+    themeUserStore: themeUserStore,
   );
 
   if (!isWeb) {
@@ -1756,6 +1790,271 @@ void main() {
         expect(ws.activeTerminalTheme.id, equals('termui_dark'));
         expect(host.colorSchemeNotifications.length, equals(decBefore));
         expect(storage.writeCount, equals(writesBefore));
+      },
+    );
+
+    testWidgets(
+      'committing a theme in Theme Picker rolls back an abandoned scrollback jump preview',
+      (tester) async {
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          onPopulatePort: (port, prompts) {
+            for (var i = 0; i < 60; i++) {
+              port.appendScrollbackLine('history line $i');
+            }
+          },
+          themeCatalogLoader: () async => _buildTestCuratedBundleJson(),
+        );
+        final ws = env.workspace;
+        final pane = ws.focusedPane!;
+        expect(pane.scrollOffsetLines, 0);
+
+        // Preview a scrollback jump first, then switch to Choose Color Theme.
+        ws.openCommandPalette(initialInput: ':');
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          ':50%',
+        );
+        await tester.pumpAndSettle();
+        expect(pane.scrollOffsetLines, greaterThan(0));
+
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          '> Choose Color Theme',
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Storm',
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+
+        // Committing the theme must persist it while rolling back the abandoned scroll jump.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(ws.activeOverlay, equals(FtermOverlay.none));
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+        expect(pane.scrollOffsetLines, 0);
+      },
+    );
+
+    testWidgets(
+      'live user theme reload updates preview on edit, resets on delete with empty query, and rolls back on zero matches',
+      (tester) async {
+        final oceanV1 = ThemeCatalogEntry.fromTheme(
+          theme: rebuildThemeIdentity(
+            tui.TerminalColorTheme.solarizedDark,
+            id: 'user:custom_ocean',
+            name: 'Custom Ocean',
+          ),
+          source: FtermThemeSource.user,
+        );
+        final oceanV2 = ThemeCatalogEntry.fromTheme(
+          theme: rebuildThemeIdentity(
+            tui.TerminalColorTheme.highContrastDark,
+            id: 'user:custom_ocean',
+            name: 'Custom Ocean',
+          ),
+          source: FtermThemeSource.user,
+        );
+        final userStore = _FakeThemeUserStore(<ThemeCatalogEntry>[oceanV1]);
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          themeCatalogLoader: () async => _buildTestCuratedBundleJson(),
+          themeUserStore: userStore,
+        );
+        final ws = env.workspace;
+
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        // Empty query + ArrowUp wraps to the final catalog item (user:custom_ocean).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('user:custom_ocean'));
+        expect(
+          ws.activeTerminalTheme.background,
+          equals(oceanV1.theme.background),
+        );
+
+        // Editing the user theme on disk refreshes the live preview colors.
+        userStore.entries = <ThemeCatalogEntry>[oceanV2];
+        await ws.themeCatalog.reloadUserThemes();
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('user:custom_ocean'));
+        expect(
+          ws.activeTerminalTheme.background,
+          equals(oceanV2.theme.background),
+        );
+
+        // Deleting the previewed theme while query is empty resets preview to row 0.
+        userStore.entries = const <ThemeCatalogEntry>[];
+        await ws.themeCatalog.reloadUserThemes();
+        await tester.pump();
+        expect(
+          ws.activeTerminalTheme.id,
+          equals(ws.themeCatalog.entries.first.id),
+        );
+
+        // Filtered query matching only the user theme rolls back when deleted on disk.
+        userStore.entries = <ThemeCatalogEntry>[oceanV1];
+        await ws.themeCatalog.reloadUserThemes();
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'Custom Ocean',
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('user:custom_ocean'));
+
+        userStore.entries = const <ThemeCatalogEntry>[];
+        await ws.themeCatalog.reloadUserThemes();
+        await tester.pump();
+        expect(find.text('No matching themes.'), findsOneWidget);
+        expect(ws.activeTerminalTheme.id, equals('termui_dark'));
+      },
+    );
+
+    testWidgets(
+      'didUpdateWidget workspace swap detaches old themeCatalog listener and rolls back old preview',
+      (tester) async {
+        FtermWorkspaceController makeWorkspace(ThemeUserStore userStore) {
+          final repo = CastClientRepository(
+            transport: WsClientTransport(
+              serverUri: CastLaunchConfig.defaultServerUri,
+              token: '',
+            ),
+          );
+          return FtermWorkspaceController(
+            launchConfig: CastLaunchConfig(
+              serverUri: Uri.parse('ws://127.0.0.1:9999/ws'),
+              promptForConnection: false,
+            ),
+            repository: repo,
+            localHostDriver: _FakeLocalDriver(),
+            audioController: FtermAudioController(
+              initialMuted: false,
+              requireUserGesture: false,
+            ),
+            storage: _MemStorage(),
+            resizeDebounce: Duration.zero,
+            shaderController: TerminalShaderController(
+              backendFactory: (_) => const DisabledShaderBackend(),
+            ),
+            shaderProfileStore: _FakeShaderProfileStore(),
+            themeCatalogLoader: () async => _buildTestCuratedBundleJson(),
+            themeUserStore: userStore,
+          );
+        }
+
+        final store1 = _FakeThemeUserStore(const <ThemeCatalogEntry>[]);
+        final store2 = _FakeThemeUserStore(const <ThemeCatalogEntry>[]);
+        final ws1 = makeWorkspace(store1);
+        final ws2 = makeWorkspace(store2);
+        addTearDown(() async {
+          await tester.runAsync(ws1.dispose);
+          await tester.runAsync(ws2.dispose);
+          await tester.pumpWidget(const SizedBox.shrink());
+        });
+
+        ws1.openCommandPalette(initialInput: '> Choose Color Theme');
+        ws2
+          ..openCommandPalette()
+          ..consumeRequestedCommandPaletteInput();
+        final activeWs = ValueNotifier<FtermWorkspaceController>(ws1);
+        addTearDown(activeWs.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ValueListenableBuilder<FtermWorkspaceController>(
+                valueListenable: activeWs,
+                builder: (context, ws, _) => FtermCommandPaletteOverlay(
+                  workspace: ws,
+                  palette: FtermOverlayPalette.fromTerminalTheme(
+                    ws.activeTerminalTheme,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enter theme picker on ws1 and preview TokyoNight Storm.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Storm',
+        );
+        await tester.pump();
+        expect(ws1.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+
+        // Swap widget.workspace to ws2 -> ws1 rolls back and detaches its listener.
+        activeWs.value = ws2;
+        await tester.pumpAndSettle();
+        expect(ws1.activeTerminalTheme.id, equals('termui_dark'));
+
+        // Reloading ws1's catalog must no longer drive previews on ws1 or ws2.
+        await ws1.themeCatalog.reloadUserThemes();
+        await tester.pump();
+        expect(ws1.activeTerminalTheme.id, equals('termui_dark'));
+
+        // Typing into the mounted picker now previews on ws2 only.
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Day',
+        );
+        await tester.pump();
+        expect(ws2.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+        expect(ws1.activeTerminalTheme.id, equals('termui_dark'));
+      },
+    );
+
+    testWidgets(
+      'async catalog load snaps selection to active curated theme without overriding it',
+      (tester) async {
+        final gate = Completer<String>();
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          themeCatalogLoader: () => gate.future,
+        );
+        final ws = env.workspace;
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'iterm2:tokyonight_storm',
+          ),
+        );
+        await tester.pump();
+
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+
+        // Complete the catalog without prior user interaction so snapToActive
+        // highlights the active curated entry (index > 0) and scrolls it into view.
+        gate.complete(_buildTestCuratedBundleJson());
+        await tester.pumpAndSettle();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+        expect(
+          find.byKey(
+            const ValueKey('palette-item-theme.pick.iterm2:tokyonight_storm'),
+          ),
+          findsOneWidget,
+        );
       },
     );
   });

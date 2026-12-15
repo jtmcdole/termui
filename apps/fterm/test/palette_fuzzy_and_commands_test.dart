@@ -704,14 +704,12 @@ void main() {
       final chooseTheme = _byId(initialCommands, paletteChooseThemeCommandId);
       expect(chooseTheme.category, equals('Appearance'));
       expect(chooseTheme.title, equals('Theme: Choose Color Theme...'));
-      expect(chooseTheme.keepOpen, isTrue);
       expect(chooseTheme.keywords, contains('iterm2'));
 
       for (final preset in coreFtermBuiltInThemes) {
         final item = _byId(initialCommands, 'theme.preset.${preset.id}');
         expect(item.category, equals('Theme'));
         expect(item.title, equals(preset.id));
-        expect(item.keepOpen, isFalse);
       }
       expect(
         initialCommands.any((it) => it.id == 'theme.preset.catppuccin_mocha'),
@@ -776,41 +774,22 @@ void main() {
       expect(ws.preferences.fontSize, isNull);
     });
 
-    test(
-      'preserves keepOpen across PaletteItem.copyWith and queryPaletteCommands',
-      () {
-        const original = PaletteItem(
-          id: 'test.keep_open',
-          title: 'Stay Open',
-          keepOpen: true,
-        );
-        final copied = original.copyWith(
-          matchedTitleIndices: const <int>[0, 1],
-          groupLabel: paletteRecentlyUsedGroup,
-        );
-        expect(copied.keepOpen, isTrue);
-        expect(copied.copyWith(clearGroupLabel: true).keepOpen, isTrue);
+    test('ranks paletteChooseThemeCommandId first when recently used and matches query', () {
+      final ws = _createWorkspace();
+      addTearDown(ws.dispose);
+      final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
 
-        final ws = _createWorkspace();
-        addTearDown(ws.dispose);
-        final ctx = PaletteContext(
-          workspace: ws,
-          isWeb: false,
-          platform: .linux,
-        );
+      ws.recordRecentCommand(paletteChooseThemeCommandId);
+      final emptyResults = queryPaletteCommands(ctx, '');
+      expect(emptyResults.first.id, equals(paletteChooseThemeCommandId));
+      expect(emptyResults.first.groupLabel, equals(paletteRecentlyUsedGroup));
 
-        ws.recordRecentCommand(paletteChooseThemeCommandId);
-        final emptyResults = queryPaletteCommands(ctx, '');
-        expect(emptyResults.first.id, equals(paletteChooseThemeCommandId));
-        expect(emptyResults.first.keepOpen, isTrue);
-
-        final filteredResults = queryPaletteCommands(ctx, 'choose color theme');
-        expect(
-          _byId(filteredResults, paletteChooseThemeCommandId).keepOpen,
-          isTrue,
-        );
-      },
-    );
+      final filteredResults = queryPaletteCommands(ctx, 'choose color theme');
+      expect(
+        _byId(filteredResults, paletteChooseThemeCommandId).title,
+        equals('Theme: Choose Color Theme...'),
+      );
+    });
 
     test('commitPaletteThemeEntry preserves system mode on matching brightness and switches on opposite polarity', () {
       final ws = _createWorkspace();

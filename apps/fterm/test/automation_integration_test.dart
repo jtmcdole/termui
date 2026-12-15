@@ -18,7 +18,7 @@ import 'package:fterm/src/workspace/split_tree_model.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
-    show DockPosition;
+    show CastWorkspaceSettings, DockPosition, ThemeAppearanceMode;
 import 'package:termui_cast_protocol/termui_cast_protocol.dart'
     show IapTokenProvider, SessionId;
 import 'package:termui_flutter/termui_flutter.dart' show ShaderBackendKind;
@@ -1325,6 +1325,13 @@ void main() {
         );
 
         // Set darkThemeId and lightThemeId directly alongside explicit appearanceMode.
+        // Drain both the previous pending write and its trailing 200ms cooldown
+        // so this request's atomic write executes immediately.
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump(const Duration(milliseconds: 250));
+        final host = hostDriver.hosts.first;
+        final decBeforeMultiSlot = host.colorSchemeNotifications.length;
+        final writesBeforeMultiSlot = storage.settingsWrites.length;
         final setSlots = await _httpRequest(
           tester,
           method: 'POST',
@@ -1343,6 +1350,29 @@ void main() {
         expect(slotsUi['theme'], equals('iterm2:tokyonight_day'));
         expect(slotsUi['darkThemeId'], equals('iterm2:catppuccin_mocha'));
         expect(slotsUi['lightThemeId'], equals('iterm2:tokyonight_day'));
+        expect(
+          host.colorSchemeNotifications.length,
+          equals(decBeforeMultiSlot + 1),
+        );
+        expect(
+          host.colorSchemeNotifications.last,
+          equals(tui.TerminalBrightness.light),
+        );
+        expect(
+          storage.settingsWrites.length,
+          equals(writesBeforeMultiSlot + 1),
+        );
+        final writtenTheme = CastWorkspaceSettings.fromJsonString(
+          storage.settingsWrites.last,
+        ).themeSettings;
+        expect(writtenTheme.darkThemeId, equals('iterm2:catppuccin_mocha'));
+        expect(writtenTheme.lightThemeId, equals('iterm2:tokyonight_day'));
+        expect(writtenTheme.appearanceMode, equals(ThemeAppearanceMode.light));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(
+          storage.settingsWrites.length,
+          equals(writesBeforeMultiSlot + 1),
+        );
         final availableThemes = (slotsUi['availableThemes']! as List<Object?>)
             .cast<String>();
         expect(availableThemes.first, equals('iterm2:tokyonight_day'));
@@ -1418,6 +1448,44 @@ void main() {
           equals('solarized_light'),
         );
 
+        final darkOnly = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{
+            'darkThemeId': 'iterm2:tokyonight_storm',
+          },
+        );
+        expect(darkOnly.statusCode, equals(200));
+        expect(
+          _resultMap(darkOnly)['darkThemeId'],
+          equals('iterm2:tokyonight_storm'),
+        );
+
+        // No-op dual-slot update without appearanceMode preserves mode and rolls
+        // back any active transient theme preview.
+        ws.previewTheme(tui.TerminalColorTheme.highContrastLight);
+        expect(ws.activeTerminalTheme.id, equals('high_contrast_light'));
+        final dualSlotNoOp = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{
+            'darkThemeId': 'iterm2:tokyonight_storm',
+            'lightThemeId': 'solarized_light',
+          },
+        );
+        expect(dualSlotNoOp.statusCode, equals(200));
+        expect(_resultMap(dualSlotNoOp)['appearanceMode'], equals('dark'));
+        expect(
+          _resultMap(dualSlotNoOp)['theme'],
+          equals('iterm2:tokyonight_storm'),
+        );
+
         final unknownTheme = await _httpRequest(
           tester,
           method: 'POST',
@@ -1427,6 +1495,164 @@ void main() {
           body: const <String, Object?>{'theme': 'nonexistent_theme_xyz'},
         );
         expect(unknownTheme.statusCode, equals(400));
+
+        await _disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'validates overlay and perfHud before loading catalog and awaits cold catalog on theme detail and POST /v1/ui',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(900, 600));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final curatedJson = File('assets/themes/curated_themes.json')
+            .readAsStringSync();
+
+        Future<({FtermWorkspaceController ws, int port, String token})>
+        mountColdApp(Future<String> Function() loader) async {
+          final storage = _MemorySettingsStorage()
+            ..setItem(
+              ftermPreferencesStorageKey,
+              const FtermPreferences(
+                shaderBackendOverride: ShaderBackendKind.disabled,
+              ).toJsonString(),
+            );
+          final port = await _reserveFreeLoopbackPort(tester);
+          FtermWorkspaceController? workspace;
+          await tester.pumpWidget(
+            FtermApp(
+              config: CastLaunchConfig(
+                automationDriverEnabled: true,
+                automationPort: port,
+              ),
+              localHostDriver: _FakeLocalHostDriver(),
+              channelFactory: _neverConnectChannelFactory,
+              settingsStorage: storage,
+              resizeDebounce: Duration.zero,
+              automationWindowBridge: _RecordingWindowBridge(),
+              automationFrameSettle: () async {},
+              themeCatalogLoader: loader,
+              onWorkspaceCreated: (ws) => workspace = ws,
+            ),
+          );
+          await _settleApp(tester);
+          final ws = workspace!;
+          return (ws: ws, port: port, token: ws.automationDriver.password);
+        }
+
+        // Part 1: invalid overlay/perfHud fail fast before ensureLoaded, then
+        // GET /v1/themes/<id> awaits a cold Completer-gated catalog.
+        var detailLoadCalls = 0;
+        final detailGate = Completer<String>();
+        final app1 = await mountColdApp(() {
+          detailLoadCalls++;
+          return detailGate.future;
+        });
+
+        final badOverlay = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: app1.port,
+          path: '/v1/ui',
+          token: app1.token,
+          body: const <String, Object?>{
+            'theme': 'TokyoNight Storm',
+            'overlay': 'invalid_overlay_name',
+          },
+        );
+        expect(badOverlay.statusCode, equals(400));
+        expect(detailLoadCalls, equals(0));
+        expect(app1.ws.themeCatalog.isLoaded, isFalse);
+
+        final badPerfHud = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: app1.port,
+          path: '/v1/ui',
+          token: app1.token,
+          body: const <String, Object?>{
+            'theme': 'TokyoNight Storm',
+            'perfHud': 'not_a_bool',
+          },
+        );
+        expect(badPerfHud.statusCode, equals(400));
+        expect(detailLoadCalls, equals(0));
+
+        final detailPending = _startHttpRequest(
+          method: 'GET',
+          port: app1.port,
+          path: '/v1/themes/iterm2%3Atokyonight_storm',
+          token: app1.token,
+        );
+        await _settleApp(tester, cycles: 6);
+        expect(detailLoadCalls, equals(1));
+        expect(detailPending.isCompleted, isFalse);
+
+        detailGate.complete(curatedJson);
+        final detailRes = await _awaitHttpRequest(
+          tester,
+          detailPending,
+          label: 'GET /v1/themes/iterm2%3Atokyonight_storm',
+        );
+        expect(detailRes.statusCode, equals(200));
+        expect(_resultMap(detailRes)['id'], equals('iterm2:tokyonight_storm'));
+        await _disposeWidgetTree(tester);
+
+        // Part 2: cold POST /v1/ui + concurrent GET /v1/themes share one
+        // deduplicated ensureLoaded() and wait until the catalog completes.
+        var postLoadCalls = 0;
+        final postGate = Completer<String>();
+        final app2 = await mountColdApp(() {
+          postLoadCalls++;
+          return postGate.future;
+        });
+
+        final postPending = _startHttpRequest(
+          method: 'POST',
+          port: app2.port,
+          path: '/v1/ui',
+          token: app2.token,
+          body: const <String, Object?>{
+            'darkThemeId': 'catppuccin_mocha',
+            'lightThemeId': 'TokyoNight Day',
+            'appearanceMode': 'light',
+          },
+        );
+        final listPending = _startHttpRequest(
+          method: 'GET',
+          port: app2.port,
+          path: '/v1/themes',
+          token: app2.token,
+        );
+        await _settleApp(tester, cycles: 6);
+        expect(postLoadCalls, equals(1));
+        expect(postPending.isCompleted, isFalse);
+        expect(listPending.isCompleted, isFalse);
+
+        postGate.complete(curatedJson);
+        final postRes = await _awaitHttpRequest(
+          tester,
+          postPending,
+          label: 'POST /v1/ui cold catalog',
+        );
+        final listRes = await _awaitHttpRequest(
+          tester,
+          listPending,
+          label: 'GET /v1/themes concurrent cold catalog',
+        );
+        expect(postRes.statusCode, equals(200));
+        expect(_resultMap(postRes)['theme'], equals('iterm2:tokyonight_day'));
+        expect(
+          _resultMap(postRes)['darkThemeId'],
+          equals('iterm2:catppuccin_mocha'),
+        );
+        expect(listRes.statusCode, equals(200));
+        expect(
+          (_resultMap(listRes)['themes']! as List<Object?>).length,
+          greaterThan(6),
+        );
+        expect(postLoadCalls, equals(1));
 
         await _disposeWidgetTree(tester);
       },
@@ -1471,14 +1697,13 @@ Map<String, Object?> _resultMap(
   ({int statusCode, Map<String, Object?> body}) res,
 ) => res.body['result']! as Map<String, Object?>;
 
-Future<({int statusCode, Map<String, Object?> body})> _httpRequest(
-  WidgetTester tester, {
+Completer<({int statusCode, Map<String, Object?> body})> _startHttpRequest({
   required String method,
   required int port,
   required String path,
   required String token,
   Map<String, Object?>? body,
-}) async {
+}) {
   final completer = Completer<({int statusCode, Map<String, Object?> body})>();
   Zone.root.run(() {
     unawaited(
@@ -1506,7 +1731,14 @@ Future<({int statusCode, Map<String, Object?> body})> _httpRequest(
       }, _PassthroughHttpOverrides()),
     );
   });
+  return completer;
+}
 
+Future<({int statusCode, Map<String, Object?> body})> _awaitHttpRequest(
+  WidgetTester tester,
+  Completer<({int statusCode, Map<String, Object?> body})> completer, {
+  required String label,
+}) async {
   for (var i = 0; i < 400 && !completer.isCompleted; i++) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 5)),
@@ -1514,10 +1746,29 @@ Future<({int statusCode, Map<String, Object?> body})> _httpRequest(
     await tester.pump();
   }
   if (!completer.isCompleted) {
-    throw TimeoutException('HTTP timeout: $method $path');
+    throw TimeoutException('HTTP timeout: $label');
   }
   return completer.future;
 }
+
+Future<({int statusCode, Map<String, Object?> body})> _httpRequest(
+  WidgetTester tester, {
+  required String method,
+  required int port,
+  required String path,
+  required String token,
+  Map<String, Object?>? body,
+}) => _awaitHttpRequest(
+  tester,
+  _startHttpRequest(
+    method: method,
+    port: port,
+    path: path,
+    token: token,
+    body: body,
+  ),
+  label: '$method $path',
+);
 
 final class _PassthroughHttpOverrides extends HttpOverrides {}
 
@@ -1526,6 +1777,7 @@ Future<StreamChannel<Uint8List>> _neverConnectChannelFactory() =>
 
 final class _MemorySettingsStorage implements SettingsStorage {
   final Map<String, String> _values = <String, String>{};
+  final List<String> settingsWrites = <String>[];
 
   @override
   String? getItem(String key) => _values[key];
@@ -1533,6 +1785,9 @@ final class _MemorySettingsStorage implements SettingsStorage {
   @override
   void setItem(String key, String value) {
     _values[key] = value;
+    if (key == castSettingsStorageKey) {
+      settingsWrites.add(value);
+    }
   }
 }
 
@@ -1655,8 +1910,13 @@ final class _FakeLocalPaneHost implements LocalPaneHost {
   @override
   Future<void> stopShare() async {}
 
+  final List<tui.TerminalBrightness> colorSchemeNotifications =
+      <tui.TerminalBrightness>[];
+
   @override
-  void setColorScheme(tui.TerminalBrightness brightness) {}
+  void setColorScheme(tui.TerminalBrightness brightness) {
+    colorSchemeNotifications.add(brightness);
+  }
 
   @override
   bool isLiveRowWrapped(int row) => false;

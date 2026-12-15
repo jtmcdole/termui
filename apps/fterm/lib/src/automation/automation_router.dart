@@ -372,7 +372,6 @@ final class AutomationRouter {
   ) async {
     final fontSize = _readOptionalPositiveDouble(body, 'fontSize');
     final (fontFamily, fontSource, resetFontFamily) = _parseUiFontRequest(body);
-    final themeUpdate = await _parseUiThemeRequest(body);
     final perfHud = _readOptionalBool(body, 'perfHud');
     final rawOverlay = _readOptionalString(body, 'overlay');
     FtermOverlay? overlay;
@@ -382,6 +381,7 @@ final class AutomationRouter {
         throw FormatException('Unsupported overlay "$rawOverlay".');
       }
     }
+    final themeUpdate = await _parseUiThemeRequest(body);
     return (
       fontSize: fontSize,
       fontFamily: fontFamily,
@@ -461,25 +461,38 @@ final class AutomationRouter {
       return;
     }
 
-    if (parsed.darkTheme != null || parsed.lightTheme != null) {
-      if (parsed.darkTheme case final darkEntry?) {
-        _workspace.selectThemeForSlot(
-          slot: tui.TerminalBrightness.dark,
-          themeId: darkEntry.id,
-          theme: darkEntry.theme,
-          appearanceMode: parsed.appearanceMode,
-        );
+    if (parsed.darkTheme != null && parsed.lightTheme != null) {
+      final current = _workspace.workspaceSettings.themeSettings;
+      final next = current.copyWith(
+        appearanceMode: parsed.appearanceMode ?? current.appearanceMode,
+        darkThemeId: parsed.darkTheme!.id,
+        lightThemeId: parsed.lightTheme!.id,
+      );
+      if (next != current) {
+        _workspace.setThemeSettings(next);
+      } else {
+        _workspace.rollbackThemePreview();
       }
-      if (parsed.lightTheme case final lightEntry?) {
-        _workspace.selectThemeForSlot(
-          slot: tui.TerminalBrightness.light,
-          themeId: lightEntry.id,
-          theme: lightEntry.theme,
-          appearanceMode: parsed.darkTheme == null
-              ? parsed.appearanceMode
-              : null,
-        );
-      }
+      return;
+    }
+
+    if (parsed.darkTheme case final darkEntry?) {
+      _workspace.selectThemeForSlot(
+        slot: tui.TerminalBrightness.dark,
+        themeId: darkEntry.id,
+        theme: darkEntry.theme,
+        appearanceMode: parsed.appearanceMode,
+      );
+      return;
+    }
+
+    if (parsed.lightTheme case final lightEntry?) {
+      _workspace.selectThemeForSlot(
+        slot: tui.TerminalBrightness.light,
+        themeId: lightEntry.id,
+        theme: lightEntry.theme,
+        appearanceMode: parsed.appearanceMode,
+      );
       return;
     }
 

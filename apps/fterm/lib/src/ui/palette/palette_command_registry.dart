@@ -362,7 +362,6 @@ List<PaletteItem> _buildThemeCommands(PaletteContext ctx) {
           'theme color scheme palette dark light iterm2 choose select picker '
           'browse preview',
       icon: Icons.palette_outlined,
-      keepOpen: true,
       onExecute: () {},
     ),
     for (final preset in coreFtermBuiltInThemes)
