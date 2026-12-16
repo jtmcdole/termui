@@ -1,3 +1,7 @@
+## 0.12.3
+
+ - **FIX**(fterm): adopt auto-color rules after rename, rule save, and clear (#671).
+
 ## 0.12.2
 
  - **FEAT**(fterm): add unified scrollback length setting and CLI override (#661).
