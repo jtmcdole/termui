@@ -593,6 +593,23 @@ final class TabAutoColorRules {
     return null;
   }
 
+  /// Returns the first [TabAutoColorRule] whose pattern matches [title] and
+  /// resolves to a valid color against [palette] (or direct hex), or `null` if
+  /// none resolve.
+  TabAutoColorRule? matchRule(
+    String title, {
+    required TabColorPalette palette,
+  }) {
+    for (final compiled in _compiled) {
+      if (!compiled.matches(title)) continue;
+      if (palette.findByName(compiled.rule.colorRef) != null ||
+          compiled.directHexArgb != null) {
+        return compiled.rule;
+      }
+    }
+    return null;
+  }
+
   /// Matches [title] against rules in order and resolves the winning color
   /// against [palette] (or direct hex).
   ///

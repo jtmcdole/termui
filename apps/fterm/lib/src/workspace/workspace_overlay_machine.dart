@@ -62,6 +62,7 @@ final class WorkspaceOverlayMachine {
   FtermSettingsSection? _requestedSettingsSection;
   String? _requestedSettingsPanelId;
   String? _requestedAutoColorTitle;
+  String? _requestedAutoColorTabId;
   String? _requestedCommandPaletteInput;
   final List<String> _recentCommandIds = <String>[];
   List<DroppedFileSource> _pendingUploadFiles = const <DroppedFileSource>[];
@@ -126,19 +127,22 @@ final class WorkspaceOverlayMachine {
   }
 
   /// Opens [FtermOverlay.settings] focused on [initialSection], optional
-  /// [initialPanelId], and optional [initialAutoColorTitle] (to open the
-  /// Auto-Color Rule modal pre-filled with a tab's title).
+  /// [initialPanelId], optional [initialAutoColorTitle] (to open the Auto-Color
+  /// Rule modal pre-filled with a tab's title), and optional
+  /// [initialAutoColorTabId] identifying the originating tab.
   ///
   /// Returns `false` if already disposed; otherwise returns `true`.
   bool openSettings({
     FtermSettingsSection initialSection = FtermSettingsSection.interface,
     String? initialPanelId,
     String? initialAutoColorTitle,
+    String? initialAutoColorTabId,
   }) {
     if (_disposed) return false;
     _requestedSettingsSection = initialSection;
     _requestedSettingsPanelId = initialPanelId;
     _requestedAutoColorTitle = initialAutoColorTitle;
+    _requestedAutoColorTabId = initialAutoColorTabId;
     _lastSettingsSection = initialSection;
     open(FtermOverlay.settings);
     return true;
@@ -175,6 +179,15 @@ final class WorkspaceOverlayMachine {
     if (_disposed) return null;
     final requested = _requestedAutoColorTitle;
     _requestedAutoColorTitle = null;
+    return requested;
+  }
+
+  /// Returns and clears the pending tab ID requested to open the Auto-Color
+  /// Rule dialog via [openSettings], or `null` when none is pending.
+  String? consumeRequestedAutoColorTabId() {
+    if (_disposed) return null;
+    final requested = _requestedAutoColorTabId;
+    _requestedAutoColorTabId = null;
     return requested;
   }
 

@@ -21,6 +21,14 @@ final class TabColorSwatchMenuEntry<T> extends PopupMenuEntry<T> {
   /// Active resolved ARGB color of the clicked tab, if any.
   final int? activeColorArgb;
 
+  /// Whether the clicked tab's active color currently comes from an auto-color
+  /// rule rather than a manual pin.
+  final bool isAutoColored;
+
+  /// Whether clicking Clear removes a manual color pin so a matching auto-color
+  /// rule can take over.
+  final bool clearResetsToAuto;
+
   /// Builds the menu result emitted when the user clicks a palette entry.
   final T Function(TabColorEntry entry) onSelectEntry;
 
@@ -34,6 +42,8 @@ final class TabColorSwatchMenuEntry<T> extends PopupMenuEntry<T> {
     required this.palette,
     required this.activeColorName,
     required this.activeColorArgb,
+    this.isAutoColored = false,
+    this.clearResetsToAuto = false,
     required this.onSelectEntry,
     required this.clearValue,
   });
@@ -59,9 +69,20 @@ final class _TabColorSwatchMenuEntryState<T>
         widget.activeColorArgb == entry.argb;
   }
 
+  String? get _activeStatusLabel {
+    if (widget.activeColorName case final activeName?) {
+      return widget.isAutoColored ? '$activeName (Auto)' : activeName;
+    }
+    if (widget.isAutoColored && widget.activeColorArgb != null) {
+      return 'Auto';
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = widget.palette;
+    final statusLabel = _activeStatusLabel;
     return Padding(
       padding: const .fromLTRB(12, 6, 12, 6),
       child: ConstrainedBox(
@@ -81,14 +102,18 @@ final class _TabColorSwatchMenuEntryState<T>
                     fontWeight: .w600,
                   ),
                 ),
-                if (widget.activeColorName case final activeName?)
+                if (statusLabel != null) ...[
+                  const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      activeName,
+                      statusLabel,
+                      key: const ValueKey('tab-menu-color-status'),
+                      maxLines: 1,
                       overflow: .ellipsis,
                       style: TextStyle(color: p.foreground, fontSize: 11),
                     ),
                   ),
+                ],
               ],
             ),
             const SizedBox(height: 6),
@@ -98,6 +123,9 @@ final class _TabColorSwatchMenuEntryState<T>
               children: [
                 _ClearSwatchButton<T>(
                   selected: widget.activeColorArgb == null,
+                  tooltip: widget.clearResetsToAuto
+                      ? 'Reset to Auto-Color'
+                      : 'Default (Clear Tab Color)',
                   borderColor: p.border,
                   iconColor: p.foreground.withValues(alpha: 0.8),
                   onTap: () => Navigator.of(context).pop(widget.clearValue),
@@ -121,12 +149,14 @@ final class _TabColorSwatchMenuEntryState<T>
 
 final class _ClearSwatchButton<T> extends StatelessWidget {
   final bool selected;
+  final String tooltip;
   final Color borderColor;
   final Color iconColor;
   final VoidCallback onTap;
 
   const _ClearSwatchButton({
     required this.selected,
+    required this.tooltip,
     required this.borderColor,
     required this.iconColor,
     required this.onTap,
@@ -134,7 +164,7 @@ final class _ClearSwatchButton<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Tooltip(
-    message: 'Default (Clear Tab Color)',
+    message: tooltip,
     child: InkWell(
       key: const ValueKey('tab-menu-color-clear'),
       borderRadius: .circular(11),

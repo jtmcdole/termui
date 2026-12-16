@@ -79,13 +79,16 @@ final class _SettingsTabColorsPanelState extends State<SettingsTabColorsPanel> {
 
   void _consumePendingRuleTitle() {
     final pendingTitle = widget.workspace.consumeRequestedAutoColorTitle();
+    final pendingTabId = widget.workspace.consumeRequestedAutoColorTabId();
     if (pendingTitle == null || pendingTitle.trim().isEmpty) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _ruleDialogOpen) return;
       final existing = widget.workspace.tabAutoColorRules.findMatchingRule(
         pendingTitle,
       );
-      final targetTab = _findTabByTitle(pendingTitle);
+      final targetTab = pendingTabId != null
+          ? _findTabById(pendingTabId)
+          : _findTabByTitle(pendingTitle);
       final initialColorRef = existing == null && targetTab != null
           ? (widget.workspace.resolveTabColorName(targetTab) ??
                 switch (widget.workspace.resolveBaseTabColor(targetTab)) {
@@ -100,6 +103,7 @@ final class _SettingsTabColorsPanelState extends State<SettingsTabColorsPanel> {
               ? _initialPatternForTitle(pendingTitle)
               : null,
           initialColorRef: initialColorRef,
+          promoteTabId: pendingTabId,
         ),
       );
     });
@@ -113,6 +117,13 @@ final class _SettingsTabColorsPanelState extends State<SettingsTabColorsPanel> {
       return '^$escaped\$';
     }
     return escaped;
+  }
+
+  FtermTabState? _findTabById(String tabId) {
+    for (final tab in widget.workspace.tabs) {
+      if (tab.tabId == tabId) return tab;
+    }
+    return null;
   }
 
   FtermTabState? _findTabByTitle(String title) {
@@ -129,6 +140,7 @@ final class _SettingsTabColorsPanelState extends State<SettingsTabColorsPanel> {
     TabAutoColorRule? existingRule,
     String? initialPattern,
     String? initialColorRef,
+    String? promoteTabId,
   }) async {
     if (_ruleDialogOpen) return;
     _ruleDialogOpen = true;
@@ -147,7 +159,10 @@ final class _SettingsTabColorsPanelState extends State<SettingsTabColorsPanel> {
           result,
           replacePattern: existingRule?.pattern,
         );
-        widget.workspace.updateTabAutoColorRules(nextRules);
+        widget.workspace.updateTabAutoColorRules(
+          nextRules,
+          promoteTabId: promoteTabId,
+        );
         if (_rulesError != null) setState(() => _rulesError = null);
       } on FormatException catch (e) {
         setState(() => _rulesError = e.message);
