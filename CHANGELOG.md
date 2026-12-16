@@ -3,6 +3,27 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-16
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`fterm` - `v0.12.3`](#fterm---v0123)
+
+---
+
+#### `fterm` - `v0.12.3`
+
+ - **FIX**(fterm): adopt auto-color rules after rename, rule save, and clear (#671).
+
+
 ## 2026-12-14
 
 ### Changes
