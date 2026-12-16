@@ -2021,6 +2021,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         palette: menuPalette,
         activeColorName: ws.resolveTabColorName(tab),
         activeColorArgb: ws.resolveBaseTabColor(tab),
+        isAutoColored: ws.isTabAutoColored(tab),
+        clearResetsToAuto:
+            ws.hasActiveManualTabColor(tab) && ws.hasMatchingAutoColorRule(tab),
         onSelectEntry: (entry) => _SetTabColorAction(entry.name, entry.argb),
         clearValue: const _ClearTabColorAction(),
       ),
@@ -2173,6 +2176,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
           initialSection: .interface,
           initialPanelId: 'interface-tab-colors',
           initialAutoColorTitle: title,
+          initialAutoColorTabId: liveTab.tabId,
         );
       case _RenameTabAction():
         widget.workspace.selectTab(index);

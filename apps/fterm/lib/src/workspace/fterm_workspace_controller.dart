@@ -2793,7 +2793,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     } else {
       tab.pinnedTitle = trimmed;
     }
-    _latchAutoColorIfNeeded(tab, forceReevaluate: true);
+    _reconcileTabColorAfterRename(tab);
     final pane = _panes[tab.splitTree.focusedPaneId];
     if (pane?.remotePort case final remote?) {
       final wireTitle = clearPin
@@ -3007,11 +3007,116 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   /// Updates and persists the ordered [TabAutoColorRules].
-  void updateTabAutoColorRules(TabAutoColorRules rules) {
+  ///
+  /// When [tabAutoColorMode] is active, open tabs whose resolved titles match
+  /// newly added or modified rules — or the tab identified by [promoteTabId]
+  /// (when invoked from right-click **Customize Tab Colors…**) if it matches
+  /// [rules] — release any prior manual color pin or clear suppression so the
+  /// saved rule takes effect immediately.
+  void updateTabAutoColorRules(
+    TabAutoColorRules rules, {
+    String? promoteTabId,
+  }) {
     if (_disposed) return;
-    if (rules == _preferences.tabAutoColorRules) return;
-    updatePreferences(_preferences.copyWith(tabAutoColorRules: rules));
-    _syncLatchedAutoColors();
+    final previous = _preferences.tabAutoColorRules;
+    final rulesChanged = rules != previous;
+    if (!rulesChanged && promoteTabId == null) return;
+    if (rulesChanged) {
+      updatePreferences(_preferences.copyWith(tabAutoColorRules: rules));
+    }
+    final tabsReleased = _promoteTabsForUpdatedRules(
+      previous: previous,
+      next: rules,
+      promoteTabId: promoteTabId,
+      relatchPromoted: !rulesChanged,
+    );
+    if (!rulesChanged && !tabsReleased) return;
+    if (rulesChanged) {
+      _syncLatchedAutoColors();
+    } else {
+      _notifyChromeChanged();
+    }
+    if (tabsReleased) _persistWebWorkspaceResumeSnapshot();
+  }
+
+  bool _promoteTabsForUpdatedRules({
+    required TabAutoColorRules previous,
+    required TabAutoColorRules next,
+    String? promoteTabId,
+    required bool relatchPromoted,
+  }) {
+    if (_preferences.tabAutoColorMode == .off || next.isEmpty) return false;
+    final changedPatterns = _addedOrChangedRulePatterns(
+      previous: previous,
+      next: next,
+    );
+    var released = false;
+    for (final tab in _tabs) {
+      if (!hasActiveManualTabColor(tab) && !tab.colorExplicitlyCleared) {
+        continue;
+      }
+      final title = tab.resolveTitle(_panes, editorPanes: _editorPanes);
+      final winningRule = next.matchRule(
+        title,
+        palette: _preferences.tabColorPalette,
+      );
+      if (winningRule == null) continue;
+      final winningLower = winningRule.pattern.toLowerCase();
+      final isOriginRuleUnchanged =
+          promoteTabId != null &&
+          tab.tabId == promoteTabId &&
+          previous
+                  .matchRule(title, palette: _preferences.tabColorPalette)
+                  ?.pattern
+                  .toLowerCase() ==
+              winningLower;
+      final shouldPromote =
+          isOriginRuleUnchanged || changedPatterns.contains(winningLower);
+      if (!shouldPromote) continue;
+      tab
+        ..colorName = null
+        ..customColorArgb = null
+        ..latchedAutoColorName = null
+        ..latchedAutoColorArgb = null
+        ..colorExplicitlyCleared = false;
+      if (relatchPromoted) {
+        _latchAutoColorIfNeeded(tab, forceReevaluate: true);
+      }
+      released = true;
+    }
+    return released;
+  }
+
+  static Set<String> _addedOrChangedRulePatterns({
+    required TabAutoColorRules previous,
+    required TabAutoColorRules next,
+  }) {
+    final prevByLower = <String, String>{
+      for (final rule in previous.rules)
+        rule.pattern.toLowerCase(): rule.colorRef,
+    };
+    return <String>{
+      for (final rule in next.rules)
+        if (prevByLower[rule.pattern.toLowerCase()] != rule.colorRef)
+          rule.pattern.toLowerCase(),
+    };
+  }
+
+  void _reconcileTabColorAfterRename(FtermTabState tab) {
+    tab.colorExplicitlyCleared = false;
+    if (_preferences.tabAutoColorMode != .off &&
+        _matchesAutoColorRules(tab, _preferences.tabAutoColorRules)) {
+      tab
+        ..colorName = null
+        ..customColorArgb = null;
+    }
+    _latchAutoColorIfNeeded(tab, forceReevaluate: true);
+  }
+
+  bool _matchesAutoColorRules(FtermTabState tab, TabAutoColorRules rules) {
+    if (rules.isEmpty) return false;
+    final title = tab.resolveTitle(_panes, editorPanes: _editorPanes);
+    return rules.match(title, palette: _preferences.tabColorPalette) != null;
   }
 
   /// Updates and persists [TabAutoColorMode] (`off`, `onOpen`, or `live`).
@@ -3073,31 +3178,69 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _notifyChromeChanged();
   }
 
-  /// Clears any explicit or auto-matched tab color on [tabIndex] (or
-  /// [activeTabIndex]).
+  /// Clears the active color on [tabIndex] (or [activeTabIndex]).
+  ///
+  /// When the tab has a manual color pin, removes the pin and re-evaluates
+  /// auto-color rules (falling back to any matching rule without suppressing
+  /// auto-color). When the tab is auto-colored with no manual pin, suppresses
+  /// auto-color for the tab until it is manually colored, renamed, or matched
+  /// by a newly saved rule.
   void clearTabColor({int? tabIndex}) {
     if (_disposed) return;
     final idx = tabIndex ?? activeTabIndex;
     if (idx < 0 || idx >= _tabs.length) return;
     final tab = _tabs[idx];
-    final hadAuto = _resolveAutoColor(tab) != null;
-    if (tab.colorName == null &&
-        tab.customColorArgb == null &&
+    if (hasActiveManualTabColor(tab)) {
+      tab
+        ..colorName = null
+        ..customColorArgb = null
+        ..latchedAutoColorName = null
+        ..latchedAutoColorArgb = null
+        ..colorExplicitlyCleared = false;
+      _latchAutoColorIfNeeded(tab, forceReevaluate: true);
+      _persistWebWorkspaceResumeSnapshot();
+      _notifyChromeChanged();
+      return;
+    }
+    final hasAuto =
+        !tab.colorExplicitlyCleared && _resolveAutoColor(tab) != null;
+    if (!hasAuto &&
         tab.latchedAutoColorName == null &&
-        tab.latchedAutoColorArgb == null &&
-        !hadAuto &&
-        tab.colorExplicitlyCleared) {
+        tab.latchedAutoColorArgb == null) {
+      if (tab.colorName != null) {
+        tab.colorName = null;
+        _persistWebWorkspaceResumeSnapshot();
+        _notifyChromeChanged();
+      }
       return;
     }
     tab
       ..colorName = null
-      ..customColorArgb = null
       ..latchedAutoColorName = null
       ..latchedAutoColorArgb = null
       ..colorExplicitlyCleared = true;
     _persistWebWorkspaceResumeSnapshot();
     _notifyChromeChanged();
   }
+
+  /// Whether [tab] currently resolves to an active manual color override
+  /// (excluding orphaned palette names that have no fallback ARGB).
+  bool hasActiveManualTabColor(FtermTabState tab) =>
+      tab.customColorArgb != null ||
+      (tab.colorName != null &&
+          _preferences.tabColorPalette.findByName(tab.colorName!) != null);
+
+  /// Whether [tab]'s resolved color currently comes from an auto-color rule.
+  bool isTabAutoColored(FtermTabState tab) =>
+      !hasActiveManualTabColor(tab) &&
+      !tab.colorExplicitlyCleared &&
+      _resolveAutoColor(tab) != null;
+
+  /// Whether [tab]'s current title matches an active [tabAutoColorRules] entry
+  /// (ignoring any manual override or clear suppression on [tab]).
+  bool hasMatchingAutoColorRule(FtermTabState tab) =>
+      _preferences.tabAutoColorMode != .off &&
+      _matchesAutoColorRules(tab, _preferences.tabAutoColorRules);
 
   /// Resolves the effective packed ARGB background color for [tab] (with
   /// [tabColorOpacity] applied), or `null` when [tab] uses the default chrome.
@@ -3164,8 +3307,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (_preferences.tabAutoColorMode != .onOpen ||
         _preferences.tabAutoColorRules.isEmpty ||
         tab.colorExplicitlyCleared ||
-        tab.colorName != null ||
-        tab.customColorArgb != null) {
+        hasActiveManualTabColor(tab)) {
       return;
     }
     if (!forceReevaluate &&
@@ -3366,17 +3508,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   /// Opens [FtermOverlay.settings] focused on [initialSection], optional
-  /// [initialPanelId], and optional [initialAutoColorTitle] (to open the
-  /// Auto-Color Rule modal pre-populated with a tab's current title).
+  /// [initialPanelId], optional [initialAutoColorTitle] (to open the Auto-Color
+  /// Rule modal pre-populated with a tab's current title), and optional
+  /// [initialAutoColorTabId] identifying the originating tab.
   void openSettingsOverlay({
     FtermSettingsSection initialSection = FtermSettingsSection.interface,
     String? initialPanelId,
     String? initialAutoColorTitle,
+    String? initialAutoColorTabId,
   }) {
     if (_overlayMachine.openSettings(
       initialSection: initialSection,
       initialPanelId: initialPanelId,
       initialAutoColorTitle: initialAutoColorTitle,
+      initialAutoColorTabId: initialAutoColorTabId,
     )) {
       _notifyChromeChanged();
     }
@@ -3396,6 +3541,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// [openSettingsOverlay] to open the Auto-Color Rule modal, or `null`.
   String? consumeRequestedAutoColorTitle() =>
       _overlayMachine.consumeRequestedAutoColorTitle();
+
+  /// Returns and clears the pending tab ID requested via
+  /// [openSettingsOverlay] to open the Auto-Color Rule modal, or `null`.
+  String? consumeRequestedAutoColorTabId() =>
+      _overlayMachine.consumeRequestedAutoColorTabId();
 
   /// Session-only recently executed Command Palette command IDs, newest first
   /// (capped at 20 entries).

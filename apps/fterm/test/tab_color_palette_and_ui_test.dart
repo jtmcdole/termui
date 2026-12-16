@@ -528,9 +528,12 @@ void main() {
       expect(ws.resolveTabColorName(tab0), equals('Charple'));
       expect(ws.resolveTabColor(tab1), isNull);
 
-      // 4. Explicit Clear on an auto-colored tab suppresses auto-color on that tab.
+      // 4. First Clear removes manual pin (falling back to prod-* -> Sriracha);
+      //    second Clear on the auto-colored tab suppresses auto-color.
       ws.setTabAutoColorMode(.live);
       port0.emitTitle('prod-web');
+      ws.clearTabColor(tabIndex: 0);
+      expect(ws.resolveTabColorName(tab0), equals('Sriracha'));
       ws.clearTabColor(tabIndex: 0);
       expect(ws.resolveTabColor(tab0), isNull);
 
@@ -1127,7 +1130,8 @@ void main() {
       ws.clearTabColor(tabIndex: 0);
       ws.setTabColor(tabIndex: 0, colorName: 'UnknownSwatch');
       expect(ws.tabs[0].colorName, isNull);
-      expect(ws.tabs[0].colorExplicitlyCleared, isTrue);
+      expect(ws.tabs[0].customColorArgb, isNull);
+      expect(ws.tabs[0].colorExplicitlyCleared, isFalse);
 
       ws.tabs[0]
         ..colorName = 'GhostSwatch'
@@ -1370,7 +1374,8 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('tab-menu-color-clear')));
         await tester.pumpAndSettle();
         expect(ws.tabs.first.colorName, isNull);
-        expect(ws.tabs.first.colorExplicitlyCleared, isTrue);
+        expect(ws.tabs.first.customColorArgb, isNull);
+        expect(ws.tabs.first.colorExplicitlyCleared, isFalse);
 
         // Open Settings -> Interface -> Tab Colors (without auto-opening rule dialog).
         ws.openSettingsOverlay(
@@ -1513,5 +1518,627 @@ void main() {
         expect(ws.resolveTabColorName(ws.tabs[1]), equals('Julep'));
       },
     );
+  });
+
+  group('Regression (#671): pinned & cleared tabs adopting auto-color rules on rename and rule save', () {
+    test('renameTab adopts matching auto-color rule on previously pinned tab (Live & On Open) while keeping pin on non-matching rename', () async {
+      final (:ws, driver: _, store: _) = _createWorkspace();
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+      await ws.openLocalShellTab();
+
+      ws.updateTabAutoColorRules(
+        TabAutoColorRules.empty.withRule(
+          const TabAutoColorRule(pattern: 'cocoon-*', colorRef: 'Julep'),
+        ),
+      );
+
+      // Live mode: pinned tab keeps pin on non-matching rename, adopts rule on matching rename.
+      ws.setTabColor(tabIndex: 0, colorName: 'Charple');
+      ws.renameTab(tabIndex: 0, title: 'notes');
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Charple'));
+
+      ws.renameTab(tabIndex: 0, title: 'cocoon-1');
+      expect(ws.tabs[0].colorName, isNull);
+      expect(ws.tabs[0].customColorArgb, isNull);
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+
+      // On Open mode: pinned tab adopts and latches matching rule on rename.
+      ws.setTabAutoColorMode(.onOpen);
+      ws.setTabColor(tabIndex: 1, colorName: 'Charple');
+      ws.renameTab(tabIndex: 1, title: 'cocoon-2');
+      expect(ws.tabs[1].colorName, isNull);
+      expect(ws.resolveTabColorName(ws.tabs[1]), equals('Julep'));
+    });
+
+    test('updateTabAutoColorRules promotes matching pinned tabs for added/edited rules without disturbing unrelated pins', () async {
+      final (:ws, :driver, store: _) = _createWorkspace();
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+      await ws.openLocalShellTab();
+      await ws.openLocalShellTab();
+
+      // Existing rule prod-* -> Sriracha; tab 2 deliberately overrides it with Charple.
+      ws.updateTabAutoColorRules(
+        TabAutoColorRules.empty.withRule(
+          const TabAutoColorRule(pattern: 'prod-*', colorRef: 'Sriracha'),
+        ),
+      );
+      driver.hosts[2].port.emitTitle('prod-web');
+      ws.setTabColor(tabIndex: 2, colorName: 'Charple');
+
+      // Tab 0 was previously pinned to Malibu, then renamed to cocoon-1.
+      // Tab 1 is pinned to Dolly with an unrelated title.
+      ws.setTabColor(tabIndex: 0, colorName: 'Malibu');
+      ws.renameTab(tabIndex: 0, title: 'cocoon-1');
+      ws.setTabColor(tabIndex: 1, colorName: 'Dolly');
+      ws.renameTab(tabIndex: 1, title: 'scratch');
+
+      // Adding cocoon-* -> Julep promotes tab 0, leaves tab 1 and tab 2 intact.
+      ws.updateTabAutoColorRules(
+        ws.tabAutoColorRules.withRule(
+          const TabAutoColorRule(pattern: 'cocoon-*', colorRef: 'Julep'),
+        ),
+      );
+      expect(ws.tabs[0].colorName, isNull);
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+      expect(ws.resolveTabColorName(ws.tabs[1]), equals('Dolly'));
+      expect(ws.resolveTabColorName(ws.tabs[2]), equals('Charple'));
+
+      // Subsequent edits and renames continue tracking the rule.
+      ws.updateTabAutoColorRules(
+        ws.tabAutoColorRules.withRule(
+          const TabAutoColorRule(pattern: 'cocoon-*', colorRef: 'Tang'),
+          replacePattern: 'cocoon-*',
+        ),
+      );
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Tang'));
+      ws.renameTab(tabIndex: 0, title: 'other');
+      expect(ws.resolveTabColor(ws.tabs[0]), isNull);
+    });
+
+    test('clearTabColor unpins manual color back to matching auto-color rule, does not blacklist manual-only tabs, and renameTab resets suppression', () async {
+      final (:ws, :driver, store: _) = _createWorkspace();
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+
+      ws.updateTabAutoColorRules(
+        TabAutoColorRules.empty.withRule(
+          const TabAutoColorRule(pattern: 'cocoon-*', colorRef: 'Julep'),
+        ),
+      );
+
+      // 1. Clear a manual pin when NO auto-color rule matches -> does not suppress future rules.
+      ws.setTabColor(tabIndex: 0, colorName: 'Charple');
+      ws.clearTabColor(tabIndex: 0);
+      expect(ws.resolveTabColor(ws.tabs[0]), isNull);
+      expect(ws.tabs[0].colorExplicitlyCleared, isFalse);
+
+      // Live shell title later matches cocoon-* -> picks up Julep.
+      driver.hosts[0].port.emitTitle('cocoon-live');
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+
+      // 2. Manual pin on a matching tab: first Clear unpins back to matching rule (Julep);
+      //    second Clear (now on auto-colored tab) suppresses auto-color.
+      ws.setTabColor(tabIndex: 0, colorName: 'Charple');
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Charple'));
+      ws.clearTabColor(tabIndex: 0);
+      expect(ws.tabs[0].colorName, isNull);
+      expect(ws.tabs[0].colorExplicitlyCleared, isFalse);
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+
+      ws.clearTabColor(tabIndex: 0);
+      expect(ws.resolveTabColor(ws.tabs[0]), isNull);
+      expect(ws.tabs[0].colorExplicitlyCleared, isTrue);
+
+      // 3. Renaming the tab resets suppression and re-evaluates rules.
+      ws.renameTab(tabIndex: 0, title: 'cocoon-renamed');
+      expect(ws.tabs[0].colorExplicitlyCleared, isFalse);
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+    });
+
+    testWidgets(
+      'UI flow: pinned tab renamed then Customize Tab Colors saved as cocoon-* immediately adopts rule (even when rule unchanged)',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final (:ws, driver: _, store: _) = _createWorkspace();
+        addTearDown(ws.dispose);
+        await ws.openLocalShellTab();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FtermShellScaffold(
+              workspace: ws,
+              onOpenUrl: (_) async => true,
+              platformOverride: .macOS,
+              isWebOverride: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final tab0Id = ws.tabs[0].tabId;
+
+        // 1. Manually pin tab 0 to Charple via right-click menu.
+        await tester.tap(
+          find.byKey(ValueKey('fterm-tab-$tab0Id')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('tab-menu-color-Charple')));
+        await tester.pumpAndSettle();
+        expect(ws.tabs[0].colorName, equals('Charple'));
+
+        // 2. Rename tab 0 to cocoon-1 via right-click -> Rename Tab.
+        await tester.tap(
+          find.byKey(ValueKey('fterm-tab-$tab0Id')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('tab-menu-rename')));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('rename-title-field')),
+          'cocoon-1',
+        );
+        await tester.tap(find.byKey(const ValueKey('rename-submit')));
+        await tester.pumpAndSettle();
+
+        // 3. Right-click -> Customize Tab Colors… -> set cocoon-* = Julep -> Add Rule.
+        await tester.tap(
+          find.byKey(ValueKey('fterm-tab-$tab0Id')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('tab-menu-customize-colors')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('auto-rule-pattern-field')),
+          'cocoon-*',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('auto-rule-palette-Julep')));
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('auto-rule-dialog-save')));
+        await tester.pumpAndSettle();
+
+        // Tab 0 immediately adopts Julep from the rule (manual Charple pin released).
+        expect(ws.tabs[0].colorName, isNull);
+        expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+
+        // 4. Close settings, pin tab 0 back to Charple, then right-click Customize Tab Colors…
+        //    and click Update Rule without changing the existing cocoon-* rule -> still unpins tab 0!
+        ws.dismissOverlay();
+        await tester.pumpAndSettle();
+        ws.setTabColor(tabIndex: 0, colorName: 'Charple');
+        await tester.pumpAndSettle();
+        expect(ws.resolveTabColorName(ws.tabs[0]), equals('Charple'));
+
+        await tester.tap(
+          find.byKey(ValueKey('fterm-tab-$tab0Id')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('tab-menu-customize-colors')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('auto-rule-dialog-save')));
+        await tester.pumpAndSettle();
+
+        expect(ws.tabs[0].colorName, isNull);
+        expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+
+        // 5. Right-click auto-colored tab shows "Julep (Auto)" label; pinning
+        //    Charple shows "Reset to Auto-Color" tooltip on Clear, and tapping
+        //    Clear returns tab 0 to Julep.
+        ws.dismissOverlay();
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(ValueKey('fterm-tab-$tab0Id')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Julep (Auto)'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('tab-menu-color-Charple')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(ValueKey('fterm-tab-$tab0Id')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Reset to Auto-Color'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('tab-menu-color-clear')));
+        await tester.pumpAndSettle();
+        expect(ws.tabs[0].colorName, isNull);
+        expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+
+        // Direct-hex auto-color rule displays "Auto" status label in context menu.
+        ws.updateTabAutoColorRules(
+          TabAutoColorRules.empty.withRule(
+            const TabAutoColorRule(pattern: 'cocoon-*', colorRef: '#8000A4FF'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(ValueKey('fterm-tab-$tab0Id')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Auto'), findsOneWidget);
+      },
+    );
+
+    test('H1: lower-priority fallback rules do not unpin tabs governed by higher-priority unchanged rules, while unresolved swatches fall through', () async {
+      final (:ws, :driver, store: _) = _createWorkspace();
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+      await ws.openLocalShellTab();
+      await ws.openLocalShellTab();
+
+      ws.updateTabAutoColorRules(
+        TabAutoColorRules.empty.withRule(
+          const TabAutoColorRule(pattern: 'prod-*', colorRef: 'Sriracha'),
+        ),
+      );
+      driver.hosts[0].port.emitTitle('prod-web');
+      driver.hosts[1].port.emitTitle('prod-api');
+      ws.setTabColor(tabIndex: 0, colorName: 'Charple');
+      ws.clearTabColor(tabIndex: 1);
+      expect(ws.tabs[1].colorExplicitlyCleared, isTrue);
+
+      // Appending broader lower-priority rules must NOT strip manual pin or
+      // clear suppression on tabs whose winning rule is still prod-*.
+      ws.updateTabAutoColorRules(
+        ws.tabAutoColorRules
+            .withRule(
+              const TabAutoColorRule(pattern: '*-web', colorRef: 'Malibu'),
+            )
+            .withRule(const TabAutoColorRule(pattern: '*', colorRef: 'Tang')),
+      );
+      expect(ws.tabs[0].colorName, equals('Charple'));
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Charple'));
+      expect(ws.tabs[1].colorExplicitlyCleared, isTrue);
+      expect(ws.resolveTabColor(ws.tabs[1]), isNull);
+
+      // Unresolved higher-priority swatch falls through in matchRule so a
+      // newly added lower-priority resolvable rule wins and promotes tab 2.
+      driver.hosts[2].port.emitTitle('ghost-app');
+      ws.updateTabAutoColorRules(
+        TabAutoColorRules.fromRules(const <TabAutoColorRule>[
+          TabAutoColorRule(pattern: 'ghost-*', colorRef: 'MissingSwatch'),
+        ]),
+      );
+      ws.setTabColor(tabIndex: 2, colorName: 'Dolly');
+      ws.updateTabAutoColorRules(
+        ws.tabAutoColorRules.withRule(
+          const TabAutoColorRule(pattern: '*-app', colorRef: 'Julep'),
+        ),
+      );
+      expect(ws.tabs[2].colorName, isNull);
+      expect(ws.resolveTabColorName(ws.tabs[2]), equals('Julep'));
+    });
+
+    test('M1 & M2: unchanged-rule promoteTabId preserves drifted onOpen latches on other tabs, and covers onOpen two-step clear & cleared-tab promotion', () async {
+      final (:ws, :driver, store: _) = _createWorkspace();
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+      await ws.openLocalShellTab();
+
+      ws.setTabAutoColorMode(.onOpen);
+      ws.updateTabAutoColorRules(
+        TabAutoColorRules.empty.withRule(
+          const TabAutoColorRule(pattern: 'cocoon-*', colorRef: 'Julep'),
+        ),
+      );
+
+      // Tab 0 latches Julep on cocoon-1, then live shell title drifts to vim.
+      driver.hosts[0].port.emitTitle('cocoon-1');
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+      driver.hosts[0].port.emitTitle('vim');
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+
+      // Tab 1 (cocoon-2) is manually pinned to Charple.
+      driver.hosts[1].port.emitTitle('cocoon-2');
+      ws.setTabColor(tabIndex: 1, colorName: 'Charple');
+
+      // Promoting Tab 1 via unchanged rule latches Tab 1 to Julep without
+      // wiping Tab 0's drifted onOpen latch.
+      ws.updateTabAutoColorRules(
+        ws.tabAutoColorRules,
+        promoteTabId: ws.tabs[1].tabId,
+      );
+      expect(ws.tabs[1].colorName, isNull);
+      expect(ws.resolveTabColorName(ws.tabs[1]), equals('Julep'));
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+
+      // Two-step clearTabColor in onOpen mode: manual pin -> latched rule ->
+      // suppressed -> no-op clear when already uncolored.
+      ws.setTabColor(tabIndex: 1, colorName: 'Charple');
+      ws.clearTabColor(tabIndex: 1);
+      expect(ws.tabs[1].colorName, isNull);
+      expect(ws.tabs[1].colorExplicitlyCleared, isFalse);
+      expect(ws.resolveTabColorName(ws.tabs[1]), equals('Julep'));
+
+      ws.clearTabColor(tabIndex: 1);
+      expect(ws.tabs[1].colorExplicitlyCleared, isTrue);
+      expect(ws.resolveTabColor(ws.tabs[1]), isNull);
+
+      // Calling clearTabColor again on an already-uncolored tab is a no-op.
+      ws.clearTabColor(tabIndex: 1);
+      expect(ws.resolveTabColor(ws.tabs[1]), isNull);
+
+      // Saving a modified matching rule releases colorExplicitlyCleared.
+      ws.updateTabAutoColorRules(
+        TabAutoColorRules.empty.withRule(
+          const TabAutoColorRule(pattern: 'cocoon-*', colorRef: 'Malibu'),
+        ),
+      );
+      expect(ws.tabs[1].colorExplicitlyCleared, isFalse);
+      expect(ws.resolveTabColorName(ws.tabs[1]), equals('Malibu'));
+
+      // Suppress again and promote via unchanged rule + promoteTabId.
+      ws.clearTabColor(tabIndex: 1);
+      expect(ws.tabs[1].colorExplicitlyCleared, isTrue);
+      ws.updateTabAutoColorRules(
+        ws.tabAutoColorRules,
+        promoteTabId: ws.tabs[1].tabId,
+      );
+      expect(ws.tabs[1].colorExplicitlyCleared, isFalse);
+      expect(ws.resolveTabColorName(ws.tabs[1]), equals('Malibu'));
+    });
+
+    test('L2: orphaned colorName without fallback ARGB agrees across hasActiveManualTabColor, isTabAutoColored, onOpen latch, and single-step clearTabColor', () async {
+      final (:ws, :driver, store: _) = _createWorkspace();
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+      await ws.openLocalShellTab();
+
+      ws.updateTabAutoColorRules(
+        TabAutoColorRules.empty.withRule(
+          const TabAutoColorRule(pattern: 'cocoon-*', colorRef: 'Julep'),
+        ),
+      );
+      driver.hosts[0].port.emitTitle('cocoon-orphan');
+      ws.tabs[0]
+        ..colorName = 'GhostSwatch'
+        ..customColorArgb = null
+        ..colorExplicitlyCleared = false;
+
+      expect(ws.hasActiveManualTabColor(ws.tabs[0]), isFalse);
+      expect(ws.isTabAutoColored(ws.tabs[0]), isTrue);
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+
+      // Single clear suppresses auto-color directly and cleans up stale colorName.
+      ws.clearTabColor(tabIndex: 0);
+      expect(ws.tabs[0].colorName, isNull);
+      expect(ws.tabs[0].colorExplicitlyCleared, isTrue);
+      expect(ws.resolveTabColor(ws.tabs[0]), isNull);
+
+      // Under onOpen mode, an orphaned colorName does not block latching.
+      ws.setTabAutoColorMode(.onOpen);
+      ws.tabs[1]
+        ..colorName = 'GhostSwatch'
+        ..customColorArgb = null
+        ..colorExplicitlyCleared = false;
+      driver.hosts[1].port.emitTitle('cocoon-onopen');
+      expect(ws.isTabAutoColored(ws.tabs[1]), isTrue);
+      expect(ws.resolveTabColorName(ws.tabs[1]), equals('Julep'));
+    });
+
+    testWidgets(
+      'H2 & L1: right-clicking second duplicate-title tab promotes only that tab (including on title drift) and long (Auto) header stays single-line with spacing',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final (:ws, :driver, store: _) = _createWorkspace();
+        addTearDown(ws.dispose);
+        await ws.openLocalShellTab();
+        await ws.openLocalShellTab();
+
+        // Both tabs share the exact same title; Tab 0 is active and pinned to
+        // Malibu, Tab 1 is inactive and pinned to Charple.
+        driver.hosts[0].port.emitTitle('cocoon-1');
+        driver.hosts[1].port.emitTitle('cocoon-1');
+        ws.updateTabAutoColorRules(
+          TabAutoColorRules.empty.withRule(
+            const TabAutoColorRule(pattern: 'cocoon-*', colorRef: 'Julep'),
+          ),
+        );
+        ws.setTabColor(tabIndex: 0, colorName: 'Malibu');
+        ws.setTabColor(tabIndex: 1, colorName: 'Charple');
+        ws.selectTab(0);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FtermShellScaffold(
+              workspace: ws,
+              onOpenUrl: (_) async => true,
+              platformOverride: .macOS,
+              isWebOverride: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final tab1Id = ws.tabs[1].tabId;
+
+        // Right-click Tab 1 (without selecting it) -> Customize Tab Colors… ->
+        // save existing unchanged rule -> ONLY Tab 1 is promoted, Tab 0 stays Malibu.
+        await tester.tap(
+          find.byKey(ValueKey('fterm-tab-$tab1Id')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('tab-menu-customize-colors')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('auto-rule-dialog-save')));
+        await tester.pumpAndSettle();
+
+        expect(ws.tabs[0].colorName, equals('Malibu'));
+        expect(ws.resolveTabColorName(ws.tabs[0]), equals('Malibu'));
+        expect(ws.tabs[1].colorName, isNull);
+        expect(ws.resolveTabColorName(ws.tabs[1]), equals('Julep'));
+
+        // Re-pin Tab 1, open Customize Tab Colors… on Tab 1, drift Tab 1's
+        // live title before saving -> does NOT fall back to activeTab (Tab 0).
+        ws.dismissOverlay();
+        await tester.pumpAndSettle();
+        ws.setTabColor(tabIndex: 1, colorName: 'Charple');
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(ValueKey('fterm-tab-$tab1Id')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('tab-menu-customize-colors')),
+        );
+        await tester.pumpAndSettle();
+        driver.hosts[1].port.emitTitle('unrelated-live');
+        await tester.tap(find.byKey(const ValueKey('auto-rule-dialog-save')));
+        await tester.pumpAndSettle();
+
+        expect(ws.tabs[0].colorName, equals('Malibu'));
+        expect(ws.tabs[1].colorName, equals('Charple'));
+
+        // L1: Long 48-char swatch name + " (Auto)" renders single-line with
+        // ellipsis and an 8px gap from "Tab Color" without overflow.
+        ws.dismissOverlay();
+        await tester.pumpAndSettle();
+        final longName = 'VeryLongCustomTabPaletteSwatchNameFortyEightChar';
+        expect(longName.length, equals(TabColorEntry.maxNameLength));
+        ws.updateTabColorPalette(
+          ws.tabColorPalette.withEntry(
+            TabColorEntry(name: longName, argb: 0xFF00FFB2),
+          ),
+        );
+        driver.hosts[1].port.emitTitle('cocoon-long');
+        ws.updateTabAutoColorRules(
+          TabAutoColorRules.empty.withRule(
+            TabAutoColorRule(pattern: 'cocoon-*', colorRef: longName),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(ValueKey('fterm-tab-$tab1Id')),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+
+        final statusText = tester.widget<Text>(
+          find.byKey(const ValueKey('tab-menu-color-status')),
+        );
+        expect(statusText.data, equals('$longName (Auto)'));
+        expect(statusText.maxLines, equals(1));
+        expect(statusText.overflow, equals(TextOverflow.ellipsis));
+
+        final headerRect = tester.getRect(find.text('Tab Color'));
+        final statusRect = tester.getRect(
+          find.byKey(const ValueKey('tab-menu-color-status')),
+        );
+        expect(statusRect.left - headerRect.right, greaterThanOrEqualTo(8.0));
+      },
+    );
+
+    test('M1 (Round 2): retargeting a rule away via promoteTabId does not unpin the originating tab into an untouched fallback rule', () async {
+      final (:ws, :driver, store: _) = _createWorkspace();
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+
+      ws.updateTabAutoColorRules(
+        TabAutoColorRules.empty
+            .withRule(
+              const TabAutoColorRule(pattern: 'prod-*', colorRef: 'Sriracha'),
+            )
+            .withRule(const TabAutoColorRule(pattern: '*', colorRef: 'Tang')),
+      );
+      driver.hosts[0].port.emitTitle('prod-web');
+      ws.setTabColor(tabIndex: 0, colorName: 'Charple');
+
+      // Retarget prod-* -> staging-* with promoteTabId = tab 0: winning rule
+      // for prod-web falls through to untouched fallback `* -> Tang`, so tab 0
+      // MUST keep its manual Charple pin.
+      ws.updateTabAutoColorRules(
+        ws.tabAutoColorRules.withRule(
+          const TabAutoColorRule(pattern: 'staging-*', colorRef: 'Sriracha'),
+          replacePattern: 'prod-*',
+        ),
+        promoteTabId: ws.tabs[0].tabId,
+      );
+      expect(ws.tabs[0].colorName, equals('Charple'));
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Charple'));
+
+      // Saving the now-unchanged governing rule (`* -> Tang`) with
+      // promoteTabId still promotes tab 0 cleanly.
+      ws.updateTabAutoColorRules(
+        ws.tabAutoColorRules,
+        promoteTabId: ws.tabs[0].tabId,
+      );
+      expect(ws.tabs[0].colorName, isNull);
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Tang'));
+    });
+
+    test('L1 (Round 2): repeat live-mode clearTabColor is a silent no-op and clears stale orphaned colorName when no rule matches', () async {
+      final (:ws, :driver, store: _) = _createWorkspace();
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+      await ws.openLocalShellTab();
+
+      ws.updateTabAutoColorRules(
+        TabAutoColorRules.empty.withRule(
+          const TabAutoColorRule(pattern: 'cocoon-*', colorRef: 'Julep'),
+        ),
+      );
+      driver.hosts[0].port.emitTitle('cocoon-live');
+      expect(ws.resolveTabColorName(ws.tabs[0]), equals('Julep'));
+
+      var chromeNotifications = 0;
+      void onChrome() => chromeNotifications += 1;
+      ws.chromeNotifier.addListener(onChrome);
+      addTearDown(() => ws.chromeNotifier.removeListener(onChrome));
+
+      // First clear suppresses live auto-color and emits 1 chrome notification.
+      ws.clearTabColor(tabIndex: 0);
+      expect(ws.tabs[0].colorExplicitlyCleared, isTrue);
+      expect(ws.resolveTabColor(ws.tabs[0]), isNull);
+      expect(chromeNotifications, equals(1));
+
+      // Repeat clear on an already-cleared live auto-matching tab is a silent no-op.
+      ws.clearTabColor(tabIndex: 0);
+      expect(chromeNotifications, equals(1));
+
+      // Tab 1 has an orphaned colorName with no matching rule: clear removes
+      // the stale colorName so recreating that swatch later does not resurrect it.
+      driver.hosts[1].port.emitTitle('unrelated');
+      ws.tabs[1]
+        ..colorName = 'GhostSwatch'
+        ..customColorArgb = null
+        ..colorExplicitlyCleared = false;
+      chromeNotifications = 0;
+
+      ws.clearTabColor(tabIndex: 1);
+      expect(ws.tabs[1].colorName, isNull);
+      expect(ws.tabs[1].colorExplicitlyCleared, isFalse);
+      expect(chromeNotifications, equals(1));
+
+      ws.updateTabColorPalette(
+        ws.tabColorPalette.withEntry(
+          const TabColorEntry(name: 'GhostSwatch', argb: 0xFF123456),
+        ),
+      );
+      expect(ws.resolveTabColor(ws.tabs[1]), isNull);
+    });
   });
 }
