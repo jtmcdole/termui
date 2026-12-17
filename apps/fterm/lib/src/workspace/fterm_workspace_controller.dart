@@ -378,6 +378,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       <String, TabShaderSpec>{};
   final Map<String, String> _latchedPaneAutoShaderPatterns = <String, String>{};
   int _tabShaderRevision = 0;
+  bool _suppressCliPolicyShaderSync = false;
   Map<String, List<double>> _shaderParamsByPass = <String, List<double>>{};
   List<String> _availableCustomShaders = const <String>[];
   final Map<String, ShadertoyGlslAnalysis> _customShaderAnalyses =
@@ -5866,15 +5867,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     FtermTabState? tab,
   }) {
     final resolvedTab = tab ?? _findTabContainingPane(pane.paneId);
-    pane.syncCliShaderPolicy(
-      policy: pane.isLocal
-          ? _preferences.localCliShaderPolicy
-          : _preferences.remoteCliShaderPolicy,
-      fullPaneMode: _preferences.cliFullPaneShaderMode,
-      trustedHashes: _preferences.trustedCliShaderHashes,
-      userHasFullPaneShaders: _paneHasUserFullPaneShaders(resolvedTab, pane),
-      backendKind: _shaderController.backendKind,
-    );
+    final prevSuppress = _suppressCliPolicyShaderSync;
+    _suppressCliPolicyShaderSync = true;
+    try {
+      pane.syncCliShaderPolicy(
+        policy: pane.isLocal
+            ? _preferences.localCliShaderPolicy
+            : _preferences.remoteCliShaderPolicy,
+        fullPaneMode: _preferences.cliFullPaneShaderMode,
+        trustedHashes: _preferences.trustedCliShaderHashes,
+        userHasFullPaneShaders: _paneHasUserFullPaneShaders(resolvedTab, pane),
+        backendKind: _shaderController.backendKind,
+      );
+    } finally {
+      _suppressCliPolicyShaderSync = prevSuppress;
+    }
   }
 
   void _syncCliShaderPoliciesForTabIfNeeded(FtermTabState tab) {
@@ -5910,7 +5917,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _handlePaneCliShaderUiChanged(String _) {
     if (_disposed) return;
-    _syncActiveCliFullPaneShaders();
+    if (!_suppressCliPolicyShaderSync) {
+      _syncActiveCliFullPaneShaders();
+    }
     _notifyChromeChanged();
   }
 

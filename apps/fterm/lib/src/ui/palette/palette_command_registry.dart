@@ -718,7 +718,7 @@ PaletteItem _buildTabShaderPresetItem(
   return PaletteItem(
     id: 'tab.shader.pin.preset.$wireName',
     category: 'Tab Shader',
-    title: 'Pin Tab Shader: $wireName',
+    title: 'Pin $wireName to Active Tab',
     subtitle: isBg
         ? 'Pin background preset to active tab'
         : 'Pin foreground preset to active tab',
@@ -742,7 +742,7 @@ PaletteItem _buildTabShaderCustomItem(
   return PaletteItem(
     id: 'tab.shader.pin.custom.$entry',
     category: 'Tab Shader',
-    title: 'Pin Tab Shader: $name',
+    title: 'Pin $name to Active Tab',
     subtitle: targetBg
         ? 'Pin custom background shader to active tab'
         : 'Pin custom foreground shader to active tab',
