@@ -717,7 +717,7 @@ final class FlutterGpuShaderBackend
   static const int _instanceRingLength = 4;
   static const int _maxViewportUboEntries = 16;
   static const int _maxStaticSceneLayers = 8;
-  static const int _maxPaneUploadCaches = 8;
+  static const int _maxPaneUploadCaches = 16;
   static const int _maxCachedRegionMasks = 32;
   static const int _maxUploadedAtlasTextures = 4;
   static const int _maxUploadedWallpaperTextures = 4;

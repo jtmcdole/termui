@@ -63,6 +63,8 @@ final class WorkspaceOverlayMachine {
   String? _requestedSettingsPanelId;
   String? _requestedAutoColorTitle;
   String? _requestedAutoColorTabId;
+  String? _requestedAutoShaderTitle;
+  String? _requestedAutoShaderTabId;
   String? _requestedCommandPaletteInput;
   final List<String> _recentCommandIds = <String>[];
   List<DroppedFileSource> _pendingUploadFiles = const <DroppedFileSource>[];
@@ -127,9 +129,11 @@ final class WorkspaceOverlayMachine {
   }
 
   /// Opens [FtermOverlay.settings] focused on [initialSection], optional
-  /// [initialPanelId], optional [initialAutoColorTitle] (to open the Auto-Color
-  /// Rule modal pre-filled with a tab's title), and optional
-  /// [initialAutoColorTabId] identifying the originating tab.
+  /// [initialPanelId], optional [initialAutoColorTitle] /
+  /// [initialAutoColorTabId] (to open the Auto-Color Rule modal pre-filled
+  /// for a tab), and optional [initialAutoShaderTitle] /
+  /// [initialAutoShaderTabId] (to open the Auto-Shader Rule modal pre-filled
+  /// for a tab).
   ///
   /// Returns `false` if already disposed; otherwise returns `true`.
   bool openSettings({
@@ -137,12 +141,16 @@ final class WorkspaceOverlayMachine {
     String? initialPanelId,
     String? initialAutoColorTitle,
     String? initialAutoColorTabId,
+    String? initialAutoShaderTitle,
+    String? initialAutoShaderTabId,
   }) {
     if (_disposed) return false;
     _requestedSettingsSection = initialSection;
     _requestedSettingsPanelId = initialPanelId;
     _requestedAutoColorTitle = initialAutoColorTitle;
     _requestedAutoColorTabId = initialAutoColorTabId;
+    _requestedAutoShaderTitle = initialAutoShaderTitle;
+    _requestedAutoShaderTabId = initialAutoShaderTabId;
     _lastSettingsSection = initialSection;
     open(FtermOverlay.settings);
     return true;
@@ -188,6 +196,24 @@ final class WorkspaceOverlayMachine {
     if (_disposed) return null;
     final requested = _requestedAutoColorTabId;
     _requestedAutoColorTabId = null;
+    return requested;
+  }
+
+  /// Returns and clears the pending tab title requested to open the Auto-Shader
+  /// Rule dialog via [openSettings], or `null` when none is pending.
+  String? consumeRequestedAutoShaderTitle() {
+    if (_disposed) return null;
+    final requested = _requestedAutoShaderTitle;
+    _requestedAutoShaderTitle = null;
+    return requested;
+  }
+
+  /// Returns and clears the pending tab ID requested to open the Auto-Shader
+  /// Rule dialog via [openSettings], or `null` when none is pending.
+  String? consumeRequestedAutoShaderTabId() {
+    if (_disposed) return null;
+    final requested = _requestedAutoShaderTabId;
+    _requestedAutoShaderTabId = null;
     return requested;
   }
 
