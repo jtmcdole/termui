@@ -453,8 +453,7 @@ _mountShell(
 
 String _buildTestCuratedBundleJson() {
   final storm = ThemeCatalogEntry.fromTheme(
-    theme: rebuildThemeIdentity(
-      tui.TerminalColorTheme.solarizedDark,
+    theme: tui.TerminalColorTheme.solarizedDark.copyWith(
       id: 'iterm2:tokyonight_storm',
       name: 'TokyoNight Storm',
     ),
@@ -462,8 +461,7 @@ String _buildTestCuratedBundleJson() {
     pairedThemeId: 'iterm2:tokyonight_day',
   );
   final day = ThemeCatalogEntry.fromTheme(
-    theme: rebuildThemeIdentity(
-      tui.TerminalColorTheme.solarizedLight,
+    theme: tui.TerminalColorTheme.solarizedLight.copyWith(
       id: 'iterm2:tokyonight_day',
       name: 'TokyoNight Day',
     ),
@@ -1848,16 +1846,14 @@ void main() {
       'live user theme reload updates preview on edit, resets on delete with empty query, and rolls back on zero matches',
       (tester) async {
         final oceanV1 = ThemeCatalogEntry.fromTheme(
-          theme: rebuildThemeIdentity(
-            tui.TerminalColorTheme.solarizedDark,
+          theme: tui.TerminalColorTheme.solarizedDark.copyWith(
             id: 'user:custom_ocean',
             name: 'Custom Ocean',
           ),
           source: FtermThemeSource.user,
         );
         final oceanV2 = ThemeCatalogEntry.fromTheme(
-          theme: rebuildThemeIdentity(
-            tui.TerminalColorTheme.highContrastDark,
+          theme: tui.TerminalColorTheme.highContrastDark.copyWith(
             id: 'user:custom_ocean',
             name: 'Custom Ocean',
           ),

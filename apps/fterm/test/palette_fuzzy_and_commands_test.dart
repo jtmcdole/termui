@@ -801,16 +801,14 @@ void main() {
         ),
       );
       final darkEntry = ThemeCatalogEntry.fromTheme(
-        theme: rebuildThemeIdentity(
-          tui.TerminalColorTheme.solarizedDark,
+        theme: tui.TerminalColorTheme.solarizedDark.copyWith(
           id: 'iterm2:tokyonight_storm',
           name: 'TokyoNight Storm',
         ),
         source: FtermThemeSource.bundled,
       );
       final lightEntry = ThemeCatalogEntry.fromTheme(
-        theme: rebuildThemeIdentity(
-          tui.TerminalColorTheme.solarizedLight,
+        theme: tui.TerminalColorTheme.solarizedLight.copyWith(
           id: 'iterm2:tokyonight_day',
           name: 'TokyoNight Day',
         ),
