@@ -1,44 +1,16 @@
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:termui/termui.dart' as tui;
 
+import 'title_pattern_matcher.dart';
+
+export 'title_pattern_matcher.dart'
+    show TabAutoMatchMode, TabMatchKind, TitlePatternMatcher;
+
 /// Pattern interpretation kind for a [TabAutoColorRule] matching tab titles.
-enum TabColorMatchKind {
-  /// Exact case-insensitive title match (e.g. `Prod`, `zsh`).
-  exact,
-
-  /// Glob wildcard match (`*` and `?`, e.g. `prod-*`, `*pwsh.exe`).
-  glob,
-
-  /// Regular expression match (explicit `/pattern/` or regex syntax such as
-  /// `.*/pwsh.exe`).
-  regex,
-}
+typedef TabColorMatchKind = TabMatchKind;
 
 /// Policy controlling when [TabAutoColorRules] evaluate against tab titles.
-enum TabAutoColorMode {
-  /// Disable automatic tab coloring without deleting saved rules.
-  off('off'),
-
-  /// Latch the first matching rule when a tab opens (or is pinned via Rename),
-  /// ignoring subsequent live shell title changes.
-  onOpen('onOpen'),
-
-  /// Re-evaluate rules continuously as live shell titles change.
-  live('live');
-
-  /// Canonical JSON wire identifier stored in `fterm.preferences.v1`.
-  final String wireName;
-
-  const TabAutoColorMode(this.wireName);
-
-  /// Parses [raw] from its [wireName] (or snake_case alias), defaulting to
-  /// [live].
-  static TabAutoColorMode fromWireName(Object? raw) => switch (raw) {
-    'off' => .off,
-    'onOpen' || 'on_open' => .onOpen,
-    _ => .live,
-  };
-}
+typedef TabAutoColorMode = TabAutoMatchMode;
 
 /// One named color swatch in a user-customizable [TabColorPalette].
 ///
@@ -405,7 +377,7 @@ final class TabColorPalette {
 /// expression [pattern] to a palette color name or hex color [colorRef].
 final class TabAutoColorRule {
   /// Maximum permitted character length for [pattern].
-  static const int maxPatternLength = 128;
+  static const int maxPatternLength = TitlePatternMatcher.maxPatternLength;
 
   /// Exact title, glob (`prod-*`, `*pwsh.exe`), or regex (`.*/pwsh.exe`,
   /// `/^ssh\b/`).
@@ -433,40 +405,16 @@ final class TabAutoColorRule {
 
 final class _CompiledAutoColorRule {
   final TabAutoColorRule rule;
-  final TabColorMatchKind kind;
-  final String lowerPattern;
-  final RegExp? regex;
+  final CompiledTitlePattern compiledPattern;
   final int? directHexArgb;
 
   const _CompiledAutoColorRule({
     required this.rule,
-    required this.kind,
-    required this.lowerPattern,
-    this.regex,
+    required this.compiledPattern,
     this.directHexArgb,
   });
 
-  /// Maximum title length passed into auto-color regex/glob matching to cap
-  /// worst-case backtracking on long untrusted OSC 0/2 terminal titles.
-  static const int _maxMatchedTitleLength = 512;
-
-  bool matches(String title) {
-    final raw = title.trim();
-    if (raw.isEmpty) return false;
-    final trimmed = raw.length > _maxMatchedTitleLength
-        ? raw.substring(0, _maxMatchedTitleLength)
-        : raw;
-    if (kind == .exact) {
-      return trimmed.replaceAll(r'\', '/').toLowerCase() == lowerPattern;
-    }
-    final pattern = regex;
-    if (pattern == null) return false;
-    if (pattern.hasMatch(trimmed)) return true;
-    if (trimmed.contains(r'\')) {
-      return pattern.hasMatch(trimmed.replaceAll(r'\', '/'));
-    }
-    return false;
-  }
+  bool matches(String title) => compiledPattern.matches(title);
 }
 
 /// Ordered, immutable collection of tab-title auto-coloring rules
@@ -474,9 +422,6 @@ final class _CompiledAutoColorRule {
 final class TabAutoColorRules {
   /// Maximum number of auto-color rules retained when constructing or decoding.
   static const int maxRules = 64;
-
-  static final RegExp _regexMetaPattern = RegExp(r'(\.\*|\.\+|\[|\(|\||\^|\$)');
-  static final RegExp _globEscapePattern = RegExp(r'[.+^${}()|[\]\\]');
 
   /// Empty rule set (no automatic tab coloring).
   static final TabAutoColorRules empty = TabAutoColorRules.fromRules(
@@ -696,195 +641,30 @@ final class TabAutoColorRules {
   }
 
   /// Validates and trims a candidate match pattern.
-  static String? normalizePattern(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty || trimmed.length > TabAutoColorRule.maxPatternLength) {
-      return null;
-    }
-    if (trimmed.startsWith('#') || trimmed.contains('=')) return null;
-    for (var i = 0; i < trimmed.length; i++) {
-      final code = trimmed.codeUnitAt(i);
-      if (code < 0x20 || code == 0x7F) return null;
-    }
-    return trimmed;
-  }
+  static String? normalizePattern(String raw) =>
+      TitlePatternMatcher.normalizePattern(raw);
 
   /// Classifies [pattern] into exact, glob, or regular expression matching.
-  static TabColorMatchKind classifyPattern(String pattern) {
-    final trimmed = pattern.trim();
-    if (trimmed.length >= 2 &&
-        trimmed.startsWith('/') &&
-        trimmed.endsWith('/')) {
-      return .regex;
-    }
-    if (_regexMetaPattern.hasMatch(trimmed)) return .regex;
-    if (trimmed.contains('*') || trimmed.contains('?')) return .glob;
-    return .exact;
-  }
+  static TabColorMatchKind classifyPattern(String pattern) =>
+      TitlePatternMatcher.classifyPattern(pattern);
 
   /// Validates that any regex in [pattern] compiles cleanly and avoids
   /// catastrophic backtracking constructs, throwing [FormatException] if invalid.
-  static void validatePattern(String pattern) {
-    if (classifyPattern(pattern) != .regex) return;
-    final source = _extractRegexSource(pattern.trim());
-    if (source.isEmpty) {
-      throw FormatException(
-        'Invalid regex "$pattern": pattern cannot be empty.',
-      );
-    }
-    if (_hasNestedQuantifierOrBackref(source)) {
-      throw FormatException(
-        'Unsupported regex "$pattern": nested quantifiers and backreferences '
-        'are not allowed.',
-      );
-    }
-    try {
-      RegExp(source, caseSensitive: false);
-    } on FormatException catch (e) {
-      throw FormatException('Invalid regex "$pattern": ${e.message}');
-    }
-  }
+  static void validatePattern(String pattern) =>
+      TitlePatternMatcher.validatePattern(pattern);
 
-  static bool _isQuantifierCode(int code) =>
-      code == 0x2A /* * */ || code == 0x2B /* + */ || code == 0x7B /* { */;
-
-  static bool _isBackrefDigit(int ch, {required bool inCharClass}) =>
-      !inCharClass && ch >= 0x31 && ch <= 0x39;
-
-  static bool _hasNestedQuantifierOrBackref(String source) {
-    final groupHasQuantifier = <bool>[];
-    var escaped = false;
-    var inCharClass = false;
-    for (var i = 0; i < source.length; i++) {
-      final ch = source.codeUnitAt(i);
-      if (escaped) {
-        escaped = false;
-        if (_isBackrefDigit(ch, inCharClass: inCharClass)) return true;
-        continue;
-      }
-      if (ch == 0x5C /* \ */ ) {
-        escaped = true;
-        continue;
-      }
-      if (inCharClass) {
-        inCharClass = ch != 0x5D /* ] */;
-        continue;
-      }
-      if (_stepGroupQuantifier(source, i, ch, groupHasQuantifier)) return true;
-      if (ch == 0x5B /* [ */ ) inCharClass = true;
-    }
-    return false;
-  }
-
-  static bool _stepGroupQuantifier(
-    String source,
-    int index,
-    int ch,
-    List<bool> stack,
-  ) {
-    if (ch == 0x28 /* ( */ ) {
-      stack.add(false);
-      return false;
-    }
-    if (ch == 0x29 /* ) */ ) {
-      if (stack.isEmpty) return false;
-      final innerQuantified = stack.removeLast();
-      final nextIsQuantifier =
-          index + 1 < source.length &&
-          _isQuantifierCode(source.codeUnitAt(index + 1));
-      if (innerQuantified && nextIsQuantifier) return true;
-      if ((innerQuantified || nextIsQuantifier) && stack.isNotEmpty) {
-        stack[stack.length - 1] = true;
-      }
-      return false;
-    }
-    if (_isQuantifierCode(ch) && stack.isNotEmpty) {
-      stack[stack.length - 1] = true;
-    }
-    return false;
-  }
-
-  static bool _isValidPattern(String pattern) {
-    try {
-      validatePattern(pattern);
-      return true;
-    } on FormatException {
-      return false;
-    }
-  }
+  static bool _isValidPattern(String pattern) =>
+      TitlePatternMatcher.isValidPattern(pattern);
 
   static _CompiledAutoColorRule _compileRule(TabAutoColorRule rule) {
-    final trimmed = rule.pattern.trim();
-    final kind = classifyPattern(trimmed);
-    final lower = trimmed.replaceAll(r'\', '/').toLowerCase();
     final directHex = rule.colorRef.startsWith('#')
         ? TabColorPalette.tryParseHexColor(rule.colorRef)
         : null;
-    return switch (kind) {
-      .exact => _CompiledAutoColorRule(
-        rule: rule,
-        kind: .exact,
-        lowerPattern: lower,
-        directHexArgb: directHex,
-      ),
-      .glob => _CompiledAutoColorRule(
-        rule: rule,
-        kind: .glob,
-        lowerPattern: lower,
-        regex: _compileGlob(trimmed),
-        directHexArgb: directHex,
-      ),
-      .regex => _compileRegexRule(rule, trimmed, lower, directHex),
-    };
-  }
-
-  static _CompiledAutoColorRule _compileRegexRule(
-    TabAutoColorRule rule,
-    String trimmed,
-    String lower,
-    int? directHex,
-  ) {
-    final source = _extractRegexSource(trimmed);
     return _CompiledAutoColorRule(
       rule: rule,
-      kind: .regex,
-      lowerPattern: lower,
-      regex: RegExp(source, caseSensitive: false),
+      compiledPattern: TitlePatternMatcher.compile(rule.pattern),
       directHexArgb: directHex,
     );
-  }
-
-  static String _extractRegexSource(String trimmed) {
-    if (trimmed.length >= 2 &&
-        trimmed.startsWith('/') &&
-        trimmed.endsWith('/')) {
-      return trimmed.substring(1, trimmed.length - 1);
-    }
-    return '^(?:$trimmed)\$';
-  }
-
-  static RegExp _compileGlob(String glob) {
-    final normalized = glob.replaceAll(r'\', '/');
-    final buf = StringBuffer('^');
-    var prevWasStar = false;
-    for (var i = 0; i < normalized.length; i++) {
-      final ch = normalized[i];
-      if (ch == '*') {
-        if (!prevWasStar) buf.write('.*');
-        prevWasStar = true;
-        continue;
-      }
-      prevWasStar = false;
-      if (ch == '?') {
-        buf.write('.');
-      } else if (_globEscapePattern.hasMatch(ch)) {
-        buf.write('\\$ch');
-      } else {
-        buf.write(ch);
-      }
-    }
-    buf.write(r'$');
-    return RegExp(buf.toString(), caseSensitive: false);
   }
 
   @override
