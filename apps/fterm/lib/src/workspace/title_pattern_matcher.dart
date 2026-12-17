@@ -248,33 +248,44 @@ abstract final class TitlePatternMatcher {
   static bool _isBackrefEscape(int ch, {required bool inCharClass}) =>
       !inCharClass && ((ch >= 0x31 && ch <= 0x39) || ch == 0x6B /* k */ );
 
-  static bool _isInnerGroupQuantifier(String source, int index, int ch) =>
+  static bool _isInnerGroupQuantifier(int ch, {required bool afterGroupOpen}) =>
       _isQuantifierCode(ch) ||
       ch == 0x7C /* | */ ||
-      (ch == 0x3F /* ? */ &&
-          index > 0 &&
-          source.codeUnitAt(index - 1) != 0x28 /* ( */ );
+      (ch == 0x3F /* ? */ && !afterGroupOpen);
 
   static bool _hasNestedQuantifierOrBackref(String source) {
     final groupHasQuantifier = <bool>[];
     var escaped = false;
     var inCharClass = false;
+    var afterGroupOpen = false;
     for (var i = 0; i < source.length; i++) {
       final ch = source.codeUnitAt(i);
       if (escaped) {
         escaped = false;
+        afterGroupOpen = false;
         if (_isBackrefEscape(ch, inCharClass: inCharClass)) return true;
         continue;
       }
       if (ch == 0x5C /* \ */ ) {
         escaped = true;
+        afterGroupOpen = false;
         continue;
       }
       if (inCharClass) {
         inCharClass = ch != 0x5D /* ] */;
+        afterGroupOpen = false;
         continue;
       }
-      if (_stepGroupQuantifier(source, i, ch, groupHasQuantifier)) return true;
+      if (_stepGroupQuantifier(
+        source,
+        i,
+        ch,
+        groupHasQuantifier,
+        afterGroupOpen: afterGroupOpen,
+      )) {
+        return true;
+      }
+      afterGroupOpen = ch == 0x28 /* ( */;
       if (ch == 0x5B /* [ */ ) inCharClass = true;
     }
     return false;
@@ -284,8 +295,9 @@ abstract final class TitlePatternMatcher {
     String source,
     int index,
     int ch,
-    List<bool> stack,
-  ) {
+    List<bool> stack, {
+    required bool afterGroupOpen,
+  }) {
     if (ch == 0x28 /* ( */ ) {
       stack.add(false);
       return false;
@@ -302,7 +314,8 @@ abstract final class TitlePatternMatcher {
       }
       return false;
     }
-    if (_isInnerGroupQuantifier(source, index, ch) && stack.isNotEmpty) {
+    if (_isInnerGroupQuantifier(ch, afterGroupOpen: afterGroupOpen) &&
+        stack.isNotEmpty) {
       stack[stack.length - 1] = true;
     }
     return false;

@@ -563,9 +563,12 @@ void main() {
         rightConfig.backgroundPasses.map((p) => p.preset),
         equals([TerminalShaderPreset.wallpaperWave]),
       );
-      expect(ws.resolvePaneBackgroundOpacity(tab, leftPane), equals(1.0));
       expect(
-        ws.resolvePaneBackgroundOpacity(tab, rightPane),
+        ws.resolvePaneUserShaderConfig(tab, leftPane).backgroundOpacity,
+        equals(1.0),
+      );
+      expect(
+        ws.resolvePaneUserShaderConfig(tab, rightPane).backgroundOpacity,
         closeTo(0.7, 1e-6),
       );
       expect(ws.resolveTabShaderLabel(tab), equals('Mixed (Auto)'));
@@ -1036,7 +1039,7 @@ void main() {
       // Pin wallpaper_wave without explicit opacity on Tab 0.
       ws.pinSingleTabShader(tabIndex: 0, entry: 'wallpaper_wave');
       expect(
-        ws.resolvePaneBackgroundOpacity(tab0, pane0),
+        ws.resolvePaneUserShaderConfig(tab0, pane0).backgroundOpacity,
         closeTo(FtermWorkspaceController.autoRevealBackgroundOpacity, 1e-6),
       );
       expect(
@@ -1045,7 +1048,10 @@ void main() {
       );
       // Global preference & sibling Tab 1 remain 1.0!
       expect(ws.backgroundOpacity, equals(1.0));
-      expect(ws.resolvePaneBackgroundOpacity(tab1, pane1), equals(1.0));
+      expect(
+        ws.resolvePaneUserShaderConfig(tab1, pane1).backgroundOpacity,
+        equals(1.0),
+      );
 
       // Explicit spec backgroundOpacity overrides autoRevealBackgroundOpacity.
       ws.setTabShader(
@@ -1055,22 +1061,30 @@ void main() {
           backgroundOpacity: 0.82,
         ),
       );
-      expect(ws.resolvePaneBackgroundOpacity(tab0, pane0), closeTo(0.82, 1e-6));
+      expect(
+        ws.resolvePaneUserShaderConfig(tab0, pane0).backgroundOpacity,
+        closeTo(0.82, 1e-6),
+      );
 
       // FG-only pin keeps global 1.0.
       ws.pinSingleTabShader(tabIndex: 0, entry: 'crt_lottes');
-      expect(ws.resolvePaneBackgroundOpacity(tab0, pane0), equals(1.0));
+      expect(
+        ws.resolvePaneUserShaderConfig(tab0, pane0).backgroundOpacity,
+        equals(1.0),
+      );
 
       // When global backgroundOpacity < 1.0 and spec omits opacity, use global.
       ws.setBackgroundOpacity(0.72);
       ws.pinSingleTabShader(tabIndex: 0, entry: 'wallpaper_wave');
-      expect(ws.resolvePaneBackgroundOpacity(tab0, pane0), closeTo(0.72, 1e-6));
+      expect(
+        ws.resolvePaneUserShaderConfig(tab0, pane0).backgroundOpacity,
+        closeTo(0.72, 1e-6),
+      );
 
       // Unpinned pane inheriting global BG shader respects explicit global
       // backgroundOpacity == 1.0 without snapping back down to 0.5.
       await ws.setBackgroundShaderChain(['wallpaper_wave']);
       ws.setBackgroundOpacity(1.0);
-      expect(ws.resolvePaneBackgroundOpacity(tab1, pane1), equals(1.0));
       expect(
         ws.resolvePaneUserShaderConfig(tab1, pane1).backgroundOpacity,
         equals(1.0),
@@ -1330,7 +1344,10 @@ void main() {
       expect(ws.reloadSettingsFromStorage(), isTrue);
       expect(ws.tabAutoShaderMode, equals(TabAutoMatchMode.onOpen));
       expect(ws.resolvePaneShaderState(tab, pane).spec, equals(reloadedSpec));
-      expect(ws.resolvePaneBackgroundOpacity(tab, pane), closeTo(0.65, 1e-6));
+      expect(
+        ws.resolvePaneUserShaderConfig(tab, pane).backgroundOpacity,
+        closeTo(0.65, 1e-6),
+      );
 
       // Live title drift after onOpen reload preserves the re-latched spec.
       env.driver.ports.single.emitTitle('vim');
@@ -2040,6 +2057,80 @@ void main() {
         ws.resolvePaneUserShaderConfig(tab, pane).foregroundPasses.single.id,
         equals('foreground:crt_lottes'),
       );
+    });
+
+    test('M1: ShaderEditorPane Save As and dirty-state title transitions compile and prune matching auto-shader passes', () async {
+      final env = _createWorkspace(
+        customShaders: <String, String>{'draft.glsl': _validCustomFgGlsl},
+      );
+      addTearDown(() async {
+        await env.ws.dispose();
+        await env.relay.close();
+      });
+      final ws = env.ws;
+      expect(ws.tabAutoShaderMode, equals(TabAutoMatchMode.live));
+
+      ws.updateTabAutoShaderRules(
+        TabAutoShaderRules.empty
+            .withRule(
+              TabAutoShaderRule(
+                pattern: r'/^draft\.glsl\*$/',
+                spec: TabShaderSpec(foregroundChain: ['crt_lottes']),
+              ),
+            )
+            .withRule(
+              TabAutoShaderRule(
+                pattern: 'prod_fx.glsl',
+                spec: TabShaderSpec(foregroundChain: ['retro_phosphor']),
+              ),
+            ),
+      );
+      await _settleAsync();
+
+      await ws.openShaderEditorTab(pathOrKey: 'draft.glsl');
+      final editor = ws.focusedEditorPane!;
+      await _settleAsync();
+
+      // Initially clean ('draft.glsl'): matches neither rule.
+      expect(ws.shaderController.activeConfig.foregroundPasses, isEmpty);
+      expect(env.backend.compiledIds, isEmpty);
+
+      // Dirty transition ('draft.glsl' -> 'draft.glsl*'): compiles crt_lottes.
+      editor.controller.textController.text = '$_validCustomFgGlsl\n// dirty';
+      await _settleAsync();
+      expect(editor.isDirty, isTrue);
+      expect(
+        ws.shaderController.activeConfig.foregroundPasses.map((p) => p.id),
+        equals(<String>['foreground:crt_lottes']),
+      );
+      final dirtyHandle = env.backend.latestHandles['foreground:crt_lottes'];
+      expect(dirtyHandle, isNotNull);
+      expect(dirtyHandle!.disposed, isFalse);
+
+      // Reverting to saved text ('draft.glsl*' -> 'draft.glsl'): prunes pass.
+      editor.controller.textController.text = _validCustomFgGlsl;
+      await _settleAsync();
+      expect(editor.isDirty, isFalse);
+      expect(ws.shaderController.activeConfig.foregroundPasses, isEmpty);
+      expect(dirtyHandle.disposed, isTrue);
+
+      // Save As to a matching name ('draft.glsl' -> 'prod_fx.glsl'): compiles.
+      expect(await editor.controller.saveAs('prod_fx.glsl'), isTrue);
+      await _settleAsync();
+      expect(
+        ws.shaderController.activeConfig.foregroundPasses.map((p) => p.id),
+        equals(<String>['foreground:retro_phosphor']),
+      );
+      final savedHandle =
+          env.backend.latestHandles['foreground:retro_phosphor'];
+      expect(savedHandle, isNotNull);
+      expect(savedHandle!.disposed, isFalse);
+
+      // Save As to an unmatched name ('prod_fx.glsl' -> 'other_fx.glsl'): prunes.
+      expect(await editor.controller.saveAs('other_fx.glsl'), isTrue);
+      await _settleAsync();
+      expect(ws.shaderController.activeConfig.foregroundPasses, isEmpty);
+      expect(savedHandle.disposed, isTrue);
     });
   });
 }

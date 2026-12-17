@@ -2373,6 +2373,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         unawaited(_syncActiveShaders());
       }
       if (dirtyChanged || nameChanged) {
+        _syncActiveShadersIfPassSetChanged();
         _notifyChromeChanged();
       }
     }
@@ -3702,27 +3703,6 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       return state.source == .autoRule ? state.spec : null;
     }
     return _resolveNonTerminalPaneAutoShader(tab, targetPaneId)?.spec;
-  }
-
-  /// Resolves the effective background cell opacity for [pane] inside [tab]:
-  /// 1. Workspace [backgroundOpacity] when no tab pin or auto-rule spec applies
-  ///    (global BG additions already auto-lower opacity once on add).
-  /// 2. Explicit [TabShaderSpec.backgroundOpacity] when set.
-  /// 3. [autoRevealBackgroundOpacity] (`0.5`) when the resolved tab/rule spec
-  ///    has non-empty `backgroundChain` and workspace [backgroundOpacity] is
-  ///    `>= 1.0`.
-  /// 4. Workspace [backgroundOpacity] otherwise.
-  double resolvePaneBackgroundOpacity(
-    FtermTabState tab,
-    FtermPaneController pane,
-  ) {
-    final spec = resolvePaneShaderState(tab, pane).spec;
-    if (spec == null) return backgroundOpacity;
-    if (spec.backgroundOpacity case final override?) return override;
-    if (spec.backgroundChain.isNotEmpty && backgroundOpacity >= 1.0) {
-      return autoRevealBackgroundOpacity;
-    }
-    return backgroundOpacity;
   }
 
   TerminalShaderConfig _buildUserShaderConfigFromSpec(TabShaderSpec? spec) {
