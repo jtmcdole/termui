@@ -1,3 +1,8 @@
+## 0.21.2
+
+ - **FIX**(fterm,termui_flutter): address code review findings H1-H2, M1-M2, M4-M7, L1-L2, L4-L5.
+ - **FEAT**(fterm): add TabShaderSpec, TabAutoShaderRules, and persistence.
+
 ## 0.21.1
 
  - **FEAT**(termui_pty): support live scrollback limit resizing (#659).

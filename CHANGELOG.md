@@ -3,6 +3,28 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-17
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`termui_flutter` - `v0.21.2`](#termui_flutter---v0212)
+
+---
+
+#### `termui_flutter` - `v0.21.2`
+
+ - **FIX**(fterm,termui_flutter): address code review findings H1-H2, M1-M2, M4-M7, L1-L2, L4-L5.
+ - **FEAT**(fterm): add TabShaderSpec, TabAutoShaderRules, and persistence.
+
+
 ## 2026-12-16
 
 ### Changes
