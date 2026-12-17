@@ -15,6 +15,34 @@ Packages with breaking changes:
 
 Packages with other changes:
 
+ - [`fterm` - `v0.12.4`](#fterm---v0124)
+
+---
+
+#### `fterm` - `v0.12.4`
+
+ - **REFACTOR**(fterm): extract shared TitlePatternMatcher and TabAutoMatchMode.
+ - **FIX**(fterm): sync editor title auto-shaders, harden ReDoS guard, remove duplicate opacity helper.
+ - **FIX**(fterm): address Phase 3 panel review findings and fix tab shader search TapRegion.
+ - **FIX**(fterm): fix review M3/L3 and redesign tab shader menu with search and reorderable pills.
+ - **FIX**(fterm,termui_flutter): address code review findings H1-H2, M1-M2, M4-M7, L1-L2, L4-L5.
+ - **FEAT**(fterm): wire Tab Shaders settings panel, tab menu, and Command Palette.
+ - **FEAT**(fterm): add hybrid tab/pane shader state and rule dialog UI primitives.
+ - **FEAT**(fterm): add TabShaderSpec, TabAutoShaderRules, and persistence.
+
+
+## 2026-12-17
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
  - [`termui_flutter` - `v0.21.2`](#termui_flutter---v0212)
 
 ---
