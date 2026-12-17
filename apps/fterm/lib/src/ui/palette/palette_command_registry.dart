@@ -139,6 +139,7 @@ List<PaletteItem> buildPaletteCommands(PaletteContext context) {
     ..._buildShaderPresetCommands(context),
     ..._buildCustomShaderCommands(context),
     ..._buildShaderParamSliderCommands(context),
+    ..._buildTabShaderCommands(context),
     ...projectDescriptorsToPaletteItems(
       shaderControlSettingDescriptors,
       ws,
@@ -477,7 +478,10 @@ List<PaletteItem> _buildCustomShaderCommands(PaletteContext ctx) {
   ];
 }
 
-List<String> _collectCustomShaderEntries(FtermWorkspaceController ws) {
+List<String> _collectCustomShaderEntries(
+  FtermWorkspaceController ws, {
+  Iterable<String> extraEntries = const <String>[],
+}) {
   final seen = <String>{};
   final result = <String>[];
   void consider(String entry) {
@@ -499,6 +503,9 @@ List<String> _collectCustomShaderEntries(FtermWorkspaceController ws) {
     consider(path);
   }
   for (final path in ws.foregroundShaderChain) {
+    consider(path);
+  }
+  for (final path in extraEntries) {
     consider(path);
   }
   return result;
@@ -633,6 +640,119 @@ List<PaletteItem> _buildSingleShaderPassParamSliders(
         ),
       ),
   ];
+}
+
+List<PaletteItem> _buildTabShaderCommands(PaletteContext ctx) {
+  final ws = ctx.workspace;
+  final activeTab = ws.activeTab;
+  final pinned = activeTab?.pinnedShader;
+  final pinnedEntries = <String>{
+    if (pinned != null) ...pinned.backgroundChain,
+    if (pinned != null) ...pinned.foregroundChain,
+  };
+  final customEntries = _collectCustomShaderEntries(
+    ws,
+    extraEntries: pinnedEntries,
+  );
+  final revertsToAuto =
+      activeTab != null &&
+      ws.hasActiveManualTabShader(activeTab) &&
+      ws.hasMatchingAutoShaderRule(activeTab);
+
+  return <PaletteItem>[
+    for (final preset in TerminalShaderPreset.values)
+      if (preset != TerminalShaderPreset.none)
+        _buildTabShaderPresetItem(ws, preset, pinnedEntries: pinnedEntries),
+    for (final entry in customEntries)
+      _buildTabShaderCustomItem(ws, entry, pinnedEntries: pinnedEntries),
+    PaletteItem(
+      id: 'tab.shader.none',
+      category: 'Tab Shader',
+      title: 'Disable Shaders on Active Tab',
+      subtitle: 'Override auto-rules and workspace shaders with None',
+      activeBadge: (pinned?.isNone ?? false) ? 'Active' : null,
+      keywords: 'tab shader none off disable suppress clear active tab',
+      icon: Icons.block_outlined,
+      onExecute: ws.disableTabShader,
+    ),
+    PaletteItem(
+      id: 'tab.shader.clear',
+      category: 'Tab Shader',
+      title: 'Reset Active Tab Shader',
+      subtitle: revertsToAuto
+          ? 'Revert manual pin to matching auto-shader rule'
+          : 'Remove tab shader pin or suppress auto-shader',
+      keywords: 'tab shader reset clear default auto remove active tab',
+      icon: Icons.restart_alt,
+      onExecute: ws.clearTabShader,
+    ),
+    PaletteItem(
+      id: 'tab.shader.customize',
+      category: 'Tab Shader',
+      title: 'Customize Tab Shaders…',
+      subtitle: 'Configure auto-shader rules and mode in Settings',
+      keywords: 'tab shader customize rules auto match regex glob settings',
+      icon: Icons.tune,
+      onExecute: () {
+        final tab = ws.activeTab;
+        final title = tab?.resolveTitle(ws.panes, editorPanes: ws.editorPanes);
+        ws.openSettingsOverlay(
+          initialSection: .shaders,
+          initialPanelId: 'shaders-tab-rules',
+          initialAutoShaderTitle: title,
+          initialAutoShaderTabId: tab?.tabId,
+        );
+      },
+    ),
+  ];
+}
+
+PaletteItem _buildTabShaderPresetItem(
+  FtermWorkspaceController ws,
+  TerminalShaderPreset preset, {
+  required Set<String> pinnedEntries,
+}) {
+  final stage = BuiltinShaders.defaultStageForPreset(preset);
+  final wireName = preset.wireName;
+  final isBg = stage == TerminalShaderStage.background;
+  return PaletteItem(
+    id: 'tab.shader.pin.preset.$wireName',
+    category: 'Tab Shader',
+    title: 'Pin Tab Shader: $wireName',
+    subtitle: isBg
+        ? 'Pin background preset to active tab'
+        : 'Pin foreground preset to active tab',
+    activeBadge: pinnedEntries.contains(wireName) ? 'Active' : null,
+    keywords:
+        'tab shader pin active gpu glsl preset ${stage.name} '
+        '$wireName ${preset.name}',
+    icon: Icons.auto_awesome_outlined,
+    onExecute: () => ws.pinSingleTabShader(entry: wireName),
+  );
+}
+
+PaletteItem _buildTabShaderCustomItem(
+  FtermWorkspaceController ws,
+  String entry, {
+  required Set<String> pinnedEntries,
+}) {
+  final name = p.basename(entry);
+  final targetBg =
+      ws.shaderStageHint(entry, .foreground) == ShaderStageHint.background;
+  return PaletteItem(
+    id: 'tab.shader.pin.custom.$entry',
+    category: 'Tab Shader',
+    title: 'Pin Tab Shader: $name',
+    subtitle: targetBg
+        ? 'Pin custom background shader to active tab'
+        : 'Pin custom foreground shader to active tab',
+    activeBadge: pinnedEntries.contains(entry) ? 'Active' : null,
+    keywords:
+        'tab shader pin active custom glsl $name $entry '
+        '${targetBg ? 'background' : 'foreground'}',
+    icon: Icons.auto_awesome_outlined,
+    onExecute: () => ws.pinSingleTabShader(entry: entry),
+  );
 }
 
 List<PaletteItem> _buildSettingsSectionCommands(PaletteContext ctx) {
