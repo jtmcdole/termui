@@ -73,8 +73,7 @@ final class _FakeThemeUserStore implements ThemeUserStore {
   ) async {
     final slug = normalizeThemeSlug(filename);
     final imported = ThemeCatalogEntry.fromTheme(
-      theme: rebuildThemeIdentity(
-        tui.TerminalColorTheme.termuiDark,
+      theme: tui.TerminalColorTheme.termuiDark.copyWith(
         id: 'user:$slug',
         name: 'Imported $slug',
       ),

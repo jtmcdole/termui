@@ -1123,10 +1123,10 @@ final class FtermPreferences {
       tabAutoShaderMode: TabAutoMatchMode.fromWireName(
         decoded['tabAutoShaderMode'],
       ),
-      cachedDarkTheme: TerminalColorTheme.tryFromJson(
+      cachedDarkTheme: tryDecodeTerminalColorThemeJson(
         decoded['cachedDarkTheme'],
       ),
-      cachedLightTheme: TerminalColorTheme.tryFromJson(
+      cachedLightTheme: tryDecodeTerminalColorThemeJson(
         decoded['cachedLightTheme'],
       ),
       themeSortMode: ThemeSortMode.fromWireName(decoded['themeSortMode']),
@@ -1369,8 +1369,10 @@ final class FtermPreferences {
       'customWindowGeometry': ?customWindowGeometry?.toJson(),
       ..._tabColorJsonEntries(),
       ..._tabShaderJsonEntries(),
-      'cachedDarkTheme': ?cachedDarkTheme?.toJson(),
-      'cachedLightTheme': ?cachedLightTheme?.toJson(),
+      if (cachedDarkTheme case final dark?)
+        'cachedDarkTheme': encodeTerminalColorThemeJson(dark),
+      if (cachedLightTheme case final light?)
+        'cachedLightTheme': encodeTerminalColorThemeJson(light),
       if (themeSortMode != ThemeSortMode.visualGroups)
         'themeSortMode': themeSortMode.wireName,
     });

@@ -730,7 +730,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     if (!legacyThemeIdAliases.containsKey(rawId)) return null;
     final legacy = tui.TerminalColorTheme.byId(rawId);
     if (legacy == null) return null;
-    return rebuildThemeIdentity(legacy, id: canonicalId, name: legacy.name);
+    return legacy.copyWith(id: canonicalId);
   }
 
   void _hydrateSavedRelaySettings() {
