@@ -27,6 +27,11 @@ const List<TerminalShaderPreset> _fgShaderPresets = <TerminalShaderPreset>[
 /// first time (matches `FtermWorkspaceController.autoRevealBackgroundOpacity`).
 const double _defaultOverrideOpacity = 0.5;
 
+/// Inline validation error shown when submitting a shader dialog with neither
+/// `None (Disable Shaders)` nor any shader selected.
+const String _emptyShaderSelectionError =
+    'Select at least one shader, or enable None (Disable Shaders).';
+
 /// Optional stage-hint lookup for custom `.glsl` shader entries.
 typedef ShaderStageHintLookup = ShaderStageHint? Function(
   String entry,
@@ -171,6 +176,10 @@ final class _AutoShaderRuleDialogState extends State<_AutoShaderRuleDialog> {
       setState(() => _error = e.message);
       return;
     }
+    if (!_draft.hasSelection) {
+      setState(() => _error = _emptyShaderSelectionError);
+      return;
+    }
     Navigator.of(context)
         .pop(TabAutoShaderRule(pattern: cleanPattern, spec: _draft.toSpec()));
   }
@@ -227,19 +236,17 @@ final class _AutoShaderRuleDialogState extends State<_AutoShaderRuleDialog> {
           availableCustomShaders: widget.availableCustomShaders,
           stageHintFor: widget.stageHintFor,
           palette: p,
-          onChanged: (next) => setState(() => _draft = next),
+          onChanged: (next) => setState(() {
+            _draft = next;
+            _error = null;
+          }),
         ),
         if (_error case final err?) ...[
           const SizedBox(height: 8),
-          Container(
-            key: const ValueKey('auto-shader-dialog-error'),
-            padding: const .symmetric(horizontal: 8, vertical: 6),
-            decoration: BoxDecoration(
-              color: p.danger.withValues(alpha: 0.12),
-              borderRadius: .circular(5),
-              border: .all(color: p.danger),
-            ),
-            child: Text(err, style: TextStyle(color: p.danger, fontSize: 11)),
+          _ShaderDialogErrorBanner(
+            bannerKey: const ValueKey('auto-shader-dialog-error'),
+            message: err,
+            palette: p,
           ),
         ],
       ],
@@ -268,6 +275,7 @@ final class _PinTabShaderDialog extends StatefulWidget {
 
 final class _PinTabShaderDialogState extends State<_PinTabShaderDialog> {
   late _ShaderSpecDraft _draft;
+  String? _error;
 
   @override
   void initState() {
@@ -276,6 +284,10 @@ final class _PinTabShaderDialogState extends State<_PinTabShaderDialog> {
   }
 
   void _submit() {
+    if (!_draft.hasSelection) {
+      setState(() => _error = _emptyShaderSelectionError);
+      return;
+    }
     Navigator.of(context).pop(_draft.toSpec());
   }
 
@@ -300,11 +312,46 @@ final class _PinTabShaderDialogState extends State<_PinTabShaderDialog> {
           availableCustomShaders: widget.availableCustomShaders,
           stageHintFor: widget.stageHintFor,
           palette: widget.palette,
-          onChanged: (next) => setState(() => _draft = next),
+          onChanged: (next) => setState(() {
+            _draft = next;
+            _error = null;
+          }),
         ),
+        if (_error case final err?) ...[
+          const SizedBox(height: 8),
+          _ShaderDialogErrorBanner(
+            bannerKey: const ValueKey('pin-shader-dialog-error'),
+            message: err,
+            palette: widget.palette,
+          ),
+        ],
       ],
     );
   }
+}
+
+final class _ShaderDialogErrorBanner extends StatelessWidget {
+  final Key bannerKey;
+  final String message;
+  final FtermOverlayPalette palette;
+
+  const _ShaderDialogErrorBanner({
+    required this.bannerKey,
+    required this.message,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: bannerKey,
+    padding: const .symmetric(horizontal: 8, vertical: 6),
+    decoration: BoxDecoration(
+      color: palette.danger.withValues(alpha: 0.12),
+      borderRadius: .circular(5),
+      border: .all(color: palette.danger),
+    ),
+    child: Text(message, style: TextStyle(color: palette.danger, fontSize: 11)),
+  );
 }
 
 final class _ShaderDialogFrame extends StatelessWidget {
@@ -462,6 +509,11 @@ final class _ShaderSpecDraft {
     overrideOpacity: true,
     opacity: value.clamp(0.0, 1.0).toDouble(),
   );
+
+  bool get hasSelection =>
+      disableShaders ||
+      backgroundChain.isNotEmpty ||
+      foregroundChain.isNotEmpty;
 
   TabShaderSpec toSpec() => TabShaderSpec(
     backgroundChain: disableShaders ? const <String>[] : backgroundChain,

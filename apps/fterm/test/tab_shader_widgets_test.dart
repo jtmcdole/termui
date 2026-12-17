@@ -422,6 +422,87 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'rejects saving when None is unchecked and zero shaders are selected, even with opacity override',
+      (tester) async {
+        final palette = _testPalette();
+        TabAutoShaderRule? saved;
+
+        await tester.pumpWidget(
+          _dialogHarness(
+            onOpen: (context) async {
+              saved = await showAutoShaderRuleDialog(
+                context: context,
+                palette: palette,
+                initialPattern: 'prod-*',
+              );
+            },
+          ),
+        );
+        await tester.tap(find.byKey(const ValueKey('open-dialog-btn')));
+        await tester.pumpAndSettle();
+
+        final saveBtn = find.byKey(const ValueKey('auto-shader-dialog-save'));
+        expect(
+          tester
+              .widget<Checkbox>(
+                find.byKey(const ValueKey('tab-shader-none-toggle')),
+              )
+              .value,
+          isFalse,
+        );
+
+        // Saving with None unchecked and zero shaders must stay open and show error.
+        await _tapScrollable(tester, saveBtn);
+        expect(find.byKey(const ValueKey('auto-shader-rule-dialog')), findsOne);
+        expect(saved, isNull);
+        expect(
+          find.byKey(const ValueKey('auto-shader-dialog-error')),
+          findsOne,
+        );
+        expect(
+          find.text(
+            'Select at least one shader, or enable None (Disable Shaders).',
+          ),
+          findsOne,
+        );
+
+        // Even with opacity override toggled on, zero shaders with None unchecked is rejected.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-shader-opacity-toggle')),
+        );
+        await _tapScrollable(tester, saveBtn);
+        expect(find.byKey(const ValueKey('auto-shader-rule-dialog')), findsOne);
+        expect(saved, isNull);
+        expect(
+          find.byKey(const ValueKey('auto-shader-dialog-error')),
+          findsOne,
+        );
+        expect(
+          find.text(
+            'Select at least one shader, or enable None (Disable Shaders).',
+          ),
+          findsOne,
+        );
+
+        // Picking a shader clears the error and allows saving cleanly.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-shader-fg-crt_lottes')),
+        );
+        expect(
+          find.byKey(const ValueKey('auto-shader-dialog-error')),
+          findsNothing,
+        );
+        await _tapScrollable(tester, saveBtn);
+        expect(saved, isNotNull);
+        expect(saved!.pattern, equals('prod-*'));
+        expect(saved!.spec.foregroundChain, equals(<String>['crt_lottes']));
+        expect(saved!.spec.backgroundOpacity, closeTo(0.5, 1e-6));
+      },
+    );
   });
 
   group('showPinTabShaderDialog', () {
@@ -540,6 +621,107 @@ void main() {
       expect(pinned, equals(TabShaderSpec.none));
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'rejects applying when None is unchecked and zero shaders are selected',
+      (tester) async {
+        final palette = _testPalette();
+        TabShaderSpec? pinned;
+
+        await tester.pumpWidget(
+          _dialogHarness(
+            onOpen: (context) async {
+              pinned = await showPinTabShaderDialog(
+                context: context,
+                palette: palette,
+                tabTitle: 'shell',
+              );
+            },
+          ),
+        );
+        await tester.tap(find.byKey(const ValueKey('open-dialog-btn')));
+        await tester.pumpAndSettle();
+
+        final saveBtn = find.byKey(const ValueKey('pin-shader-dialog-save'));
+        expect(
+          tester
+              .widget<Checkbox>(
+                find.byKey(const ValueKey('tab-shader-none-toggle')),
+              )
+              .value,
+          isFalse,
+        );
+
+        // Applying with None unchecked and zero shaders must stay open and show error.
+        await _tapScrollable(tester, saveBtn);
+        expect(find.byKey(const ValueKey('pin-tab-shader-dialog')), findsOne);
+        expect(pinned, isNull);
+        expect(find.byKey(const ValueKey('pin-shader-dialog-error')), findsOne);
+        expect(
+          find.text(
+            'Select at least one shader, or enable None (Disable Shaders).',
+          ),
+          findsOne,
+        );
+
+        // Toggling opacity override alone still must not pop TabShaderSpec.none.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-shader-opacity-toggle')),
+        );
+        await _tapScrollable(tester, saveBtn);
+        expect(find.byKey(const ValueKey('pin-tab-shader-dialog')), findsOne);
+        expect(pinned, isNull);
+        expect(find.byKey(const ValueKey('pin-shader-dialog-error')), findsOne);
+
+        // Enabling None clears the error and allows applying explicitly.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-shader-none-toggle')),
+        );
+        expect(
+          find.byKey(const ValueKey('pin-shader-dialog-error')),
+          findsNothing,
+        );
+        await _tapScrollable(tester, saveBtn);
+        expect(pinned, isNotNull);
+        expect(pinned!.isNone, isTrue);
+        expect(pinned!.backgroundOpacity, closeTo(0.5, 1e-6));
+
+        // Deselecting the last active shader chip also triggers validation.
+        pinned = null;
+        await tester.pumpWidget(
+          _dialogHarness(
+            onOpen: (context) async {
+              pinned = await showPinTabShaderDialog(
+                context: context,
+                palette: palette,
+                initialSpec: TabShaderSpec(
+                  foregroundChain: const <String>['cursor_glow'],
+                ),
+              );
+            },
+          ),
+        );
+        await tester.tap(find.byKey(const ValueKey('open-dialog-btn')));
+        await tester.pumpAndSettle();
+
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-shader-fg-cursor_glow')),
+        );
+        await _tapScrollable(tester, saveBtn);
+        expect(find.byKey(const ValueKey('pin-tab-shader-dialog')), findsOne);
+        expect(pinned, isNull);
+        expect(find.byKey(const ValueKey('pin-shader-dialog-error')), findsOne);
+        expect(
+          find.text(
+            'Select at least one shader, or enable None (Disable Shaders).',
+          ),
+          findsOne,
+        );
+      },
+    );
   });
 
   group('TabShaderMenuEntry', () {

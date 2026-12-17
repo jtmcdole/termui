@@ -174,8 +174,9 @@ abstract final class TitlePatternMatcher {
   /// containing regex metacharacters (such as `Program Files (x86)`) match
   /// literally when saved.
   static String initialPatternForTitle(String title) {
-    if (classifyPattern(title) != .regex) return title;
-    final escaped = RegExp.escape(title.replaceAll(r'\', '/'));
+    final trimmed = title.trim();
+    if (classifyPattern(trimmed) != .regex) return trimmed;
+    final escaped = RegExp.escape(trimmed.replaceAll(r'\', '/'));
     if (classifyPattern(escaped) != .regex ||
         (escaped.startsWith('/') && escaped.endsWith('/'))) {
       return '^$escaped\$';
@@ -230,8 +231,8 @@ abstract final class TitlePatternMatcher {
     }
     if (_hasNestedQuantifierOrBackref(source)) {
       throw FormatException(
-        'Unsupported regex "$trimmed": nested quantifiers and backreferences '
-        'are not allowed.',
+        'Unsupported regex "$trimmed": nested quantifiers, quantified '
+        'alternations, and backreferences are not allowed.',
       );
     }
     try {
@@ -294,7 +295,7 @@ abstract final class TitlePatternMatcher {
       }
       return false;
     }
-    if (_isQuantifierCode(ch) && stack.isNotEmpty) {
+    if ((_isQuantifierCode(ch) || ch == 0x7C /* | */ ) && stack.isNotEmpty) {
       stack[stack.length - 1] = true;
     }
     return false;

@@ -117,22 +117,26 @@ final class TabShaderSpec {
   static TabShaderSpec? tryFromJson(Object? raw) {
     if (raw is! Map<Object?, Object?>) return null;
     if (raw.isEmpty) return none;
-    final hasKnownKey =
+    final hasChainKey =
         raw.containsKey('backgroundChain') ||
-        raw.containsKey('foregroundChain') ||
-        raw.containsKey('backgroundOpacity');
-    if (!hasKnownKey) return null;
+        raw.containsKey('foregroundChain');
+    final hasOpacityKey = raw.containsKey('backgroundOpacity');
+    if (!hasChainKey && !hasOpacityKey) return null;
 
     final bg = _parseJsonChain(raw['backgroundChain']);
     final fg = _parseJsonChain(raw['foregroundChain']);
     if (bg == null || fg == null) return null;
 
-    final opacity = switch (raw['backgroundOpacity']) {
+    final rawOpacity = raw['backgroundOpacity'];
+    if (rawOpacity != null && rawOpacity is! num) return null;
+    final opacity = switch (rawOpacity) {
       final num value when value.isFinite => _normalizeOpacity(
         value.toDouble(),
       ),
       _ => null,
     };
+    if (!hasChainKey && opacity == null) return null;
+
     return TabShaderSpec(
       backgroundChain: bg,
       foregroundChain: fg,

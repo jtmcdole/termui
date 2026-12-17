@@ -374,6 +374,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   TerminalShaderConfig _activeShaderConfig = TerminalShaderConfig.empty;
   TerminalShaderConfig _lastSyncedShaderConfig = TerminalShaderConfig.empty;
+  Future<void>? _activeShaderSync;
+  bool _shaderSyncPending = false;
   final Map<String, TabShaderSpec> _latchedPaneAutoShaders =
       <String, TabShaderSpec>{};
   final Map<String, String> _latchedPaneAutoShaderPatterns = <String, String>{};
@@ -2161,14 +2163,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }) async {
     if (_disposed) return null;
     final trimmedPath = pathOrKey?.trim();
-    if (trimmedPath != null && trimmedPath.isNotEmpty) {
-      final existing = _findExistingEditorPane(trimmedPath);
-      if (existing != null) {
-        focusPane(existing.paneId);
-        _overlayMachine.open(FtermOverlay.none);
-        _notifyChromeChanged();
-        return _tabs[existing.tabIndex].tabId;
-      }
+    if (_focusExistingEditorTab(trimmedPath) case final existingTabId?) {
+      return existingTabId;
     }
 
     final spec = await _resolveEditorTabSpec(
@@ -2180,14 +2176,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         : null;
     try {
       if (_disposed || spec == null) return null;
-      if (trimmedPath != null && trimmedPath.isNotEmpty) {
-        final existing = _findExistingEditorPane(trimmedPath);
-        if (existing != null) {
-          focusPane(existing.paneId);
-          _overlayMachine.open(FtermOverlay.none);
-          _notifyChromeChanged();
-          return _tabs[existing.tabIndex].tabId;
-        }
+      if (_focusExistingEditorTab(trimmedPath) case final existingTabId?) {
+        return existingTabId;
       }
 
       final paneId = _allocatePaneId();
@@ -2205,7 +2195,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       );
       _tabs.add(tab);
       _latchAutoColorIfNeeded(tab);
-      if (_latchEditorTabAutoShaderIfNeeded(tab)) {
+      final latched = _latchEditorTabAutoShaderIfNeeded(tab);
+      if (latched || _resolveNonTerminalTabAutoShader(tab) != null) {
         _tabShaderRevision += 1;
         _syncActiveShadersIfPassSetChanged();
       }
@@ -2219,6 +2210,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         _pendingEditorShaderNames.remove(reservedName);
       }
     }
+  }
+
+  String? _focusExistingEditorTab(String? trimmedPath) {
+    if (trimmedPath == null || trimmedPath.isEmpty) return null;
+    final existing = _findExistingEditorPane(trimmedPath);
+    if (existing == null) return null;
+    focusPane(existing.paneId);
+    _overlayMachine.open(FtermOverlay.none);
+    _notifyChromeChanged();
+    return _tabs[existing.tabIndex].tabId;
   }
 
   /// Persists the open shader editor pane [paneId] via [shaderProfileStore]
@@ -3700,6 +3701,18 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     return _buildUserShaderConfigFromSpec(auto?.spec);
   }
 
+  /// Resolves the active auto-shader [TabShaderSpec] for [tab]'s focused pane
+  /// (respecting manual pins, explicit clear suppression, and `onOpen`
+  /// latches), or `null` when no auto-shader rule applies.
+  TabShaderSpec? resolveTabAutoShaderSpec(FtermTabState tab) {
+    if (tab.pinnedShader != null || tab.shaderExplicitlyCleared) return null;
+    if (_panes[tab.splitTree.focusedPaneId] case final focused?) {
+      final state = resolvePaneShaderState(tab, focused);
+      return state.source == .autoRule ? state.spec : null;
+    }
+    return _resolveNonTerminalTabAutoShader(tab)?.spec;
+  }
+
   /// Resolves the effective background cell opacity for [pane] inside [tab]:
   /// 1. Workspace [backgroundOpacity] when no tab pin or auto-rule spec applies
   ///    (global BG additions already auto-lower opacity once on add).
@@ -3746,13 +3759,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     );
   }
 
+  String _resolveNonTerminalPaneTitle(FtermTabState tab, String paneId) {
+    final pinned = tab.pinnedTitle;
+    if (pinned != null && pinned.isNotEmpty) return pinned;
+    if (_editorPanes[paneId] case final editor?) {
+      return editor.isDirty ? '${editor.shaderName}*' : editor.shaderName;
+    }
+    return tab.resolveTitle(_panes, editorPanes: _editorPanes);
+  }
+
   ({TabShaderSpec spec, String? matchedPattern})?
-  _resolveNonTerminalTabAutoShader(FtermTabState tab) {
+  _resolveNonTerminalPaneAutoShader(FtermTabState tab, String paneId) {
     final mode = _preferences.tabAutoShaderMode;
     final rules = _preferences.tabAutoShaderRules;
     if (mode == .off || rules.isEmpty) return null;
     if (mode == .onOpen) {
-      final paneId = tab.splitTree.focusedPaneId;
       final latched = _latchedPaneAutoShaders[paneId];
       if (latched == null) return null;
       return (
@@ -3760,11 +3781,15 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         matchedPattern: _latchedPaneAutoShaderPatterns[paneId],
       );
     }
-    final title = tab.resolveTitle(_panes, editorPanes: _editorPanes);
+    final title = _resolveNonTerminalPaneTitle(tab, paneId);
     final rule = rules.findMatchingRule(title);
     if (rule == null) return null;
     return (spec: rule.spec, matchedPattern: rule.pattern);
   }
+
+  ({TabShaderSpec spec, String? matchedPattern})?
+  _resolveNonTerminalTabAutoShader(FtermTabState tab) =>
+      _resolveNonTerminalPaneAutoShader(tab, tab.splitTree.focusedPaneId);
 
   static String _resolvePaneMatchTitle(
     FtermTabState tab,
@@ -3836,7 +3861,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         previous: previous,
         next: next,
         changedPatterns: changedPatterns,
-        isPromotedTab: isPromotedTab,
+        isPromotedTab: isPromotedTab && paneId == tab.splitTree.focusedPaneId,
       )) {
         return true;
       }
@@ -3970,25 +3995,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     bool forceReevaluate = false,
   }) {
     var changed = false;
-    var hasTerminalPane = false;
     for (final paneId in tab.splitTree.paneIds) {
       final pane = _panes[paneId];
-      if (pane == null) continue;
-      hasTerminalPane = true;
-      if (_latchPaneAutoShaderIfNeeded(
-        tab,
-        pane,
-        forceReevaluate: forceReevaluate,
-      )) {
-        changed = true;
-      }
-    }
-    if (!hasTerminalPane &&
-        _latchEditorTabAutoShaderIfNeeded(
-          tab,
-          forceReevaluate: forceReevaluate,
-        )) {
-      changed = true;
+      final latched = pane != null
+          ? _latchPaneAutoShaderIfNeeded(
+              tab,
+              pane,
+              forceReevaluate: forceReevaluate,
+            )
+          : _latchPaneIdAutoShaderIfNeeded(
+              tab: tab,
+              paneId: paneId,
+              title: _resolveNonTerminalPaneTitle(tab, paneId),
+              forceReevaluate: forceReevaluate,
+            );
+      if (latched) changed = true;
     }
     return changed;
   }
@@ -4010,7 +4031,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }) => _latchPaneIdAutoShaderIfNeeded(
     tab: tab,
     paneId: tab.splitTree.focusedPaneId,
-    title: tab.resolveTitle(_panes, editorPanes: _editorPanes),
+    title: _resolveNonTerminalPaneTitle(tab, tab.splitTree.focusedPaneId),
     forceReevaluate: forceReevaluate,
   );
 
@@ -5106,17 +5127,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     FtermTabState tab,
     void Function(ShaderPassSpec) addPass,
   ) {
-    var checkedTerminalPane = false;
     for (final paneId in tab.splitTree.paneIds) {
       final pane = _panes[paneId];
-      if (pane == null) continue;
-      checkedTerminalPane = true;
-      if (resolvePaneShaderState(tab, pane).spec case final spec?) {
-        _addSpecPasses(spec, addPass);
-      }
-    }
-    if (!checkedTerminalPane) {
-      if (_resolveNonTerminalTabAutoShader(tab)?.spec case final spec?) {
+      final spec = pane != null
+          ? resolvePaneShaderState(tab, pane).spec
+          : _resolveNonTerminalPaneAutoShader(tab, paneId)?.spec;
+      if (spec != null) {
         _addSpecPasses(spec, addPass);
       }
     }
@@ -5171,7 +5187,30 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   Future<void> _syncActiveShaders() async {
     if (_disposed) return;
-    for (var attempt = 0; attempt < 4 && !_disposed; attempt++) {
+    _shaderSyncPending = true;
+    final inFlight = _activeShaderSync;
+    if (inFlight != null) {
+      await inFlight;
+      return;
+    }
+    final run = _drainShaderSyncQueue();
+    _activeShaderSync = run;
+    try {
+      await run;
+    } finally {
+      if (identical(_activeShaderSync, run)) {
+        _activeShaderSync = null;
+      }
+    }
+  }
+
+  Future<void> _drainShaderSyncQueue() async {
+    for (
+      var attempt = 0;
+      attempt < 4 && _shaderSyncPending && !_disposed;
+      attempt++
+    ) {
+      _shaderSyncPending = false;
       final config = _buildSyncShaderConfig();
       _lastSyncedShaderConfig = config;
       await _shaderController.syncConfig(
@@ -5179,8 +5218,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         sourceLoader: _loadShaderSourceWithCli,
       );
       if (_disposed) return;
-      if (_matchesShaderPassSet(config, _buildSyncShaderConfig())) {
-        break;
+      if (!_matchesShaderPassSet(config, _buildSyncShaderConfig())) {
+        _shaderSyncPending = true;
       }
     }
     if (_disposed) return;
@@ -5747,18 +5786,18 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
     _rebuildActiveShaderConfig();
     _relatchAllPaneAutoShaders();
-    unawaited(
-      _shaderController.setBackendOverride(
-        _preferences.shaderBackendOverride,
-        sourceLoader: _shaderProfileStore.loadShaderSource,
-      ),
-    );
-    unawaited(_syncActiveShaders());
     _syncClipboardPolicies();
     _syncKittyLocalMediaPolicies();
     _syncKittyGpuCacheLimits();
     _syncScrollbackLimits();
     _syncAllCliShaderPolicies(syncShaders: false);
+    unawaited(
+      _shaderController.setBackendOverride(
+        _preferences.shaderBackendOverride,
+        sourceLoader: _loadShaderSourceWithCli,
+      ),
+    );
+    unawaited(_syncActiveShaders());
     _syncLatchedAutoColors();
     _fontSelectionSeq++;
     fontCatalog.syncFromPreferences(_preferences);
@@ -5967,17 +6006,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         _preferences.tabAutoShaderRules.isEmpty) {
       return false;
     }
-    var checkedTerminalPane = false;
     for (final paneId in tab.splitTree.paneIds) {
       final pane = _panes[paneId];
-      if (pane == null) continue;
-      checkedTerminalPane = true;
-      final spec = resolvePaneShaderState(tab, pane).spec;
+      final spec = pane != null
+          ? resolvePaneShaderState(tab, pane).spec
+          : _resolveNonTerminalPaneAutoShader(tab, paneId)?.spec;
       if (spec != null && _specContainsPassId(spec, shaderId)) return true;
     }
-    if (checkedTerminalPane) return false;
-    final spec = _resolveNonTerminalTabAutoShader(tab)?.spec;
-    return spec != null && _specContainsPassId(spec, shaderId);
+    return false;
   }
 
   static bool _specContainsPassId(TabShaderSpec spec, String shaderId) {
