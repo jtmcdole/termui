@@ -113,12 +113,7 @@ final class _SettingsTabShadersPanelState
 
   TabShaderSpec? _resolveInitialSpecForTab(FtermTabState tab) {
     if (tab.pinnedShader case final pinned?) return pinned;
-    final ws = widget.workspace;
-    final focusedPane = ws.paneById(tab.splitTree.focusedPaneId);
-    if (focusedPane != null) {
-      return ws.resolvePaneShaderState(tab, focusedPane).spec;
-    }
-    return null;
+    return widget.workspace.resolveTabAutoShaderSpec(tab);
   }
 
   Future<void> _openRuleDialog({

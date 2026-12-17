@@ -805,7 +805,6 @@ void main() {
               source: c.source,
               activeShaderLabel: c.label,
               isMixedAuto: c.isMixedAuto,
-              onSelectEntry: (e) => 'select:$e',
               clearValue: 'clear',
               noneValue: 'none',
             ),
@@ -827,12 +826,13 @@ void main() {
     );
 
     testWidgets(
-      'shows Reset to Auto-Shader tooltip when clearResetsToAuto is true and bounds custom chips',
+      'shows only selected pills (no unselected preset wall or More… chip), Reset to Auto-Shader tooltip, and searches all custom shaders without cap',
       (tester) async {
         final palette = _testPalette();
         final customPaths = <String>[
           for (var i = 1; i <= 6; i++) '/shaders/custom_$i.glsl',
         ];
+        final specs = <TabShaderSpec>[];
 
         await openMenuWith(
           tester,
@@ -840,13 +840,16 @@ void main() {
             palette: palette,
             source: .pinned,
             activeShaderLabel: 'crt_lottes',
-            activeShaderEntries: const <String>{'crt_lottes'},
+            activeSpec: TabShaderSpec(
+              foregroundChain: const <String>['crt_lottes'],
+            ),
             customShaders: customPaths,
+            stageHintFor: (entry, _) =>
+                entry.endsWith('custom_6.glsl') ? .background : .foreground,
             clearResetsToAuto: true,
-            onSelectEntry: (e) => 'select:$e',
+            onSpecChanged: specs.add,
             clearValue: 'clear',
             noneValue: 'none',
-            moreValue: 'more',
           ),
           onResult: (_) {},
         );
@@ -859,53 +862,226 @@ void main() {
         );
         expect(clearTooltip.message, equals('Reset to Auto-Shader'));
 
-        // Default maxCustomChips == 4: first 4 shown, 5th and 6th omitted.
-        for (var i = 1; i <= 4; i++) {
-          expect(
-            find.byKey(
-              ValueKey('tab-menu-shader-custom-/shaders/custom_$i.glsl'),
-            ),
-            findsOne,
-          );
-        }
+        // Only the selected shader renders as a pill; unselected presets,
+        // custom shaders, and the removed More… chip are absent.
         expect(
-          find.byKey(
-            const ValueKey('tab-menu-shader-custom-/shaders/custom_5.glsl'),
-          ),
+          find.byKey(const ValueKey('tab-menu-shader-pill-crt_lottes')),
+          findsOne,
+        );
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-pill-wallpaper_wave')),
           findsNothing,
         );
         expect(
-          find.byKey(
-            const ValueKey('tab-menu-shader-custom-/shaders/custom_6.glsl'),
-          ),
+          find.byKey(const ValueKey('tab-menu-shader-more')),
           findsNothing,
         );
-        expect(find.byKey(const ValueKey('tab-menu-shader-more')), findsOne);
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-search-results')),
+          findsNothing,
+        );
+
+        // Search exposes custom shaders beyond the old 4-file cap (e.g. #6)
+        // and excludes already-selected crt_lottes.
+        final searchField = find.byKey(
+          const ValueKey('tab-menu-shader-search'),
+        );
+        await tester.enterText(searchField, 'custom_6');
+        await tester.pumpAndSettle();
+
+        final custom6Option = find.byKey(
+          const ValueKey('tab-menu-shader-option-/shaders/custom_6.glsl'),
+        );
+        expect(custom6Option, findsOne);
+        expect(
+          find.descendant(of: custom6Option, matching: find.text('BG')),
+          findsOne,
+        );
+
+        // Tapping the suggestion adds it live in place without closing menu.
+        await tester.tap(custom6Option);
+        await tester.pumpAndSettle();
+
+        expect(specs, hasLength(1));
+        expect(
+          specs.last.backgroundChain,
+          equals(<String>['/shaders/custom_6.glsl']),
+        );
+        expect(specs.last.foregroundChain, equals(<String>['crt_lottes']));
+        expect(searchField, findsOne);
+        expect(
+          find.byKey(
+            const ValueKey('tab-menu-shader-pill-/shaders/custom_6.glsl'),
+          ),
+          findsOne,
+        );
+        expect(tester.widget<TextField>(searchField).controller!.text, isEmpty);
+
+        // Already-selected crt_lottes is filtered out of search results.
+        await tester.enterText(searchField, 'crt_lottes');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-search-empty')),
+          findsOne,
+        );
         expect(tester.takeException(), isNull);
       },
     );
 
     testWidgets(
-      'emits clearValue, noneValue, preset entry, custom entry, and moreValue on chip tap',
+      'supports Enter-to-add, button and drag reordering within a stage, × removal (clearing on last), opacity preservation, and 520x480 overflow safety',
+      (tester) async {
+        tester.view.physicalSize = const Size(520, 480);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final palette = _testPalette();
+        final specs = <TabShaderSpec>[];
+        var clearedCount = 0;
+
+        await openMenuWith(
+          tester,
+          entry: TabShaderMenuEntry<String>(
+            palette: palette,
+            source: .pinned,
+            activeSpec: TabShaderSpec(
+              foregroundChain: const <String>['crt_lottes'],
+              backgroundOpacity: 0.72,
+            ),
+            customShaders: const <String>[
+              '/very/long/path/to/custom_shader_effect_one.glsl',
+            ],
+            onSpecChanged: specs.add,
+            onClearSpec: () => clearedCount += 1,
+            clearValue: 'clear',
+            noneValue: 'none',
+          ),
+          onResult: (_) {},
+        );
+
+        final searchField = find.byKey(
+          const ValueKey('tab-menu-shader-search'),
+        );
+
+        // Enter adds top matching preset live without closing menu.
+        await tester.enterText(searchField, 'cursor');
+        await tester.pumpAndSettle();
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+
+        expect(specs, hasLength(1));
+        expect(
+          specs.last.foregroundChain,
+          equals(<String>['crt_lottes', 'cursor_glow']),
+        );
+        expect(specs.last.backgroundOpacity, closeTo(0.72, 1e-6));
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-pill-cursor_glow')),
+          findsOne,
+        );
+
+        // Add a third FG shader (long custom path) via Enter.
+        await tester.enterText(searchField, 'custom_shader_effect_one');
+        await tester.pumpAndSettle();
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+
+        const longCustom = '/very/long/path/to/custom_shader_effect_one.glsl';
+        expect(
+          specs.last.foregroundChain,
+          equals(<String>['crt_lottes', 'cursor_glow', longCustom]),
+        );
+        expect(tester.takeException(), isNull);
+
+        // Reorder via ↑ button: move cursor_glow before crt_lottes.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-move-up-cursor_glow')),
+        );
+        expect(
+          specs.last.foregroundChain,
+          equals(<String>['cursor_glow', 'crt_lottes', longCustom]),
+        );
+
+        // Reorder via ↓ button: move cursor_glow back after crt_lottes.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-move-down-cursor_glow')),
+        );
+        expect(
+          specs.last.foregroundChain,
+          equals(<String>['crt_lottes', 'cursor_glow', longCustom]),
+        );
+
+        // Reorder via drag-and-drop: drag longCustom onto crt_lottes.
+        final dragStart = tester.getCenter(
+          find.byKey(const ValueKey('tab-menu-shader-pill-$longCustom')),
+        );
+        final dragEnd = tester.getCenter(
+          find.byKey(const ValueKey('tab-menu-shader-pill-crt_lottes')),
+        );
+        await tester.dragFrom(dragStart, dragEnd - dragStart);
+        await tester.pumpAndSettle();
+
+        expect(
+          specs.last.foregroundChain,
+          equals(<String>[longCustom, 'crt_lottes', 'cursor_glow']),
+        );
+        expect(specs.last.backgroundOpacity, closeTo(0.72, 1e-6));
+
+        // Remove shaders one by one via ×; removing the last invokes onClearSpec.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-remove-$longCustom')),
+        );
+        expect(
+          specs.last.foregroundChain,
+          equals(<String>['crt_lottes', 'cursor_glow']),
+        );
+        expect(clearedCount, equals(0));
+
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-remove-cursor_glow')),
+        );
+        expect(specs.last.foregroundChain, equals(<String>['crt_lottes']));
+        expect(clearedCount, equals(0));
+
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-remove-crt_lottes')),
+        );
+        expect(clearedCount, equals(1));
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-pill-crt_lottes')),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const ValueKey('tab-menu-shader-status')),
+              )
+              .data,
+          equals('Workspace Default'),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'emits clearValue and noneValue on Default and None (Off) chip tap',
       (tester) async {
         final palette = _testPalette();
-        const customPath = '/shaders/glow_custom.glsl';
 
-        Future<String?> tapChip(
-          Key chipKey, {
-          String? moreValue = 'more',
-        }) async {
+        Future<String?> tapChip(Key chipKey) async {
           String? picked;
           await openMenuWith(
             tester,
             entry: TabShaderMenuEntry<String>(
               palette: palette,
               presets: const <TerminalShaderPreset>[.wallpaperWave, .crtLottes],
-              customShaders: const <String>[customPath],
-              onSelectEntry: (e) => 'select:$e',
               clearValue: 'clear',
               noneValue: 'none',
-              moreValue: moreValue,
             ),
             onResult: (value) => picked = value,
           );
@@ -921,40 +1097,6 @@ void main() {
         expect(
           await tapChip(const ValueKey('tab-menu-shader-none')),
           equals('none'),
-        );
-        expect(
-          await tapChip(const ValueKey('tab-menu-shader-preset-crt_lottes')),
-          equals('select:crt_lottes'),
-        );
-        expect(
-          await tapChip(
-            const ValueKey('tab-menu-shader-preset-wallpaper_wave'),
-          ),
-          equals('select:wallpaper_wave'),
-        );
-        expect(
-          await tapChip(const ValueKey('tab-menu-shader-custom-$customPath')),
-          equals('select:$customPath'),
-        );
-        expect(
-          await tapChip(const ValueKey('tab-menu-shader-more')),
-          equals('more'),
-        );
-
-        // When moreValue is null, More… chip is not rendered.
-        await openMenuWith(
-          tester,
-          entry: TabShaderMenuEntry<String>(
-            palette: palette,
-            onSelectEntry: (e) => 'select:$e',
-            clearValue: 'clear',
-            noneValue: 'none',
-          ),
-          onResult: (_) {},
-        );
-        expect(
-          find.byKey(const ValueKey('tab-menu-shader-more')),
-          findsNothing,
         );
       },
     );

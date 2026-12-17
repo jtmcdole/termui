@@ -132,12 +132,6 @@ final class _CustomizeTabColorsAction extends _TabContextAction {
   const _CustomizeTabColorsAction();
 }
 
-final class _PinSingleTabShaderAction extends _TabContextAction {
-  final String entry;
-
-  const _PinSingleTabShaderAction(this.entry);
-}
-
 final class _DisableTabShaderAction extends _TabContextAction {
   const _DisableTabShaderAction();
 }
@@ -439,7 +433,6 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ws.workspaceSettings.themeSettings.faintOpacity,
       ws.backgroundOpacity,
       ws.activeShaderConfig,
-      ws.tabShaderRevision,
       ws.shadersEmergencyStopped,
       ws.shaderEmergencyStopReason,
       ws.shaderController.backendKind,
@@ -2054,54 +2047,39 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     );
   }
 
-  ({
-    TabShaderSource source,
-    String? label,
-    bool isMixedAuto,
-    Set<String> activeEntries,
-  })
-  _resolveTabShaderMenuState(FtermTabState tab) {
+  TabShaderMenuSnapshot _resolveTabShaderMenuState(FtermTabState tab) {
     final ws = widget.workspace;
     final label = ws.resolveTabShaderLabel(tab);
+    final hasMatchingAuto = ws.hasMatchingAutoShaderRule(tab);
     if (tab.pinnedShader case final pinned?) {
-      return (
+      return TabShaderMenuSnapshot(
         source: pinned.isNone ? .pinnedNone : .pinned,
-        label: label,
-        isMixedAuto: false,
-        activeEntries: <String>{
-          ...pinned.backgroundChain,
-          ...pinned.foregroundChain,
-        },
+        activeShaderLabel: label,
+        activeSpec: pinned.isNone ? null : pinned,
+        clearResetsToAuto: hasMatchingAuto,
+        hasMatchingAutoRule: hasMatchingAuto,
       );
     }
     if (tab.shaderExplicitlyCleared) {
-      return (
+      return TabShaderMenuSnapshot(
         source: .autoSuppressed,
-        label: null,
-        isMixedAuto: false,
-        activeEntries: const <String>{},
+        hasMatchingAutoRule: hasMatchingAuto,
       );
     }
     if (!ws.isTabAutoShaded(tab)) {
-      return (
-        source: .workspaceDefault,
-        label: null,
-        isMixedAuto: false,
-        activeEntries: const <String>{},
-      );
+      return TabShaderMenuSnapshot(hasMatchingAutoRule: hasMatchingAuto);
     }
     final isMixedAuto = label == 'Mixed (Auto)';
-    return (
+    return TabShaderMenuSnapshot(
       source: .autoRule,
-      label: label,
+      activeShaderLabel: label,
       isMixedAuto: isMixedAuto,
-      activeEntries: isMixedAuto
-          ? const <String>{}
-          : _collectAutoShaderEntries(tab),
+      activeSpec: isMixedAuto ? null : _resolveUnifiedAutoShaderSpec(tab),
+      hasMatchingAutoRule: hasMatchingAuto,
     );
   }
 
-  Set<String> _collectAutoShaderEntries(FtermTabState tab) {
+  TabShaderSpec? _resolveUnifiedAutoShaderSpec(FtermTabState tab) {
     final ws = widget.workspace;
     var checkedTerminalPane = false;
     for (final paneId in tab.splitTree.paneIds) {
@@ -2110,24 +2088,37 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       checkedTerminalPane = true;
       final state = ws.resolvePaneShaderState(tab, pane);
       if (state.source == .autoRule && state.spec != null) {
-        return <String>{
-          ...state.spec!.backgroundChain,
-          ...state.spec!.foregroundChain,
-        };
+        return state.spec;
       }
     }
-    if (checkedTerminalPane) return const <String>{};
-    final title = tab.resolveTitle(ws.panes, editorPanes: ws.editorPanes);
-    final spec = ws.tabAutoShaderRules.match(title);
-    if (spec == null) return const <String>{};
-    return <String>{...spec.backgroundChain, ...spec.foregroundChain};
+    if (checkedTerminalPane) return null;
+    return ws.resolveTabAutoShaderSpec(tab);
+  }
+
+  void _applyLiveTabShaderSpec(String tabId, TabShaderSpec spec) {
+    final liveIndex = widget.workspace.tabs.indexWhere((t) => t.tabId == tabId);
+    if (liveIndex < 0) return;
+    widget.workspace.setTabShader(tabIndex: liveIndex, spec: spec);
+  }
+
+  void _clearLiveTabShader(String tabId) {
+    final liveIndex = widget.workspace.tabs.indexWhere((t) => t.tabId == tabId);
+    if (liveIndex < 0) return;
+    widget.workspace.clearTabShader(tabIndex: liveIndex);
+  }
+
+  TabShaderMenuSnapshot? _readLiveTabShaderMenuState(String tabId) {
+    final ws = widget.workspace;
+    final liveIndex = ws.tabs.indexWhere((t) => t.tabId == tabId);
+    if (liveIndex < 0) return null;
+    return _resolveTabShaderMenuState(ws.tabs[liveIndex]);
   }
 
   TabShaderSpec? _resolveInitialPinShaderSpec(FtermTabState tab) {
     if (tab.pinnedShader case final pinned?) return pinned;
     final ws = widget.workspace;
-    if (ws.paneById(tab.splitTree.focusedPaneId) case final focused?) {
-      return ws.resolvePaneShaderState(tab, focused).spec;
+    if (ws.resolveTabAutoShaderSpec(tab) case final autoSpec?) {
+      return autoSpec;
     }
     for (final paneId in tab.splitTree.paneIds) {
       if (ws.paneById(paneId) case final pane?) {
@@ -2217,17 +2208,18 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       TabShaderMenuEntry<_TabContextAction>(
         palette: menuPalette,
         source: shaderMenu.source,
-        activeShaderLabel: shaderMenu.label,
+        activeShaderLabel: shaderMenu.activeShaderLabel,
         isMixedAuto: shaderMenu.isMixedAuto,
-        activeShaderEntries: shaderMenu.activeEntries,
+        activeSpec: shaderMenu.activeSpec,
         customShaders: ws.availableCustomShaders,
-        clearResetsToAuto:
-            ws.hasActiveManualTabShader(tab) &&
-            ws.hasMatchingAutoShaderRule(tab),
-        onSelectEntry: _PinSingleTabShaderAction.new,
+        stageHintFor: ws.shaderStageHint,
+        clearResetsToAuto: shaderMenu.clearResetsToAuto,
+        hasMatchingAutoRule: shaderMenu.hasMatchingAutoRule,
+        onSpecChanged: (spec) => _applyLiveTabShaderSpec(tab.tabId, spec),
+        onClearSpec: () => _clearLiveTabShader(tab.tabId),
+        readLiveState: () => _readLiveTabShaderMenuState(tab.tabId),
         clearValue: const _ClearTabShaderAction(),
         noneValue: const _DisableTabShaderAction(),
-        moreValue: const _PinCustomTabShaderAction(),
       ),
       _tabMenuRow(
         key: const ValueKey('tab-menu-pin-custom-shader'),
@@ -2379,8 +2371,6 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
           initialAutoColorTitle: title,
           initialAutoColorTabId: liveTab.tabId,
         );
-      case _PinSingleTabShaderAction(:final entry):
-        widget.workspace.pinSingleTabShader(tabIndex: index, entry: entry);
       case _DisableTabShaderAction():
         widget.workspace.disableTabShader(tabIndex: index);
       case _ClearTabShaderAction():
