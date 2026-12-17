@@ -10,6 +10,7 @@ import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_editor/shader_editor_controller.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
+import 'package:fterm/src/ui/tab_shader_menu_entry.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
 import 'package:fterm/src/workspace/split_tree_model.dart';
@@ -597,7 +598,7 @@ void main() {
 
   group('FtermShellScaffold tab context menu shader actions', () {
     testWidgets(
-      'right-click menu pins preset, pins None, pins via More… and Pin Custom Shader…, and performs two-step reset',
+      'right-click menu searches/adds, reorders, removes shaders live in place, pins None, pins via Pin Custom Shader…, and performs two-step reset',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(960, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -646,7 +647,8 @@ void main() {
           equals(<String>['foreground:retro_phosphor']),
         );
 
-        // 1. Pin preset crt_lottes from TabShaderMenuEntry.
+        // 1. Search and add crt_lottes live in place (menu stays open),
+        // reorder crt_lottes ahead of retro_phosphor, then remove retro_phosphor.
         await _openTabMenu(tester, tab0.tabId);
         expect(
           tester
@@ -656,9 +658,23 @@ void main() {
               .data,
           equals('retro_phosphor (Auto)'),
         );
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-pill-retro_phosphor')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-more')),
+          findsNothing,
+        );
+
+        final searchField = find.byKey(
+          const ValueKey('tab-menu-shader-search'),
+        );
+        await tester.enterText(searchField, 'crt');
+        await tester.pumpAndSettle();
         await _tapScrollable(
           tester,
-          find.byKey(const ValueKey('tab-menu-shader-preset-crt_lottes')),
+          find.byKey(const ValueKey('tab-menu-shader-option-crt_lottes')),
         );
 
         expect(ws.hasActiveManualTabShader(tab0), isTrue);
@@ -667,11 +683,40 @@ void main() {
             tester,
             pane0Id,
           ).foregroundPasses.map((p) => p.id),
-          equals(<String>['foreground:crt_lottes']),
+          equals(<String>[
+            'foreground:retro_phosphor',
+            'foreground:crt_lottes',
+          ]),
         );
 
-        // 2. Pin None via menu chip -> disables auto-rule and global shader.
-        await _openTabMenu(tester, tab0.tabId);
+        // Reorder live in place while menu remains open.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-move-up-crt_lottes')),
+        );
+        expect(
+          _shaderConfigForPane(
+            tester,
+            pane0Id,
+          ).foregroundPasses.map((p) => p.id),
+          equals(<String>[
+            'foreground:crt_lottes',
+            'foreground:retro_phosphor',
+          ]),
+        );
+
+        // Remove retro_phosphor live in place via ×.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-remove-retro_phosphor')),
+        );
+        expect(
+          _shaderConfigForPane(
+            tester,
+            pane0Id,
+          ).foregroundPasses.map((p) => p.id),
+          equals(<String>['foreground:crt_lottes']),
+        );
         expect(
           tester
               .widget<Text>(
@@ -680,6 +725,48 @@ void main() {
               .data,
           equals('crt_lottes'),
         );
+
+        // Removing the last manual shader via × reverts live to matching Auto rule,
+        // and re-adding crt_lottes + removing retro_phosphor restores manual pin.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-remove-crt_lottes')),
+        );
+        expect(ws.hasActiveManualTabShader(tab0), isFalse);
+        expect(ws.isTabAutoShaded(tab0), isTrue);
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const ValueKey('tab-menu-shader-status')),
+              )
+              .data,
+          equals('retro_phosphor (Auto)'),
+        );
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-pill-retro_phosphor')),
+          findsOneWidget,
+        );
+
+        await tester.enterText(searchField, 'crt');
+        await tester.pumpAndSettle();
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-option-crt_lottes')),
+        );
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-remove-retro_phosphor')),
+        );
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const ValueKey('tab-menu-shader-status')),
+              )
+              .data,
+          equals('crt_lottes'),
+        );
+
+        // 2. Tooltip updated live to Reset to Auto-Shader; pin None via menu chip.
         final clearTooltip = tester.widget<Tooltip>(
           find.ancestor(
             of: find.byKey(const ValueKey('tab-menu-shader-clear')),
@@ -697,7 +784,7 @@ void main() {
         expect(noneConfig.backgroundPasses, isEmpty);
         expect(noneConfig.foregroundPasses, isEmpty);
 
-        // 3. Pin multi-pass chain + opacity override via More… chip.
+        // 3. Pin multi-pass chain + opacity override via Pin Custom Shader… row.
         await _openTabMenu(tester, tab0.tabId);
         expect(
           tester
@@ -709,7 +796,7 @@ void main() {
         );
         await _tapScrollable(
           tester,
-          find.byKey(const ValueKey('tab-menu-shader-more')),
+          find.byKey(const ValueKey('tab-menu-pin-custom-shader')),
         );
         expect(
           find.byKey(const ValueKey('pin-tab-shader-dialog')),
@@ -874,6 +961,234 @@ void main() {
         expect(queuedTitle, equals('prod-db'));
         expect(queuedTabId, equals(tab1.tabId));
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'unrelated background-tab or unmatched shell title updates in .live mode do not rebuild FtermShellScaffold',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final (:ws, :driver, store: _) = _createWorkspace();
+        addTearDown(ws.dispose);
+
+        ws.updateTabAutoShaderRules(
+          TabAutoShaderRules.empty.withRule(
+            TabAutoShaderRule(
+              pattern: 'prod-*',
+              spec: TabShaderSpec(
+                foregroundChain: const <String>['crt_lottes'],
+              ),
+            ),
+          ),
+        );
+
+        await ws.openLocalShellTab();
+        await ws.openLocalShellTab();
+        ws.selectTab(0);
+        final pane0Id = ws.tabs[0].splitTree.paneIds.single;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FtermShellScaffold(
+              workspace: ws,
+              onOpenUrl: (_) async => true,
+              platformOverride: .linux,
+              isWebOverride: false,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final beforeScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+        final beforeSurface = _surfaceForPane(tester, pane0Id);
+        final initialRevision = ws.tabShaderRevision;
+
+        // Background tab title update matches auto-rule -> bumps global
+        // tabShaderRevision, but active tab shader/opacity did not change.
+        driver.hosts[1].port.emitTitle('prod-background');
+        await tester.pump();
+
+        expect(ws.tabShaderRevision, greaterThan(initialRevision));
+        expect(
+          identical(
+            tester.widget<Scaffold>(find.byType(Scaffold)),
+            beforeScaffold,
+          ),
+          isTrue,
+          reason: 'Background tab auto-shader title change must not rebuild FtermShellScaffold',
+        );
+        expect(
+          identical(_surfaceForPane(tester, pane0Id), beforeSurface),
+          isTrue,
+        );
+
+        // Unmatched title change on active tab also leaves active shader &
+        // opacity unchanged -> must not rebuild FtermShellScaffold.
+        final revAfterBg = ws.tabShaderRevision;
+        driver.hosts[0].port.emitTitle('bash');
+        await tester.pump();
+
+        expect(ws.tabShaderRevision, greaterThan(revAfterBg));
+        expect(
+          identical(
+            tester.widget<Scaffold>(find.byType(Scaffold)),
+            beforeScaffold,
+          ),
+          isTrue,
+          reason: 'Unmatched active-tab title change must not rebuild FtermShellScaffold',
+        );
+        expect(
+          identical(_surfaceForPane(tester, pane0Id), beforeSurface),
+          isTrue,
+        );
+
+        // Matching live title change on active tab MUST rebuild TerminalSurface.
+        driver.hosts[0].port.emitTitle('prod-active');
+        await tester.pump();
+
+        expect(
+          identical(_surfaceForPane(tester, pane0Id), beforeSurface),
+          isFalse,
+        );
+        expect(
+          _shaderConfigForPane(
+            tester,
+            pane0Id,
+          ).foregroundPasses.map((p) => p.id),
+          equals(<String>['foreground:crt_lottes']),
+        );
+      },
+    );
+
+    testWidgets(
+      'editor-only tab under .onOpen mode preserves latched auto-shader in tab menu, Pin Custom Shader…, and Customize Tab Shaders… after title drift',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final (:ws, driver: _, store: _) = _createWorkspace();
+        addTearDown(ws.dispose);
+
+        ws.setTabAutoShaderMode(.onOpen);
+        ws.updateTabAutoShaderRules(
+          TabAutoShaderRules.empty
+              .withRule(
+                TabAutoShaderRule(
+                  pattern: 'shader_1.glsl',
+                  spec: TabShaderSpec(
+                    foregroundChain: const <String>['crt_lottes'],
+                  ),
+                ),
+              )
+              .withRule(
+                TabAutoShaderRule(
+                  pattern: 'drifted.glsl',
+                  spec: TabShaderSpec(
+                    foregroundChain: const <String>['retro_phosphor'],
+                  ),
+                ),
+              ),
+        );
+
+        await ws.openShaderEditorTab();
+        final editorTab = ws.tabs.single;
+        final editorPane = ws.focusedEditorPane!;
+        expect(editorPane.shaderName, equals('shader_1.glsl'));
+        expect(
+          ws.resolveTabAutoShaderSpec(editorTab)?.foregroundChain,
+          equals(<String>['crt_lottes']),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FtermShellScaffold(
+              workspace: ws,
+              onOpenUrl: (_) async => true,
+              platformOverride: .linux,
+              isWebOverride: false,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Drift the editor title via Save As to another rule's pattern; the
+        // .onOpen latch must remain crt_lottes.
+        expect(await editorPane.controller.saveAs('drifted.glsl'), isTrue);
+        await tester.pump();
+        expect(
+          editorTab.resolveTitle(ws.panes, editorPanes: ws.editorPanes),
+          equals('drifted.glsl'),
+        );
+
+        // 1. Tab menu must highlight the latched auto-shader (crt_lottes),
+        // not the live-matched drifted.glsl rule (retro_phosphor).
+        await _openTabMenu(tester, editorTab.tabId);
+        final menuEntry = tester.widget<TabShaderMenuEntry<Object>>(
+          find.byWidgetPredicate((w) => w is TabShaderMenuEntry),
+        );
+        expect(
+          menuEntry.activeSpec?.foregroundChain,
+          equals(<String>['crt_lottes']),
+          reason: 'Tab menu must read latched .onOpen auto-shader spec, not re-match drifted title',
+        );
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-pill-crt_lottes')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-pill-retro_phosphor')),
+          findsNothing,
+        );
+
+        // 2. Pin Custom Shader… must pre-populate the latched crt_lottes spec.
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-pin-custom-shader')),
+        );
+        expect(
+          find.byKey(const ValueKey('pin-tab-shader-dialog')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<FilterChip>(
+                find.byKey(const ValueKey('tab-shader-fg-crt_lottes')),
+              )
+              .selected,
+          isTrue,
+          reason:
+              'Pin Custom Shader… must pre-populate latched editor auto-shader',
+        );
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('pin-shader-dialog-cancel')),
+        );
+
+        // 3. Drift to an unmatched name and open Customize Tab Shaders… ->
+        // Add Auto-Shader Rule dialog must pre-populate the latched spec.
+        expect(await editorPane.controller.saveAs('unmatched.glsl'), isTrue);
+        await tester.pump();
+
+        await _openTabMenu(tester, editorTab.tabId);
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-customize-shaders')),
+        );
+        expect(
+          find.byKey(const ValueKey('auto-shader-rule-dialog')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<FilterChip>(
+                find.byKey(const ValueKey('tab-shader-fg-crt_lottes')),
+              )
+              .selected,
+          isTrue,
+          reason: 'Customize Tab Shaders… must pre-populate latched editor auto-shader',
+        );
       },
     );
   });

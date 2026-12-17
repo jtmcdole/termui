@@ -815,11 +815,20 @@ void main() {
 
         await _mountShell(tester, ws);
 
-        // Manually pin crt_lottes from the tab context menu.
+        // Manually pin crt_lottes from the tab context menu via live search + ×.
         await _openTabMenu(tester, tab.tabId);
+        await tester.enterText(
+          find.byKey(const ValueKey('tab-menu-shader-search')),
+          'crt_lottes',
+        );
+        await _pumpTransition(tester);
         await _tapScrollable(
           tester,
-          find.byKey(const ValueKey('tab-menu-shader-preset-crt_lottes')),
+          find.byKey(const ValueKey('tab-menu-shader-option-crt_lottes')),
+        );
+        await _tapScrollable(
+          tester,
+          find.byKey(const ValueKey('tab-menu-shader-remove-retro_phosphor')),
         );
         expect(ws.hasActiveManualTabShader(tab), isTrue);
         expect(
@@ -830,8 +839,8 @@ void main() {
           equals(<String>['foreground:crt_lottes']),
         );
 
-        // First clear: tooltip advertises Reset to Auto-Shader and reverts to Auto.
-        await _openTabMenu(tester, tab.tabId);
+        // First clear: tooltip already updated live to Reset to Auto-Shader;
+        // clicking Default reverts to Auto.
         expect(
           tester
               .widget<Text>(
