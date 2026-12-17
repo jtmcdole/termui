@@ -154,11 +154,12 @@ final class TabShaderSpec {
   }
 
   static List<String> _normalizeChain(Iterable<String> raw) {
+    final seen = <String>{};
     final normalized = <String>[];
     for (final entry in raw) {
       if (normalized.length >= maxPassesPerStage) break;
       final clean = _normalizeEntry(entry);
-      if (clean != null) normalized.add(clean);
+      if (clean != null && seen.add(clean)) normalized.add(clean);
     }
     return normalized.isEmpty
         ? const <String>[]

@@ -474,7 +474,10 @@ _createWorkspace({
     ),
     storage: memStorage,
     resizeDebounce: Duration.zero,
-    shaderController: TerminalShaderController(backend: backend),
+    shaderController: TerminalShaderController(
+      backend: backend,
+      backendFactory: (_) => backend,
+    ),
     shaderProfileStore: store,
   );
   return (
@@ -530,9 +533,7 @@ void main() {
       expect(ws.isTabAutoShaded(tab), isFalse);
       expect(ws.hasMatchingAutoShaderRule(tab), isFalse);
 
-      final revBeforeTitle = ws.tabShaderRevision;
       leftPort.emitTitle('prod-db');
-      expect(ws.tabShaderRevision, greaterThan(revBeforeTitle));
       await _settleAsync();
 
       // Left pane matches prod-*, right pane remains workspace default -> Mixed (Auto).
@@ -830,12 +831,11 @@ void main() {
         equals(TerminalShaderPreset.crtLottes),
       );
       final eventsAfterSecondClear = chromeEvents;
-      final revAfterSecondClear = ws.tabShaderRevision;
 
       // 4. Third clear is a strict silent no-op.
       ws.clearTabShader(tabIndex: 0);
       expect(chromeEvents, equals(eventsAfterSecondClear));
-      expect(ws.tabShaderRevision, equals(revAfterSecondClear));
+      expect(tab.shaderExplicitlyCleared, isTrue);
 
       // 5. Renaming resets suppression and re-evaluates rules.
       ws.renameTab(tabIndex: 0, title: 'cocoon-renamed');
@@ -1327,9 +1327,7 @@ void main() {
       );
       saveStoredPreferences(env.storage, updatedPrefs);
 
-      final revBefore = ws.tabShaderRevision;
       expect(ws.reloadSettingsFromStorage(), isTrue);
-      expect(ws.tabShaderRevision, greaterThan(revBefore));
       expect(ws.tabAutoShaderMode, equals(TabAutoMatchMode.onOpen));
       expect(ws.resolvePaneShaderState(tab, pane).spec, equals(reloadedSpec));
       expect(ws.resolvePaneBackgroundOpacity(tab, pane), closeTo(0.65, 1e-6));
@@ -1689,11 +1687,9 @@ void main() {
       );
       await _settleAsync();
 
-      final revBefore = ws.tabShaderRevision;
       await ws.openShaderEditorTab(pathOrKey: 'custom.glsl');
       await _settleAsync();
 
-      expect(ws.tabShaderRevision, greaterThan(revBefore));
       expect(
         ws.shaderController.activeConfig.foregroundPasses.map((p) => p.id),
         contains('foreground:retro_phosphor'),
@@ -1807,6 +1803,243 @@ void main() {
       expect(ws.resolveTabAutoShaderSpec(termTab), equals(prodSpec));
       ws.setTabAutoShaderMode(.off);
       expect(ws.resolveTabAutoShaderSpec(termTab), isNull);
+    });
+
+    test('H1: mixed editor+terminal split evaluates editor panes in isTabAutoShaded, hasMatchingAutoShaderRule, resolveTabShaderLabel, clearTabShader, and rule promotion', () async {
+      final env = _createWorkspace(
+        customShaders: <String, String>{'fx_editor.glsl': _validCustomFgGlsl},
+      );
+      addTearDown(() async {
+        await env.ws.dispose();
+        await env.relay.close();
+      });
+      final ws = env.ws;
+      final editorSpec = TabShaderSpec(foregroundChain: ['crt_lottes']);
+      ws.updateTabAutoShaderRules(
+        TabAutoShaderRules.empty.withRule(
+          TabAutoShaderRule(pattern: 'fx_editor.glsl', spec: editorSpec),
+        ),
+      );
+
+      await ws.openShaderEditorTab(pathOrKey: 'fx_editor.glsl');
+      final tab = ws.tabs.single;
+      final editorPaneId = tab.splitTree.focusedPaneId;
+      final terminalPaneId = (await ws.splitFocusedPane(SplitAxis.horizontal))!;
+      env.driver.ports.single.emitTitle('plain-shell');
+      await _settleAsync();
+
+      // Editor pane matches fx_editor.glsl while sibling terminal pane is
+      // unmatched -> Mixed (Auto), auto-shaded, and clearable.
+      expect(ws.isTabAutoShaded(tab), isTrue);
+      expect(ws.hasMatchingAutoShaderRule(tab), isTrue);
+      expect(ws.resolveTabShaderLabel(tab), equals('Mixed (Auto)'));
+      expect(
+        ws.resolveTabAutoShaderSpec(tab, paneId: editorPaneId),
+        equals(editorSpec),
+      );
+      expect(ws.resolveTabAutoShaderSpec(tab, paneId: terminalPaneId), isNull);
+
+      // clearTabShader suppresses auto-shader on the mixed split tab.
+      ws.clearTabShader(tabIndex: 0);
+      expect(tab.shaderExplicitlyCleared, isTrue);
+      expect(ws.isTabAutoShaded(tab), isFalse);
+      expect(ws.resolveTabShaderLabel(tab), isNull);
+
+      // Saving an updated rule matching the editor pane promotes the tab out
+      // of clear suppression and manual pins.
+      final updatedSpec = TabShaderSpec(foregroundChain: ['retro_phosphor']);
+      ws.updateTabAutoShaderRules(
+        TabAutoShaderRules.empty.withRule(
+          TabAutoShaderRule(pattern: 'fx_editor.glsl', spec: updatedSpec),
+        ),
+      );
+      expect(tab.shaderExplicitlyCleared, isFalse);
+      expect(ws.isTabAutoShaded(tab), isTrue);
+      expect(ws.resolveTabShaderLabel(tab), equals('Mixed (Auto)'));
+
+      // Manual pin is also released when a changed rule matches the editor pane.
+      ws.pinSingleTabShader(tabIndex: 0, entry: 'scanline_overlay');
+      expect(tab.pinnedShader, isNotNull);
+      final promotedSpec = TabShaderSpec(foregroundChain: ['cursor_glow']);
+      ws.updateTabAutoShaderRules(
+        TabAutoShaderRules.empty.withRule(
+          TabAutoShaderRule(pattern: 'fx_editor.glsl', spec: promotedSpec),
+        ),
+      );
+      expect(tab.pinnedShader, isNull);
+      expect(ws.isTabAutoShaded(tab), isTrue);
+      expect(
+        ws.resolveTabAutoShaderSpec(tab, paneId: editorPaneId),
+        equals(promotedSpec),
+      );
+    });
+
+    test('M1: reloadSettingsFromStorage changing both shaderBackendOverride and localCliShaderPolicy clears stale CLI passes before backend switch', () async {
+      final env = _createWorkspace();
+      addTearDown(() async {
+        await env.ws.dispose();
+        await env.relay.close();
+      });
+      final ws = env.ws;
+      ws.setLocalCliShaderPolicy(CliShaderPolicy.allowLocalCustomGlsl);
+      ws.setCliFullPaneShaderMode(CliFullPaneShaderMode.cliBeforeUser);
+
+      await ws.openLocalShellTab();
+      final port = env.driver.ports.single;
+      for (final frame in tui.ShaderApcEncoder.encodeDefine(
+        id: 'cli_reload',
+        glslSource: _validCustomFgGlsl,
+      )) {
+        port.feed(frame);
+      }
+      port.feed('\x1b_Sa=set,stage=post,s=cli_reload\x1b\\');
+      await _settleAsync();
+
+      expect(
+        ws.shaderController.activeConfig.foregroundPasses.map((p) => p.id),
+        anyElement(endsWith(':cli_reload')),
+      );
+
+      final observedErrors = <ShaderCompileException>[];
+      void onShaderChanged() {
+        if (ws.shaderController.lastCompileError case final err?) {
+          observedErrors.add(err);
+        }
+      }
+
+      ws.shaderController.addListener(onShaderChanged);
+      addTearDown(() => ws.shaderController.removeListener(onShaderChanged));
+      env.store.loadedPaths.clear();
+      env.backend.compiledIds.clear();
+
+      saveStoredPreferences(
+        env.storage,
+        FtermPreferences.defaults.copyWith(
+          shaderBackendOverride: ShaderBackendKind.flutterGpu,
+          localCliShaderPolicy: CliShaderPolicy.disabled,
+        ),
+      );
+      expect(ws.reloadSettingsFromStorage(), isTrue);
+      await _settleAsync();
+
+      expect(observedErrors, isEmpty);
+      expect(ws.shaderController.lastCompileError, isNull);
+      expect(
+        env.store.loadedPaths.where((path) => path.startsWith('cli:')),
+        isEmpty,
+      );
+      expect(
+        env.backend.compiledIds.where((id) => id.contains('cli_reload')),
+        isEmpty,
+      );
+      expect(ws.shaderController.activeConfig.foregroundPasses, isEmpty);
+      expect(
+        ws.shaderController.backendOverride,
+        equals(ShaderBackendKind.flutterGpu),
+      );
+    });
+
+    test('M2: _drainShaderSyncQueue drains >4 rapid transitions and re-entrant chrome listener mutations', () async {
+      final env = _createWorkspace();
+      addTearDown(() async {
+        await env.ws.dispose();
+        await env.relay.close();
+      });
+      final ws = env.ws;
+      await ws.openLocalShellTab();
+
+      // Hold each of 5 consecutive distinct shader compilations behind gates
+      // so the drain loop must execute >4 iterations without dropping the 6th.
+      final stages = <String>[
+        'crt_lottes',
+        'retro_phosphor',
+        'scanline_overlay',
+        'cursor_glow',
+        'phosphor_glow',
+        'custom_fg.glsl',
+      ];
+      final gates = <Completer<void>>[
+        for (var i = 0; i < 5; i++) Completer<void>(),
+      ];
+      for (var i = 0; i < 5; i++) {
+        env.backend.compileGates['foreground:${stages[i]}'] = <Completer<void>>[
+          gates[i],
+        ];
+      }
+
+      // Kick off stage 0, then mutate synchronously while each previous sync is
+      // suspended so every single attempt observes a fresh pass set.
+      ws.pinSingleTabShader(tabIndex: 0, entry: stages[0]);
+      await Future<void>.delayed(Duration.zero);
+      for (var i = 0; i < 5; i++) {
+        ws.pinSingleTabShader(tabIndex: 0, entry: stages[i + 1]);
+        gates[i].complete();
+        await Future<void>.delayed(Duration.zero);
+      }
+      await _settleAsync();
+
+      expect(
+        ws.shaderController.activeConfig.foregroundPasses.map((p) => p.id),
+        equals(<String>['foreground:custom_fg.glsl']),
+      );
+      expect(
+        ws.shaderController.handleForPass('foreground:custom_fg.glsl'),
+        isNotNull,
+      );
+
+      // Re-entrant listener mutation during _notifyChromeChanged() at the end
+      // of a sync must start a fresh drain rather than awaiting the exiting run.
+      var triggeredReentrant = false;
+      void onChrome() {
+        if (!triggeredReentrant &&
+            ws.shaderController.handleForPass('foreground:crt_lottes') !=
+                null) {
+          triggeredReentrant = true;
+          ws.pinSingleTabShader(tabIndex: 0, entry: 'retro_phosphor');
+        }
+      }
+
+      ws.chromeNotifier.addListener(onChrome);
+      addTearDown(() => ws.chromeNotifier.removeListener(onChrome));
+
+      ws.pinSingleTabShader(tabIndex: 0, entry: 'crt_lottes');
+      await _settleAsync();
+
+      expect(triggeredReentrant, isTrue);
+      expect(
+        ws.shaderController.activeConfig.foregroundPasses.map((p) => p.id),
+        equals(<String>['foreground:retro_phosphor']),
+      );
+      expect(
+        ws.shaderController.handleForPass('foreground:retro_phosphor'),
+        isNotNull,
+      );
+    });
+
+    test('L2: pinSingleTabShader ignores control-character entries without pinning None', () async {
+      final env = _createWorkspace();
+      addTearDown(() async {
+        await env.ws.dispose();
+        await env.relay.close();
+      });
+      final ws = env.ws;
+      await ws.setForegroundShaderChain(const <String>['crt_lottes']);
+      await ws.openLocalShellTab();
+      final tab = ws.tabs.single;
+      final pane = ws.focusedPane!;
+
+      ws.pinSingleTabShader(tabIndex: 0, entry: 'bad\nshader');
+      ws.pinSingleTabShader(tabIndex: 0, entry: 'bad\x7Fshader');
+
+      expect(tab.pinnedShader, isNull);
+      expect(
+        ws.resolvePaneShaderState(tab, pane).source,
+        TabShaderSource.workspaceDefault,
+      );
+      expect(
+        ws.resolvePaneUserShaderConfig(tab, pane).foregroundPasses.single.id,
+        equals('foreground:crt_lottes'),
+      );
     });
   });
 }

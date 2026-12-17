@@ -466,19 +466,17 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   Object? _activeTabShaderSignature(FtermWorkspaceController ws) {
     final activeTab = ws.activeTab;
     if (activeTab == null) return null;
-    final hasEditorPane = activeTab.splitTree.paneIds.any(
-      (id) => ws.shaderEditorPaneById(id) != null,
-    );
     return Object.hashAll([
       activeTab.tabId,
-      if (hasEditorPane) ws.resolveTabBaseShaderConfig(activeTab),
       for (final paneId in activeTab.splitTree.paneIds)
         if (ws.paneById(paneId) case final pane?) ...[
           paneId,
           pane.resolveShaderConfig(
             ws.resolvePaneUserShaderConfig(activeTab, pane),
           ),
-          ws.resolvePaneBackgroundOpacity(activeTab, pane),
+        ] else if (ws.shaderEditorPaneById(paneId) != null) ...[
+          paneId,
+          ws.resolveTabBaseShaderConfig(activeTab, paneId: paneId),
         ],
     ]);
   }
@@ -958,7 +956,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                   backgroundOpacity: editorPane.previewBackgroundOpacity,
                   shaderController: widget.workspace.shaderController,
                   shaderConfig: editorPane.resolvePreviewShaderConfig(
-                    widget.workspace.resolveTabBaseShaderConfig(tab),
+                    widget.workspace.resolveTabBaseShaderConfig(
+                      tab,
+                      paneId: editorPane.paneId,
+                    ),
                   ),
                   maxAmbientFps: widget.workspace.maxShaderFps?.toDouble(),
                   gpuFrameWatchdog: editorPane.gpuFrameWatchdog,
@@ -1198,6 +1199,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final borderColor = isFocused
         ? Color(theme.cursorColor.argb)
         : fgColor.withValues(alpha: 0.16);
+    final userShaderConfig = widget.workspace.resolvePaneUserShaderConfig(
+      tab,
+      pane,
+    );
 
     final surface = Listener(
       behavior: HitTestBehavior.translucent,
@@ -1233,14 +1238,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               fontFamilyByVariant: _resolvedTerminalFont.fontFamilyByVariant,
               backgroundColor: bgColor,
               foregroundColor: fgColor,
-              backgroundOpacity: widget.workspace.resolvePaneBackgroundOpacity(
-                tab,
-                pane,
-              ),
+              backgroundOpacity: userShaderConfig.backgroundOpacity,
               shaderController: widget.workspace.shaderController,
-              shaderConfig: pane.resolveShaderConfig(
-                widget.workspace.resolvePaneUserShaderConfig(tab, pane),
-              ),
+              shaderConfig: pane.resolveShaderConfig(userShaderConfig),
               maxAmbientFps: widget.workspace.maxShaderFps?.toDouble(),
               cliShaderRegistry: pane.cliShaderRegistry,
               gpuFrameWatchdog: pane.gpuFrameWatchdog,
@@ -2081,18 +2081,12 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   TabShaderSpec? _resolveUnifiedAutoShaderSpec(FtermTabState tab) {
     final ws = widget.workspace;
-    var checkedTerminalPane = false;
     for (final paneId in tab.splitTree.paneIds) {
-      final pane = ws.paneById(paneId);
-      if (pane == null) continue;
-      checkedTerminalPane = true;
-      final state = ws.resolvePaneShaderState(tab, pane);
-      if (state.source == .autoRule && state.spec != null) {
-        return state.spec;
+      if (ws.resolveTabAutoShaderSpec(tab, paneId: paneId) case final spec?) {
+        return spec;
       }
     }
-    if (checkedTerminalPane) return null;
-    return ws.resolveTabAutoShaderSpec(tab);
+    return null;
   }
 
   void _applyLiveTabShaderSpec(String tabId, TabShaderSpec spec) {
@@ -2121,9 +2115,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       return autoSpec;
     }
     for (final paneId in tab.splitTree.paneIds) {
-      if (ws.paneById(paneId) case final pane?) {
-        final spec = ws.resolvePaneShaderState(tab, pane).spec;
-        if (spec != null) return spec;
+      if (ws.resolveTabAutoShaderSpec(tab, paneId: paneId) case final spec?) {
+        return spec;
       }
     }
     return null;
@@ -2207,14 +2200,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       const PopupMenuDivider(height: 9),
       TabShaderMenuEntry<_TabContextAction>(
         palette: menuPalette,
-        source: shaderMenu.source,
-        activeShaderLabel: shaderMenu.activeShaderLabel,
-        isMixedAuto: shaderMenu.isMixedAuto,
-        activeSpec: shaderMenu.activeSpec,
+        initialState: shaderMenu,
         customShaders: ws.availableCustomShaders,
         stageHintFor: ws.shaderStageHint,
-        clearResetsToAuto: shaderMenu.clearResetsToAuto,
-        hasMatchingAutoRule: shaderMenu.hasMatchingAutoRule,
         onSpecChanged: (spec) => _applyLiveTabShaderSpec(tab.tabId, spec),
         onClearSpec: () => _clearLiveTabShader(tab.tabId),
         readLiveState: () => _readLiveTabShaderMenuState(tab.tabId),

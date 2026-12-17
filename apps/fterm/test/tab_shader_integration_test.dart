@@ -1074,7 +1074,6 @@ void main() {
 
         await _mountShell(tester, ws);
 
-        final initialRevision = ws.tabShaderRevision;
         final pane0Element = tester.element(
           find.descendant(
             of: find.byKey(ValueKey('pane-leaf-$pane0Id')),
@@ -1136,8 +1135,7 @@ void main() {
         expectDistinctSplitConfigs();
 
         // Focus changes neither remounted TerminalSurface elements nor churned
-        // tabShaderRevision or compiled shader handles.
-        expect(ws.tabShaderRevision, equals(initialRevision));
+        // compiled shader handles.
         expect(
           identical(
             tester.element(

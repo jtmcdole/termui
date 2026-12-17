@@ -1,14 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:termui_flutter/termui_flutter.dart'
-    show
-        BuiltinShaders,
-        ShaderStageHint,
-        TerminalShaderPreset,
-        TerminalShaderStage;
+    show BuiltinShaders, TerminalShaderPreset, TerminalShaderStage;
 
 import '../workspace/tab_shader_rules.dart';
 import 'fterm_overlays.dart';
+import 'settings/auto_shader_rule_dialog.dart' show ShaderStageHintLookup;
 
 /// Default ordered built-in presets searchable inside [TabShaderMenuEntry].
 const List<TerminalShaderPreset> defaultTabShaderMenuPresets =
@@ -20,12 +17,6 @@ const List<TerminalShaderPreset> defaultTabShaderMenuPresets =
       .phosphorGlow,
       .retroPhosphor,
     ];
-
-/// Optional stage-hint lookup for custom `.glsl` shader entries.
-typedef TabShaderStageHintLookup = ShaderStageHint? Function(
-  String entry,
-  TerminalShaderStage stage,
-);
 
 /// Immutable snapshot of a tab's effective shader state for [TabShaderMenuEntry].
 final class TabShaderMenuSnapshot {
@@ -60,6 +51,27 @@ final class TabShaderMenuSnapshot {
     this.clearResetsToAuto = false,
     this.hasMatchingAutoRule = false,
   });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TabShaderMenuSnapshot &&
+          other.source == source &&
+          other.activeShaderLabel == activeShaderLabel &&
+          other.isMixedAuto == isMixedAuto &&
+          other.activeSpec == activeSpec &&
+          other.clearResetsToAuto == clearResetsToAuto &&
+          other.hasMatchingAutoRule == hasMatchingAutoRule;
+
+  @override
+  int get hashCode => Object.hash(
+    source,
+    activeShaderLabel,
+    isMixedAuto,
+    activeSpec,
+    clearResetsToAuto,
+    hasMatchingAutoRule,
+  );
 }
 
 /// Custom [PopupMenuEntry] rendering a compact tab-shader status header,
@@ -70,21 +82,8 @@ final class TabShaderMenuEntry<T> extends PopupMenuEntry<T> {
   /// Active overlay palette for consistent border and typography styling.
   final FtermOverlayPalette palette;
 
-  /// Resolution source of the clicked tab's current shader state.
-  final TabShaderSource source;
-
-  /// Optional short display label for the clicked tab's active shader (for
-  /// example `crt_lottes`, `crt_lottes +1`, or `null` when using workspace
-  /// defaults).
-  final String? activeShaderLabel;
-
-  /// Whether split panes in the clicked tab currently match different
-  /// auto-shader rules (renders `Mixed (Auto)` in the header).
-  final bool isMixedAuto;
-
-  /// Currently active shader spec (pinned or unified auto-matched), rendered
-  /// as removable & reorderable selected pills.
-  final TabShaderSpec? activeSpec;
+  /// Initial snapshot of the clicked tab's effective shader state.
+  final TabShaderMenuSnapshot initialState;
 
   /// Built-in presets searchable from the `Add shader…` field.
   final List<TerminalShaderPreset> presets;
@@ -95,15 +94,7 @@ final class TabShaderMenuEntry<T> extends PopupMenuEntry<T> {
 
   /// Optional stage-hint lookup used to auto-route custom `.glsl` shaders to
   /// `backgroundChain` (`ShaderStageHint.background`) or `foregroundChain`.
-  final TabShaderStageHintLookup? stageHintFor;
-
-  /// Whether clicking `Default` removes a manual pin so a matching auto-shader
-  /// rule can take over.
-  final bool clearResetsToAuto;
-
-  /// Whether the tab matches an active auto-shader rule (updates the `Default`
-  /// tooltip live when in-place edits pin a shader).
-  final bool hasMatchingAutoRule;
+  final ShaderStageHintLookup? stageHintFor;
 
   /// Invoked live in place (without closing the popup menu) whenever a shader
   /// is added, removed (with remaining shaders), or reordered.
@@ -127,15 +118,10 @@ final class TabShaderMenuEntry<T> extends PopupMenuEntry<T> {
   const TabShaderMenuEntry({
     super.key,
     required this.palette,
-    this.source = .workspaceDefault,
-    this.activeShaderLabel,
-    this.isMixedAuto = false,
-    this.activeSpec,
+    this.initialState = const TabShaderMenuSnapshot(),
     this.presets = defaultTabShaderMenuPresets,
     this.customShaders = const <String>[],
     this.stageHintFor,
-    this.clearResetsToAuto = false,
-    this.hasMatchingAutoRule = false,
     this.onSpecChanged,
     this.onClearSpec,
     this.readLiveState,
@@ -165,6 +151,7 @@ typedef _ShaderDragPayload = ({TerminalShaderStage stage, int index});
 final class _TabShaderMenuEntryState<T> extends State<TabShaderMenuEntry<T>> {
   late final TextEditingController _searchController;
   late final FocusNode _searchFocusNode;
+  final Object _searchTapRegionGroupId = Object();
 
   late TabShaderSource _source;
   String? _activeLabel;
@@ -180,19 +167,14 @@ final class _TabShaderMenuEntryState<T> extends State<TabShaderMenuEntry<T>> {
     super.initState();
     _searchController = TextEditingController();
     _searchFocusNode = FocusNode()..addListener(_onSearchFocusChanged);
-    _applyInitialProps();
+    _applySnapshot(widget.initialState);
   }
 
   @override
   void didUpdateWidget(TabShaderMenuEntry<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.source != widget.source ||
-        oldWidget.activeShaderLabel != widget.activeShaderLabel ||
-        oldWidget.isMixedAuto != widget.isMixedAuto ||
-        oldWidget.activeSpec != widget.activeSpec ||
-        oldWidget.clearResetsToAuto != widget.clearResetsToAuto ||
-        oldWidget.hasMatchingAutoRule != widget.hasMatchingAutoRule) {
-      _applyInitialProps();
+    if (oldWidget.initialState != widget.initialState) {
+      _applySnapshot(widget.initialState);
     }
   }
 
@@ -203,19 +185,6 @@ final class _TabShaderMenuEntryState<T> extends State<TabShaderMenuEntry<T>> {
       ..dispose();
     _searchController.dispose();
     super.dispose();
-  }
-
-  void _applyInitialProps() {
-    _applySnapshot(
-      TabShaderMenuSnapshot(
-        source: widget.source,
-        activeShaderLabel: widget.activeShaderLabel,
-        isMixedAuto: widget.isMixedAuto,
-        activeSpec: widget.activeSpec,
-        clearResetsToAuto: widget.clearResetsToAuto,
-        hasMatchingAutoRule: widget.hasMatchingAutoRule,
-      ),
-    );
   }
 
   void _applySnapshot(TabShaderMenuSnapshot snapshot) {
@@ -485,6 +454,7 @@ final class _TabShaderMenuEntryState<T> extends State<TabShaderMenuEntry<T>> {
             _ShaderSearchField(
               controller: _searchController,
               focusNode: _searchFocusNode,
+              tapRegionGroupId: _searchTapRegionGroupId,
               palette: palette,
               onChanged: () => setState(() {}),
               onClear: () {
@@ -495,10 +465,14 @@ final class _TabShaderMenuEntryState<T> extends State<TabShaderMenuEntry<T>> {
             ),
             if (showSuggestions) ...[
               const SizedBox(height: 4),
-              _ShaderSearchResultsList(
-                palette: palette,
-                candidates: filtered,
-                onSelect: _addCandidate,
+              TapRegion(
+                groupId: _searchTapRegionGroupId,
+                child: _ShaderSearchResultsList(
+                  palette: palette,
+                  candidates: filtered,
+                  onSelect: (candidate) =>
+                      _addCandidate(candidate, keepFocus: true),
+                ),
               ),
             ],
           ],
@@ -819,6 +793,7 @@ final class _StageBadge extends StatelessWidget {
 final class _ShaderSearchField extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
+  final Object tapRegionGroupId;
   final FtermOverlayPalette palette;
   final VoidCallback onChanged;
   final VoidCallback onClear;
@@ -827,6 +802,7 @@ final class _ShaderSearchField extends StatelessWidget {
   const _ShaderSearchField({
     required this.controller,
     required this.focusNode,
+    required this.tapRegionGroupId,
     required this.palette,
     required this.onChanged,
     required this.onClear,
@@ -838,6 +814,7 @@ final class _ShaderSearchField extends StatelessWidget {
     key: const ValueKey('tab-menu-shader-search'),
     controller: controller,
     focusNode: focusNode,
+    groupId: tapRegionGroupId,
     onChanged: (_) => onChanged(),
     onSubmitted: (_) => onSubmitted(),
     textInputAction: .done,
