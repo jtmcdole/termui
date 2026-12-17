@@ -245,8 +245,15 @@ abstract final class TitlePatternMatcher {
   static bool _isQuantifierCode(int code) =>
       code == 0x2A /* * */ || code == 0x2B /* + */ || code == 0x7B /* { */;
 
-  static bool _isBackrefDigit(int ch, {required bool inCharClass}) =>
-      !inCharClass && ch >= 0x31 && ch <= 0x39;
+  static bool _isBackrefEscape(int ch, {required bool inCharClass}) =>
+      !inCharClass && ((ch >= 0x31 && ch <= 0x39) || ch == 0x6B /* k */ );
+
+  static bool _isInnerGroupQuantifier(String source, int index, int ch) =>
+      _isQuantifierCode(ch) ||
+      ch == 0x7C /* | */ ||
+      (ch == 0x3F /* ? */ &&
+          index > 0 &&
+          source.codeUnitAt(index - 1) != 0x28 /* ( */ );
 
   static bool _hasNestedQuantifierOrBackref(String source) {
     final groupHasQuantifier = <bool>[];
@@ -256,7 +263,7 @@ abstract final class TitlePatternMatcher {
       final ch = source.codeUnitAt(i);
       if (escaped) {
         escaped = false;
-        if (_isBackrefDigit(ch, inCharClass: inCharClass)) return true;
+        if (_isBackrefEscape(ch, inCharClass: inCharClass)) return true;
         continue;
       }
       if (ch == 0x5C /* \ */ ) {
@@ -295,7 +302,7 @@ abstract final class TitlePatternMatcher {
       }
       return false;
     }
-    if ((_isQuantifierCode(ch) || ch == 0x7C /* | */ ) && stack.isNotEmpty) {
+    if (_isInnerGroupQuantifier(source, index, ch) && stack.isNotEmpty) {
       stack[stack.length - 1] = true;
     }
     return false;

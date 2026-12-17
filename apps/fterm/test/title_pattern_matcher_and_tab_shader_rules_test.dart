@@ -98,6 +98,11 @@ void main() {
         expect(TitlePatternMatcher.isValidPattern('(prod|stage)-.*'), isTrue);
         expect(TitlePatternMatcher.isValidPattern(r'/(a\|b)+/'), isTrue);
         expect(TitlePatternMatcher.isValidPattern('/[a|b]+/'), isTrue);
+        expect(TitlePatternMatcher.isValidPattern('/(?:foo)+/'), isTrue);
+        expect(
+          TitlePatternMatcher.compile('/(?:foo)+/').matches('foofoo'),
+          isTrue,
+        );
 
         for (final bad in const <String>[
           '//',
@@ -107,6 +112,9 @@ void main() {
           '/(a+){2,}/',
           '/((a+))+/',
           '/(a{2,})+/',
+          '/(a?){30}a{30}\$/',
+          '/(a?)+\$/',
+          '/((a)?)+/',
           '/(a|a)+\$/',
           '/(a|aa)+\$/',
           '/(a|a)*/',
@@ -114,6 +122,7 @@ void main() {
           '/((a|b))+/',
           r'/(\w+)\1/',
           r'/(\w+)\2/',
+          r'/(?<g>\w+)\k<g>/',
         ]) {
           expect(
             () => TitlePatternMatcher.validatePattern(bad),
@@ -402,6 +411,38 @@ void main() {
         expect(copied.backgroundChain, const <String>['only_bg']);
         expect(copied.foregroundChain, spec.foregroundChain);
         expect(copied.backgroundOpacity, isNull);
+
+        // Per-stage deduplication preserves first occurrence order and still
+        // allows reusing a custom shader across background and foreground.
+        final deduped = TabShaderSpec(
+          backgroundChain: const <String>[
+            'wallpaper_wave',
+            ' wallpaper_wave ',
+            'shared.glsl',
+            'shared.glsl',
+          ],
+          foregroundChain: const <String>[
+            'crt_lottes',
+            'crt_lottes',
+            'shared.glsl',
+            ' crt_lottes ',
+          ],
+        );
+        expect(deduped.backgroundChain, const <String>[
+          'wallpaper_wave',
+          'shared.glsl',
+        ]);
+        expect(deduped.foregroundChain, const <String>[
+          'crt_lottes',
+          'shared.glsl',
+        ]);
+
+        final decodedDupes = TabShaderSpec.tryFromJson(const <String, Object?>{
+          'backgroundChain': <Object?>['wallpaper_wave', 'wallpaper_wave'],
+          'foregroundChain': <Object?>['crt_lottes', 'crt_lottes'],
+        });
+        expect(decodedDupes?.backgroundChain, const <String>['wallpaper_wave']);
+        expect(decodedDupes?.foregroundChain, const <String>['crt_lottes']);
       },
     );
 

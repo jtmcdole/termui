@@ -802,9 +802,11 @@ void main() {
             tester,
             entry: TabShaderMenuEntry<String>(
               palette: palette,
-              source: c.source,
-              activeShaderLabel: c.label,
-              isMixedAuto: c.isMixedAuto,
+              initialState: TabShaderMenuSnapshot(
+                source: c.source,
+                activeShaderLabel: c.label,
+                isMixedAuto: c.isMixedAuto,
+              ),
               clearValue: 'clear',
               noneValue: 'none',
             ),
@@ -838,15 +840,17 @@ void main() {
           tester,
           entry: TabShaderMenuEntry<String>(
             palette: palette,
-            source: .pinned,
-            activeShaderLabel: 'crt_lottes',
-            activeSpec: TabShaderSpec(
-              foregroundChain: const <String>['crt_lottes'],
+            initialState: TabShaderMenuSnapshot(
+              source: .pinned,
+              activeShaderLabel: 'crt_lottes',
+              activeSpec: TabShaderSpec(
+                foregroundChain: const <String>['crt_lottes'],
+              ),
+              clearResetsToAuto: true,
             ),
             customShaders: customPaths,
             stageHintFor: (entry, _) =>
                 entry.endsWith('custom_6.glsl') ? .background : .foreground,
-            clearResetsToAuto: true,
             onSpecChanged: specs.add,
             clearValue: 'clear',
             noneValue: 'none',
@@ -943,10 +947,12 @@ void main() {
           tester,
           entry: TabShaderMenuEntry<String>(
             palette: palette,
-            source: .pinned,
-            activeSpec: TabShaderSpec(
-              foregroundChain: const <String>['crt_lottes'],
-              backgroundOpacity: 0.72,
+            initialState: TabShaderMenuSnapshot(
+              source: .pinned,
+              activeSpec: TabShaderSpec(
+                foregroundChain: const <String>['crt_lottes'],
+                backgroundOpacity: 0.72,
+              ),
             ),
             customShaders: const <String>[
               '/very/long/path/to/custom_shader_effect_one.glsl',
@@ -1098,6 +1104,98 @@ void main() {
           await tapChip(const ValueKey('tab-menu-shader-none')),
           equals('none'),
         );
+      },
+    );
+
+    testWidgets(
+      'empty-query search suggestion stays mounted across pointerDown and adds shader on pointerUp (desktop TapRegion)',
+      variant: TargetPlatformVariant.desktop(),
+      (tester) async {
+        final palette = _testPalette();
+        final specs = <TabShaderSpec>[];
+
+        await openMenuWith(
+          tester,
+          entry: TabShaderMenuEntry<String>(
+            palette: palette,
+            presets: const <TerminalShaderPreset>[.wallpaperWave, .crtLottes],
+            onSpecChanged: specs.add,
+            clearValue: 'clear',
+            noneValue: 'none',
+          ),
+          onResult: (_) {},
+        );
+
+        final searchField = find.byKey(
+          const ValueKey('tab-menu-shader-search'),
+        );
+        await tester.tap(searchField);
+        await tester.pumpAndSettle();
+
+        final resultsList = find.byKey(
+          const ValueKey('tab-menu-shader-search-results'),
+        );
+        final crtOption = find.byKey(
+          const ValueKey('tab-menu-shader-option-crt_lottes'),
+        );
+        expect(resultsList, findsOne);
+        expect(crtOption, findsOne);
+
+        // Simulate realistic desktop mouse click: pointerDown -> frame pump ->
+        // pointerUp. Before the TapRegion groupId fix, TextField's default
+        // onTapOutside unfocuses on pointerDown and unmounts the results list
+        // before pointerUp can trigger InkWell.onTap.
+        final gesture = await tester.startGesture(tester.getCenter(crtOption));
+        await tester.pump();
+        expect(
+          resultsList,
+          findsOne,
+          reason: 'PointerDown on a suggestion must not dismiss the list',
+        );
+        expect(crtOption, findsOne);
+
+        await gesture.up();
+        await tester.pumpAndSettle();
+
+        expect(specs, hasLength(1));
+        expect(specs.last.foregroundChain, equals(<String>['crt_lottes']));
+        expect(
+          find.byKey(const ValueKey('tab-menu-shader-pill-crt_lottes')),
+          findsOne,
+        );
+        // Multi-add UX: search stays focused so the user can pick another
+        // shader from the unfiltered list without re-focusing the field.
+        expect(resultsList, findsOne);
+        final waveOption = find.byKey(
+          const ValueKey('tab-menu-shader-option-wallpaper_wave'),
+        );
+        expect(waveOption, findsOne);
+        final secondGesture = await tester.startGesture(
+          tester.getCenter(waveOption),
+        );
+        await tester.pump();
+        expect(waveOption, findsOne);
+        await secondGesture.up();
+        await tester.pumpAndSettle();
+
+        expect(specs, hasLength(2));
+        expect(specs.last.backgroundChain, equals(<String>['wallpaper_wave']));
+        expect(specs.last.foregroundChain, equals(<String>['crt_lottes']));
+
+        // Clicking outside the search field and results list (e.g. header row)
+        // unfocuses the search field and collapses the suggestion list cleanly.
+        final headerStatus = find.byKey(
+          const ValueKey('tab-menu-shader-status'),
+        );
+        final outsideGesture = await tester.startGesture(
+          tester.getCenter(headerStatus),
+        );
+        await tester.pump();
+        await outsideGesture.up();
+        await tester.pumpAndSettle();
+
+        expect(resultsList, findsNothing);
+        expect(tester.takeException(), isNull);
       },
     );
   });

@@ -1003,14 +1003,16 @@ void main() {
 
         final beforeScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
         final beforeSurface = _surfaceForPane(tester, pane0Id);
-        final initialRevision = ws.tabShaderRevision;
 
-        // Background tab title update matches auto-rule -> bumps global
-        // tabShaderRevision, but active tab shader/opacity did not change.
+        // Background tab title update matches auto-rule -> background tab
+        // resolves crt_lottes, but active tab shader/opacity did not change.
         driver.hosts[1].port.emitTitle('prod-background');
         await tester.pump();
 
-        expect(ws.tabShaderRevision, greaterThan(initialRevision));
+        expect(
+          ws.resolveTabAutoShaderSpec(ws.tabs[1])?.foregroundChain,
+          equals(<String>['crt_lottes']),
+        );
         expect(
           identical(
             tester.widget<Scaffold>(find.byType(Scaffold)),
@@ -1026,11 +1028,10 @@ void main() {
 
         // Unmatched title change on active tab also leaves active shader &
         // opacity unchanged -> must not rebuild FtermShellScaffold.
-        final revAfterBg = ws.tabShaderRevision;
         driver.hosts[0].port.emitTitle('bash');
         await tester.pump();
 
-        expect(ws.tabShaderRevision, greaterThan(revAfterBg));
+        expect(ws.resolveTabAutoShaderSpec(ws.tabs[0]), isNull);
         expect(
           identical(
             tester.widget<Scaffold>(find.byType(Scaffold)),
@@ -1129,7 +1130,7 @@ void main() {
           find.byWidgetPredicate((w) => w is TabShaderMenuEntry),
         );
         expect(
-          menuEntry.activeSpec?.foregroundChain,
+          menuEntry.initialState.activeSpec?.foregroundChain,
           equals(<String>['crt_lottes']),
           reason: 'Tab menu must read latched .onOpen auto-shader spec, not re-match drifted title',
         );
@@ -1189,6 +1190,95 @@ void main() {
           isTrue,
           reason: 'Customize Tab Shaders… must pre-populate latched editor auto-shader',
         );
+      },
+    );
+
+    testWidgets(
+      'mixed editor+terminal split keeps editor blended base shader independent of sibling terminal focus',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final (:ws, :driver, store: _) = _createWorkspace();
+        addTearDown(ws.dispose);
+
+        ws.updateTabAutoShaderRules(
+          TabAutoShaderRules.empty
+              .withRule(
+                TabAutoShaderRule(
+                  pattern: 'shader_1.glsl',
+                  spec: TabShaderSpec(
+                    foregroundChain: const <String>['crt_lottes'],
+                  ),
+                ),
+              )
+              .withRule(
+                TabAutoShaderRule(
+                  pattern: 'prod-*',
+                  spec: TabShaderSpec(
+                    foregroundChain: const <String>['retro_phosphor'],
+                  ),
+                ),
+              ),
+        );
+
+        await ws.openShaderEditorTab();
+        final editorPane = ws.focusedEditorPane!;
+        editorPane.controller
+          ..setPreviewMode(ShaderEditorPreviewMode.background)
+          ..setChainComposition(
+            ShaderEditorChainComposition.blendWithWorkspace,
+          );
+
+        final terminalPaneId = (await ws.splitFocusedPane(
+          SplitAxis.horizontal,
+        ))!;
+        driver.hosts.single.port.emitTitle('prod-shell');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FtermShellScaffold(
+              workspace: ws,
+              onOpenUrl: (_) async => true,
+              platformOverride: .linux,
+              isWebOverride: false,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        void expectIndependentConfigs() {
+          final editorConfig = _shaderConfigForPane(tester, editorPane.paneId);
+          expect(
+            editorConfig.backgroundPasses.map((p) => p.id),
+            equals(<String>[editorPane.previewPassId]),
+          );
+          expect(
+            editorConfig.foregroundPasses.map((p) => p.id),
+            equals(<String>['foreground:crt_lottes']),
+          );
+          expect(
+            _shaderConfigForPane(
+              tester,
+              terminalPaneId,
+            ).foregroundPasses.map((p) => p.id),
+            equals(<String>['foreground:retro_phosphor']),
+          );
+        }
+
+        // Terminal pane starts focused after splitFocusedPane.
+        expect(ws.focusedPaneId, equals(terminalPaneId));
+        expectIndependentConfigs();
+
+        // Focus editor pane -> neither pane's shader chain changes.
+        ws.focusPane(editorPane.paneId);
+        await tester.pump();
+        expectIndependentConfigs();
+
+        // Focus terminal pane again -> editor pane keeps crt_lottes base.
+        ws.focusPane(terminalPaneId);
+        await tester.pump();
+        expectIndependentConfigs();
       },
     );
   });
