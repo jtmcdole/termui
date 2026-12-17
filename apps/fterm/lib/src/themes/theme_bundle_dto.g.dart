@@ -1,5 +1,7 @@
 // GENERATED CODE - DO NOT MODIFY BY HAND
 
+// ignore_for_file: strict_raw_type
+
 part of 'theme_bundle_dto.dart';
 
 // **************************************************************************
@@ -127,7 +129,7 @@ ThemeBundleDto _$ThemeBundleDtoFromJson(Map<String, dynamic> json) =>
       final val = ThemeBundleDto(
         schemaVersion: $checkedConvert(
           'schemaVersion',
-          (v) => (v as num).toInt(),
+          (v) => _parseSchemaVersion(v),
         ),
         upstreamCommit: $checkedConvert('upstreamCommit', (v) => v as String?),
         themes: $checkedConvert('themes', (v) => v as List<dynamic>),

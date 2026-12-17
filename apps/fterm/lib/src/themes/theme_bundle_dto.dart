@@ -214,10 +214,18 @@ final class ThemeBundleEntryDto {
   Map<String, Object?> toJson() => _$ThemeBundleEntryDtoToJson(this);
 }
 
+int _parseSchemaVersion(Object? raw) {
+  if (raw is int) return raw;
+  throw FormatException(
+    'Theme bundle "schemaVersion" must be an integer (got $raw).',
+  );
+}
+
 /// Generated JSON DTO mirroring the root envelope of a `v1` catalog bundle.
 @JsonSerializable(checked: true, explicitToJson: true, includeIfNull: false)
 final class ThemeBundleDto {
   /// Bundle format version (currently `1`).
+  @JsonKey(fromJson: _parseSchemaVersion)
   final int schemaVersion;
 
   /// Optional pinned upstream commit SHA.
@@ -259,23 +267,27 @@ String encodeThemeBundleJson({
         ThemeBundleEntryDto.fromEntry(entry).toJson(),
     ],
   );
-  final payload = pretty ? sortJsonKeysRecursively(dto.toJson()) : dto.toJson();
+  final payload = pretty
+      ? _sortJsonKeysRecursively(dto.toJson())
+      : dto.toJson();
   return pretty
       ? const JsonEncoder.withIndent('  ').convert(payload)
       : jsonEncode(payload);
 }
 
-/// Returns a copy of JSON-compatible [value] with all map keys sorted
-/// alphabetically at every nesting depth.
-Object? sortJsonKeysRecursively(Object? value) {
+Object? _sortJsonKeysRecursively(Object? value) {
   if (value is Map<Object?, Object?>) {
-    final keys = [for (final key in value.keys) key.toString()]..sort();
+    final entries = [
+      for (final entry in value.entries)
+        (key: entry.key.toString(), value: entry.value),
+    ]..sort((a, b) => a.key.compareTo(b.key));
     return <String, Object?>{
-      for (final key in keys) key: sortJsonKeysRecursively(value[key]),
+      for (final (:key, :value) in entries)
+        key: _sortJsonKeysRecursively(value),
     };
   }
   if (value is List<Object?>) {
-    return <Object?>[for (final item in value) sortJsonKeysRecursively(item)];
+    return <Object?>[for (final item in value) _sortJsonKeysRecursively(item)];
   }
   return value;
 }

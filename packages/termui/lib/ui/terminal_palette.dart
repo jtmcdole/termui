@@ -698,7 +698,10 @@ abstract final class TerminalContrast {
   }
 
   /// Converts a normalized sRGB channel value (`0.0..1.0`) to linear light.
+  ///
+  /// Returns `0.0` for `NaN` inputs.
   static double srgbToLinear(double channel) {
+    if (channel.isNaN) return 0.0;
     final clamped = channel.clamp(0.0, 1.0);
     return clamped <= 0.04045
         ? clamped / 12.92
@@ -706,7 +709,10 @@ abstract final class TerminalContrast {
   }
 
   /// Encodes a linear light channel (`0.0..1.0`) to an sRGB byte (`0..255`).
+  ///
+  /// Returns `0` for `NaN` inputs.
   static int linearToSrgbByte(double linear) {
+    if (linear.isNaN) return 0;
     final clamped = linear.clamp(0.0, 1.0);
     final gamma = clamped <= 0.0031308
         ? 12.92 * clamped

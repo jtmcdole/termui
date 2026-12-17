@@ -10,13 +10,8 @@ import 'theme_bundle_dto.dart';
 
 export 'theme_bundle_dto.dart'
     show
-        HexColorConverter,
-        TerminalColorThemeDto,
-        ThemeBundleDto,
-        ThemeBundleEntryDto,
         encodeTerminalColorThemeJson,
         encodeThemeBundleJson,
-        sortJsonKeysRecursively,
         tryDecodeTerminalColorThemeJson;
 
 /// Origin of a [ThemeCatalogEntry] in `fterm`.
@@ -685,10 +680,11 @@ String? _resolvePairId(
 String? _readSafeSourceUrl(Object? raw, {required bool restrictSchemes}) {
   final trimmed = _readTrimmedString(raw);
   if (trimmed == null || !restrictSchemes) return trimmed;
+  if (trimmed.codeUnits.any((c) => c < 0x20 || c == 0x7F)) return null;
   final uri = Uri.tryParse(trimmed);
-  if (uri == null || uri.host.isEmpty) return null;
+  if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
   final scheme = uri.scheme.toLowerCase();
-  return scheme == 'http' || scheme == 'https' ? trimmed : null;
+  return scheme == 'http' || scheme == 'https' ? uri.toString() : null;
 }
 
 String? _readTrimmedString(Object? raw) {

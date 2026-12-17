@@ -57,7 +57,9 @@ export 'sync_manifest_models.dart'
         CuratedManifestEntry,
         UpstreamThemeLicense,
         parseCuratedManifest,
-        parseLicensesYaml;
+        parseLicensesYaml,
+        upstreamCommitShaPattern,
+        validateUpstreamCommitSha;
 
 /// Permissive SPDX license identifiers accepted for bundled `fterm` themes.
 ///
@@ -106,7 +108,9 @@ const int _maxUserSourceFileBytes = 256 * 1024;
 /// parenthesized groups. Rejects `unknown`, `nonfree`, copyleft, `CC-BY-4.0`,
 /// unbalanced parentheses, and malformed trailing `OR` disjuncts.
 bool isPermissiveSpdxExpression(String expression) {
-  final stripped = _stripBalancedOuterParens(expression.trim());
+  final trimmed = expression.trim();
+  if (trimmed.contains('\n') || trimmed.contains('\r')) return false;
+  final stripped = _stripBalancedOuterParens(trimmed);
   if (stripped == null || stripped.isEmpty) return false;
 
   final orParts = _splitTopLevelOperator(stripped, 'OR');
@@ -154,7 +158,9 @@ bool _isValidSpdxSyntax(String expression) {
 
 bool _isValidSpdxIdentifier(String token) {
   if (token.isEmpty) return false;
-  if (token == 'AND' || token == 'OR' || token == 'WITH') return false;
+  if (const {'AND', 'OR', 'WITH'}.contains(token)) return false;
+  if (const {'unknown', 'nonfree'}.contains(token.toLowerCase())) return false;
+  if (token.startsWith('.') || token.startsWith('-')) return false;
   return _spdxTokenPattern.hasMatch(token);
 }
 
@@ -223,8 +229,6 @@ bool _matchesWordOperator(String expr, int index, String operator) {
 bool _isWhitespaceOrParen(int codeUnit) =>
     codeUnit == 0x20 ||
     codeUnit == 0x09 ||
-    codeUnit == 0x0A ||
-    codeUnit == 0x0D ||
     codeUnit == 0x28 ||
     codeUnit == 0x29;
 
@@ -286,11 +290,19 @@ TerminalColorTheme parseItermColorsXml(
 
 Map<String, Color> _parsePlistColorDicts(XmlElement rootDict) {
   final children = [...rootDict.childElements];
+  if (children.length.isOdd) {
+    throw const ThemeParseException('Malformed plist <dict> in .itermcolors');
+  }
   final colors = <String, Color>{};
-  for (var i = 0; i + 1 < children.length; i += 2) {
+  for (var i = 0; i < children.length; i += 2) {
     final keyEl = children[i];
     final valEl = children[i + 1];
-    if (keyEl.localName != 'key' || valEl.localName != 'dict') continue;
+    if (keyEl.localName != 'key' || valEl.localName == 'key') {
+      throw const ThemeParseException(
+        'Malformed <key>/value pair in .itermcolors <dict>',
+      );
+    }
+    if (valEl.localName != 'dict') continue;
     final parsed = _parsePlistColorEntry(valEl);
     if (parsed != null) {
       colors[keyEl.innerText.trim()] = parsed;
@@ -301,21 +313,34 @@ Map<String, Color> _parsePlistColorDicts(XmlElement rootDict) {
 
 Color? _parsePlistColorEntry(XmlElement dictEl) {
   final children = [...dictEl.childElements];
+  if (children.length.isOdd) {
+    throw const ThemeParseException(
+      'Malformed plist color <dict> in .itermcolors',
+    );
+  }
   double? r;
   double? g;
   double? b;
   var colorSpace = 'sRGB';
-  for (var i = 0; i + 1 < children.length; i += 2) {
-    final key = children[i].innerText.trim();
-    final valText = children[i + 1].innerText.trim();
-    if (key == 'Red Component') {
-      r = double.tryParse(valText);
-    } else if (key == 'Green Component') {
-      g = double.tryParse(valText);
-    } else if (key == 'Blue Component') {
-      b = double.tryParse(valText);
-    } else if (key == 'Color Space') {
-      colorSpace = valText;
+  for (var i = 0; i < children.length; i += 2) {
+    final keyEl = children[i];
+    final valEl = children[i + 1];
+    if (keyEl.localName != 'key' || valEl.localName == 'key') {
+      throw const ThemeParseException(
+        'Malformed <key>/value pair in .itermcolors color <dict>',
+      );
+    }
+    final key = keyEl.innerText.trim();
+    final valText = valEl.innerText.trim();
+    switch (key) {
+      case 'Red Component':
+        r = double.tryParse(valText);
+      case 'Green Component':
+        g = double.tryParse(valText);
+      case 'Blue Component':
+        b = double.tryParse(valText);
+      case 'Color Space':
+        colorSpace = valText;
     }
   }
   if (r == null || g == null || b == null) return null;
@@ -352,11 +377,12 @@ CompiledCuratedBundle compileCuratedBundle({
   required CuratedManifest manifest,
   String? upstreamCommitOverride,
 }) {
-  final trimmedOverride = upstreamCommitOverride?.trim();
-  if (upstreamCommitOverride != null &&
-      (trimmedOverride == null || trimmedOverride.isEmpty)) {
-    throw const FormatException('--upstream-commit must not be empty');
-  }
+  final validatedOverride = upstreamCommitOverride == null
+      ? null
+      : validateUpstreamCommitSha(
+          upstreamCommitOverride,
+          label: '--upstream-commit',
+        );
   final canonicalSourceDir = _requireRegularDirectory(
     sourceDir.path,
     label: 'source directory',
@@ -379,7 +405,7 @@ CompiledCuratedBundle compileCuratedBundle({
     licensesFile.readAsStringSync(),
     sourceUrl: licensesFile.uri,
   );
-  final commit = trimmedOverride ?? manifest.upstreamCommit;
+  final commit = validatedOverride ?? manifest.upstreamCommit;
   final idByName = _buildUniqueCuratedIds(manifest.themes);
   final parsedByName = <String, _RawCuratedTheme>{};
 
@@ -411,10 +437,14 @@ CompiledCuratedBundle compileCuratedBundle({
 }
 
 String _requireRegularDirectory(String dirPath, {required String label}) {
-  if (FileSystemEntity.typeSync(dirPath, followLinks: false) != .directory) {
+  if (dirPath.isEmpty) {
     throw FormatException('Missing or non-regular $label: $dirPath');
   }
-  return Directory(dirPath).resolveSymbolicLinksSync();
+  final normalized = p.normalize(dirPath);
+  if (FileSystemEntity.typeSync(normalized, followLinks: false) != .directory) {
+    throw FormatException('Missing or non-regular $label: $dirPath');
+  }
+  return Directory(normalized).resolveSymbolicLinksSync();
 }
 
 File _requireContainedRegularFile(
@@ -603,6 +633,13 @@ String _buildLicenseAttributionText({
   }
 
   final spdxTokens = _collectSpdxLicenseTokens(entries);
+  for (final token in spdxTokens) {
+    if (token != 'MIT' &&
+        permissiveSpdxLicenses.contains(token) &&
+        !spdxLicenseTemplates.containsKey(token)) {
+      throw StateError('Missing SPDX license template for "$token".');
+    }
+  }
   for (final MapEntry(key: licenseId, value: template)
       in spdxLicenseTemplates.entries) {
     if (!spdxTokens.contains(licenseId)) continue;
@@ -693,10 +730,16 @@ ThemeCatalogEntry? _parseUserThemeFile(
   const ghosttyExts = <String>{'', '.ghostty', '.theme', '.conf'};
   if (!isIterm && !ghosttyExts.contains(ext)) return null;
 
+  if (FileSystemEntity.typeSync(file.path, followLinks: false) != .file) {
+    stderr.writeln('Skipping non-regular file "$basename".');
+    return null;
+  }
   final stat = file.statSync();
-  if (stat.size > _maxUserSourceFileBytes) {
+  if (stat.type != .file ||
+      stat.size < 0 ||
+      stat.size > _maxUserSourceFileBytes) {
     stderr.writeln(
-      'Skipping oversized theme file "$basename" (${stat.size} B).',
+      'Skipping oversized or non-regular theme file "$basename" (${stat.size} B).',
     );
     return null;
   }

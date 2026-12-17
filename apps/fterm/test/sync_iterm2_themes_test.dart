@@ -10,6 +10,7 @@ import 'package:fterm/src/themes/theme_catalog_models.dart';
 import 'package:fterm/src/themes/theme_user_store.dart';
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart';
+import 'package:yaml/yaml.dart';
 
 import '../tool/sync_iterm2_themes.dart';
 import '../tool/sync_iterm2_themes.dart' as sync_tool show main;
@@ -144,6 +145,14 @@ void main() {
       expect(isPermissiveSpdxExpression('MIT OR AND GPL-3.0'), isFalse);
       expect(isPermissiveSpdxExpression('MIT OR (needs review)'), isFalse);
       expect(isPermissiveSpdxExpression('MIT OR '), isFalse);
+      expect(isPermissiveSpdxExpression('MIT OR unknown'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT OR nonfree'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT OR UNKNOWN'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT OR ---'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT OR .bad'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT\nOR\nApache-2.0'), isFalse);
+      expect(isPermissiveSpdxExpression('(\nMIT\n)'), isFalse);
+      expect(isPermissiveSpdxExpression('MIT\r\nOR Apache-2.0'), isFalse);
     });
   });
 
@@ -562,6 +571,45 @@ palette = 8=#414868
       );
       expect(parsedUser.entries[2].pairedThemeId, isNull);
 
+      // Untrusted user sourceUrl rejects control chars and userInfo, and normalizes via Uri.
+      final urlSanitizationBundle = jsonEncode(<String, Object?>{
+        'schemaVersion': 1,
+        'themes': <Object?>[
+          <String, Object?>{
+            'id': 'u:crlf',
+            'name': 'CRLF',
+            'source': 'https://example.com/a\r\n\u001b[31m',
+            'theme': encodeTerminalColorThemeJson(storm),
+          },
+          <String, Object?>{
+            'id': 'u:nul',
+            'name': 'NUL',
+            'source': 'https://example.com/a\u0000b',
+            'theme': encodeTerminalColorThemeJson(storm),
+          },
+          <String, Object?>{
+            'id': 'u:userinfo',
+            'name': 'UserInfo',
+            'source': 'https://trusted.com@evil.com/x',
+            'theme': encodeTerminalColorThemeJson(storm),
+          },
+          <String, Object?>{
+            'id': 'u:backslash',
+            'name': 'Backslash',
+            'source': r'https://example.com/a\b',
+            'theme': encodeTerminalColorThemeJson(storm),
+          },
+        ],
+      });
+      final sanitized = parseThemeBundleJson(
+        urlSanitizationBundle,
+        source: .user,
+      );
+      expect(sanitized.entries[0].sourceUrl, isNull);
+      expect(sanitized.entries[1].sourceUrl, isNull);
+      expect(sanitized.entries[2].sourceUrl, isNull);
+      expect(sanitized.entries[3].sourceUrl, equals('https://example.com/a/b'));
+
       // Bundled mode also drops self-pairs, missing targets, and same-brightness pairs.
       final rawBundled = jsonEncode(<String, Object?>{
         'schemaVersion': 1,
@@ -803,6 +851,19 @@ palette = 8=#414868
         ),
       );
       expect(
+        () => parseThemeBundleJson(
+          '{"schemaVersion":1.5,"themes":[]}',
+          source: .bundled,
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('Invalid theme bundle'),
+          ),
+        ),
+      );
+      expect(
         () => parseThemeBundleJson('{"schemaVersion":1}', source: .bundled),
         throwsA(
           isA<FormatException>().having(
@@ -857,6 +918,10 @@ palette = 8=#414868
         encodeTerminalColorThemeJson(TerminalColorTheme.termuiDark),
       )..['ansi'] = const <String>['#000000'];
       expect(tryDecodeTerminalColorThemeJson(badAnsi), isNull);
+      final nonStringAnsi = Map<String, Object?>.of(
+        encodeTerminalColorThemeJson(TerminalColorTheme.termuiDark),
+      )..['ansi'] = <Object?>[for (var i = 0; i < 15; i++) '#000000', 12345];
+      expect(tryDecodeTerminalColorThemeJson(nonStringAnsi), isNull);
       final badBrightness = Map<String, Object?>.of(
         encodeTerminalColorThemeJson(TerminalColorTheme.termuiDark),
       )..['brightness'] = 'twilight';
@@ -963,7 +1028,7 @@ BadLic:
 ''');
 
       final manifest = CuratedManifest(
-        upstreamCommit: 'abc123',
+        upstreamCommit: 'a1b2c3d',
         themes: [
           CuratedManifestEntry(name: 'Storm', pairedWith: 'Day'),
           CuratedManifestEntry(name: 'Day', pairedWith: 'Storm'),
@@ -982,28 +1047,50 @@ BadLic:
       );
       expect(run1.licenseText, contains('END OF TERMS AND CONDITIONS'));
 
-      // Empty --upstream-commit override throws rather than writing blank metadata.
+      // Pretty-printed JSON sorts keys alphabetically at root, entry, and nested theme levels.
+      final decodedBundle = jsonDecode(run1.bundleJson) as Map<String, Object?>;
       expect(
-        () => compileCuratedBundle(
-          sourceDir: tempDir,
-          manifest: manifest,
-          upstreamCommitOverride: '   ',
-        ),
-        throwsA(
-          isA<FormatException>().having(
-            (e) => e.message,
-            'message',
-            contains('--upstream-commit must not be empty'),
-          ),
-        ),
+        decodedBundle.keys.toList(),
+        equals(<String>['schemaVersion', 'themes', 'upstreamCommit']),
       );
+      final firstEntryMap =
+          (decodedBundle['themes'] as List<Object?>).first
+              as Map<String, Object?>;
+      final sortedEntryKeys = firstEntryMap.keys.toList()..sort();
+      expect(firstEntryMap.keys.toList(), equals(sortedEntryKeys));
+      final nestedThemeMap = firstEntryMap['theme'] as Map<String, Object?>;
+      final sortedThemeKeys = nestedThemeMap.keys.toList()..sort();
+      expect(nestedThemeMap.keys.toList(), equals(sortedThemeKeys));
+
+      // Invalid --upstream-commit override throws rather than writing bad provenance.
+      for (final badSha in const <String>[
+        '   ',
+        'abc123',
+        'main',
+        ' a1b2c3d ',
+      ]) {
+        expect(
+          () => compileCuratedBundle(
+            sourceDir: tempDir,
+            manifest: manifest,
+            upstreamCommitOverride: badSha,
+          ),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              contains('7-40 character hex SHA'),
+            ),
+          ),
+        );
+      }
 
       // Path traversal names and slug collisions are rejected before license lookup.
       expect(
         () => compileCuratedBundle(
           sourceDir: tempDir,
           manifest: CuratedManifest(
-            upstreamCommit: 'abc123',
+            upstreamCommit: 'a1b2c3d',
             themes: [CuratedManifestEntry(name: '../escape')],
           ),
         ),
@@ -1019,7 +1106,7 @@ BadLic:
         () => compileCuratedBundle(
           sourceDir: tempDir,
           manifest: CuratedManifest(
-            upstreamCommit: 'abc123',
+            upstreamCommit: 'a1b2c3d',
             themes: [
               CuratedManifestEntry(name: 'Storm-A'),
               CuratedManifestEntry(name: 'Storm_A'),
@@ -1035,8 +1122,16 @@ BadLic:
         ),
       );
 
-      // Supplementary BSD/ISC/Zlib license texts are emitted when referenced.
-      for (final name in ['Bsd2', 'Bsd3', 'IscTheme', 'ZlibTheme']) {
+      // Supplementary BSD/ISC/Zlib/0BSD/CC0/Unlicense texts are emitted when referenced.
+      for (final name in [
+        'Bsd2',
+        'Bsd3',
+        'IscTheme',
+        'ZlibTheme',
+        'ZeroBsdTheme',
+        'Cc0Theme',
+        'UnlicenseTheme',
+      ]) {
         File(p.join(tempDir.path, 'ghostty', name))
             .writeAsStringSync(_sampleGhosttyDark);
       }
@@ -1058,45 +1153,62 @@ IscTheme:
   license: ISC
 ZlibTheme:
   license: Zlib
+ZeroBsdTheme:
+  license: 0BSD
+Cc0Theme:
+  license: CC0-1.0
+UnlicenseTheme:
+  license: Unlicense
 ''');
       final multiLic = compileCuratedBundle(
         sourceDir: tempDir,
         manifest: CuratedManifest(
-          upstreamCommit: 'abc123',
+          upstreamCommit: 'a1b2c3d',
           themes: [
             CuratedManifestEntry(name: 'Bsd2'),
             CuratedManifestEntry(name: 'Bsd3'),
             CuratedManifestEntry(name: 'IscTheme'),
             CuratedManifestEntry(name: 'ZlibTheme'),
+            CuratedManifestEntry(name: 'ZeroBsdTheme'),
+            CuratedManifestEntry(name: 'Cc0Theme'),
+            CuratedManifestEntry(name: 'UnlicenseTheme'),
           ],
         ),
       );
+      expect(multiLic.licenseText, contains('BSD Zero Clause License'));
       expect(multiLic.licenseText, contains('BSD 2-Clause License'));
       expect(multiLic.licenseText, contains('BSD 3-Clause License'));
       expect(multiLic.licenseText, isNot(contains('Google LLC')));
       expect(multiLic.licenseText, contains('the copyright holder'));
       expect(multiLic.licenseText, contains('ISC License'));
       expect(multiLic.licenseText, contains('zlib License'));
+      expect(multiLic.licenseText, contains('CC0 1.0 Universal'));
+      expect(multiLic.licenseText, contains('The Unlicense'));
 
-      // Multi-line source URLs normalize onto a single comma-separated line.
+      // Multi-line source URLs normalize onto a single comma-separated line,
+      // non-map entries are skipped, and invalid roots throw FormatException.
       final multiLineLicenses = parseLicensesYaml('''
 MultiSource:
   license: MIT
   source: |
     https://example.com/one
     https://example.com/two
+SkippedScalar: not-a-map
 ''');
       expect(
         multiLineLicenses['MultiSource']?.source,
         equals('https://example.com/one, https://example.com/two'),
       );
+      expect(multiLineLicenses, isNot(contains('SkippedScalar')));
+      expect(() => parseLicensesYaml('- not-a-map\n'), throwsFormatException);
+      expect(() => parseLicensesYaml(':\n  - [bad'), throwsFormatException);
 
       // Disallowed license throws.
       expect(
         () => compileCuratedBundle(
           sourceDir: tempDir,
           manifest: CuratedManifest(
-            upstreamCommit: 'abc123',
+            upstreamCommit: 'a1b2c3d',
             themes: [CuratedManifestEntry(name: 'BadLic')],
           ),
         ),
@@ -1122,7 +1234,7 @@ Storm2:
         () => compileCuratedBundle(
           sourceDir: tempDir,
           manifest: CuratedManifest(
-            upstreamCommit: 'abc123',
+            upstreamCommit: 'a1b2c3d',
             themes: [
               CuratedManifestEntry(name: 'Storm', pairedWith: 'Storm2'),
               CuratedManifestEntry(name: 'Storm2'),
@@ -1168,7 +1280,7 @@ Storm:
         () => compileCuratedBundle(
           sourceDir: tempDir,
           manifest: CuratedManifest(
-            upstreamCommit: 'abc123',
+            upstreamCommit: 'a1b2c3d',
             themes: [CuratedManifestEntry(name: 'Storm')],
           ),
         ),
@@ -1180,6 +1292,49 @@ Storm:
           ),
         ),
       );
+
+      // Trailing slash on a symlinked source directory must not bypass followLinks: false.
+      final realDir = Directory(p.join(tempDir.path, 'real_src'))..createSync();
+      final linkPath = p.join(tempDir.path, 'link_src');
+      Link(linkPath).createSync(realDir.path);
+      final trailingSlashLink = Directory('$linkPath${Platform.pathSeparator}');
+      expect(
+        () => compileUserBundle(sourceDir: trailingSlashLink),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('non-regular source directory'),
+          ),
+        ),
+      );
+      expect(
+        () => compileUserBundle(sourceDir: Directory('')),
+        throwsFormatException,
+      );
+    });
+
+    test('compileUserBundle skips non-regular FIFO files safely', () {
+      if (Platform.isWindows) {
+        markTestSkipped('POSIX mkfifo is not available on Windows.');
+        return;
+      }
+      final tempDir = Directory.systemTemp.createTempSync('user_fifo_test_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+
+      File(p.join(tempDir.path, 'Storm.ghostty'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      final fifoPath = p.join(tempDir.path, 'Trap.ghostty');
+      final mkfifo = Process.runSync('mkfifo', [fifoPath]);
+      if (mkfifo.exitCode != 0) {
+        markTestSkipped('mkfifo unavailable: ${mkfifo.stderr}');
+        return;
+      }
+
+      final bundleJson = compileUserBundle(sourceDir: tempDir);
+      final parsed = parseThemeBundleJson(bundleJson, source: .user);
+      expect(parsed.entries, hasLength(1));
+      expect(parsed.entries.single.id, equals('user:storm'));
     });
 
     test('parses sRGB and Display P3 .itermcolors XML and compiles --mode user bundle', () {
@@ -1223,6 +1378,43 @@ Storm:
           .replaceFirst('<real>0.1</real>', '<real>NaN</real>');
       expect(
         () => parseItermColorsXml(nanXml, id: 'user:nan', name: 'NaN'),
+        throwsA(isA<ThemeParseException>()),
+      );
+
+      // Odd child count or misaligned <key>/value pairs throw ThemeParseException.
+      final oddRootXml = _buildSampleItermColorsXml(useP3: false).replaceFirst(
+        '<key>Foreground Color</key>',
+        '<string>stray</string><key>Foreground Color</key>',
+      );
+      expect(
+        () => parseItermColorsXml(oddRootXml, id: 'user:odd', name: 'Odd'),
+        throwsA(isA<ThemeParseException>()),
+      );
+      final doubleKeyXml = _buildSampleItermColorsXml(useP3: false)
+          .replaceFirst(
+            '<key>Foreground Color</key>',
+            '<key>Extra</key><key>Foreground Color</key>',
+          );
+      expect(
+        () => parseItermColorsXml(doubleKeyXml, id: 'user:dk', name: 'DK'),
+        throwsA(isA<ThemeParseException>()),
+      );
+      final oddColorDictXml = _buildSampleItermColorsXml(useP3: false)
+          .replaceFirst(
+            '<key>Red Component</key>',
+            '<string>stray</string><key>Red Component</key>',
+          );
+      expect(
+        () => parseItermColorsXml(oddColorDictXml, id: 'user:oc', name: 'OC'),
+        throwsA(isA<ThemeParseException>()),
+      );
+      final badColorPairXml = _buildSampleItermColorsXml(useP3: false)
+          .replaceFirst(
+            '<key>Red Component</key><real>0.1</real>',
+            '<string>Red Component</string><real>0.1</real>',
+          );
+      expect(
+        () => parseItermColorsXml(badColorPairXml, id: 'user:bp', name: 'BP'),
         throwsA(isA<ThemeParseException>()),
       );
 
@@ -1284,7 +1476,7 @@ Storm:
 ''');
       final manifestPath = p.join(tempDir.path, 'manifest.yaml');
       File(manifestPath).writeAsStringSync('''
-upstreamCommit: manifest_sha
+upstreamCommit: 1234567a
 themes:
   - name: Storm
 ''');
@@ -1366,14 +1558,14 @@ themes:
         '--license-output',
         licPath,
         '--upstream-commit',
-        'override_sha',
+        'deadbeef',
       ]);
       expect(exitCode, equals(0));
       final parsed = parseThemeBundleJson(
         File(outPath).readAsStringSync(),
         source: .bundled,
       );
-      expect(parsed.upstreamCommit, equals('override_sha'));
+      expect(parsed.upstreamCommit, equals('deadbeef'));
       expect(parsed.entries, hasLength(1));
       expect(File(licPath).existsSync(), isTrue);
 
@@ -1424,8 +1616,51 @@ themes:
       expect(bundleFile.existsSync(), isTrue);
       expect(licenseFile.existsSync(), isTrue);
 
-      final schemaJson = jsonDecode(schemaFile.readAsStringSync());
-      expect(schemaJson, isA<Map<String, Object?>>());
+      final schemaJson =
+          jsonDecode(schemaFile.readAsStringSync()) as Map<String, Object?>;
+      final schemaProps = schemaJson['properties'] as Map<String, Object?>;
+      final commitSchema =
+          schemaProps['upstreamCommit'] as Map<String, Object?>;
+      final commitPattern = RegExp(commitSchema['pattern'] as String);
+      final themesSchema = schemaProps['themes'] as Map<String, Object?>;
+      expect(themesSchema['uniqueItems'], isTrue);
+      final itemSchema = themesSchema['items'] as Map<String, Object?>;
+      final itemProps = itemSchema['properties'] as Map<String, Object?>;
+      final nameSchema = itemProps['name'] as Map<String, Object?>;
+      final namePattern = RegExp(nameSchema['pattern'] as String);
+      final disallowedNames = <String>{
+        for (final item
+            in (nameSchema['not'] as Map<String, Object?>)['enum']
+                as List<Object?>)
+          item as String,
+      };
+
+      // Verify raw curated_iterm2_themes.yaml conforms to curated_iterm2_themes.schema.json.
+      final rawManifestYaml =
+          loadYaml(manifestFile.readAsStringSync()) as YamlMap;
+      expect({
+        for (final k in rawManifestYaml.keys) k as String,
+      }, equals(const <String>{'upstreamCommit', 'themes'}));
+      expect(
+        rawManifestYaml['upstreamCommit'] as String,
+        matches(commitPattern),
+      );
+      final rawThemeItems = rawManifestYaml['themes'] as YamlList;
+      final seenRawNames = <String>{};
+      for (final rawItem in rawThemeItems) {
+        final itemMap = rawItem as YamlMap;
+        expect({
+          for (final k in itemMap.keys) k as String,
+        }, everyElement(anyOf('name', 'pairedWith')));
+        final name = itemMap['name'] as String;
+        expect(seenRawNames.add(name), isTrue, reason: 'Duplicate name $name');
+        expect(disallowedNames, isNot(contains(name)));
+        expect(name, matches(namePattern));
+        if (itemMap['pairedWith'] case final String pairedWith) {
+          expect(disallowedNames, isNot(contains(pairedWith)));
+          expect(pairedWith, matches(namePattern));
+        }
+      }
 
       final manifest = parseCuratedManifest(
         manifestFile.readAsStringSync(),
@@ -1438,7 +1673,19 @@ themes:
       );
       expect(
         () => parseCuratedManifest(
-          'upstreamCommit: abc123\nunknownKey: true\nthemes:\n  - name: Storm\n',
+          'upstreamCommit: abc123\nthemes:\n  - name: Storm\n',
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('7-40 character hex SHA'),
+          ),
+        ),
+      );
+      expect(
+        () => parseCuratedManifest(
+          'upstreamCommit: a1b2c3d\nunknownKey: true\nthemes:\n  - name: Storm\n',
         ),
         throwsA(
           isA<FormatException>().having(
@@ -1448,6 +1695,28 @@ themes:
           ),
         ),
       );
+      expect(
+        () => parseCuratedManifest(
+          'upstreamCommit: a1b2c3d\nthemes:\n  - name: "   "\n',
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => parseCuratedManifest(
+          'upstreamCommit: a1b2c3d\nthemes:\n  - name: Storm\n    pairedWith: "   "\n',
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => parseCuratedManifest(
+          'upstreamCommit: a1b2c3d\nthemes:\n  - not-a-map\n',
+        ),
+        throwsFormatException,
+      );
+      final nullablePairManifest = parseCuratedManifest(
+        'upstreamCommit: a1b2c3d\nthemes:\n  - name: Storm\n    pairedWith: null\n',
+      );
+      expect(nullablePairManifest.themes.single.pairedWith, isNull);
       expect(
         () => parseCuratedManifest('- not-a-map\n'),
         throwsFormatException,

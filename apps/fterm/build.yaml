@@ -5,3 +5,8 @@ targets:
       - tool/**
       - pubspec.yaml
       - $package$
+    builders:
+      source_gen:combining_builder:
+        options:
+          ignore_for_file:
+            - strict_raw_type

@@ -461,8 +461,10 @@ void _definePaletteAndContrastTests() {
         }
         expect(TerminalContrast.srgbToLinear(-0.5), equals(0.0));
         expect(TerminalContrast.srgbToLinear(1.5), equals(1.0));
+        expect(TerminalContrast.srgbToLinear(double.nan), equals(0.0));
         expect(TerminalContrast.linearToSrgbByte(-0.5), equals(0));
         expect(TerminalContrast.linearToSrgbByte(1.5), equals(255));
+        expect(TerminalContrast.linearToSrgbByte(double.nan), equals(0));
       },
     );
   });

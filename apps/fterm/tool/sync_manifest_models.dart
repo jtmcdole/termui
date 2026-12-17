@@ -5,6 +5,22 @@ part 'sync_manifest_models.g.dart';
 
 final RegExp _lineBreakPattern = RegExp(r'\r?\n');
 
+/// Git commit SHA pattern matching `curated_iterm2_themes.schema.json`.
+final RegExp upstreamCommitShaPattern = RegExp(r'^[0-9a-fA-F]{7,40}$');
+
+/// Validates [value] against [upstreamCommitShaPattern] (7 to 40 hex chars).
+String validateUpstreamCommitSha(
+  String value, {
+  String label = 'Curated manifest "upstreamCommit"',
+}) {
+  if (!upstreamCommitShaPattern.hasMatch(value)) {
+    throw FormatException(
+      '$label must be a 7-40 character hex SHA (got "$value")',
+    );
+  }
+  return value;
+}
+
 String? _normalizeSourceUrl(Object? raw) {
   if (raw == null) return null;
   final lines = [
@@ -115,13 +131,8 @@ final class CuratedManifest {
   /// Serializes this manifest to a JSON map.
   Map<String, Object?> toJson() => _$CuratedManifestToJson(this);
 
-  static String _requireCommit(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) {
-      throw const FormatException('Curated manifest requires "upstreamCommit"');
-    }
-    return trimmed;
-  }
+  static String _requireCommit(String value) =>
+      validateUpstreamCommitSha(value);
 
   static List<CuratedManifestEntry> _requireThemes(
     List<CuratedManifestEntry> items,
