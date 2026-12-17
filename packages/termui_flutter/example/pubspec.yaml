@@ -38,7 +38,7 @@ dependencies:
 
   file: ^7.0.0
   termui: ^0.24.0
-  termui_flutter: ^0.21.1
+  termui_flutter: ^0.21.2
   termui_shared_examples: any
   termui_recorder: ^0.10.19
   termui_pty: ^0.18.2
