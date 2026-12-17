@@ -103,6 +103,19 @@ void main() {
           TitlePatternMatcher.compile('/(?:foo)+/').matches('foofoo'),
           isTrue,
         );
+        expect(TitlePatternMatcher.isValidPattern('/(?:foo|bar)/'), isTrue);
+        expect(
+          TitlePatternMatcher.compile('/(?:foo|bar)/').matches('bar'),
+          isTrue,
+        );
+        expect(TitlePatternMatcher.isValidPattern('/(?=foo)/'), isTrue);
+        expect(
+          TitlePatternMatcher.compile('/(?=foo)/').matches('foobar'),
+          isTrue,
+        );
+        expect(TitlePatternMatcher.isValidPattern('/(?!bar)foo/'), isTrue);
+        expect(TitlePatternMatcher.isValidPattern('/(?<name>foo)/'), isTrue);
+        expect(TitlePatternMatcher.isValidPattern(r'/(\(\?)+/'), isTrue);
 
         for (final bad in const <String>[
           '//',
@@ -115,6 +128,9 @@ void main() {
           '/(a?){30}a{30}\$/',
           '/(a?)+\$/',
           '/((a)?)+/',
+          r'/(\(?\()+$/',
+          r'/(\(?)+/',
+          r'/(?:\(?a)+/',
           '/(a|a)+\$/',
           '/(a|aa)+\$/',
           '/(a|a)*/',
