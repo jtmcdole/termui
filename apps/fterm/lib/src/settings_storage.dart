@@ -22,6 +22,7 @@ import 'settings_storage_stub.dart'
     as impl;
 import 'workspace/split_tree_model.dart';
 import 'workspace/tab_color_palette.dart';
+import 'workspace/tab_shader_rules.dart';
 
 /// Storage key used to persist [CastWorkspaceSettings] on Web and desktop.
 const String castSettingsStorageKey = 'termui_cast.settings.v1';
@@ -634,6 +635,11 @@ final class FtermPreferences {
   /// Policy controlling when [tabAutoColorRules] evaluate against tab titles.
   final TabAutoColorMode tabAutoColorMode;
 
+  final TabAutoShaderRules? _tabAutoShaderRules;
+
+  /// Policy controlling when [tabAutoShaderRules] evaluate against tab titles.
+  final TabAutoMatchMode tabAutoShaderMode;
+
   /// Effective customizable tab color palette (defaults to CharmTone starters).
   TabColorPalette get tabColorPalette =>
       _tabColorPalette ?? TabColorPalette.defaults;
@@ -641,6 +647,10 @@ final class FtermPreferences {
   /// Ordered tab-title auto-coloring rules (`PATTERN=COLOR_OR_NAME`).
   TabAutoColorRules get tabAutoColorRules =>
       _tabAutoColorRules ?? TabAutoColorRules.empty;
+
+  /// Ordered tab-title auto-shader rules.
+  TabAutoShaderRules get tabAutoShaderRules =>
+      _tabAutoShaderRules ?? TabAutoShaderRules.empty;
 
   /// Creates immutable [FtermPreferences].
   const FtermPreferences({
@@ -691,6 +701,8 @@ final class FtermPreferences {
     this.tabColorOpacity = 1.0,
     this._tabAutoColorRules,
     this.tabAutoColorMode = .live,
+    this._tabAutoShaderRules,
+    this.tabAutoShaderMode = .live,
   });
 
   /// Returns [fontSize] (or [fallback] when unset), clamped to
@@ -791,6 +803,9 @@ final class FtermPreferences {
     TabAutoColorRules? tabAutoColorRules,
     bool clearTabAutoColorRules = false,
     TabAutoColorMode? tabAutoColorMode,
+    TabAutoShaderRules? tabAutoShaderRules,
+    bool clearTabAutoShaderRules = false,
+    TabAutoMatchMode? tabAutoShaderMode,
   }) {
     final nextFontFamily = _resolveOptionalField<String>(
       clear: clearFontFamily,
@@ -923,6 +938,12 @@ final class FtermPreferences {
             : (tabAutoColorRules ?? _tabAutoColorRules),
       ),
       tabAutoColorMode: tabAutoColorMode ?? this.tabAutoColorMode,
+      tabAutoShaderRules: _normalizeTabAutoShaderRules(
+        clearTabAutoShaderRules
+            ? null
+            : (tabAutoShaderRules ?? _tabAutoShaderRules),
+      ),
+      tabAutoShaderMode: tabAutoShaderMode ?? this.tabAutoShaderMode,
     );
   }
 
@@ -1066,6 +1087,12 @@ final class FtermPreferences {
       tabAutoColorMode: TabAutoColorMode.fromWireName(
         decoded['tabAutoColorMode'],
       ),
+      tabAutoShaderRules: _parseTabAutoShaderRules(
+        decoded['tabAutoShaderRules'],
+      ),
+      tabAutoShaderMode: TabAutoMatchMode.fromWireName(
+        decoded['tabAutoShaderMode'],
+      ),
     );
   }
 
@@ -1088,6 +1115,15 @@ final class FtermPreferences {
   static TabAutoColorRules? _parseTabAutoColorRules(Object? raw) {
     if (raw == null) return null;
     return _normalizeTabAutoColorRules(TabAutoColorRules.fromJson(raw));
+  }
+
+  static TabAutoShaderRules? _normalizeTabAutoShaderRules(
+    TabAutoShaderRules? value,
+  ) => (value == null || value.isEmpty) ? null : value;
+
+  static TabAutoShaderRules? _parseTabAutoShaderRules(Object? raw) {
+    if (raw == null) return null;
+    return _normalizeTabAutoShaderRules(TabAutoShaderRules.fromJson(raw));
   }
 
   static double _parseTabColorOpacity(Object? raw) => switch (raw) {
@@ -1295,6 +1331,7 @@ final class FtermPreferences {
       'lastWindowGeometry': ?lastWindowGeometry?.toJson(),
       'customWindowGeometry': ?customWindowGeometry?.toJson(),
       ..._tabColorJsonEntries(),
+      ..._tabShaderJsonEntries(),
     });
   }
 
@@ -1307,6 +1344,13 @@ final class FtermPreferences {
       'tabAutoColorRules': tabAutoColorRules.toJsonMap(),
     if (tabAutoColorMode != TabAutoColorMode.live)
       'tabAutoColorMode': tabAutoColorMode.wireName,
+  };
+
+  Map<String, Object?> _tabShaderJsonEntries() => <String, Object?>{
+    if (tabAutoShaderRules.isNotEmpty)
+      'tabAutoShaderRules': tabAutoShaderRules.toJsonList(),
+    if (tabAutoShaderMode != TabAutoMatchMode.live)
+      'tabAutoShaderMode': tabAutoShaderMode.wireName,
   };
 
   @override
@@ -1359,7 +1403,9 @@ final class FtermPreferences {
           other.tabColorPalette == tabColorPalette &&
           other.tabColorOpacity == tabColorOpacity &&
           other.tabAutoColorRules == tabAutoColorRules &&
-          other.tabAutoColorMode == tabAutoColorMode;
+          other.tabAutoColorMode == tabAutoColorMode &&
+          other.tabAutoShaderRules == tabAutoShaderRules &&
+          other.tabAutoShaderMode == tabAutoShaderMode;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -1410,6 +1456,8 @@ final class FtermPreferences {
     tabColorOpacity,
     tabAutoColorRules,
     tabAutoColorMode,
+    tabAutoShaderRules,
+    tabAutoShaderMode,
   ]);
 }
 
@@ -1811,6 +1859,13 @@ final class WebTabResumeState {
   /// Whether the user explicitly cleared this tab's color to suppress auto-color.
   final bool colorExplicitlyCleared;
 
+  /// Optional manually pinned shader specification for this tab.
+  final TabShaderSpec? pinnedShader;
+
+  /// Whether the user explicitly cleared this tab's shader to suppress
+  /// auto-shader rules.
+  final bool shaderExplicitlyCleared;
+
   /// Creates an immutable [WebTabResumeState].
   const WebTabResumeState({
     required this.root,
@@ -1819,6 +1874,8 @@ final class WebTabResumeState {
     this.colorName,
     this.customColorArgb,
     this.colorExplicitlyCleared = false,
+    this.pinnedShader,
+    this.shaderExplicitlyCleared = false,
   });
 
   /// Ordered remote session identifiers referenced by this tab's leaf panes.
@@ -1846,6 +1903,7 @@ final class WebTabResumeState {
     final customColorArgb = customColorRaw is String
         ? TabColorPalette.tryParseHexColor(customColorRaw)
         : null;
+    final pinnedShader = TabShaderSpec.tryFromJson(raw['pinnedShader']);
     return WebTabResumeState(
       root: root,
       focusedLeafIndex: focusIdx,
@@ -1853,6 +1911,8 @@ final class WebTabResumeState {
       colorName: colorName,
       customColorArgb: customColorArgb,
       colorExplicitlyCleared: raw['colorExplicitlyCleared'] == true,
+      pinnedShader: pinnedShader,
+      shaderExplicitlyCleared: raw['shaderExplicitlyCleared'] == true,
     );
   }
 
@@ -1865,6 +1925,8 @@ final class WebTabResumeState {
     if (customColorArgb case final argb?)
       'customColor': TabColorPalette.formatHexColor(argb),
     if (colorExplicitlyCleared) 'colorExplicitlyCleared': true,
+    'pinnedShader': ?pinnedShader?.toJsonMap(),
+    if (shaderExplicitlyCleared) 'shaderExplicitlyCleared': true,
   };
 
   @override
@@ -1876,7 +1938,9 @@ final class WebTabResumeState {
           other.pinnedTitle == pinnedTitle &&
           other.colorName == colorName &&
           other.customColorArgb == customColorArgb &&
-          other.colorExplicitlyCleared == colorExplicitlyCleared;
+          other.colorExplicitlyCleared == colorExplicitlyCleared &&
+          other.pinnedShader == pinnedShader &&
+          other.shaderExplicitlyCleared == shaderExplicitlyCleared;
 
   @override
   int get hashCode => Object.hash(
@@ -1886,6 +1950,8 @@ final class WebTabResumeState {
     colorName,
     customColorArgb,
     colorExplicitlyCleared,
+    pinnedShader,
+    shaderExplicitlyCleared,
   );
 }
 
