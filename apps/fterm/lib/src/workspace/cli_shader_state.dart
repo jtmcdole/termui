@@ -259,6 +259,9 @@ final class PaneCliShaderState {
   /// Active full-pane stacking mode for this pane.
   CliFullPaneShaderMode get fullPaneMode => _fullPaneMode;
 
+  /// Whether this pane currently has user-configured full-pane BG or FG shaders.
+  bool get userHasFullPaneShaders => _userHasFullPaneShaders;
+
   /// Queued custom GLSL approval prompts (`<= 4`) awaiting user decision.
   List<PendingCliShaderApproval> get pendingApprovals =>
       List<PendingCliShaderApproval>.unmodifiable(_pendingByHash.values);
@@ -382,6 +385,7 @@ final class PaneCliShaderState {
     if (_disposed) return;
     final prevPolicy = _policy;
     final prevMode = _fullPaneMode;
+    final prevUserHasFullPaneShaders = _userHasFullPaneShaders;
     _policy = policy;
     _fullPaneMode = fullPaneMode;
     _trustedHashes = Set<String>.of(trustedHashes);
@@ -399,6 +403,8 @@ final class PaneCliShaderState {
     }
     if (prevMode != fullPaneMode) {
       _resolvedConflictChoice = null;
+      _refreshFullPaneConflict();
+    } else if (prevUserHasFullPaneShaders != userHasFullPaneShaders) {
       _refreshFullPaneConflict();
     }
     _promoteNowTrustedPending();
