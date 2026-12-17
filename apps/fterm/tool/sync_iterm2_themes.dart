@@ -3,11 +3,11 @@
 /// Supports two modes:
 ///
 /// 1. **Curated bundle sync (`--mode curated`)** — validates every entry in
-///    `tool/curated_iterm2_themes.json` against upstream `licenses.yml`
+///    `tool/curated_iterm2_themes.yaml` against upstream `licenses.yml`
 ///    (permissive SPDX allowlist only), verifies opposite-brightness pairing
 ///    and collision-free `iterm2:<slug>` IDs, parses `ghostty/<name>` palettes,
-///    and writes minified `assets/themes/curated_themes.json` alongside
-///    `assets/themes/LICENSE-iterm2-themes.txt`.
+///    and writes pretty-printed, sorted-key `assets/themes/curated_themes.json`
+///    alongside `assets/themes/LICENSE-iterm2-themes.txt`.
 ///
 ///    ```bash
 ///    git clone --depth 1 https://github.com/mbadolato/iTerm2-Color-Schemes.git /tmp/iterm2-color-schemes
@@ -19,7 +19,7 @@
 ///    rm -rf /tmp/iterm2-color-schemes
 ///    ```
 ///
-///    Update `upstreamCommit` (and `themes`) in `tool/curated_iterm2_themes.json`
+///    Update `upstreamCommit` (and `themes`) in `tool/curated_iterm2_themes.yaml`
 ///    when pinning a new upstream revision.
 ///
 /// 2. **User bundle compiler (`--mode user`)** — compiles a local directory of
@@ -47,9 +47,17 @@ import 'package:fterm/src/themes/theme_user_store.dart'
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart';
 import 'package:xml/xml.dart';
-import 'package:yaml/yaml.dart';
 
 import 'spdx_license_texts.dart';
+import 'sync_manifest_models.dart';
+
+export 'sync_manifest_models.dart'
+    show
+        CuratedManifest,
+        CuratedManifestEntry,
+        UpstreamThemeLicense,
+        parseCuratedManifest,
+        parseLicensesYaml;
 
 /// Permissive SPDX license identifiers accepted for bundled `fterm` themes.
 ///
@@ -67,49 +75,9 @@ const Set<String> permissiveSpdxLicenses = <String>{
   'Zlib',
 };
 
-/// Metadata extracted for a single theme from upstream `licenses.yml`.
-final class UpstreamThemeLicense {
-  /// Raw SPDX license expression from `licenses.yml`.
-  final String license;
-
-  /// Optional upstream source URL from `licenses.yml`.
-  final String? source;
-
-  /// Creates an [UpstreamThemeLicense].
-  const UpstreamThemeLicense({required this.license, this.source});
-}
-
-/// Single theme entry from `tool/curated_iterm2_themes.json`.
-final class CuratedManifestEntry {
-  /// Exact upstream theme display name matching `ghostty/<name>` and
-  /// `licenses.yml`.
-  final String name;
-
-  /// Optional opposite-brightness counterpart name in the same manifest.
-  final String? pairedWith;
-
-  /// Creates a [CuratedManifestEntry].
-  const CuratedManifestEntry({required this.name, this.pairedWith});
-}
-
-/// Parsed contents of `tool/curated_iterm2_themes.json`.
-final class CuratedManifest {
-  /// Pinned commit SHA of `mbadolato/iTerm2-Color-Schemes`.
-  final String upstreamCommit;
-
-  /// Ordered list of curated theme entries.
-  final List<CuratedManifestEntry> themes;
-
-  /// Creates a [CuratedManifest].
-  CuratedManifest({
-    required this.upstreamCommit,
-    required List<CuratedManifestEntry> themes,
-  }) : themes = List<CuratedManifestEntry>.unmodifiable(themes);
-}
-
 /// Compiled output of `--mode curated`.
 final class CompiledCuratedBundle {
-  /// Minified `curated_themes.json` payload.
+  /// Pretty-printed, sorted-key `curated_themes.json` payload.
   final String bundleJson;
 
   /// Combined attribution and license text for `LICENSE-iterm2-themes.txt`.
@@ -127,7 +95,6 @@ final class CompiledCuratedBundle {
 }
 
 final RegExp _spdxTokenPattern = RegExp(r'^[A-Za-z0-9.-]+\+?$');
-final RegExp _lineBreakPattern = RegExp(r'\r?\n');
 final RegExp _whitespacePattern = RegExp(r'\s+');
 const int _maxUserSourceFileBytes = 256 * 1024;
 
@@ -260,77 +227,6 @@ bool _isWhitespaceOrParen(int codeUnit) =>
     codeUnit == 0x0D ||
     codeUnit == 0x28 ||
     codeUnit == 0x29;
-
-/// Parses upstream `licenses.yml` into a map keyed by theme display name.
-Map<String, UpstreamThemeLicense> parseLicensesYaml(String yamlContent) {
-  final Object? parsed = loadYaml(yamlContent);
-  if (parsed is! YamlMap) {
-    throw const FormatException('licenses.yml root must be a YAML map');
-  }
-  final result = <String, UpstreamThemeLicense>{};
-  for (final entry in parsed.entries) {
-    final name = entry.key?.toString();
-    final value = entry.value;
-    if (name == null || value is! YamlMap) continue;
-    final license = value['license']?.toString().trim() ?? '';
-    final normalizedSource = _normalizeSourceUrl(value['source']?.toString());
-    result[name] = UpstreamThemeLicense(
-      license: license,
-      source: normalizedSource,
-    );
-  }
-  return result;
-}
-
-String? _normalizeSourceUrl(String? raw) {
-  if (raw == null) return null;
-  final lines = [
-    for (final line in raw.split(_lineBreakPattern))
-      if (line.trim() case final trimmed when trimmed.isNotEmpty) trimmed,
-  ];
-  return lines.isEmpty ? null : lines.join(', ');
-}
-
-/// Parses `tool/curated_iterm2_themes.json` into a [CuratedManifest].
-CuratedManifest parseCuratedManifest(String jsonContent) {
-  final Object? decoded = jsonDecode(jsonContent);
-  if (decoded is! Map<Object?, Object?>) {
-    throw const FormatException('Curated manifest root must be a JSON object');
-  }
-  final commit = decoded['upstreamCommit'];
-  final rawThemes = decoded['themes'];
-  if (commit is! String || commit.trim().isEmpty) {
-    throw const FormatException('Curated manifest requires "upstreamCommit"');
-  }
-  if (rawThemes is! List<Object?> || rawThemes.isEmpty) {
-    throw const FormatException('Curated manifest requires non-empty "themes"');
-  }
-  final entries = [
-    for (final item in rawThemes) _parseCuratedManifestEntry(item),
-  ];
-  return CuratedManifest(upstreamCommit: commit.trim(), themes: entries);
-}
-
-CuratedManifestEntry _parseCuratedManifestEntry(Object? item) {
-  if (item is! Map<Object?, Object?>) {
-    throw const FormatException('Each curated theme entry must be an object');
-  }
-  final name = item['name'];
-  final pairedWith = item['pairedWith'];
-  if (name is! String || name.trim().isEmpty) {
-    throw const FormatException('Curated theme entry requires string "name"');
-  }
-  if (pairedWith != null &&
-      (pairedWith is! String || pairedWith.trim().isEmpty)) {
-    throw FormatException(
-      'Invalid "pairedWith" value for curated theme "$name"',
-    );
-  }
-  return CuratedManifestEntry(
-    name: name.trim(),
-    pairedWith: (pairedWith as String?)?.trim(),
-  );
-}
 
 /// Parses an XML `.itermcolors` plist into a [TerminalColorTheme].
 ///
@@ -479,7 +375,10 @@ CompiledCuratedBundle compileCuratedBundle({
     throw FormatException('ghostty directory escapes $canonicalSourceDir');
   }
 
-  final licenses = parseLicensesYaml(licensesFile.readAsStringSync());
+  final licenses = parseLicensesYaml(
+    licensesFile.readAsStringSync(),
+    sourceUrl: licensesFile.uri,
+  );
   final commit = trimmedOverride ?? manifest.upstreamCommit;
   final idByName = _buildUniqueCuratedIds(manifest.themes);
   final parsedByName = <String, _RawCuratedTheme>{};
@@ -494,12 +393,11 @@ CompiledCuratedBundle compileCuratedBundle({
   }
 
   final entries = _assembleCuratedEntries(manifest.themes, parsedByName);
-  final payload = <String, Object?>{
-    'schemaVersion': 1,
-    'upstreamCommit': commit,
-    'themes': [for (final entry in entries) entry.toBundleJson()],
-  };
-  final bundleJson = jsonEncode(payload);
+  final bundleJson = encodeThemeBundleJson(
+    entries: entries,
+    upstreamCommit: commit,
+    pretty: true,
+  );
   final licenseText = _buildLicenseAttributionText(
     canonicalSourceDir: canonicalSourceDir,
     commit: commit,
@@ -773,10 +671,7 @@ String compileUserBundle({required Directory sourceDir}) {
       entries.add(entry);
     }
   }
-  final encoded = jsonEncode(<String, Object?>{
-    'schemaVersion': 1,
-    'themes': [for (final entry in entries) entry.toBundleJson()],
-  });
+  final encoded = encodeThemeBundleJson(entries: entries);
   final byteLength = utf8.encode(encoded).length;
   if (byteLength > maxThemeBundleBytes) {
     throw ThemeStoreQuotaException(
@@ -920,7 +815,7 @@ ArgParser _buildArgParser() => ArgParser()
   ..addOption(
     'manifest',
     valueHelp: 'file',
-    help: 'Curated manifest JSON path (--mode curated).',
+    help: 'Curated manifest YAML path (--mode curated).',
   )
   ..addOption(
     'license-output',
@@ -949,7 +844,7 @@ void _printUsage(ArgParser parser, {IOSink? sink}) {
 void _runCuratedMode(ArgResults results, Directory sourceDir) {
   final manifestPath =
       results.option('manifest') ??
-      p.join('tool', 'curated_iterm2_themes.json');
+      p.join('tool', 'curated_iterm2_themes.yaml');
   final outputPath =
       results.option('output') ??
       p.join('assets', 'themes', 'curated_themes.json');
@@ -957,7 +852,11 @@ void _runCuratedMode(ArgResults results, Directory sourceDir) {
       results.option('license-output') ??
       p.join('assets', 'themes', 'LICENSE-iterm2-themes.txt');
 
-  final manifest = parseCuratedManifest(File(manifestPath).readAsStringSync());
+  final manifestFile = File(manifestPath);
+  final manifest = parseCuratedManifest(
+    manifestFile.readAsStringSync(),
+    sourceUrl: manifestFile.uri,
+  );
   final compiled = compileCuratedBundle(
     sourceDir: sourceDir,
     manifest: manifest,

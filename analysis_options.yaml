@@ -17,6 +17,7 @@ analyzer:
     strict-inference: true
     strict-raw-types: true
   exclude:
+    - "**/*.g.dart"
     - build/**
     - android/**
     - ios/**

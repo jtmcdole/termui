@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jtmcdole/termui/blob/main/apps/fterm/tool/curated_iterm2_themes.schema.json",
+  "title": "fterm Curated iTerm2 Themes Manifest",
+  "description": "Pinned list of permissively licensed upstream iTerm2-Color-Schemes themes bundled into apps/fterm/assets/themes/curated_themes.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["upstreamCommit", "themes"],
+  "properties": {
+    "upstreamCommit": {
+      "type": "string",
+      "minLength": 7,
+      "pattern": "^[0-9a-fA-F]{7,40}$",
+      "description": "Pinned Git commit SHA of mbadolato/iTerm2-Color-Schemes."
+    },
+    "themes": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Ordered list of curated themes to bundle from upstream ghostty/<name> and verify against licenses.yml.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact upstream theme display name matching ghostty/<name> and licenses.yml."
+          },
+          "pairedWith": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional opposite-brightness counterpart theme name in this same manifest."
+          }
+        }
+      }
+    }
+  }
+}

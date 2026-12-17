@@ -390,125 +390,22 @@ void _definePaletteAndContrastTests() {
       },
     );
 
-    test(
-      'TerminalColorTheme.toJson and tryFromJson round-trip with and without selectionForeground',
-      () {
-        for (final theme in TerminalColorTheme.presets) {
-          final json = theme.toJson();
-          final parsed = TerminalColorTheme.tryFromJson(json);
-          expect(parsed, isNotNull, reason: 'Failed to round-trip ${theme.id}');
-          expect(parsed!.id, equals(theme.id));
-          expect(parsed.name, equals(theme.name));
-          expect(parsed.brightness, equals(theme.brightness));
-          expect(parsed.foreground, equals(theme.foreground));
-          expect(parsed.background, equals(theme.background));
-          expect(parsed.cursorColor, equals(theme.cursorColor));
-          expect(parsed.cursorTextColor, equals(theme.cursorTextColor));
-          expect(parsed.selectionBackground, equals(theme.selectionBackground));
-          expect(parsed.selectionForeground, equals(theme.selectionForeground));
-          expect(parsed.ansi, equals(theme.ansi));
-        }
+    test('property: TerminalContrast.srgbToOklab bounds (fixed seed)', () {
+      const seed = 0x7E430001;
+      final rng = math.Random(seed);
+      Color randomColor() =>
+          Color(rng.nextInt(256), rng.nextInt(256), rng.nextInt(256));
 
-        // termuiDark omits selectionForeground (21 colors); gruvboxDark includes it (22 colors).
-        expect(
-          TerminalColorTheme.termuiDark.toJson(),
-          isNot(contains('selectionForeground')),
-        );
-        final withSelectionFg = TerminalColorTheme(
-          id: 'custom_sel',
-          name: 'Custom Selection',
-          brightness: .dark,
-          foreground: const Color(0xC0, 0xCA, 0xF5),
-          background: const Color(0x24, 0x28, 0x3B),
-          cursorColor: const Color(0xC0, 0xCA, 0xF5),
-          cursorTextColor: const Color(0x1D, 0x20, 0x2F),
-          selectionBackground: const Color(0x36, 0x4A, 0x82),
-          selectionForeground: const Color(0xFF, 0xFF, 0xFF),
-          ansi: TerminalColorTheme.termuiDark.ansi,
-        );
-        final reparsed = TerminalColorTheme.tryFromJson(
-          withSelectionFg.toJson(),
-        );
-        expect(reparsed, isNotNull);
-        expect(
-          reparsed!.selectionForeground,
-          equals(const Color(0xFF, 0xFF, 0xFF)),
-        );
-
-        // Reject malformed inputs strictly.
-        expect(TerminalColorTheme.tryFromJson(null), isNull);
-        expect(TerminalColorTheme.tryFromJson('not a map'), isNull);
-        final badAnsi = Map<String, Object?>.of(
-          TerminalColorTheme.termuiDark.toJson(),
-        )..['ansi'] = const <String>['#000000'];
-        expect(TerminalColorTheme.tryFromJson(badAnsi), isNull);
-        final badBrightness = Map<String, Object?>.of(
-          TerminalColorTheme.termuiDark.toJson(),
-        )..['brightness'] = 'twilight';
-        expect(TerminalColorTheme.tryFromJson(badBrightness), isNull);
-        final badSelectionFg = Map<String, Object?>.of(
-          TerminalColorTheme.termuiDark.toJson(),
-        )..['selectionForeground'] = 'not-a-hex';
-        expect(TerminalColorTheme.tryFromJson(badSelectionFg), isNull);
-      },
-    );
-
-    test(
-      'property: TerminalColorTheme JSON round-trip and srgbToOklab bounds (fixed seed)',
-      () {
-        const seed = 0x7E430001;
-        final rng = math.Random(seed);
-        Color randomColor() =>
-            Color(rng.nextInt(256), rng.nextInt(256), rng.nextInt(256));
-
-        for (var trial = 0; trial < 50; trial++) {
-          final bg = randomColor();
-          final lab = TerminalContrast.srgbToOklab(bg);
-          final reason = 'Failed at seed=$seed trial=$trial';
-          expect(lab.l.isFinite, isTrue, reason: reason);
-          expect(lab.a.isFinite, isTrue, reason: reason);
-          expect(lab.b.isFinite, isTrue, reason: reason);
-          expect(lab.l, inInclusiveRange(-1e-6, 1.0 + 1e-6), reason: reason);
-
-          final theme = TerminalColorTheme(
-            id: 'prop_$trial',
-            name: 'Prop $trial',
-            brightness: TerminalContrast.inferBrightness(bg),
-            foreground: randomColor(),
-            background: bg,
-            cursorColor: randomColor(),
-            cursorTextColor: randomColor(),
-            selectionBackground: randomColor(),
-            selectionForeground: rng.nextBool() ? randomColor() : null,
-            ansi: [for (var i = 0; i < 16; i++) randomColor()],
-          );
-          final parsed = TerminalColorTheme.tryFromJson(theme.toJson());
-          expect(parsed, isNotNull, reason: reason);
-          expect(parsed!.id, equals(theme.id), reason: reason);
-          expect(parsed.name, equals(theme.name), reason: reason);
-          expect(parsed.brightness, equals(theme.brightness), reason: reason);
-          expect(parsed.foreground, equals(theme.foreground), reason: reason);
-          expect(parsed.background, equals(theme.background), reason: reason);
-          expect(parsed.cursorColor, equals(theme.cursorColor), reason: reason);
-          expect(
-            parsed.cursorTextColor,
-            equals(theme.cursorTextColor),
-            reason: reason,
-          );
-          expect(
-            parsed.selectionBackground,
-            equals(theme.selectionBackground),
-            reason: reason,
-          );
-          expect(
-            parsed.selectionForeground,
-            equals(theme.selectionForeground),
-            reason: reason,
-          );
-          expect(parsed.ansi, equals(theme.ansi), reason: reason);
-        }
-      },
-    );
+      for (var trial = 0; trial < 50; trial++) {
+        final bg = randomColor();
+        final lab = TerminalContrast.srgbToOklab(bg);
+        final reason = 'Failed at seed=$seed trial=$trial';
+        expect(lab.l.isFinite, isTrue, reason: reason);
+        expect(lab.a.isFinite, isTrue, reason: reason);
+        expect(lab.b.isFinite, isTrue, reason: reason);
+        expect(lab.l, inInclusiveRange(-1e-6, 1.0 + 1e-6), reason: reason);
+      }
+    });
 
     test('TerminalColorTheme.copyWith preserves and updates fields safely', () {
       final original = TerminalColorTheme.gruvboxDark;

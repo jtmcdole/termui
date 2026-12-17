@@ -1,0 +1,7 @@
+targets:
+  $default:
+    sources:
+      - lib/**
+      - tool/**
+      - pubspec.yaml
+      - $package$

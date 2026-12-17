@@ -1,8 +1,23 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:json_annotation/json_annotation.dart'
+    show CheckedFromJsonException;
 import 'package:termui/termui.dart'
     show Color, TerminalBrightness, TerminalColorTheme, TerminalContrast;
+
+import 'theme_bundle_dto.dart';
+
+export 'theme_bundle_dto.dart'
+    show
+        HexColorConverter,
+        TerminalColorThemeDto,
+        ThemeBundleDto,
+        ThemeBundleEntryDto,
+        encodeTerminalColorThemeJson,
+        encodeThemeBundleJson,
+        sortJsonKeysRecursively,
+        tryDecodeTerminalColorThemeJson;
 
 /// Origin of a [ThemeCatalogEntry] in `fterm`.
 enum FtermThemeSource {
@@ -393,16 +408,8 @@ final class ThemeCatalogEntry {
   }
 
   /// Serializes this entry into the `v1` catalog bundle JSON format.
-  Map<String, Object?> toBundleJson() => <String, Object?>{
-    'id': id,
-    'name': name,
-    'pairedThemeId': ?pairedThemeId,
-    'visualGroup': visualGroup.wireName,
-    'oklab': oklab.toJsonList(),
-    'license': ?license,
-    'source': ?sourceUrl,
-    'theme': theme.toJson(),
-  };
+  Map<String, Object?> toBundleJson() =>
+      ThemeBundleEntryDto.fromEntry(this).toJson();
 }
 
 /// Builds catalog entries for all 6 [coreFtermBuiltInThemes].
@@ -457,11 +464,8 @@ ParsedThemeBundle parseThemeBundleJson(
   int? maxEntries,
   int maxWarnings = 64,
 }) {
-  final decoded = _decodeBundleRoot(rawJson);
-  final rawThemes = decoded['themes'];
-  if (rawThemes is! List<Object?>) {
-    throw const FormatException('Theme bundle is missing "themes" array.');
-  }
+  final bundle = _decodeBundleDto(rawJson);
+  final rawThemes = bundle.themes;
   final enforceUserNamespace = source == .user;
   final entryLimit =
       maxEntries ?? (enforceUserNamespace ? maxUserThemeEntries : null);
@@ -505,32 +509,37 @@ ParsedThemeBundle parseThemeBundleJson(
     innerIdToCanonical: innerIdToCanonical,
     enforceUserNamespace: enforceUserNamespace,
   );
-  final commit = decoded['upstreamCommit'];
+  final commit = _readTrimmedString(bundle.upstreamCommit);
 
   return ParsedThemeBundle(
-    upstreamCommit: commit is String && commit.trim().isNotEmpty
-        ? commit.trim()
-        : null,
+    upstreamCommit: commit,
     entries: List<ThemeCatalogEntry>.unmodifiable(normalized),
     warnings: warnings.build(),
   );
 }
 
-Map<Object?, Object?> _decodeBundleRoot(String rawJson) {
+ThemeBundleDto _decodeBundleDto(String rawJson) {
   final Object? decoded;
   try {
     decoded = jsonDecode(rawJson);
   } on FormatException catch (error) {
     throw FormatException('Invalid theme bundle JSON: ${error.message}');
   }
-  if (decoded is! Map<Object?, Object?>) {
+  if (decoded is! Map<String, Object?>) {
     throw const FormatException('Theme bundle root must be a JSON object.');
   }
-  final schemaVersion = decoded['schemaVersion'];
-  if (schemaVersion != 1) {
-    throw FormatException('Unsupported theme bundle schema: $schemaVersion.');
+  final ThemeBundleDto bundle;
+  try {
+    bundle = ThemeBundleDto.fromJson(decoded);
+  } on CheckedFromJsonException catch (error) {
+    throw FormatException('Invalid theme bundle: ${error.message}');
   }
-  return decoded;
+  if (bundle.schemaVersion != 1) {
+    throw FormatException(
+      'Unsupported theme bundle schema: ${bundle.schemaVersion}.',
+    );
+  }
+  return bundle;
 }
 
 final class _WarningCollector {
@@ -563,17 +572,23 @@ final class _WarningCollector {
   required bool canDelete,
   required _WarningCollector warnings,
 }) {
-  if (raw is! Map<Object?, Object?>) {
+  if (raw is! Map<String, Object?>) {
     warnings.add('Theme entry at index $index is not a JSON object.');
     return null;
   }
-  final innerTheme = TerminalColorTheme.tryFromJson(raw['theme']);
-  if (innerTheme == null) {
-    warnings.add('Theme entry at index $index has an invalid "theme" object.');
+  final ThemeBundleEntryDto dto;
+  try {
+    dto = ThemeBundleEntryDto.fromJson(raw);
+  } on CheckedFromJsonException catch (error) {
+    warnings.add(
+      'Theme entry at index $index has an invalid "${error.key ?? 'theme'}" field.',
+    );
     return null;
   }
-  final rawId = _readTrimmedString(raw['id']) ?? innerTheme.id;
-  final rawName = _readTrimmedString(raw['name']) ?? innerTheme.name;
+
+  final innerTheme = dto.theme.toDomain();
+  final rawId = _readTrimmedString(dto.id) ?? innerTheme.id;
+  final rawName = _readTrimmedString(dto.name) ?? innerTheme.name;
   final canonicalId = enforceUserNamespace
       ? _enforceUserId(rawId, rawName)
       : rawId;
@@ -585,22 +600,21 @@ final class _WarningCollector {
 
   final sig = enforceUserNamespace
       ? ThemeOklabSignature.fromTheme(alignedTheme)
-      : ThemeOklabSignature.tryFromJsonList(raw['oklab']) ??
-            ThemeOklabSignature.fromTheme(alignedTheme);
+      : dto.oklab ?? ThemeOklabSignature.fromTheme(alignedTheme);
   final group = enforceUserNamespace
       ? classifyVisualGroup(alignedTheme, sig)
-      : ThemeVisualGroup.tryFromWireName(raw['visualGroup']) ??
+      : ThemeVisualGroup.tryFromWireName(dto.visualGroup) ??
             classifyVisualGroup(alignedTheme, sig);
 
   final entry = ThemeCatalogEntry(
     source: source,
     theme: alignedTheme,
-    pairedThemeId: _readTrimmedString(raw['pairedThemeId']),
+    pairedThemeId: _readTrimmedString(dto.pairedThemeId),
     visualGroup: group,
     oklab: sig,
-    license: enforceUserNamespace ? null : _readTrimmedString(raw['license']),
+    license: enforceUserNamespace ? null : _readTrimmedString(dto.license),
     sourceUrl: _readSafeSourceUrl(
-      raw['source'],
+      dto.source,
       restrictSchemes: enforceUserNamespace,
     ),
     canDelete: canDelete,

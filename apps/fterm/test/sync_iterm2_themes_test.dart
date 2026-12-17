@@ -437,13 +437,13 @@ palette = 8=#414868
       "id": "iterm2:tokyonight_storm",
       "name": "TokyoNight Storm",
       "pairedThemeId": "iterm2:tokyonight_day",
-      "theme": ${jsonEncode(storm.toJson())}
+      "theme": ${jsonEncode(encodeTerminalColorThemeJson(storm))}
     },
     {
       "id": "iterm2:tokyonight_day",
       "name": "TokyoNight Day",
       "pairedThemeId": "iterm2:nonexistent",
-      "theme": ${jsonEncode(day.toJson())}
+      "theme": ${jsonEncode(encodeTerminalColorThemeJson(day))}
     }
   ]
 }''';
@@ -478,17 +478,17 @@ palette = 8=#414868
             'id': 'iterm2:tokyonight_storm',
             'name': 'TokyoNight Storm',
             'pairedThemeId': 'iterm2:tokyonight_day',
-            'theme': storm.toJson(),
+            'theme': encodeTerminalColorThemeJson(storm),
           },
           <String, Object?>{
             'id': 'iterm2:tokyonight_day',
             'name': 'TokyoNight Day',
-            'theme': day.toJson(),
+            'theme': encodeTerminalColorThemeJson(day),
           },
           <String, Object?>{
             'id': 'iterm2:tokyonight_storm',
             'name': 'TokyoNight Storm Duplicate',
-            'theme': day.toJson(),
+            'theme': encodeTerminalColorThemeJson(day),
           },
         ],
       });
@@ -520,27 +520,27 @@ palette = 8=#414868
             'visualGroup': 'high_contrast',
             'license': 'MIT',
             'source': 'javascript:alert(1)',
-            'theme': storm.toJson(),
+            'theme': encodeTerminalColorThemeJson(storm),
           },
           <String, Object?>{
             'id': 'iterm2:day',
             'name': 'Day',
             'pairedThemeId': 'custom:東京',
             'source': 'https://example.com/day',
-            'theme': day.toJson(),
+            'theme': encodeTerminalColorThemeJson(day),
           },
           // Skipped duplicate whose prefix differs from iterm2:day.
           <String, Object?>{
             'id': 'custom:day',
             'name': 'Day Dup',
-            'theme': day.toJson(),
+            'theme': encodeTerminalColorThemeJson(day),
           },
           // Same-brightness pair must be dropped.
           <String, Object?>{
             'id': 'custom:storm2',
             'name': 'Storm Two',
             'pairedThemeId': 'custom:東京',
-            'theme': storm.toJson(),
+            'theme': encodeTerminalColorThemeJson(storm),
           },
         ],
       });
@@ -570,13 +570,17 @@ palette = 8=#414868
             'id': 'iterm2:dark_a',
             'name': 'Dark A',
             'pairedThemeId': 'iterm2:dark_b',
-            'theme': storm.copyWith(id: 'iterm2:dark_a').toJson(),
+            'theme': encodeTerminalColorThemeJson(
+              storm.copyWith(id: 'iterm2:dark_a'),
+            ),
           },
           <String, Object?>{
             'id': 'iterm2:dark_b',
             'name': 'Dark B',
             'pairedThemeId': 'iterm2:dark_b',
-            'theme': storm.copyWith(id: 'iterm2:dark_b').toJson(),
+            'theme': encodeTerminalColorThemeJson(
+              storm.copyWith(id: 'iterm2:dark_b'),
+            ),
           },
         ],
       });
@@ -589,8 +593,16 @@ palette = 8=#414868
         'schemaVersion': 1,
         'themes': <Object?>[
           for (var i = 0; i < 10; i++) 'bad_$i',
-          <String, Object?>{'id': 'a', 'name': 'A', 'theme': storm.toJson()},
-          <String, Object?>{'id': 'b', 'name': 'B', 'theme': day.toJson()},
+          <String, Object?>{
+            'id': 'a',
+            'name': 'A',
+            'theme': encodeTerminalColorThemeJson(storm),
+          },
+          <String, Object?>{
+            'id': 'b',
+            'name': 'B',
+            'theme': encodeTerminalColorThemeJson(day),
+          },
         ],
       });
       final capped = parseThemeBundleJson(
@@ -796,7 +808,7 @@ palette = 8=#414868
           isA<FormatException>().having(
             (e) => e.message,
             'message',
-            contains('missing "themes" array'),
+            contains('Invalid theme bundle'),
           ),
         ),
       );
@@ -812,7 +824,79 @@ palette = 8=#414868
       );
       expect(badThemeEntry.entries, isEmpty);
       expect(badThemeEntry.warnings, hasLength(1));
-      expect(badThemeEntry.warnings.single, contains('invalid "theme" object'));
+      expect(badThemeEntry.warnings.single, contains('invalid "theme" field'));
+    });
+
+    test('TerminalColorThemeDto round-trips JSON with and without selectionForeground', () {
+      for (final theme in TerminalColorTheme.presets) {
+        final json = encodeTerminalColorThemeJson(theme);
+        final parsed = tryDecodeTerminalColorThemeJson(json);
+        expect(parsed, isNotNull, reason: 'Failed to round-trip ${theme.id}');
+        expect(parsed, equals(theme));
+      }
+
+      // termuiDark omits selectionForeground (21 colors); custom includes it (22 colors).
+      expect(
+        encodeTerminalColorThemeJson(TerminalColorTheme.termuiDark),
+        isNot(contains('selectionForeground')),
+      );
+      final withSelectionFg = TerminalColorTheme.termuiDark.copyWith(
+        id: 'custom_sel',
+        name: 'Custom Selection',
+        selectionForeground: const Color(0xFF, 0xFF, 0xFF),
+      );
+      final reparsed = tryDecodeTerminalColorThemeJson(
+        encodeTerminalColorThemeJson(withSelectionFg),
+      );
+      expect(reparsed, equals(withSelectionFg));
+
+      // Reject malformed inputs strictly.
+      expect(tryDecodeTerminalColorThemeJson(null), isNull);
+      expect(tryDecodeTerminalColorThemeJson('not a map'), isNull);
+      final badAnsi = Map<String, Object?>.of(
+        encodeTerminalColorThemeJson(TerminalColorTheme.termuiDark),
+      )..['ansi'] = const <String>['#000000'];
+      expect(tryDecodeTerminalColorThemeJson(badAnsi), isNull);
+      final badBrightness = Map<String, Object?>.of(
+        encodeTerminalColorThemeJson(TerminalColorTheme.termuiDark),
+      )..['brightness'] = 'twilight';
+      expect(tryDecodeTerminalColorThemeJson(badBrightness), isNull);
+      final badSelectionFg = Map<String, Object?>.of(
+        encodeTerminalColorThemeJson(TerminalColorTheme.termuiDark),
+      )..['selectionForeground'] = 'not-a-hex';
+      expect(tryDecodeTerminalColorThemeJson(badSelectionFg), isNull);
+      final emptyId = Map<String, Object?>.of(
+        encodeTerminalColorThemeJson(TerminalColorTheme.termuiDark),
+      )..['id'] = '   ';
+      expect(tryDecodeTerminalColorThemeJson(emptyId), isNull);
+    });
+
+    test('property: TerminalColorThemeDto JSON round-trip preserves all fields (fixed seed)', () {
+      const seed = 0x7E430001;
+      final rng = math.Random(seed);
+      Color randomColor() =>
+          Color(rng.nextInt(256), rng.nextInt(256), rng.nextInt(256));
+
+      for (var trial = 0; trial < 50; trial++) {
+        final bg = randomColor();
+        final reason = 'Failed at seed=$seed trial=$trial';
+        final theme = TerminalColorTheme(
+          id: 'prop_$trial',
+          name: 'Prop $trial',
+          brightness: TerminalContrast.inferBrightness(bg),
+          foreground: randomColor(),
+          background: bg,
+          cursorColor: randomColor(),
+          cursorTextColor: randomColor(),
+          selectionBackground: randomColor(),
+          selectionForeground: rng.nextBool() ? randomColor() : null,
+          ansi: [for (var i = 0; i < 16; i++) randomColor()],
+        );
+        final parsed = tryDecodeTerminalColorThemeJson(
+          encodeTerminalColorThemeJson(theme),
+        );
+        expect(parsed, equals(theme), reason: reason);
+      }
     });
 
     test('ThemeUserStore contract and NoopThemeUserStore basics', () async {
@@ -880,7 +964,7 @@ BadLic:
 
       final manifest = CuratedManifest(
         upstreamCommit: 'abc123',
-        themes: const [
+        themes: [
           CuratedManifestEntry(name: 'Storm', pairedWith: 'Day'),
           CuratedManifestEntry(name: 'Day', pairedWith: 'Storm'),
         ],
@@ -920,7 +1004,7 @@ BadLic:
           sourceDir: tempDir,
           manifest: CuratedManifest(
             upstreamCommit: 'abc123',
-            themes: const [CuratedManifestEntry(name: '../escape')],
+            themes: [CuratedManifestEntry(name: '../escape')],
           ),
         ),
         throwsA(
@@ -936,7 +1020,7 @@ BadLic:
           sourceDir: tempDir,
           manifest: CuratedManifest(
             upstreamCommit: 'abc123',
-            themes: const [
+            themes: [
               CuratedManifestEntry(name: 'Storm-A'),
               CuratedManifestEntry(name: 'Storm_A'),
             ],
@@ -979,7 +1063,7 @@ ZlibTheme:
         sourceDir: tempDir,
         manifest: CuratedManifest(
           upstreamCommit: 'abc123',
-          themes: const [
+          themes: [
             CuratedManifestEntry(name: 'Bsd2'),
             CuratedManifestEntry(name: 'Bsd3'),
             CuratedManifestEntry(name: 'IscTheme'),
@@ -1013,7 +1097,7 @@ MultiSource:
           sourceDir: tempDir,
           manifest: CuratedManifest(
             upstreamCommit: 'abc123',
-            themes: const [CuratedManifestEntry(name: 'BadLic')],
+            themes: [CuratedManifestEntry(name: 'BadLic')],
           ),
         ),
         throwsA(
@@ -1039,7 +1123,7 @@ Storm2:
           sourceDir: tempDir,
           manifest: CuratedManifest(
             upstreamCommit: 'abc123',
-            themes: const [
+            themes: [
               CuratedManifestEntry(name: 'Storm', pairedWith: 'Storm2'),
               CuratedManifestEntry(name: 'Storm2'),
             ],
@@ -1085,7 +1169,7 @@ Storm:
           sourceDir: tempDir,
           manifest: CuratedManifest(
             upstreamCommit: 'abc123',
-            themes: const [CuratedManifestEntry(name: 'Storm')],
+            themes: [CuratedManifestEntry(name: 'Storm')],
           ),
         ),
         throwsA(
@@ -1198,15 +1282,12 @@ Storm:
 Storm:
   license: MIT
 ''');
-      final manifestPath = p.join(tempDir.path, 'manifest.json');
-      File(manifestPath).writeAsStringSync(
-        jsonEncode(<String, Object?>{
-          'upstreamCommit': 'manifest_sha',
-          'themes': const [
-            <String, Object?>{'name': 'Storm'},
-          ],
-        }),
-      );
+      final manifestPath = p.join(tempDir.path, 'manifest.yaml');
+      File(manifestPath).writeAsStringSync('''
+upstreamCommit: manifest_sha
+themes:
+  - name: Storm
+''');
       final outPath = p.join(tempDir.path, 'out', 'curated.json');
       final licPath = p.join(tempDir.path, 'out', 'LICENSE.txt');
 
@@ -1327,7 +1408,10 @@ Storm:
     test('bundled assets/themes/curated_themes.json matches manifest and full license text', () {
       final ftermRoot = _locateFtermRoot();
       final manifestFile = File(
-        p.join(ftermRoot, 'tool', 'curated_iterm2_themes.json'),
+        p.join(ftermRoot, 'tool', 'curated_iterm2_themes.yaml'),
+      );
+      final schemaFile = File(
+        p.join(ftermRoot, 'tool', 'curated_iterm2_themes.schema.json'),
       );
       final bundleFile = File(
         p.join(ftermRoot, 'assets', 'themes', 'curated_themes.json'),
@@ -1336,22 +1420,53 @@ Storm:
         p.join(ftermRoot, 'assets', 'themes', 'LICENSE-iterm2-themes.txt'),
       );
       expect(manifestFile.existsSync(), isTrue);
+      expect(schemaFile.existsSync(), isTrue);
       expect(bundleFile.existsSync(), isTrue);
       expect(licenseFile.existsSync(), isTrue);
 
-      final manifest = parseCuratedManifest(manifestFile.readAsStringSync());
+      final schemaJson = jsonDecode(schemaFile.readAsStringSync());
+      expect(schemaJson, isA<Map<String, Object?>>());
+
+      final manifest = parseCuratedManifest(
+        manifestFile.readAsStringSync(),
+        sourceUrl: manifestFile.uri,
+      );
       expect(manifest.themes, hasLength(77));
       expect(
-        () => parseCuratedManifest('{"upstreamCommit":"","themes":[]}'),
+        () => parseCuratedManifest('upstreamCommit: ""\nthemes: []\n'),
+        throwsFormatException,
+      );
+      expect(
+        () => parseCuratedManifest(
+          'upstreamCommit: abc123\nunknownKey: true\nthemes:\n  - name: Storm\n',
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('unknownKey'),
+          ),
+        ),
+      );
+      expect(
+        () => parseCuratedManifest('- not-a-map\n'),
         throwsFormatException,
       );
 
       final rawJson = bundleFile.readAsStringSync();
-      expect(rawJson.length, lessThanOrEqualTo(60 * 1024));
+      expect(rawJson.length, lessThanOrEqualTo(100 * 1024));
+      expect(
+        gzip.encode(utf8.encode(rawJson)).length,
+        lessThanOrEqualTo(16 * 1024),
+      );
       final parsed = parseThemeBundleJson(rawJson, source: .bundled);
       expect(parsed.upstreamCommit, equals(manifest.upstreamCommit));
       expect(parsed.entries.length, equals(manifest.themes.length));
       expect(parsed.warnings, isEmpty);
+      expect(
+        '${encodeThemeBundleJson(entries: parsed.entries, upstreamCommit: parsed.upstreamCommit, pretty: true)}\n',
+        equals(rawJson),
+      );
 
       final licenseText = licenseFile.readAsStringSync();
       expect(
