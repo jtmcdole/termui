@@ -1261,8 +1261,7 @@ void main() {
         final failingStore = _ConfigurableThemeUserStore(
           entries: <ThemeCatalogEntry>[
             ThemeCatalogEntry.fromTheme(
-              theme: rebuildThemeIdentity(
-                tui.TerminalColorTheme.termuiDark,
+              theme: tui.TerminalColorTheme.termuiDark.copyWith(
                 id: 'user:locked_theme',
                 name: 'Locked Theme',
               ),
@@ -1373,8 +1372,7 @@ void main() {
       'openThemesFolder catches handler errors, falls back to clipboard, and handles bundle folder action',
       (tester) async {
         final bundleEntry = ThemeCatalogEntry.fromTheme(
-          theme: rebuildThemeIdentity(
-            tui.TerminalColorTheme.termuiDark,
+          theme: tui.TerminalColorTheme.termuiDark.copyWith(
             id: 'user:bundled_pack_item',
             name: 'Bundled Pack Item',
           ),
@@ -1520,8 +1518,7 @@ void main() {
         await ws.themeCatalog.ensureLoaded();
         await tester.pumpAndSettle();
 
-        final staleDeletedLight = rebuildThemeIdentity(
-          dayTheme,
+        final staleDeletedLight = dayTheme.copyWith(
           id: 'user:deleted_light',
           name: 'Deleted Light',
         );
@@ -1730,8 +1727,7 @@ void main() {
         final pendingStore = _ConfigurableThemeUserStore(
           entries: <ThemeCatalogEntry>[
             ThemeCatalogEntry.fromTheme(
-              theme: rebuildThemeIdentity(
-                tui.TerminalColorTheme.termuiDark,
+              theme: tui.TerminalColorTheme.termuiDark.copyWith(
                 id: 'user:pending_theme',
                 name: 'Pending Theme',
               ),
