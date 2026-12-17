@@ -909,6 +909,78 @@ final FtermEnumSettingDescriptor<int?> _shadersMaxFps =
       write: (ws, maxFps) => ws.setMaxShaderFps(maxFps),
     );
 
+const List<FtermEnumOption<TabAutoMatchMode>> _tabAutoShaderModeOptions =
+    <FtermEnumOption<TabAutoMatchMode>>[
+      FtermEnumOption<TabAutoMatchMode>(
+        idSuffix: 'off',
+        value: .off,
+        label: 'Off',
+        settingsKey: ValueKey('settings-tab-shader-auto-mode-off'),
+        extraKeywords: 'off disabled pause',
+      ),
+      FtermEnumOption<TabAutoMatchMode>(
+        idSuffix: 'onOpen',
+        value: .onOpen,
+        label: 'On Open',
+        settingsKey: ValueKey('settings-tab-shader-auto-mode-onOpen'),
+        extraKeywords: 'on open latch initial once',
+      ),
+      FtermEnumOption<TabAutoMatchMode>(
+        idSuffix: 'live',
+        value: .live,
+        label: 'Live',
+        settingsKey: ValueKey('settings-tab-shader-auto-mode-live'),
+        extraKeywords: 'live follow title dynamic',
+      ),
+    ];
+
+String _tabAutoShaderModeSummary(
+  FtermWorkspaceController ws,
+  FtermCapabilityContext _,
+) => switch (ws.tabAutoShaderMode) {
+  .off =>
+    'Auto-shader rules are paused; manually pinned tab shaders stay active.',
+  .onOpen =>
+    'Latches the first matching rule when a tab or split opens (or is '
+        'renamed) without re-evaluating on later title changes.',
+  .live =>
+    'Updates per-pane shaders dynamically as shell titles change unless '
+        'manually pinned or cleared.',
+};
+
+final FtermEnumSettingDescriptor<TabAutoMatchMode> _shadersTabAutoMode =
+    FtermEnumSettingDescriptor<TabAutoMatchMode>(
+      id: 'shaders-tab-auto-mode',
+      paletteIdPrefix: 'shader.tab_auto_mode',
+      section: .shaders,
+      panelId: 'shaders-tab-rules',
+      panelTitle: 'Tab Shaders',
+      settingsLabel: 'Auto-Shader Mode',
+      settingsHintBuilder: _tabAutoShaderModeSummary,
+      renderStyle: .segmented,
+      paletteCategory: 'Shader',
+      paletteTitlePrefix: 'Tab Auto-Shader Mode',
+      keywords:
+          'tab shader auto mode off on open live follow title latch rules '
+          'split pane',
+      icon: Icons.auto_fix_high_outlined,
+      optionsBuilder: (_) => _tabAutoShaderModeOptions,
+      read: (ws) => ws.tabAutoShaderMode,
+      write: (ws, mode) => ws.setTabAutoShaderMode(mode),
+    );
+
+const FtermCustomSettingDescriptor _shadersTabRules =
+    FtermCustomSettingDescriptor(
+      id: 'shaders-tab-rules',
+      section: .shaders,
+      panelId: 'shaders-tab-rules',
+      panelTitle: 'Tab Shaders',
+      title: 'Tab Auto-Shader Rules',
+      keywords:
+          'tab shader auto match rule regex glob pattern pin per-tab '
+          'disable none opacity split pane',
+    );
+
 final FtermEnumSettingDescriptor<CliShaderPolicy> _shadersCliLocalPolicy =
     FtermEnumSettingDescriptor<CliShaderPolicy>(
       id: 'shaders-cli-local-policy',
@@ -1586,6 +1658,8 @@ final List<FtermDescriptor> allSettingDescriptors =
       _shadersParams,
       _shadersAnimationMode,
       _shadersMaxFps,
+      _shadersTabAutoMode,
+      _shadersTabRules,
       _shadersCliLocalPolicy,
       _shadersCliRemotePolicy,
       _shadersCliStacking,
@@ -1639,6 +1713,7 @@ final List<FtermDescriptor> shaderControlSettingDescriptors =
       _shadersBackend,
       _shadersAnimationMode,
       _shadersMaxFps,
+      _shadersTabAutoMode,
     ]);
 
 /// Ordered CLI shader policy setting descriptors projected into the Command

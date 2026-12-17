@@ -20,6 +20,7 @@ import '../../workspace/fterm_workspace_controller.dart';
 import '../fterm_overlays.dart';
 import 'settings_descriptor_renderer.dart';
 import 'settings_primitives.dart';
+import 'settings_tab_shaders_panel.dart';
 
 Widget _renderShaderSetting(
   String id, {
@@ -254,6 +255,13 @@ final class _SettingsShadersSectionState extends State<SettingsShadersSection> {
           ),
         if (filter.showPanel('shaders-playback'))
           _ShadersPlaybackPanel(
+            workspace: ws,
+            palette: palette,
+            capabilities: capabilities,
+            filter: filter,
+          ),
+        if (filter.showPanel('shaders-tab-rules'))
+          SettingsTabShadersPanel(
             workspace: ws,
             palette: palette,
             capabilities: capabilities,

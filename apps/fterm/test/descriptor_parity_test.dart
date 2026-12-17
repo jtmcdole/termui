@@ -32,6 +32,8 @@ import 'package:fterm/src/ui/settings/settings_shader_panels.dart';
 import 'package:fterm/src/update/update_service.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
+import 'package:fterm/src/workspace/tab_shader_rules.dart';
+import 'package:fterm/src/workspace/title_pattern_matcher.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:termui/terminal/event.dart' as ev;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
@@ -415,6 +417,11 @@ void main() {
           'shaders-fg-chain': (s) => s.contains('shader.preset.crt_lottes'),
           'shaders-params': (s) =>
               s.any((id) => id.startsWith('shader.param.')),
+          'shaders-tab-rules': (s) =>
+              s.contains('tab.shader.clear') &&
+              s.contains('tab.shader.none') &&
+              s.contains('tab.shader.customize') &&
+              s.any((id) => id.startsWith('tab.shader.pin.preset.')),
           'shaders-cli-trusted-hashes': (s) =>
               s.contains('shader.cli_reset_trusted_hashes'),
           'updates-check': (s) => s.contains('system.check_updates'),
@@ -1847,5 +1854,242 @@ void main() {
         equals(FtermSettingsSection.typography),
       );
     });
+
+    test(
+      'tab shader palette commands pin presets/custom shaders, disable, reset, '
+      'and deep-link to Settings without ID collisions',
+      () async {
+        final ws = _createWorkspace();
+        addTearDown(ws.dispose);
+        await ws.openShaderEditorTab();
+        await ws.setForegroundShaderChain(const <String>['custom_fx.glsl']);
+
+        final ctx = PaletteContext(
+          workspace: ws,
+          isWeb: false,
+          platform: .linux,
+          isDesktopHost: true,
+          supportsUpdates: true,
+        );
+        List<PaletteItem> commands() => buildPaletteCommands(ctx);
+        PaletteItem findCommand(String id) =>
+            commands().firstWhere((item) => item.id == id);
+
+        final initial = commands();
+        final allIds = <String>[for (final item in initial) item.id];
+        expect(allIds.toSet().length, equals(allIds.length));
+        expect(allIds, contains('tab.shader.pin.preset.crt_lottes'));
+        expect(allIds, contains('tab.shader.pin.preset.wallpaper_wave'));
+        expect(allIds, contains('tab.shader.pin.custom.custom_fx.glsl'));
+        expect(allIds, contains('tab.shader.none'));
+        expect(allIds, contains('tab.shader.clear'));
+        expect(allIds, contains('tab.shader.customize'));
+
+        await findCommand('tab.shader.pin.preset.crt_lottes').onExecute!();
+        expect(
+          ws.activeTab?.pinnedShader,
+          equals(TabShaderSpec(foregroundChain: const <String>['crt_lottes'])),
+        );
+        expect(
+          findCommand('tab.shader.pin.preset.crt_lottes').activeBadge,
+          equals('Active'),
+        );
+
+        await findCommand('tab.shader.pin.custom.custom_fx.glsl').onExecute!();
+        expect(
+          ws.activeTab?.pinnedShader,
+          equals(
+            TabShaderSpec(foregroundChain: const <String>['custom_fx.glsl']),
+          ),
+        );
+        expect(
+          findCommand('tab.shader.pin.custom.custom_fx.glsl').activeBadge,
+          equals('Active'),
+        );
+
+        await findCommand('tab.shader.none').onExecute!();
+        expect(ws.activeTab?.pinnedShader, equals(TabShaderSpec.none));
+        expect(findCommand('tab.shader.none').activeBadge, equals('Active'));
+
+        await findCommand('tab.shader.clear').onExecute!();
+        expect(ws.activeTab?.pinnedShader, isNull);
+
+        await findCommand('tab.shader.customize').onExecute!();
+        expect(ws.activeOverlay, equals(FtermOverlay.settings));
+        expect(
+          ws.consumeRequestedSettingsSection(),
+          equals(FtermSettingsSection.shaders),
+        );
+        expect(
+          ws.consumeRequestedSettingsPanelId(),
+          equals('shaders-tab-rules'),
+        );
+        expect(
+          ws.consumeRequestedAutoShaderTabId(),
+          equals(ws.activeTab!.tabId),
+        );
+        expect(ws.consumeRequestedAutoShaderTitle(), isNotEmpty);
+      },
+    );
+
+    testWidgets(
+      'SettingsTabShadersPanel renders rules at 520x480, mutates rules, and '
+      'handles deep-link auto-shader rule modal prefill',
+      (tester) async {
+        final ws = _createWorkspace();
+        addTearDown(ws.dispose);
+        await ws.openShaderEditorTab();
+        final tab = ws.activeTab!;
+        final tabTitle = tab.resolveTitle(
+          ws.panes,
+          editorPanes: ws.editorPanes,
+        );
+        ws.updateTabAutoShaderRules(
+          TabAutoShaderRules.fromRules(<TabAutoShaderRule>[
+            TabAutoShaderRule(
+              pattern: 'prod-*',
+              spec: TabShaderSpec(
+                backgroundChain: const <String>['wallpaper_wave'],
+                foregroundChain: const <String>['crt_lottes'],
+                backgroundOpacity: 0.7,
+              ),
+            ),
+            const TabAutoShaderRule(
+              pattern: '/^quiet\$/',
+              spec: TabShaderSpec.none,
+            ),
+          ]),
+        );
+
+        final overlayPalette = FtermOverlayPalette.fromTerminalTheme(
+          ws.activeTerminalTheme,
+        );
+        ws.openSettingsOverlay(
+          initialSection: .shaders,
+          initialPanelId: 'shaders-tab-rules',
+        );
+
+        await tester.binding.setSurfaceSize(const Size(520, 480));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: FtermSettingsOverlay(
+                workspace: ws,
+                palette: overlayPalette,
+                onOpenUrl: (_) {},
+                isWeb: false,
+                platformOverride: .linux,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('settings-panel-shaders-tab-rules')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settings-tab-shader-rule-row-prod-*')),
+          findsOneWidget,
+        );
+        expect(find.text('BG: wallpaper_wave'), findsOneWidget);
+        expect(find.text('FG: crt_lottes'), findsOneWidget);
+        expect(find.text('Opacity: 70%'), findsOneWidget);
+        expect(find.text('None (Off)'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // Toggle Auto-Shader Mode via segmented descriptor controls.
+        final onOpenBtn = find.byKey(
+          const ValueKey('settings-tab-shader-auto-mode-onOpen'),
+        );
+        await tester.ensureVisible(onOpenBtn);
+        await tester.tap(onOpenBtn);
+        await tester.pump();
+        expect(ws.tabAutoShaderMode, equals(TabAutoMatchMode.onOpen));
+
+        // Remove one rule, then Clear All.
+        final deleteProd = find.byKey(
+          const ValueKey('settings-tab-shader-rule-delete-prod-*'),
+        );
+        await tester.ensureVisible(deleteProd);
+        await tester.tap(deleteProd);
+        await tester.pump();
+        expect(ws.tabAutoShaderRules.length, equals(1));
+
+        final clearAll = find.byKey(
+          const ValueKey('settings-tab-shader-rules-clear'),
+        );
+        await tester.ensureVisible(clearAll);
+        await tester.tap(clearAll);
+        await tester.pump();
+        expect(ws.tabAutoShaderRules.isEmpty, isTrue);
+        expect(
+          find.byKey(const ValueKey('settings-tab-shader-rules-empty')),
+          findsOneWidget,
+        );
+
+        // Deep-link queues pending title + tabId -> opens pre-filled modal and
+        // promotes the clicked tab on save.
+        ws.pinSingleTabShader(entry: 'crt_lottes');
+        expect(tab.pinnedShader, isNotNull);
+        ws.openSettingsOverlay(
+          initialSection: .shaders,
+          initialPanelId: 'shaders-tab-rules',
+          initialAutoShaderTitle: tabTitle,
+          initialAutoShaderTabId: tab.tabId,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('auto-shader-rule-dialog')),
+          findsOneWidget,
+        );
+        final patternField = tester.widget<TextField>(
+          find.byKey(const ValueKey('auto-shader-pattern-field')),
+        );
+        expect(
+          patternField.controller!.text,
+          equals(TitlePatternMatcher.initialPatternForTitle(tabTitle)),
+        );
+
+        final saveBtn = find.byKey(const ValueKey('auto-shader-dialog-save'));
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(ws.tabAutoShaderRules.length, equals(1));
+        expect(
+          ws.tabAutoShaderRules.rules.single.spec,
+          equals(TabShaderSpec(foregroundChain: const <String>['crt_lottes'])),
+        );
+        expect(tab.pinnedShader, isNull);
+        expect(tester.takeException(), isNull);
+
+        // Edit the saved rule via the row edit action and toggle None.
+        final savedPattern = ws.tabAutoShaderRules.rules.single.pattern;
+        final editBtn = find.byKey(
+          ValueKey('settings-tab-shader-rule-edit-$savedPattern'),
+        );
+        await tester.ensureVisible(editBtn);
+        await tester.tap(editBtn);
+        await tester.pumpAndSettle();
+
+        final noneToggle = find.byKey(const ValueKey('tab-shader-none-toggle'));
+        await tester.ensureVisible(noneToggle);
+        await tester.tap(noneToggle);
+        await tester.pump();
+        await tester.ensureVisible(saveBtn);
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          ws.tabAutoShaderRules.rules.single.spec,
+          equals(TabShaderSpec.none),
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
