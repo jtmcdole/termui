@@ -94,6 +94,10 @@ void main() {
         expect(TitlePatternMatcher.isValidPattern(r'/[a-z+1]+/'), isTrue);
         expect(TitlePatternMatcher.isValidPattern(r'/\(a+\)+/'), isTrue);
         expect(TitlePatternMatcher.isValidPattern(r'/[\1]+/'), isTrue);
+        expect(TitlePatternMatcher.isValidPattern('prod|stage'), isTrue);
+        expect(TitlePatternMatcher.isValidPattern('(prod|stage)-.*'), isTrue);
+        expect(TitlePatternMatcher.isValidPattern(r'/(a\|b)+/'), isTrue);
+        expect(TitlePatternMatcher.isValidPattern('/[a|b]+/'), isTrue);
 
         for (final bad in const <String>[
           '//',
@@ -103,6 +107,11 @@ void main() {
           '/(a+){2,}/',
           '/((a+))+/',
           '/(a{2,})+/',
+          '/(a|a)+\$/',
+          '/(a|aa)+\$/',
+          '/(a|a)*/',
+          '(foo|bar){2,}',
+          '/((a|b))+/',
           r'/(\w+)\1/',
           r'/(\w+)\2/',
         ]) {
@@ -118,6 +127,66 @@ void main() {
             reason: 'Expected compile($bad) to throw',
           );
         }
+
+        expect(
+          () => TitlePatternMatcher.validatePattern('/(a|a)+\$/'),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              contains('quantified alternations'),
+            ),
+          ),
+        );
+
+        final unquantifiedAlt = TitlePatternMatcher.compile('prod|stage');
+        expect(unquantifiedAlt.matches('prod'), isTrue);
+        expect(unquantifiedAlt.matches('stage'), isTrue);
+        expect(unquantifiedAlt.matches('dev'), isFalse);
+
+        final groupedAlt = TitlePatternMatcher.compile('(prod|stage)-.*');
+        expect(groupedAlt.matches('prod-api'), isTrue);
+        expect(groupedAlt.matches('stage-1'), isTrue);
+        expect(groupedAlt.matches('dev-1'), isFalse);
+
+        // TabAutoShaderRules and TabAutoColorRules both drop quantified
+        // alternations while preserving safe unquantified alternations.
+        final shaderRules = TabAutoShaderRules.fromRules(<TabAutoShaderRule>[
+          const TabAutoShaderRule(
+            pattern: '/(a|a)+\$/',
+            spec: TabShaderSpec.none,
+          ),
+          const TabAutoShaderRule(
+            pattern: '/(a|aa)+\$/',
+            spec: TabShaderSpec.none,
+          ),
+          const TabAutoShaderRule(
+            pattern: 'prod|stage',
+            spec: TabShaderSpec.none,
+          ),
+          const TabAutoShaderRule(
+            pattern: '(prod|stage)-.*',
+            spec: TabShaderSpec.none,
+          ),
+        ]);
+        expect(shaderRules.rules.map((r) => r.pattern), <String>[
+          'prod|stage',
+          '(prod|stage)-.*',
+        ]);
+
+        final colorRules = TabAutoColorRules.fromRules(const <TabAutoColorRule>[
+          TabAutoColorRule(pattern: '/(a|a)+\$/', colorRef: 'preset:crimson'),
+          TabAutoColorRule(pattern: '/(a|aa)+\$/', colorRef: 'preset:crimson'),
+          TabAutoColorRule(pattern: 'prod|stage', colorRef: 'preset:emerald'),
+          TabAutoColorRule(
+            pattern: '(prod|stage)-.*',
+            colorRef: 'preset:amber',
+          ),
+        ]);
+        expect(colorRules.rules.map((r) => r.pattern), <String>[
+          'prod|stage',
+          '(prod|stage)-.*',
+        ]);
       },
     );
 
@@ -159,6 +228,7 @@ void main() {
 
     test('initialPatternForTitle escapes regex metacharacters and Windows slashes', () {
       expect(TitlePatternMatcher.initialPatternForTitle('zsh'), 'zsh');
+      expect(TitlePatternMatcher.initialPatternForTitle('  zsh  '), 'zsh');
       expect(TitlePatternMatcher.initialPatternForTitle('prod-*'), 'prod-*');
 
       const x86Title = r'C:\Program Files (x86)\Git\bin\bash.exe';
@@ -174,6 +244,24 @@ void main() {
         TitlePatternMatcher.compile(escapedSlash).matches(slashWrapped),
         isTrue,
       );
+
+      // Untrimmed slash-wrapped titles must still be anchored after trimming
+      // so normalizePattern + compile matches literal slashes, not 'var/log'.
+      const untrimmedSlashWrapped = ' /var/log/ ';
+      final escapedUntrimmedSlash = TitlePatternMatcher.initialPatternForTitle(
+        untrimmedSlashWrapped,
+      );
+      expect(escapedUntrimmedSlash.startsWith('^'), isTrue);
+      expect(escapedUntrimmedSlash.endsWith(r'$'), isTrue);
+      final normalizedSlash = TitlePatternMatcher.normalizePattern(
+        escapedUntrimmedSlash,
+      );
+      expect(normalizedSlash, isNotNull);
+      final compiledSlash = TitlePatternMatcher.compile(normalizedSlash!);
+      expect(compiledSlash.matches(untrimmedSlashWrapped), isTrue);
+      expect(compiledSlash.matches(slashWrapped), isTrue);
+      expect(compiledSlash.matches('var/log'), isFalse);
+      expect(compiledSlash.matches('/var/log/extra'), isFalse);
 
       // Escaping 'a.*b' removes the unescaped '.*' regex trigger, so
       // initialPatternForTitle anchors it as '^a\.\*b$' to preserve regex kind.
@@ -352,7 +440,15 @@ void main() {
         TabShaderSpec(backgroundChain: const <String>['wallpaper_wave']),
       );
 
-      for (final malformed in const <Object?>[
+      // Valid opacity-only payload still decodes cleanly.
+      expect(
+        TabShaderSpec.tryFromJson(const <String, Object?>{
+          'backgroundOpacity': 0.5,
+        }),
+        TabShaderSpec(backgroundOpacity: 0.5),
+      );
+
+      for (final malformed in <Object?>[
         null,
         'crt_lottes',
         42,
@@ -360,8 +456,20 @@ void main() {
         <String, Object?>{'unrelated': true},
         <String, Object?>{'backgroundChain': 'not-a-list'},
         <String, Object?>{'foregroundChain': 99},
+        <String, Object?>{'backgroundOpacity': 'invalid'},
+        <String, Object?>{'backgroundOpacity': double.nan},
+        <String, Object?>{'backgroundOpacity': double.infinity},
+        <String, Object?>{'backgroundOpacity': null},
+        <String, Object?>{
+          'backgroundChain': <Object?>['wallpaper_wave'],
+          'backgroundOpacity': 'invalid',
+        },
       ]) {
-        expect(TabShaderSpec.tryFromJson(malformed), isNull);
+        expect(
+          TabShaderSpec.tryFromJson(malformed),
+          isNull,
+          reason: 'Expected malformed payload $malformed to decode as null',
+        );
       }
     });
   });

@@ -19,7 +19,7 @@ import 'package:termui_flutter/termui_flutter.dart';
 import 'package:termui_flutter/src/rendering/painter.dart';
 // ignore: implementation_imports
 import 'package:termui_flutter/src/rendering/shader_backend_gpu.dart'
-    show packAlignedUniformBatch;
+    show FlutterGpuShaderBackend, packAlignedUniformBatch;
 
 final class _FakeShaderHandle implements CompiledShaderHandle {
   @override
@@ -4747,6 +4747,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         expect(backend.syncBackgroundCalls, isNotEmpty);
       },
     );
+  });
+
+  group('FlutterGpuShaderBackend per-pane cache bounds', () {
+    test('static scene-layer cache cap matches per-pane upload cache cap', () {
+      expect(
+        FlutterGpuShaderBackend.maxStaticSceneLayersForTest,
+        equals(FlutterGpuShaderBackend.maxPaneUploadCachesForTest),
+      );
+      expect(FlutterGpuShaderBackend.maxStaticSceneLayersForTest, equals(16));
+    });
   });
 }
 
