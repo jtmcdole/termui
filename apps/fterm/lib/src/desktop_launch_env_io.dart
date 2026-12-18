@@ -1,5 +1,6 @@
 import 'dart:io'
     show
+        Directory,
         File,
         FileStat,
         FileSystemException,
@@ -40,7 +41,18 @@ DesktopLaunchOverrides readPlatformLaunchOverrides(List<String> args) =>
       args: args,
       environment: Platform.environment,
       canonicalizePath: canonicalizePlatformFilePath,
+      readCurrentDirectory: readPlatformCurrentDirectory,
     );
+
+/// Returns the current working directory path on native desktop (`dart:io`)
+/// platforms, or `null` if unavailable.
+String? readPlatformCurrentDirectory() {
+  try {
+    return Directory.current.path;
+  } on FileSystemException {
+    return null;
+  }
+}
 
 /// Resolves [rawPath] against the startup working directory (expanding leading
 /// `~/` first) so relaunches from `/` (such as macOS `open -n`) keep valid file

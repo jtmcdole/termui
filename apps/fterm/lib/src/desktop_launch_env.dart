@@ -109,6 +109,18 @@ final class DesktopLaunchOverrides {
   /// Optional `--scrollback-lines` value explicitly passed on the CLI.
   final int? cliScrollbackLines;
 
+  /// Optional startup executable passed via `-e` or `--command`.
+  final String? initialCommand;
+
+  /// Arguments captured after `-e` / `--command` for [initialCommand].
+  final List<String> initialCommandArgs;
+
+  /// Caller working directory captured at launch when [initialCommand] is set.
+  final String? initialWorkingDirectory;
+
+  /// Whether `--quit-on-exit` was passed alongside `-e` / `--command`.
+  final bool quitOnExit;
+
   /// Creates an immutable set of desktop launch overrides.
   const DesktopLaunchOverrides({
     this.serverUrl,
@@ -139,6 +151,10 @@ final class DesktopLaunchOverrides {
     this.automationTokenOverride,
     this.scrollbackLines,
     this.cliScrollbackLines,
+    this.initialCommand,
+    this.initialCommandArgs = const [],
+    this.initialWorkingDirectory,
+    this.quitOnExit = false,
   });
 
   /// Effective custom PEM CA certificate path override (`--tls-ca` over
@@ -154,7 +170,8 @@ final class DesktopLaunchOverrides {
 
   /// Sanitized CLI arguments safe to forward across an auto-update relaunch
   /// (preserving canonicalized file flags and server URL while stripping raw
-  /// `--token`, `--caster-token`, and `--automation-*` flags).
+  /// `--token`, `--caster-token`, `--automation-*`, `-e` / `--command`, and
+  /// `--quit-on-exit` flags).
   List<String> get relaunchArgs => List<String>.unmodifiable(<String>[
     if (cliServerUrl case final server?) ...['--server', server],
     if (tokenFile case final tf?) ...['--token-file', tf],
@@ -172,16 +189,21 @@ final class DesktopLaunchOverrides {
 
 /// Parses optional `--server` / `--url`, `--token`, `--token-file`,
 /// `--caster-token`, `--caster-token-file`, `--iap-service-account`,
-/// `--iap-key-file`, `--gcloud-path`, and `--tls-ca` CLI flags from [args],
-/// along with `TERMUI_CAST_*` environment fallbacks in [environment].
+/// `--iap-key-file`, `--gcloud-path`, `--tls-ca`, `--scrollback-lines`,
+/// `--trace-*`, `--automation-*`, `--quit-on-exit`, and `-e` / `--command` CLI
+/// flags from [args], along with `TERMUI_CAST_*` / `FTERM_*` environment
+/// fallbacks in [environment].
 ///
-/// Unknown platform arguments (such as macOS LaunchServices flags) and any
-/// arguments following `--` are ignored. Throws [FormatException] when a
-/// recognized option flag is missing or blank where a value is required.
+/// `-e` / `--command` consumes all remaining arguments as the executable and
+/// its arguments. Unknown platform arguments (such as macOS LaunchServices
+/// flags) and any arguments following `--` are ignored. Throws
+/// [FormatException] when a recognized option flag is missing or blank where a
+/// value is required.
 DesktopLaunchOverrides parseDesktopLaunchOverrides({
   List<String> args = const [],
   Map<String, String> environment = const {},
   String Function(String path)? canonicalizePath,
+  String? Function()? readCurrentDirectory,
 }) {
   final canonicalize = canonicalizePath ?? impl.canonicalizePlatformFilePath;
   final cli = _parseCliArgs(args);
@@ -245,6 +267,19 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
     cliScrollbackLinesRaw: cli.scrollbackLines,
     environment: environment,
   );
+  final cliCommand = _resolveRequiredTextFlag(
+    present: cli.commandFlag != null,
+    raw: cli.command,
+    flag: cli.commandFlag ?? '--command',
+  );
+  if (cli.quitOnExit && cliCommand == null) {
+    throw const FormatException('--quit-on-exit requires -e or --command.');
+  }
+  final initialWorkingDirectory = cliCommand == null
+      ? null
+      : _nonEmptyTrimmed(
+          (readCurrentDirectory ?? impl.readPlatformCurrentDirectory)(),
+        );
   final automationTokenOverride = _nonEmptyTrimmed(
     environment['FTERM_AUTOMATION_TOKEN'],
   );
@@ -291,6 +326,10 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
     automationTokenOverride: automationTokenOverride,
     scrollbackLines: scrollback.effective,
     cliScrollbackLines: scrollback.cli,
+    initialCommand: cliCommand,
+    initialCommandArgs: cliCommand == null ? const [] : cli.commandArgs,
+    initialWorkingDirectory: initialWorkingDirectory,
+    quitOnExit: cli.quitOnExit,
   );
 }
 
@@ -434,13 +473,18 @@ CastLaunchConfig resolveCastLaunchConfig({
   DesktopIapProviderBuilder? iapProviderBuilder,
   String Function(String path)? secretFileReader,
   String Function(String path)? canonicalizePath,
+  String? Function()? readCurrentDirectory,
   void Function(String flag)? onCliSecretWarning,
 }) {
-  final overrides = (environment != null || canonicalizePath != null)
+  final overrides =
+      (environment != null ||
+          canonicalizePath != null ||
+          readCurrentDirectory != null)
       ? parseDesktopLaunchOverrides(
           args: args,
           environment: environment ?? const {},
           canonicalizePath: canonicalizePath,
+          readCurrentDirectory: readCurrentDirectory,
         )
       : impl.readPlatformLaunchOverrides(args);
   final warnSecret = onCliSecretWarning ?? impl.warnPlatformCliSecret;
@@ -485,6 +529,8 @@ CastLaunchConfig resolveCastLaunchConfig({
       overrides.traceExitOnComplete;
   final hasGcloudOverride = overrides.gcloudPath != null;
   final hasTlsCaOverride = overrides.tlsCaPath != null;
+  final hasCommandConfig =
+      overrides.initialCommand != null || overrides.quitOnExit;
   if (iapProvider == null &&
       iapFactory == null &&
       !hasGcloudOverride &&
@@ -492,7 +538,8 @@ CastLaunchConfig resolveCastLaunchConfig({
       relaunchArgs.isEmpty &&
       !hasTraceConfig &&
       !overrides.hasAutomationConfig &&
-      overrides.scrollbackLines == null) {
+      overrides.scrollbackLines == null &&
+      !hasCommandConfig) {
     return baseConfig;
   }
   return CastLaunchConfig(
@@ -515,6 +562,10 @@ CastLaunchConfig resolveCastLaunchConfig({
     automationPort: overrides.automationPort,
     automationTokenOverride: overrides.automationTokenOverride,
     scrollbackLines: overrides.scrollbackLines,
+    initialCommand: overrides.initialCommand,
+    initialCommandArgs: overrides.initialCommandArgs,
+    initialWorkingDirectory: overrides.initialWorkingDirectory,
+    quitOnExit: overrides.quitOnExit,
   );
 }
 
@@ -712,6 +763,10 @@ final class _ParsedCliFlags {
   final bool hasAutomationPort;
   final String? scrollbackLines;
   final bool hasScrollbackLines;
+  final String? command;
+  final String? commandFlag;
+  final List<String> commandArgs;
+  final bool quitOnExit;
 
   const _ParsedCliFlags({
     required this.serverUrl,
@@ -742,6 +797,10 @@ final class _ParsedCliFlags {
     required this.hasAutomationPort,
     required this.scrollbackLines,
     required this.hasScrollbackLines,
+    required this.command,
+    required this.commandFlag,
+    required this.commandArgs,
+    required this.quitOnExit,
   });
 }
 
@@ -759,6 +818,9 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
   String? traceSeconds;
   String? automationPort;
   String? scrollbackLines;
+  String? command;
+  String? commandFlag;
+  var commandArgs = const <String>[];
   var hasToken = false;
   var hasTokenFile = false;
   var hasCasterToken = false;
@@ -774,6 +836,7 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
   var automationAllowPty = false;
   var hasAutomationPort = false;
   var hasScrollbackLines = false;
+  var quitOnExit = false;
   for (var i = 0; i < args.length; i++) {
     final current = args[i];
     if (current == '--') break;
@@ -829,6 +892,17 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
       case '--scrollback-lines':
         scrollbackLines = readValue();
         hasScrollbackLines = true;
+      case '--quit-on-exit':
+        _rejectFlagValue(split, '--quit-on-exit', current);
+        quitOnExit = true;
+      case '-e' || '--command':
+        command = readValue();
+        commandFlag = flag;
+        final trailing = args.sublist(i + 1);
+        commandArgs = trailing.isEmpty
+            ? const <String>[]
+            : List<String>.unmodifiable(trailing);
+        i = args.length;
       case '--automation-token':
         throw const FormatException(
           '--automation-token is not supported on the command line; '
@@ -865,6 +939,10 @@ _ParsedCliFlags _parseCliArgs(List<String> args) {
     hasAutomationPort: hasAutomationPort,
     scrollbackLines: scrollbackLines,
     hasScrollbackLines: hasScrollbackLines,
+    command: command,
+    commandFlag: commandFlag,
+    commandArgs: commandArgs,
+    quitOnExit: quitOnExit,
   );
 }
 

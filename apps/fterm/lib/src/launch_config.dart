@@ -77,6 +77,20 @@ final class CastLaunchConfig {
   /// `FTERM_SCROLLBACK_LINES`, or `TERMUI_CAST_SCROLLBACK_LINES`).
   final int? scrollbackLines;
 
+  /// Optional startup executable launched in the initial local desktop tab
+  /// instead of the configured default shell (`-e` / `--command`).
+  final String? initialCommand;
+
+  /// Arguments forwarded verbatim to [initialCommand].
+  final List<String> initialCommandArgs;
+
+  /// Optional startup working directory captured when [initialCommand] is set.
+  final String? initialWorkingDirectory;
+
+  /// Whether the initial [initialCommand] pane should close on exit and quit
+  /// `fterm` when no other tabs remain (`--quit-on-exit`).
+  final bool quitOnExit;
+
   /// Creates an explicit launch configuration.
   CastLaunchConfig({
     Uri? serverUri,
@@ -98,10 +112,17 @@ final class CastLaunchConfig {
     this.automationPort,
     this.automationTokenOverride,
     this.scrollbackLines,
+    this.initialCommand,
+    List<String> initialCommandArgs = const [],
+    this.initialWorkingDirectory,
+    this.quitOnExit = false,
   }) : serverUri = serverUri ?? defaultServerUri,
        relaunchArgs = relaunchArgs.isEmpty
            ? const []
-           : List<String>.unmodifiable(relaunchArgs);
+           : List<String>.unmodifiable(relaunchArgs),
+       initialCommandArgs = initialCommandArgs.isEmpty
+           ? const []
+           : List<String>.unmodifiable(initialCommandArgs);
 
   /// Resolves an [IapTokenProvider] scoped to [targetUri] (`wss://` only),
   /// minting an audience-matched token for endpoints such as `/v1/caster`.
