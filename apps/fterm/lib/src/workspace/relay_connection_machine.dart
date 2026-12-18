@@ -141,7 +141,8 @@ final class RelayConnectionMachine {
   /// notifying the `onAuthFailed` callback.
   void markAuthFailed(String message) => _dispatch(.authFailed, message);
 
-  /// Transitions to [ClientConnectionState.unconnected].
+  /// Transitions to [ClientConnectionState.unconnected] and clears
+  /// [authErrorMessage].
   void markUnconnected() => _dispatch(.unconnected);
 
   /// Marks web workspace resume reconciliation as completed.
@@ -172,6 +173,7 @@ final class RelayConnectionMachine {
 
   void _enterUnconnected() {
     _connectionState = ClientConnectionState.unconnected;
+    _authErrorMessage = null;
   }
 
   void _enterConnecting() {

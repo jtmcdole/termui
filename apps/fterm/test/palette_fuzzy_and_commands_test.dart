@@ -1610,5 +1610,73 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       final queryMatches = queryPaletteCommands(ctx, 'new remote');
       expect(queryMatches.first.id, equals('workspace.new_remote_shell'));
     });
+
+    test('surfaces relay.disconnect and relay.forget dynamically based on connection and saved credentials', () async {
+      final storage = _MemStorage();
+      final ws = _createWorkspace(storage: storage);
+      addTearDown(ws.dispose);
+      final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
+
+      // Fresh unconnected workspace with no saved credentials hides both items.
+      final initialIds = {
+        for (final item in buildPaletteCommands(ctx)) item.id,
+      };
+      expect(initialIds, isNot(contains('relay.disconnect')));
+      expect(initialIds, isNot(contains('relay.forget')));
+
+      // Hydrate saved credentials + active reconnecting state.
+      saveStoredRelayCredentials(
+        storage,
+        const RelayCredentials(
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          clientToken: 'saved-tok',
+        ),
+      );
+      final connectedWs = _createWorkspace(storage: storage);
+      addTearDown(connectedWs.dispose);
+      clientConnectFailedEvent.post(connectedWs.repository.bus, true);
+      final connectedCtx = PaletteContext(
+        workspace: connectedWs,
+        isWeb: false,
+        platform: .linux,
+      );
+
+      final activeCmds = buildPaletteCommands(connectedCtx);
+      final disconnectItem = _byId(activeCmds, 'relay.disconnect');
+      final forgetItem = _byId(activeCmds, 'relay.forget');
+      expect(disconnectItem.title, equals('Disconnect from Relay'));
+      expect(disconnectItem.subtitle, equals('ws://127.0.0.1:8420/v1/client'));
+      expect(forgetItem.title, equals('Disconnect & Forget Relay'));
+      expect(forgetItem.subtitle, equals('ws://127.0.0.1:8420/v1/client'));
+
+      // Executing relay.disconnect stops reconnecting while keeping Forget Saved Relay.
+      await disconnectItem.onExecute!();
+      expect(
+        connectedWs.connectionState,
+        equals(ClientConnectionState.unconnected),
+      );
+      expect(connectedWs.hasSavedRelayCredentials, isTrue);
+
+      final afterDisconnectCmds = buildPaletteCommands(connectedCtx);
+      expect(
+        afterDisconnectCmds.map((i) => i.id),
+        isNot(contains('relay.disconnect')),
+      );
+      final forgetSavedItem = _byId(afterDisconnectCmds, 'relay.forget');
+      expect(forgetSavedItem.title, equals('Forget Saved Relay'));
+
+      // Executing relay.forget clears stored credentials and hides the command.
+      await forgetSavedItem.onExecute!();
+      expect(connectedWs.hasSavedRelayCredentials, isFalse);
+      expect(
+        loadStoredRelayCredentials(storage),
+        equals(RelayCredentials.empty),
+      );
+      final afterForgetIds = {
+        for (final item in buildPaletteCommands(connectedCtx)) item.id,
+      };
+      expect(afterForgetIds, isNot(contains('relay.disconnect')));
+      expect(afterForgetIds, isNot(contains('relay.forget')));
+    });
   });
 }

@@ -106,7 +106,8 @@ String? _nonEmptyPath(String? raw) {
 /// staging files. On POSIX systems, applies mode `0700` on directory creation
 /// and `0600` on temp file creation; on Windows, restricts directory ACLs to
 /// the current user once on directory creation.
-final class FileSettingsStorage implements BatchSettingsStorage {
+final class FileSettingsStorage
+    implements BatchSettingsStorage, RemovableSettingsStorage {
   static const JsonEncoder _prettyEncoder = JsonEncoder.withIndent('  ');
   static int _tempCounter = 0;
 
@@ -165,6 +166,16 @@ final class FileSettingsStorage implements BatchSettingsStorage {
     if (filtered.isEmpty) return;
     final current = _ensureEntriesLoaded();
     current.addAll(filtered);
+    _pendingPayload = '${_prettyEncoder.convert(current)}\n';
+    _activeWrite ??= Zone.root.run(_drainWrites);
+  }
+
+  @override
+  void removeItem(String key) {
+    if (key == ftermWebWorkspaceResumeStorageKey) return;
+    final current = _ensureEntriesLoaded();
+    if (!current.containsKey(key)) return;
+    current.remove(key);
     _pendingPayload = '${_prettyEncoder.convert(current)}\n';
     _activeWrite ??= Zone.root.run(_drainWrites);
   }
