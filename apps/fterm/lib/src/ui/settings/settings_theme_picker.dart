@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart'
@@ -40,6 +41,30 @@ Future<({String filename, Uint8List bytes})> readBoundedThemeImportFile(
   return (filename: file.name, bytes: bytes);
 }
 
+/// Counterpart light/dark pairing metadata rendered inside the fixed-height
+/// header bar of [SettingsThemeSpecimenPreview].
+final class SettingsThemePairing {
+  /// Opposite brightness slot that [counterpart] applies to.
+  final tui.TerminalBrightness targetSlot;
+
+  /// Counterpart catalog entry (opposite brightness of the edited slot).
+  final ThemeCatalogEntry counterpart;
+
+  /// Whether [targetSlot] is already assigned to [counterpart].
+  final bool isPaired;
+
+  /// Assigns [counterpart] to [targetSlot].
+  final VoidCallback onApply;
+
+  /// Creates a [SettingsThemePairing] descriptor.
+  const SettingsThemePairing({
+    required this.targetSlot,
+    required this.counterpart,
+    required this.isPaired,
+    required this.onApply,
+  });
+}
+
 /// Compact live ANSI specimen preview card rendered directly from a resolved
 /// [tui.TerminalColorTheme] (foreground, background, cursor, selection, and
 /// ANSI slots `0..15`).
@@ -53,13 +78,151 @@ final class SettingsThemeSpecimenPreview extends StatelessWidget {
   /// Whether the user has configured an explicit cursor color override.
   final bool hasCustomCursorColor;
 
+  /// Optional light/dark counterpart pairing action or confirmed status
+  /// rendered inside the fixed-height header bar.
+  final SettingsThemePairing? pairing;
+
   /// Creates a [SettingsThemeSpecimenPreview].
   const SettingsThemeSpecimenPreview({
     super.key,
     required this.theme,
     required this.palette,
     this.hasCustomCursorColor = false,
+    this.pairing,
   });
+
+  Widget _buildHeaderBar(BuildContext context) {
+    final polarityLabel = theme.brightness == tui.TerminalBrightness.dark
+        ? 'Dark'
+        : 'Light';
+    final scaledChipFontSize = MediaQuery.textScalerOf(context).scale(10.5);
+    final minHeaderHeight = math.max(30.0, scaledChipFontSize * 1.4 + 13.0);
+    final leftTitle = Row(
+      children: [
+        Flexible(
+          child: Text(
+            theme.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: palette.foreground,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          polarityLabel,
+          style: TextStyle(fontSize: 10.5, color: palette.muted),
+        ),
+      ],
+    );
+    final trailing = _buildPairingControl();
+
+    return Container(
+      key: const ValueKey('settings-theme-specimen-header'),
+      constraints: BoxConstraints(minHeight: minHeaderHeight),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+      decoration: BoxDecoration(
+        color: palette.surfaceAlt,
+        border: Border(bottom: BorderSide(color: palette.border)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final maxActionWidth = math.max(0.0, constraints.maxWidth * 0.58);
+          return Row(
+            children: [
+              Expanded(child: leftTitle),
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxActionWidth),
+                  child: trailing,
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget? _buildPairingControl() {
+    final pairing = this.pairing;
+    if (pairing == null) return null;
+    final slotWord = pairing.targetSlot == tui.TerminalBrightness.light
+        ? 'Light'
+        : 'Dark';
+    if (pairing.isPaired) {
+      return Tooltip(
+        message: '$slotWord Theme is set to ${pairing.counterpart.name}',
+        child: Container(
+          key: const ValueKey('settings-theme-pair-status'),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          child: Row(
+            mainAxisSize: .min,
+            children: [
+              Icon(Icons.check, size: 12, color: palette.muted),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  'Paired: ${pairing.counterpart.name}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 10.5, color: palette.muted),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Tooltip(
+      message: 'Set $slotWord Theme to ${pairing.counterpart.name}',
+      child: Semantics(
+        button: true,
+        enabled: true,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            key: const ValueKey('settings-theme-pair-chip'),
+            borderRadius: BorderRadius.circular(4),
+            onTap: pairing.onApply,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: palette.accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: palette.accent.withValues(alpha: 0.55),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: .min,
+                children: [
+                  Icon(Icons.contrast, size: 12, color: palette.foreground),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      'Pair $slotWord: ${pairing.counterpart.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: palette.foreground,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -79,9 +242,12 @@ final class SettingsThemeSpecimenPreview extends StatelessWidget {
 
     return Container(
       key: const ValueKey('settings-theme-specimen-preview'),
-      padding: const EdgeInsets.all(10),
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: bg,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      foregroundDecoration: BoxDecoration(
         borderRadius: BorderRadius.circular(5),
         border: Border.all(color: palette.border),
       ),
@@ -89,82 +255,103 @@ final class SettingsThemeSpecimenPreview extends StatelessWidget {
         mainAxisSize: .min,
         crossAxisAlignment: .stretch,
         children: [
-          RichText(
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            text: TextSpan(
-              style: monoStyle.copyWith(color: fg),
+          _buildHeaderBar(context),
+          Padding(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              mainAxisSize: .min,
+              crossAxisAlignment: .stretch,
               children: [
-                TextSpan(
-                  text: 'fterm',
-                  style: TextStyle(color: Color(theme.ansi[2].argb)),
-                ),
-                const TextSpan(text: ' '),
-                TextSpan(
-                  text: '~/termui',
-                  style: TextStyle(color: Color(theme.ansi[6].argb)),
-                ),
-                const TextSpan(text: ' '),
-                TextSpan(
-                  text: '(main)',
-                  style: TextStyle(color: Color(theme.ansi[5].argb)),
-                ),
-                const TextSpan(text: r' $ git status '),
-                WidgetSpan(
-                  alignment: PlaceholderAlignment.middle,
-                  child: Container(
-                    key: const ValueKey('settings-theme-specimen-cursor'),
-                    width: 7,
-                    height: 13,
-                    color: cursorBg,
-                    alignment: Alignment.center,
-                    child: Text(
-                      'a',
-                      style: monoStyle.copyWith(color: cursorFg, fontSize: 10),
-                    ),
+                RichText(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  text: TextSpan(
+                    style: monoStyle.copyWith(color: fg),
+                    children: [
+                      TextSpan(
+                        text: 'fterm',
+                        style: TextStyle(color: Color(theme.ansi[2].argb)),
+                      ),
+                      const TextSpan(text: ' '),
+                      TextSpan(
+                        text: '~/termui',
+                        style: TextStyle(color: Color(theme.ansi[6].argb)),
+                      ),
+                      const TextSpan(text: ' '),
+                      TextSpan(
+                        text: '(main)',
+                        style: TextStyle(color: Color(theme.ansi[5].argb)),
+                      ),
+                      const TextSpan(text: r' $ git status '),
+                      WidgetSpan(
+                        alignment: PlaceholderAlignment.middle,
+                        child: Container(
+                          key: const ValueKey('settings-theme-specimen-cursor'),
+                          width: 7,
+                          height: 13,
+                          color: cursorBg,
+                          alignment: Alignment.center,
+                          child: Text(
+                            'a',
+                            style: monoStyle.copyWith(
+                              color: cursorFg,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
+                ),
+                const SizedBox(height: 3),
+                RichText(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  text: TextSpan(
+                    style: monoStyle.copyWith(color: fg),
+                    children: [
+                      TextSpan(
+                        text: '+77 themes ',
+                        style: TextStyle(color: Color(theme.ansi[2].argb)),
+                      ),
+                      TextSpan(
+                        text: '-1 legacy ',
+                        style: TextStyle(color: Color(theme.ansi[1].argb)),
+                      ),
+                      TextSpan(
+                        text: ' warn ',
+                        style: TextStyle(color: Color(theme.ansi[3].argb)),
+                      ),
+                      TextSpan(
+                        text: ' selected ',
+                        style: TextStyle(backgroundColor: selBg, color: selFg),
+                      ),
+                      const TextSpan(text: ' '),
+                      TextSpan(
+                        text: 'docs',
+                        style: TextStyle(
+                          color: Color(theme.ansi[4].argb),
+                          decoration: TextDecoration.underline,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                _AnsiPaletteStrip(
+                  ansi: theme.ansi,
+                  start: 0,
+                  border: palette.border,
+                ),
+                const SizedBox(height: 3),
+                _AnsiPaletteStrip(
+                  ansi: theme.ansi,
+                  start: 8,
+                  border: palette.border,
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 3),
-          RichText(
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            text: TextSpan(
-              style: monoStyle.copyWith(color: fg),
-              children: [
-                TextSpan(
-                  text: '+77 themes ',
-                  style: TextStyle(color: Color(theme.ansi[2].argb)),
-                ),
-                TextSpan(
-                  text: '-1 legacy ',
-                  style: TextStyle(color: Color(theme.ansi[1].argb)),
-                ),
-                TextSpan(
-                  text: ' warn ',
-                  style: TextStyle(color: Color(theme.ansi[3].argb)),
-                ),
-                TextSpan(
-                  text: ' selected ',
-                  style: TextStyle(backgroundColor: selBg, color: selFg),
-                ),
-                const TextSpan(text: ' '),
-                TextSpan(
-                  text: 'docs',
-                  style: TextStyle(
-                    color: Color(theme.ansi[4].argb),
-                    decoration: TextDecoration.underline,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          _AnsiPaletteStrip(ansi: theme.ansi, start: 0, border: palette.border),
-          const SizedBox(height: 3),
-          _AnsiPaletteStrip(ansi: theme.ansi, start: 8, border: palette.border),
         ],
       ),
     );

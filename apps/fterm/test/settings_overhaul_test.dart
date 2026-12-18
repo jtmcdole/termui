@@ -1064,8 +1064,33 @@ void main() {
         await ws.themeCatalog.ensureLoaded();
         await tester.pumpAndSettle();
 
-        // Specimen preview renders with reverse-video cursor on termui_dark.
+        // Specimen preview renders with fixed header bar, theme title + polarity,
+        // paired status for default TermUI Dark/Light pair, and reverse-video cursor.
         expect(_k('settings-theme-specimen-preview'), findsOneWidget);
+        expect(_k('settings-theme-specimen-header'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: _k('settings-theme-specimen-header'),
+            matching: find.text('TermUI Dark'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: _k('settings-theme-specimen-header'),
+            matching: find.text('Dark'),
+          ),
+          findsOneWidget,
+        );
+        expect(_k('settings-theme-pair-status'), findsOneWidget);
+        expect(find.text('Paired: TermUI Light'), findsOneWidget);
+        expect(_k('settings-theme-pair-chip'), findsNothing);
+        final initialSpecimenHeight = tester
+            .getSize(_k('settings-theme-specimen-preview'))
+            .height;
+        final initialSearchTop = tester
+            .getTopLeft(_k('settings-theme-search-field'))
+            .dy;
         final cursorBox = tester.widget<Container>(
           _k('settings-theme-specimen-cursor'),
         );
@@ -1082,7 +1107,8 @@ void main() {
         // OKLab visual group headers render by default.
         expect(_k('settings-theme-group-neutral'), findsOneWidget);
 
-        // Search and select TokyoNight Storm into the dark slot; pairing chip appears.
+        // Search and select TokyoNight Storm into the dark slot; pairing chip
+        // appears inside the fixed specimen header with zero layout shift.
         await tester.enterText(_k('settings-theme-search-field'), 'tokyonight');
         await tester.pump();
         await tester.tap(_k('settings-theme-row-iterm2:tokyonight_storm'));
@@ -1096,8 +1122,37 @@ void main() {
           equals('termui_light'),
         );
         expect(_k('settings-theme-pair-chip'), findsOneWidget);
+        expect(find.text('Pair Light: TokyoNight Day'), findsOneWidget);
+        expect(_k('settings-theme-pair-status'), findsNothing);
+        final semantics = tester.ensureSemantics();
+        try {
+          expect(
+            tester.getSemantics(_k('settings-theme-pair-chip')),
+            matchesSemantics(
+              label: 'Pair Light: TokyoNight Day',
+              tooltip: 'Set Light Theme to TokyoNight Day',
+              isButton: true,
+              isEnabled: true,
+              hasEnabledState: true,
+              isFocusable: true,
+              hasFocusAction: true,
+              hasTapAction: true,
+            ),
+          );
+        } finally {
+          semantics.dispose();
+        }
+        expect(
+          tester.getSize(_k('settings-theme-specimen-preview')).height,
+          equals(initialSpecimenHeight),
+        );
+        expect(
+          tester.getTopLeft(_k('settings-theme-search-field')).dy,
+          equals(initialSearchTop),
+        );
 
-        // One-click pairing chip assigns TokyoNight Day to light slot and hides chip.
+        // One-click pairing chip assigns TokyoNight Day to light slot and
+        // transitions in-place to a paired badge with zero layout shift.
         await tester.tap(_k('settings-theme-pair-chip'));
         await tester.pumpAndSettle();
         expect(
@@ -1105,8 +1160,19 @@ void main() {
           equals('iterm2:tokyonight_day'),
         );
         expect(_k('settings-theme-pair-chip'), findsNothing);
+        expect(_k('settings-theme-pair-status'), findsOneWidget);
+        expect(find.text('Paired: TokyoNight Day'), findsOneWidget);
+        expect(
+          tester.getSize(_k('settings-theme-specimen-preview')).height,
+          equals(initialSpecimenHeight),
+        );
+        expect(
+          tester.getTopLeft(_k('settings-theme-search-field')).dy,
+          equals(initialSearchTop),
+        );
 
-        // Selecting an unlinked dark-only theme updates dark slot and leaves light slot intact.
+        // Selecting an unlinked dark-only theme clears pairing controls while
+        // keeping the specimen header height and picker position unchanged.
         await tester.enterText(_k('settings-theme-search-field'), 'vesper');
         await tester.pump();
         await tester.tap(_k('settings-theme-row-iterm2:vesper'));
@@ -1120,6 +1186,15 @@ void main() {
           equals('iterm2:tokyonight_day'),
         );
         expect(_k('settings-theme-pair-chip'), findsNothing);
+        expect(_k('settings-theme-pair-status'), findsNothing);
+        expect(
+          tester.getSize(_k('settings-theme-specimen-preview')).height,
+          equals(initialSpecimenHeight),
+        );
+        expect(
+          tester.getTopLeft(_k('settings-theme-search-field')).dy,
+          equals(initialSearchTop),
+        );
 
         // Sort mode pills persist to preferences.
         await tester.tap(_k('settings-theme-sort-similar'));
@@ -1157,15 +1232,94 @@ void main() {
           (lightCursorBox.child! as Text).style?.color,
           equals(const Color(0xFFE1E2E7)),
         );
-        // Counterpart chip now offers Set Dark Theme to TokyoNight Storm.
+        // Header shows Light polarity and counterpart chip offers Pair Dark.
+        expect(
+          find.descendant(
+            of: _k('settings-theme-specimen-header'),
+            matching: find.text('TokyoNight Day'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: _k('settings-theme-specimen-header'),
+            matching: find.text('Light'),
+          ),
+          findsOneWidget,
+        );
         expect(_k('settings-theme-pair-chip'), findsOneWidget);
-        expect(find.text('Set Dark Theme to TokyoNight Storm'), findsOneWidget);
+        expect(find.text('Pair Dark: TokyoNight Storm'), findsOneWidget);
+        expect(
+          find.byTooltip('Set Dark Theme to TokyoNight Storm'),
+          findsOneWidget,
+        );
 
         await tester.binding.setSurfaceSize(const Size(520, 480));
         await tester.pumpAndSettle();
         expect(_k('settings-theme-specimen-preview'), findsOneWidget);
         expect(_k('settings-theme-pair-chip'), findsOneWidget);
         expect(tester.takeException(), isNull);
+
+        // 2.0x text scaling expands the specimen header above 30px so chip and
+        // title text never clip, while staying overflow-free.
+        tester.platformDispatcher.textScaleFactorTestValue = 2.0;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await tester.pumpAndSettle();
+        final scaledHeaderSize = tester.getSize(
+          _k('settings-theme-specimen-header'),
+        );
+        final scaledChipSize = tester.getSize(_k('settings-theme-pair-chip'));
+        expect(scaledHeaderSize.height, greaterThan(30));
+        expect(scaledChipSize.height, lessThan(scaledHeaderSize.height));
+        expect(tester.takeException(), isNull);
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+        await tester.pumpAndSettle();
+
+        // Tapping Pair Dark applies TokyoNight Storm to dark slot and flips to
+        // a paired badge in-place.
+        await tester.tap(_k('settings-theme-pair-chip'));
+        await tester.pumpAndSettle();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('iterm2:tokyonight_storm'),
+        );
+        expect(_k('settings-theme-pair-chip'), findsNothing);
+        expect(_k('settings-theme-pair-status'), findsOneWidget);
+        expect(find.text('Paired: TokyoNight Storm'), findsOneWidget);
+        expect(
+          find.byTooltip('Dark Theme is set to TokyoNight Storm'),
+          findsOneWidget,
+        );
+
+        // Switching to explicit Light or Dark mode hides pairing controls since
+        // only System mode uses both dark/light slots.
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            appearanceMode: ThemeAppearanceMode.light,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(_k('settings-theme-specimen-header'), findsOneWidget);
+        expect(_k('settings-theme-pair-chip'), findsNothing);
+        expect(_k('settings-theme-pair-status'), findsNothing);
+
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            appearanceMode: ThemeAppearanceMode.dark,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(_k('settings-theme-specimen-header'), findsOneWidget);
+        expect(_k('settings-theme-pair-chip'), findsNothing);
+        expect(_k('settings-theme-pair-status'), findsNothing);
+
+        // Return to System mode (editing Light slot) to verify cross-polarity guard.
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            appearanceMode: ThemeAppearanceMode.system,
+          ),
+        );
+        await tester.pumpAndSettle();
 
         // Cross-polarity selection (putting a dark theme into Light slot) must
         // NOT offer to overwrite the Dark slot with a light counterpart.
@@ -1176,6 +1330,7 @@ void main() {
         await tester.tap(_k('settings-theme-row-iterm2:tokyonight_storm'));
         await tester.pumpAndSettle();
         expect(_k('settings-theme-pair-chip'), findsNothing);
+        expect(_k('settings-theme-pair-status'), findsNothing);
 
         await _disposeWs(tester, ws);
       },

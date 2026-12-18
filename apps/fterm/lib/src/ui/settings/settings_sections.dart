@@ -843,7 +843,7 @@ final class _ThemesAppearancePanelState extends State<_ThemesAppearancePanel> {
     );
   }
 
-  ThemeCatalogEntry? _resolvePairingSuggestion({
+  SettingsThemePairing? _resolvePairing({
     required ThemeCatalogEntry? selectedEntry,
     required tui.TerminalBrightness editingSlot,
     required String darkThemeId,
@@ -858,11 +858,22 @@ final class _ThemesAppearancePanelState extends State<_ThemesAppearancePanel> {
     if (counterpart == null || counterpart.brightness == editingSlot) {
       return null;
     }
-    final oppositeSlotId = editingSlot == tui.TerminalBrightness.dark
+    final targetSlot = editingSlot == tui.TerminalBrightness.dark
+        ? tui.TerminalBrightness.light
+        : tui.TerminalBrightness.dark;
+    final oppositeSlotId = targetSlot == tui.TerminalBrightness.light
         ? canonicalizeThemeId(lightThemeId)
         : canonicalizeThemeId(darkThemeId);
-    if (counterpart.id == oppositeSlotId) return null;
-    return counterpart;
+    return SettingsThemePairing(
+      targetSlot: targetSlot,
+      counterpart: counterpart,
+      isPaired: counterpart.id == oppositeSlotId,
+      onApply: () => widget.workspace.selectThemeForSlot(
+        slot: targetSlot,
+        themeId: counterpart.id,
+        theme: counterpart.theme,
+      ),
+    );
   }
 
   tui.TerminalColorTheme _resolveSpecimenTheme({
@@ -899,12 +910,14 @@ final class _ThemesAppearancePanelState extends State<_ThemesAppearancePanel> {
           ? canonicalizeThemeId(settings.darkThemeId)
           : canonicalizeThemeId(settings.lightThemeId);
       final selectedEntry = ws.themeCatalog.byId(selectedSlotId);
-      final pairSuggestion = _resolvePairingSuggestion(
-        selectedEntry: selectedEntry,
-        editingSlot: editingSlot,
-        darkThemeId: settings.darkThemeId,
-        lightThemeId: settings.lightThemeId,
-      );
+      final pairing = mode == ThemeAppearanceMode.system
+          ? _resolvePairing(
+              selectedEntry: selectedEntry,
+              editingSlot: editingSlot,
+              darkThemeId: settings.darkThemeId,
+              lightThemeId: settings.lightThemeId,
+            )
+          : null;
       final specimenTheme = _resolveSpecimenTheme(
         mode: mode,
         editingSlot: editingSlot,
@@ -925,6 +938,7 @@ final class _ThemesAppearancePanelState extends State<_ThemesAppearancePanel> {
                 palette: palette,
                 hasCustomCursorColor:
                     settings.customOverrides.cursorColor != null,
+                pairing: pairing,
               ),
             if (filter.showItem('themes-appearance-mode'))
               _renderSettingRow(
@@ -940,12 +954,6 @@ final class _ThemesAppearancePanelState extends State<_ThemesAppearancePanel> {
                 platformBrightness: ws.platformBrightness,
                 darkLabel: _themeDisplayName(settings.darkThemeId),
                 lightLabel: _themeDisplayName(settings.lightThemeId),
-              ),
-            if (filter.showItem('themes-preset') && pairSuggestion != null)
-              _buildPairingChip(
-                palette: palette,
-                editingSlot: editingSlot,
-                counterpart: pairSuggestion,
               ),
             if (filter.showItem('themes-preset'))
               SettingsThemePicker(
@@ -1073,44 +1081,6 @@ final class _ThemesAppearancePanelState extends State<_ThemesAppearancePanel> {
       ),
     ),
   );
-
-  Widget _buildPairingChip({
-    required FtermOverlayPalette palette,
-    required tui.TerminalBrightness editingSlot,
-    required ThemeCatalogEntry counterpart,
-  }) {
-    final targetSlot = editingSlot == tui.TerminalBrightness.dark
-        ? tui.TerminalBrightness.light
-        : tui.TerminalBrightness.dark;
-    final slotWord = targetSlot == tui.TerminalBrightness.light
-        ? 'Light'
-        : 'Dark';
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: OutlinedButton(
-        key: const ValueKey('settings-theme-pair-chip'),
-        onPressed: () => widget.workspace.selectThemeForSlot(
-          slot: targetSlot,
-          themeId: counterpart.id,
-          theme: counterpart.theme,
-        ),
-        child: Row(
-          mainAxisSize: .min,
-          children: [
-            const Icon(Icons.contrast, size: 14),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                'Set $slotWord Theme to ${counterpart.name}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 /// Builds the **Typography** section (live font specimen preview, font size,
