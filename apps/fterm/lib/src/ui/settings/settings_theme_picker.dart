@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart'
     show XFile, XTypeGroup, openFile;
+import 'package:flutter/services.dart'
+    show HardwareKeyboard, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
 import 'package:termui/termui.dart' as tui;
 
@@ -451,7 +453,13 @@ final class SettingsThemePicker extends StatefulWidget {
 }
 
 final class _SettingsThemePickerState extends State<SettingsThemePicker> {
+  static const double _maxListHeight = 260.0;
+  static const int _pageStepEntries = 8;
+
   late final TextEditingController _searchCtrl;
+  late final FocusNode _searchFocusNode;
+  late final FocusNode _listFocusNode;
+  late final ScrollController _listScrollCtrl;
   late Listenable _mergedListenable;
 
   String _query = '';
@@ -460,6 +468,13 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
   ({String message, bool isError})? _statusNotice;
   bool _importing = false;
   final Set<String> _deletingIds = <String>{};
+
+  // Keeps Similar-sort order anchored while arrow-scanning through entries so
+  // stepping down does not re-sort the newly selected item back to index 0.
+  ThemeOklabSignature? _similarSortAnchorOklab;
+  String? _lastKeyboardSelectedId;
+  double _lastHeaderHeight = 24.0;
+  double _lastRowHeight = 30.0;
 
   // Memoization cache for filtered/sorted row list.
   List<ThemeCatalogEntry>? _cachedSourceEntries;
@@ -474,6 +489,18 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
   void initState() {
     super.initState();
     _searchCtrl = TextEditingController();
+    _searchFocusNode = FocusNode(
+      debugLabel: 'settings-theme-search',
+      onKeyEvent: (_, event) =>
+          _handleNavigationKeyEvent(event, allowHomeEnd: false),
+    );
+    _listFocusNode = FocusNode(
+      debugLabel: 'settings-theme-list',
+      onKeyEvent: (_, event) =>
+          _handleNavigationKeyEvent(event, allowHomeEnd: true),
+    );
+    _listFocusNode.addListener(_onListFocusChanged);
+    _listScrollCtrl = ScrollController();
     _mergedListenable = Listenable.merge([
       widget.workspace,
       widget.workspace.themeCatalog,
@@ -490,9 +517,29 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
         widget.workspace.themeCatalog,
       ]);
       _cachedSourceEntries = null;
+      _similarSortAnchorOklab = null;
+      _lastKeyboardSelectedId = null;
       _deletingIds.clear();
       _scheduleEnsureLoaded();
+    } else if (oldWidget.selectedThemeId != widget.selectedThemeId) {
+      if (canonicalizeThemeId(widget.selectedThemeId) !=
+          _lastKeyboardSelectedId) {
+        _clearKeyboardAnchor();
+      }
+    } else if (oldWidget.referenceTheme != widget.referenceTheme) {
+      _clearKeyboardAnchor();
     }
+  }
+
+  void _onListFocusChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _clearKeyboardAnchor() {
+    _similarSortAnchorOklab = null;
+    _lastKeyboardSelectedId = null;
   }
 
   void _scheduleEnsureLoaded() {
@@ -505,8 +552,129 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
 
   @override
   void dispose() {
+    _listFocusNode.removeListener(_onListFocusChanged);
+    _listFocusNode.dispose();
+    _searchFocusNode.dispose();
+    _listScrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  KeyEventResult _handleNavigationKeyEvent(
+    KeyEvent event, {
+    required bool allowHomeEnd,
+  }) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return .ignored;
+    }
+    final kb = HardwareKeyboard.instance;
+    if (kb.isControlPressed ||
+        kb.isAltPressed ||
+        kb.isMetaPressed ||
+        kb.isShiftPressed) {
+      return .ignored;
+    }
+    if (!allowHomeEnd &&
+        _searchCtrl.value.isComposingRangeValid &&
+        !_searchCtrl.value.composing.isCollapsed) {
+      return .ignored;
+    }
+    return switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowDown => _stepSelection(1),
+      LogicalKeyboardKey.arrowUp => _stepSelection(-1),
+      LogicalKeyboardKey.pageDown => _stepSelection(_pageStepEntries),
+      LogicalKeyboardKey.pageUp => _stepSelection(-_pageStepEntries),
+      LogicalKeyboardKey.home when allowHomeEnd => _jumpToBoundary(
+        toEnd: false,
+      ),
+      LogicalKeyboardKey.end when allowHomeEnd => _jumpToBoundary(toEnd: true),
+      _ => .ignored,
+    };
+  }
+
+  List<({int rowIndex, ThemeCatalogEntry entry})> _visibleEntryRows() => [
+    for (var i = 0; i < _cachedRows.length; i++)
+      if (_cachedRows[i] case _ThemePickerEntryRow(:final entry))
+        (rowIndex: i, entry: entry),
+  ];
+
+  KeyEventResult _stepSelection(int delta) {
+    final entries = _visibleEntryRows();
+    if (entries.isEmpty) return .handled;
+    final canonicalSelected = canonicalizeThemeId(widget.selectedThemeId);
+    final currentIdx = entries.indexWhere(
+      (item) => item.entry.id == canonicalSelected,
+    );
+    final nextIdx = currentIdx < 0
+        ? (delta >= 0 ? 0 : entries.length - 1)
+        : (currentIdx + delta).clamp(0, entries.length - 1);
+    _selectEntryFromKeyboard(entries[nextIdx]);
+    return .handled;
+  }
+
+  KeyEventResult _jumpToBoundary({required bool toEnd}) {
+    final entries = _visibleEntryRows();
+    if (entries.isEmpty) return .handled;
+    _selectEntryFromKeyboard(toEnd ? entries.last : entries.first);
+    return .handled;
+  }
+
+  void _selectEntryFromKeyboard(
+    ({int rowIndex, ThemeCatalogEntry entry}) target,
+  ) {
+    if (widget.workspace.preferences.themeSortMode == ThemeSortMode.similar) {
+      _similarSortAnchorOklab ??= _cachedReferenceOklab;
+    }
+    _lastKeyboardSelectedId = target.entry.id;
+    _scrollRowIntoView(target.rowIndex);
+    widget.onSelectEntry(target.entry);
+  }
+
+  void _scrollListToTop() {
+    if (_listScrollCtrl.hasClients) {
+      _listScrollCtrl.jumpTo(0);
+    }
+  }
+
+  void _handleTapEntry(ThemeCatalogEntry entry) {
+    _clearKeyboardAnchor();
+    _listFocusNode.requestFocus();
+    if (widget.workspace.preferences.themeSortMode == ThemeSortMode.similar) {
+      _scrollListToTop();
+    }
+    widget.onSelectEntry(entry);
+  }
+
+  void _scrollRowIntoView(int rowIndex) {
+    if (!_listScrollCtrl.hasClients ||
+        rowIndex < 0 ||
+        rowIndex >= _cachedRows.length) {
+      return;
+    }
+    var top = 0.0;
+    for (var i = 0; i < rowIndex; i++) {
+      top += _cachedRows[i] is _ThemePickerGroupHeader
+          ? _lastHeaderHeight
+          : _lastRowHeight;
+    }
+    final bottom = top + _lastRowHeight;
+    final revealTop =
+        rowIndex > 0 && _cachedRows[rowIndex - 1] is _ThemePickerGroupHeader
+        ? top - _lastHeaderHeight
+        : top;
+    final position = _listScrollCtrl.position;
+    if (revealTop < position.pixels) {
+      _listScrollCtrl.jumpTo(
+        revealTop.clamp(position.minScrollExtent, position.maxScrollExtent),
+      );
+    } else if (bottom > position.pixels + position.viewportDimension) {
+      _listScrollCtrl.jumpTo(
+        (bottom - position.viewportDimension).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
+      );
+    }
   }
 
   List<_ThemePickerRowItem> _resolveRows(
@@ -638,6 +806,7 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
         });
         return;
       }
+      _clearKeyboardAnchor();
       widget.onSelectEntry(imported.first);
       setState(() {
         _statusNotice = (
@@ -684,6 +853,9 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
       if (!mounted || !identical(widget.workspace.themeCatalog, catalog)) {
         return;
       }
+      if (deleted) {
+        _clearKeyboardAnchor();
+      }
       setState(() {
         _statusNotice = deleted
             ? (message: 'Deleted "${entry.name}".', isError: false)
@@ -729,9 +901,10 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
         final sortMode = widget.workspace.preferences.themeSortMode;
         final canonicalSelected = canonicalizeThemeId(widget.selectedThemeId);
         final activeOklab = sortMode == ThemeSortMode.similar
-            ? ThemeOklabSignature.fromTheme(
-                _resolveReferenceTheme(catalog, canonicalSelected),
-              )
+            ? (_similarSortAnchorOklab ??
+                  ThemeOklabSignature.fromTheme(
+                    _resolveReferenceTheme(catalog, canonicalSelected),
+                  ))
             : null;
         final rows = _resolveRows(catalog.entries, sortMode, activeOklab);
         final isMissing = widget.workspace.isPersistedThemeMissing(
@@ -750,7 +923,7 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
             const SizedBox(height: 8),
             _buildFilterAndSortRow(palette, sortMode),
             const SizedBox(height: 8),
-            _buildThemeList(palette, catalog, rows, canonicalSelected),
+            _buildThemeList(context, palette, catalog, rows, canonicalSelected),
             const SizedBox(height: 8),
             _buildFooterActions(palette),
             if (_statusNotice case final notice?) ...[
@@ -793,6 +966,7 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
     child: TextField(
       key: const ValueKey('settings-theme-search-field'),
       controller: _searchCtrl,
+      focusNode: _searchFocusNode,
       style: TextStyle(fontSize: 12, color: palette.foreground),
       decoration: InputDecoration(
         isDense: true,
@@ -807,6 +981,7 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
                 padding: EdgeInsets.zero,
                 onPressed: () {
                   _searchCtrl.clear();
+                  _clearKeyboardAnchor();
                   setState(() => _query = '');
                 },
               ),
@@ -826,7 +1001,10 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
           borderSide: BorderSide(color: palette.accent),
         ),
       ),
-      onChanged: (value) => setState(() => _query = value),
+      onChanged: (value) {
+        _clearKeyboardAnchor();
+        setState(() => _query = value);
+      },
     ),
   );
 
@@ -843,23 +1021,30 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
         label: 'All',
         selected: _polarityFilter == null,
         palette: palette,
-        onTap: () => setState(() => _polarityFilter = null),
+        onTap: () {
+          _clearKeyboardAnchor();
+          setState(() => _polarityFilter = null);
+        },
       ),
       _buildPill(
         key: const ValueKey('settings-theme-polarity-dark'),
         label: 'Dark',
         selected: _polarityFilter == tui.TerminalBrightness.dark,
         palette: palette,
-        onTap: () =>
-            setState(() => _polarityFilter = tui.TerminalBrightness.dark),
+        onTap: () {
+          _clearKeyboardAnchor();
+          setState(() => _polarityFilter = tui.TerminalBrightness.dark);
+        },
       ),
       _buildPill(
         key: const ValueKey('settings-theme-polarity-light'),
         label: 'Light',
         selected: _polarityFilter == tui.TerminalBrightness.light,
         palette: palette,
-        onTap: () =>
-            setState(() => _polarityFilter = tui.TerminalBrightness.light),
+        onTap: () {
+          _clearKeyboardAnchor();
+          setState(() => _polarityFilter = tui.TerminalBrightness.light);
+        },
       ),
       SizedBox(
         height: 16,
@@ -870,7 +1055,10 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
         label: 'Any Source',
         selected: _sourceFilter == null,
         palette: palette,
-        onTap: () => setState(() => _sourceFilter = null),
+        onTap: () {
+          _clearKeyboardAnchor();
+          setState(() => _sourceFilter = null);
+        },
       ),
       for (final source in FtermThemeSource.values)
         _buildPill(
@@ -878,7 +1066,10 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
           label: source.displayLabel,
           selected: _sourceFilter == source,
           palette: palette,
-          onTap: () => setState(() => _sourceFilter = source),
+          onTap: () {
+            _clearKeyboardAnchor();
+            setState(() => _sourceFilter = source);
+          },
         ),
       SizedBox(
         height: 16,
@@ -890,7 +1081,19 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
           label: mode.displayLabel,
           selected: sortMode == mode,
           palette: palette,
-          onTap: () => widget.workspace.setThemeSortMode(mode),
+          onTap: () {
+            final hadAnchor =
+                _similarSortAnchorOklab != null ||
+                _lastKeyboardSelectedId != null;
+            _clearKeyboardAnchor();
+            if (sortMode != mode || hadAnchor) {
+              _scrollListToTop();
+            }
+            if (sortMode == mode && hadAnchor) {
+              setState(() {});
+            }
+            widget.workspace.setThemeSortMode(mode);
+          },
         ),
     ],
   );
@@ -926,6 +1129,7 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
   );
 
   Widget _buildThemeList(
+    BuildContext context,
     FtermOverlayPalette palette,
     ThemeCatalogController catalog,
     List<_ThemePickerRowItem> rows,
@@ -949,26 +1153,66 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
       );
     }
 
-    return Container(
-      constraints: const BoxConstraints(maxHeight: 260),
-      decoration: BoxDecoration(
-        color: palette.surfaceAlt,
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: palette.border),
-      ),
-      child: ListView.builder(
-        key: const ValueKey('settings-theme-list'),
-        shrinkWrap: true,
-        itemCount: rows.length,
-        itemBuilder: (context, index) => switch (rows[index]) {
-          _ThemePickerGroupHeader(:final group, :final count) =>
-            _buildGroupHeader(palette, group, count),
-          _ThemePickerEntryRow(:final entry) => _buildThemeRow(
-            palette,
-            entry,
-            selected: entry.id == canonicalSelected,
+    final textScaler = MediaQuery.textScalerOf(context);
+    final headerHeight = math.max(24.0, textScaler.scale(10.5) * 1.4 + 8.0);
+    final rowHeight = math.max(30.0, textScaler.scale(12.0) * 1.4 + 12.0);
+    _lastHeaderHeight = headerHeight;
+    _lastRowHeight = rowHeight;
+
+    var totalHeight = 0.0;
+    for (final row in rows) {
+      totalHeight += row is _ThemePickerGroupHeader ? headerHeight : rowHeight;
+    }
+    final viewportHeight = math.min(_maxListHeight, totalHeight);
+
+    return Focus(
+      focusNode: _listFocusNode,
+      child: Container(
+        clipBehavior: Clip.antiAlias,
+        padding: const EdgeInsets.all(1),
+        decoration: BoxDecoration(
+          color: palette.surfaceAlt,
+          borderRadius: BorderRadius.circular(4),
+        ),
+        foregroundDecoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(
+            color: _listFocusNode.hasFocus ? palette.accent : palette.border,
           ),
-        },
+        ),
+        child: SizedBox(
+          height: viewportHeight,
+          child: Scrollbar(
+            controller: _listScrollCtrl,
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context)
+                  .copyWith(scrollbars: false),
+              child: ListView.custom(
+                key: const ValueKey('settings-theme-list'),
+                controller: _listScrollCtrl,
+                padding: EdgeInsets.zero,
+                semanticChildCount: rows.length,
+                itemExtentBuilder: (index, _) =>
+                    rows[index] is _ThemePickerGroupHeader
+                    ? headerHeight
+                    : rowHeight,
+                childrenDelegate: _ExactExtentBuilderDelegate(
+                  (context, index) => switch (rows[index]) {
+                    _ThemePickerGroupHeader(:final group, :final count) =>
+                      _buildGroupHeader(palette, group, count),
+                    _ThemePickerEntryRow(:final entry) => _buildThemeRow(
+                      palette,
+                      entry,
+                      selected: entry.id == canonicalSelected,
+                    ),
+                  },
+                  childCount: rows.length,
+                  totalExtent: totalHeight,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -979,10 +1223,13 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
     int count,
   ) => Container(
     key: ValueKey('settings-theme-group-${group.wireName}'),
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+    alignment: Alignment.centerLeft,
+    padding: const EdgeInsets.symmetric(horizontal: 10),
     color: palette.surface,
     child: Text(
       '${group.displayLabel} ($count)',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
       style: TextStyle(
         fontSize: 10.5,
         fontWeight: FontWeight.w600,
@@ -997,9 +1244,11 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
     required bool selected,
   }) => InkWell(
     key: ValueKey('settings-theme-row-${entry.id}'),
-    onTap: () => widget.onSelectEntry(entry),
+    canRequestFocus: false,
+    onTap: () => _handleTapEntry(entry),
     child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      alignment: Alignment.centerLeft,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       color: selected ? palette.accent.withValues(alpha: 0.16) : null,
       child: Row(
         children: [
@@ -1135,4 +1384,22 @@ final class _ThemeSwatchDots extends StatelessWidget {
       ],
     );
   }
+}
+
+final class _ExactExtentBuilderDelegate extends SliverChildBuilderDelegate {
+  final double totalExtent;
+
+  _ExactExtentBuilderDelegate(
+    super.builder, {
+    required super.childCount,
+    required this.totalExtent,
+  });
+
+  @override
+  double estimateMaxScrollOffset(
+    int firstIndex,
+    int lastIndex,
+    double leadingScrollOffset,
+    double trailingScrollOffset,
+  ) => totalExtent;
 }

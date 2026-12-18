@@ -1930,6 +1930,315 @@ void main() {
       },
     );
 
+    testWidgets(
+      'arrow keys, key repeat, page/home/end, search field arrows, and Similar-sort anchor scan themes with auto-scroll',
+      (tester) async {
+        final extraEntries = <ThemeCatalogEntry>[
+          for (var i = 0; i < 18; i++)
+            ThemeCatalogEntry.fromTheme(
+              theme: tui.TerminalColorTheme.termuiDark.copyWith(
+                id: 'user:scan_${i.toString().padLeft(2, '0')}',
+                name: 'Scan ${i.toString().padLeft(2, '0')}',
+                background: tui.Color(10 + i * 2, 16 + i, 24 + i * 2),
+              ),
+              source: .user,
+              canDelete: true,
+            ),
+        ];
+        final ws = _buildWorkspace(
+          systemFontService: _FakeSystemFontService(),
+          themeUserStore: _ConfigurableThemeUserStore(entries: extraEntries),
+          themeCatalogLoader: () async => buildTestBundleJson(),
+        );
+        await pumpThemesSection(tester, ws);
+
+        // Switch to Alphabetical for predictable linear ordering across >260px.
+        await tester.tap(_k('settings-theme-sort-alphabetical'));
+        await tester.pumpAndSettle();
+
+        // Click the first visible theme row to focus the theme list.
+        await tester.tap(_k('settings-theme-row-user:scan_00'));
+        await tester.pumpAndSettle();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:scan_00'),
+        );
+
+        // ArrowDown + KeyRepeatEvent step cleanly through consecutive themes.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:scan_01'),
+        );
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:scan_02'),
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+
+        // ArrowUp steps back one theme.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:scan_01'),
+        );
+
+        // PageDown / End auto-scroll the theme list viewport down; PageUp / Home
+        // jump and auto-scroll back to the top.
+        final listView = tester.widget<ListView>(_k('settings-theme-list'));
+        final scrollCtrl = listView.controller!;
+        expect(scrollCtrl.offset, equals(0.0));
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+        await tester.pump();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:scan_09'),
+        );
+        expect(scrollCtrl.offset, greaterThan(0.0));
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.end);
+        await tester.pump();
+        final lastId = ws.workspaceSettings.themeSettings.darkThemeId;
+        expect(scrollCtrl.offset, equals(scrollCtrl.position.maxScrollExtent));
+        // Clamps cleanly at the bottom boundary.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(ws.workspaceSettings.themeSettings.darkThemeId, equals(lastId));
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.pageUp);
+        await tester.pump();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          isNot(equals(lastId)),
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.home);
+        await tester.pump();
+        final firstId = ws.workspaceSettings.themeSettings.darkThemeId;
+        expect(scrollCtrl.offset, equals(0.0));
+        // Clamps cleanly at the top boundary.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(ws.workspaceSettings.themeSettings.darkThemeId, equals(firstId));
+
+        // Modified arrow chord (Ctrl+Down) is ignored so overlay shortcuts work.
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pump();
+        expect(ws.workspaceSettings.themeSettings.darkThemeId, equals(firstId));
+
+        // Visual Groups mode: stepping skips group headers, End reaches the
+        // exact bottom with the final row fully visible, and Home returns to 0.
+        await tester.ensureVisible(_k('settings-theme-sort-visual_groups'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-sort-visual_groups'));
+        await tester.pumpAndSettle();
+        expect(
+          ws.preferences.themeSortMode,
+          equals(ThemeSortMode.visualGroups),
+        );
+        await tester.ensureVisible(_k('settings-theme-row-user:scan_00'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-row-user:scan_00'));
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.end);
+        await tester.pumpAndSettle();
+        final visualLastId = ws.workspaceSettings.themeSettings.darkThemeId;
+        expect(scrollCtrl.offset, equals(scrollCtrl.position.maxScrollExtent));
+        final listRect = tester.getRect(_k('settings-theme-list'));
+        final lastRowFinder = _k('settings-theme-row-$visualLastId');
+        expect(lastRowFinder, findsOneWidget);
+        expect(
+          tester.getBottomLeft(lastRowFinder).dy,
+          lessThanOrEqualTo(listRect.bottom + 0.5),
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.home);
+        await tester.pumpAndSettle();
+        expect(scrollCtrl.offset, equals(0.0));
+
+        // Similar sort: keyboard stepping pins the similarity order instead of
+        // re-sorting the newly selected theme back to index 0; tapping the
+        // active Similar pill re-ranks around the newly selected theme.
+        await tester.ensureVisible(_k('settings-theme-sort-similar'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-sort-similar'));
+        await tester.pumpAndSettle();
+        expect(ws.preferences.themeSortMode, equals(ThemeSortMode.similar));
+        await tester.ensureVisible(_k('settings-theme-row-user:scan_00'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-row-user:scan_00'));
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        final secondSimilar = ws.workspaceSettings.themeSettings.darkThemeId;
+        expect(secondSimilar, isNot(equals('user:scan_00')));
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        final thirdSimilar = ws.workspaceSettings.themeSettings.darkThemeId;
+        expect(thirdSimilar, isNot(equals('user:scan_00')));
+        expect(thirdSimilar, isNot(equals(secondSimilar)));
+
+        // Re-clicking active Similar pill clears the pinned anchor and
+        // immediately re-ranks so thirdSimilar becomes row 0.
+        await tester.ensureVisible(_k('settings-theme-sort-similar'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-sort-similar'));
+        await tester.pumpAndSettle();
+        final listTopY = tester.getTopLeft(_k('settings-theme-list')).dy;
+        expect(
+          tester.getTopLeft(_k('settings-theme-row-$thirdSimilar')).dy,
+          closeTo(listTopY, 2.0),
+        );
+
+        // Stepping in Similar sort then changing referenceTheme (via custom
+        // override) or switching slots resets the Similar anchor via
+        // didUpdateWidget.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        final fourthSimilar = ws.workspaceSettings.themeSettings.darkThemeId;
+        expect(fourthSimilar, isNot(equals(thirdSimilar)));
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            customOverrides: const tui.CustomPaletteOverrides(
+              background: tui.Color(0xF8, 0xF8, 0xF8),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        // Bright-white background override re-ranks light themes to the top
+        // instead of keeping the stale dark anchor.
+        expect(
+          tester.getTopLeft(_k('settings-theme-row-termui_light')).dy,
+          lessThan(listTopY + 90.0),
+        );
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            customOverrides: tui.CustomPaletteOverrides.empty,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(_k('settings-theme-row-$fourthSimilar')).dy,
+          closeTo(listTopY, 2.0),
+        );
+
+        // External slot switch resets pinned Similar anchor via didUpdateWidget.
+        await tester.tap(_k('settings-theme-row-user:scan_00'));
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        await tester.ensureVisible(_k('settings-theme-slot-light'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-slot-light'));
+        await tester.pumpAndSettle();
+        final lightListTopY = tester.getTopLeft(_k('settings-theme-list')).dy;
+        expect(
+          tester.getTopLeft(_k('settings-theme-row-termui_light')).dy,
+          closeTo(lightListTopY, 2.0),
+        );
+        await tester.ensureVisible(_k('settings-theme-slot-dark'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-slot-dark'));
+        await tester.pumpAndSettle();
+
+        // Switch back to Alphabetical for deterministic search match ordering.
+        await tester.ensureVisible(_k('settings-theme-sort-alphabetical'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-sort-alphabetical'));
+        await tester.pumpAndSettle();
+        await tester.tap(_k('settings-theme-row-user:scan_00'));
+        await tester.pumpAndSettle();
+
+        // Typing in the theme search box lets ArrowDown/ArrowUp scan matches
+        // directly, including selecting last on ArrowUp and first on ArrowDown
+        // when current selection is filtered out, while passing through Home,
+        // End, Shift+Arrow, and active IME composition.
+        await tester.tap(_k('settings-theme-search-field'));
+        await tester.pump();
+        await tester.enterText(_k('settings-theme-search-field'), 'Scan 1');
+        await tester.pump();
+
+        // Home, End, and Shift+ArrowDown stay in the text field without
+        // mutating the active theme.
+        await tester.sendKeyEvent(LogicalKeyboardKey.home);
+        await tester.sendKeyEvent(LogicalKeyboardKey.end);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pump();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:scan_00'),
+        );
+
+        // Active IME composition ignores ArrowDown in search field.
+        final searchField = tester.widget<TextField>(
+          _k('settings-theme-search-field'),
+        );
+        final searchCtrl = searchField.controller!;
+        searchCtrl.value = searchCtrl.value.copyWith(
+          composing: const TextRange(start: 0, end: 4),
+        );
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:scan_00'),
+        );
+        searchCtrl.value = searchCtrl.value.copyWith(
+          composing: TextRange.empty,
+        );
+        await tester.pump();
+
+        // ArrowUp with filtered-out selection jumps to the last visible match.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:scan_17'),
+        );
+
+        // Reset selection outside the filter, then ArrowDown picks first match.
+        ws.selectThemeForSlot(
+          slot: tui.TerminalBrightness.dark,
+          themeId: 'user:scan_00',
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:scan_10'),
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('user:scan_11'),
+        );
+
+        // Empty filter result consumes ArrowDown safely without throwing.
+        await tester.enterText(
+          _k('settings-theme-search-field'),
+          'no_such_theme_xyz',
+        );
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        await _disposeWs(tester, ws);
+      },
+    );
+
     test('SettingsCatalog.search matches built-in theme names and custom import keywords', () {
       for (final query in const <String>[
         'solarized',
