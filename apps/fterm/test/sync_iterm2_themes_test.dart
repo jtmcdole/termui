@@ -1732,9 +1732,10 @@ themes:
       expect(parsed.upstreamCommit, equals(manifest.upstreamCommit));
       expect(parsed.entries.length, equals(manifest.themes.length));
       expect(parsed.warnings, isEmpty);
+      final normalizedJson = rawJson.replaceAll('\r\n', '\n');
       expect(
         '${encodeThemeBundleJson(entries: parsed.entries, upstreamCommit: parsed.upstreamCommit, pretty: true)}\n',
-        equals(rawJson),
+        equals(normalizedJson),
       );
 
       final licenseText = licenseFile.readAsStringSync();
