@@ -191,6 +191,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   bool _linuxIntegratedChrome = false;
   bool _linuxNativeResizeBorders = false;
   bool _windowMaximized = false;
+  bool _windowFullscreen = false;
   bool _windowFocused = true;
   LinuxDecorationLayout _linuxDecorationLayout =
       LinuxDecorationLayout.defaultLayout;
@@ -303,8 +304,12 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       );
       if (!mounted || info == null) return;
       final integrated = info['integratedChrome'] == true;
+      widget.workspace.setInitialLinuxWindowDecorationMode(
+        integrated ? .integrated : .system,
+      );
       final nativeResize = info['nativeResizeBorders'] == true;
       final maximized = info['maximized'] == true;
+      final fullscreen = info['fullscreen'] == true;
       final focused = info['focused'] is bool ? info['focused']! as bool : true;
       final rawLayout = info['decorationLayout'] is String
           ? info['decorationLayout']! as String
@@ -313,6 +318,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       if (integrated == _linuxIntegratedChrome &&
           nativeResize == _linuxNativeResizeBorders &&
           maximized == _windowMaximized &&
+          fullscreen == _windowFullscreen &&
           focused == _windowFocused &&
           layout == _linuxDecorationLayout) {
         return;
@@ -321,6 +327,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         _linuxIntegratedChrome = integrated;
         _linuxNativeResizeBorders = nativeResize;
         _windowMaximized = maximized;
+        _windowFullscreen = fullscreen;
         _windowFocused = focused;
         _linuxDecorationLayout = layout;
       });
@@ -379,13 +386,18 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         final nextMaximized = payload['maximized'] is bool
             ? payload['maximized']! as bool
             : _windowMaximized;
+        final nextFullscreen = payload['fullscreen'] is bool
+            ? payload['fullscreen']! as bool
+            : _windowFullscreen;
         final nextFocused = payload['focused'] is bool
             ? payload['focused']! as bool
             : _windowFocused;
         if (nextMaximized != _windowMaximized ||
+            nextFullscreen != _windowFullscreen ||
             nextFocused != _windowFocused) {
           setState(() {
             _windowMaximized = nextMaximized;
+            _windowFullscreen = nextFullscreen;
             _windowFocused = nextFocused;
           });
         }
@@ -896,7 +908,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                 _AutomationCornerPill(
                   driver: widget.workspace.automationDriver,
                   theme: theme,
-                  topOffset: widget.workspace.showPerfHud ? 68.0 : 8.0,
+                  topOffset: widget.workspace.showPerfHud
+                      ? (hasTopChrome ? 92.0 : 68.0)
+                      : (hasTopChrome ? 36.0 : 8.0),
                   onTap: () => widget.workspace.openSettingsOverlay(
                     initialSection: .automation,
                   ),
@@ -912,7 +926,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                   onCaptureScreenshot: _captureFocusedPaneScreenshot,
                 ),
               ),
-              if (showLinuxChrome && !_windowMaximized)
+              if (showLinuxChrome && !_windowMaximized && !_windowFullscreen)
                 IgnorePointer(
                   child: DecoratedBox(
                     key: const ValueKey('fterm-linux-window-border'),
@@ -926,6 +940,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                 ),
               if (showLinuxChrome &&
                   !_windowMaximized &&
+                  !_windowFullscreen &&
                   !_linuxNativeResizeBorders)
                 LinuxWindowResizeBorders(onStartResize: _startWindowResize),
             ],

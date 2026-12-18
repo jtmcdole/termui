@@ -1,7 +1,9 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <glib/gstdio.h>
 #include <pango/pangocairo.h>
+#include <sys/stat.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -29,6 +31,7 @@ struct _MyApplication {
   guint programmatic_guard_id;
   gboolean is_maximized;
   gboolean is_minimized;
+  gboolean is_fullscreen;
   gboolean is_focused;
   gboolean always_on_top;
   gboolean applying_programmatic_bounds;
@@ -365,6 +368,8 @@ void NotifyWindowStateChanged(MyApplication* self) {
   g_autoptr(FlValue) payload = fl_value_new_map();
   fl_value_set_string_take(payload, "maximized",
                            fl_value_new_bool(self->is_maximized));
+  fl_value_set_string_take(payload, "fullscreen",
+                           fl_value_new_bool(self->is_fullscreen));
   fl_value_set_string_take(payload, "focused",
                            fl_value_new_bool(self->is_focused));
   fl_method_channel_invoke_method(self->window_channel, "windowStateChanged",
@@ -378,12 +383,20 @@ gboolean OnWindowStateEvent(GtkWidget* /*widget*/, GdkEventWindowState* event,
       (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
   const gboolean next_minimized =
       (event->new_window_state & GDK_WINDOW_STATE_ICONIFIED) != 0;
+  const gboolean next_fullscreen =
+      (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
   const bool max_changed = (next_maximized != self->is_maximized);
+  const bool max_event_changed =
+      (event->changed_mask & GDK_WINDOW_STATE_MAXIMIZED) != 0;
+  const bool fs_changed = (next_fullscreen != self->is_fullscreen);
+  const bool fs_event_changed =
+      (event->changed_mask & GDK_WINDOW_STATE_FULLSCREEN) != 0;
   self->is_maximized = next_maximized;
   self->is_minimized = next_minimized;
-  if (max_changed) {
+  self->is_fullscreen = next_fullscreen;
+  if (max_changed || max_event_changed || fs_changed || fs_event_changed) {
     NotifyWindowStateChanged(self);
-    if (!next_minimized) {
+    if (max_changed && !next_minimized) {
       ScheduleWindowBoundsNotification(self);
     }
   }
@@ -503,8 +516,9 @@ bool SkipJsonValue(const std::string& json, size_t* cursor) {
   return *cursor > start;
 }
 
-std::optional<std::string> FindJsonStringProperty(const std::string& json,
-                                                  const char* target_key) {
+std::optional<std::string> FindJsonProperty(const std::string& json,
+                                            const char* target_key,
+                                            bool allow_object) {
   size_t cursor = 0;
   if (!SkipJsonWhitespace(json, &cursor) || json[cursor] != '{') {
     return std::nullopt;
@@ -524,7 +538,17 @@ std::optional<std::string> FindJsonStringProperty(const std::string& json,
       return std::nullopt;
     }
     if (*key == target_key) {
-      return ParseJsonString(json, &cursor);
+      if (json[cursor] == '"') {
+        return ParseJsonString(json, &cursor);
+      }
+      if (allow_object && json[cursor] == '{') {
+        const size_t start = cursor;
+        if (!SkipJsonContainer(json, &cursor, '{', '}')) {
+          return std::nullopt;
+        }
+        return json.substr(start, cursor - start);
+      }
+      return std::nullopt;
     }
     if (!SkipJsonValue(json, &cursor)) {
       return std::nullopt;
@@ -545,7 +569,7 @@ std::optional<std::string> FindJsonStringProperty(const std::string& json,
 }
 
 std::optional<LinuxDecorationMode> ParseDecorationModeToken(
-    const std::string& raw) {
+    const std::string& raw, bool allow_env_aliases) {
   size_t start = 0;
   while (start < raw.size() &&
          std::isspace(static_cast<unsigned char>(raw[start]))) {
@@ -561,54 +585,64 @@ std::optional<LinuxDecorationMode> ParseDecorationModeToken(
     return std::nullopt;
   }
   if (g_ascii_strcasecmp(token.c_str(), "system") == 0 ||
-      g_ascii_strcasecmp(token.c_str(), "csd") == 0) {
+      (allow_env_aliases && g_ascii_strcasecmp(token.c_str(), "csd") == 0)) {
     return LinuxDecorationMode::kSystem;
   }
-  if (g_ascii_strcasecmp(token.c_str(), "borderless") == 0) {
+  if (allow_env_aliases &&
+      g_ascii_strcasecmp(token.c_str(), "borderless") == 0) {
     return LinuxDecorationMode::kBorderless;
   }
   if (g_ascii_strcasecmp(token.c_str(), "integrated") == 0 ||
-      g_ascii_strcasecmp(token.c_str(), "csd-hybrid") == 0) {
+      (allow_env_aliases &&
+       g_ascii_strcasecmp(token.c_str(), "csd-hybrid") == 0)) {
     return LinuxDecorationMode::kCsdHybrid;
   }
   return std::nullopt;
 }
 
 std::optional<LinuxDecorationMode> ReadPersistedDecorationMode() {
+  constexpr gsize kMaxSettingsBytes = 2 * 1024 * 1024;
   const gchar* home = g_getenv("HOME");
   if (home == nullptr || home[0] == '\0') {
     return std::nullopt;
   }
+  g_autofree gchar* config_dir =
+      g_build_filename(home, ".config", "fterm", nullptr);
   g_autofree gchar* settings_path =
-      g_build_filename(home, ".config", "fterm", "settings.json", nullptr);
-  if (g_file_test(settings_path, G_FILE_TEST_IS_SYMLINK) ||
-      !g_file_test(settings_path, G_FILE_TEST_IS_REGULAR)) {
+      g_build_filename(config_dir, "settings.json", nullptr);
+  if (g_file_test(config_dir, G_FILE_TEST_IS_SYMLINK)) {
+    return std::nullopt;
+  }
+  GStatBuf st = {};
+  if (g_lstat(settings_path, &st) != 0 || !S_ISREG(st.st_mode) ||
+      st.st_size <= 0 || static_cast<gsize>(st.st_size) > kMaxSettingsBytes) {
     return std::nullopt;
   }
   g_autofree gchar* contents = nullptr;
   gsize length = 0;
   if (!g_file_get_contents(settings_path, &contents, &length, nullptr) ||
-      contents == nullptr || length == 0 || length > 2 * 1024 * 1024) {
+      contents == nullptr || length == 0 || length > kMaxSettingsBytes) {
     return std::nullopt;
   }
   const std::string raw_file(contents, length);
   const auto prefs_json =
-      FindJsonStringProperty(raw_file, "fterm.preferences.v1");
+      FindJsonProperty(raw_file, "fterm.preferences.v1", /*allow_object=*/true);
   if (!prefs_json.has_value()) {
     return std::nullopt;
   }
-  const auto mode_token =
-      FindJsonStringProperty(*prefs_json, "linuxWindowDecorationMode");
+  const auto mode_token = FindJsonProperty(
+      *prefs_json, "linuxWindowDecorationMode", /*allow_object=*/false);
   if (!mode_token.has_value()) {
     return std::nullopt;
   }
-  return ParseDecorationModeToken(*mode_token);
+  return ParseDecorationModeToken(*mode_token, /*allow_env_aliases=*/false);
 }
 
 LinuxDecorationMode ResolveDecorationMode() {
   const gchar* env_mode = g_getenv("FTERM_LINUX_DECORATIONS");
   if (env_mode != nullptr && env_mode[0] != '\0') {
-    const auto parsed = ParseDecorationModeToken(env_mode);
+    const auto parsed =
+        ParseDecorationModeToken(env_mode, /*allow_env_aliases=*/true);
     if (parsed.has_value()) {
       return *parsed;
     }
@@ -725,14 +759,23 @@ FlValue* QueryWindowChromeState(MyApplication* self) {
   if (settings != nullptr) {
     g_object_get(settings, "gtk-decoration-layout", &layout, nullptr);
   }
+  const gboolean maximized =
+      self->window != nullptr
+          ? (self->is_maximized || gtk_window_is_maximized(self->window))
+          : self->is_maximized;
+  const gboolean focused =
+      self->window != nullptr ? gtk_window_is_active(self->window) : FALSE;
+  self->is_maximized = maximized;
+  self->is_focused = focused;
   FlValue* map = fl_value_new_map();
   fl_value_set_string_take(map, "integratedChrome",
                            fl_value_new_bool(self->integrated_chrome));
   fl_value_set_string_take(map, "nativeResizeBorders",
                            fl_value_new_bool(self->native_resize_borders));
-  fl_value_set_string_take(map, "maximized",
-                           fl_value_new_bool(self->is_maximized));
-  fl_value_set_string_take(map, "focused", fl_value_new_bool(self->is_focused));
+  fl_value_set_string_take(map, "maximized", fl_value_new_bool(maximized));
+  fl_value_set_string_take(map, "fullscreen",
+                           fl_value_new_bool(self->is_fullscreen));
+  fl_value_set_string_take(map, "focused", fl_value_new_bool(focused));
   fl_value_set_string_take(
       map, "decorationLayout",
       fl_value_new_string(layout != nullptr ? layout
@@ -750,6 +793,7 @@ void OnWindowGesturePressed(GtkGestureMultiPress* /*gesture*/, gint /*n_press*/,
   }
   if (event->button.button == GDK_BUTTON_PRIMARY) {
     g_clear_pointer(&self->last_primary_press_event, gdk_event_free);
+    g_clear_pointer(&self->last_secondary_press_event, gdk_event_free);
     self->last_primary_press_event = event;
   } else if (event->button.button == GDK_BUTTON_SECONDARY) {
     g_clear_pointer(&self->last_secondary_press_event, gdk_event_free);
@@ -769,6 +813,12 @@ void OnWindowGestureReleased(GtkGestureMultiPress* gesture, gint /*n_press*/,
   }
 }
 
+void OnWindowGestureCancel(GtkGesture* /*gesture*/,
+                           GdkEventSequence* /*sequence*/, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  g_clear_pointer(&self->last_primary_press_event, gdk_event_free);
+}
+
 gboolean OnWindowFocusIn(GtkWidget* /*widget*/, GdkEventFocus* /*event*/,
                          gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
@@ -783,6 +833,7 @@ gboolean OnWindowFocusOut(GtkWidget* /*widget*/, GdkEventFocus* /*event*/,
                           gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
   g_clear_pointer(&self->last_primary_press_event, gdk_event_free);
+  g_clear_pointer(&self->last_secondary_press_event, gdk_event_free);
   if (self->is_focused) {
     self->is_focused = FALSE;
     NotifyWindowStateChanged(self);
@@ -822,7 +873,7 @@ void BeginWindowMove(MyApplication* self) {
 }
 
 void BeginWindowResize(MyApplication* self, GdkWindowEdge edge) {
-  if (self->window == nullptr || self->is_maximized ||
+  if (self->window == nullptr || self->is_maximized || self->is_fullscreen ||
       self->last_primary_press_event == nullptr) {
     return;
   }
@@ -1105,8 +1156,10 @@ static void my_application_activate(GApplication* application) {
                    G_CALLBACK(OnWindowGesturePressed), self);
   g_signal_connect(self->press_gesture, "released",
                    G_CALLBACK(OnWindowGestureReleased), self);
+  g_signal_connect(self->press_gesture, "cancel",
+                   G_CALLBACK(OnWindowGestureCancel), self);
 
-  self->is_focused = TRUE;
+  self->is_focused = FALSE;
   g_signal_connect(window, "configure-event",
                    G_CALLBACK(OnWindowConfigureEvent), self);
   g_signal_connect(window, "window-state-event",

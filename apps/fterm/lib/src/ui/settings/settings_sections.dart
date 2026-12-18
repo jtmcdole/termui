@@ -458,6 +458,15 @@ final class _LinuxWindowDecorationRowState
     extends State<_LinuxWindowDecorationRow> {
   bool _awaitingRestartConfirm = false;
 
+  @override
+  void didUpdateWidget(_LinuxWindowDecorationRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_awaitingRestartConfirm &&
+        !widget.workspace.linuxWindowDecorationRestartRequired) {
+      _awaitingRestartConfirm = false;
+    }
+  }
+
   void _handleRestartPressed() {
     final counts = widget.workspace.activeLocalSessionCounts;
     if (counts.activeLocalShells > 0 || counts.activeLiveShares > 0) {

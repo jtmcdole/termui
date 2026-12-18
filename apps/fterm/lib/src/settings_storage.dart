@@ -244,7 +244,7 @@ enum LinuxWindowDecorationMode {
 
   const LinuxWindowDecorationMode(this.wireName);
 
-  /// Parses [raw] from its [wireName] (or alias), falling back to [integrated].
+  /// Parses [raw] from its [wireName], falling back to [integrated].
   static LinuxWindowDecorationMode fromWireName(Object? raw) => switch (raw) {
     final String s when s.trim().toLowerCase() == 'system' => .system,
     _ => .integrated,

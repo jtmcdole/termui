@@ -143,6 +143,13 @@ final class LinuxWindowControlButtons extends StatelessWidget {
     );
   }
 
+  /// Returns a contrasting glyph color for a hovered close button over
+  /// [background].
+  static Color closeHoverForegroundFor(Color background) =>
+      ThemeData.estimateBrightnessForColor(background) == .dark
+      ? Colors.white
+      : const Color(0xFF111111);
+
   Widget _buildButton(LinuxWindowButton button) => switch (button) {
     LinuxWindowButton.minimize => _LinuxCaptionButton(
       key: const ValueKey('fterm-window-btn-minimize'),
@@ -170,7 +177,7 @@ final class LinuxWindowControlButtons extends StatelessWidget {
       kind: _CaptionGlyphKind.close,
       foreground: foreground,
       hoverBackground: closeHoverBackground,
-      hoverForeground: Colors.white,
+      hoverForeground: closeHoverForegroundFor(closeHoverBackground),
       height: height,
       onPressed: onClose,
     ),
@@ -211,27 +218,32 @@ final class _LinuxCaptionButtonState extends State<_LinuxCaptionButton> {
     final glyphColor = _hovered
         ? widget.hoverForeground
         : widget.foreground.withValues(alpha: 0.78);
-    return Tooltip(
-      message: widget.tooltip,
-      waitDuration: const Duration(milliseconds: 500),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onPressed,
-          child: SizedBox(
-            width: 32.0,
-            height: widget.height,
-            child: ColoredBox(
-              color: _hovered ? widget.hoverBackground : Colors.transparent,
-              child: Center(
-                child: CustomPaint(
-                  size: const Size.square(10.0),
-                  painter: _WindowCaptionGlyphPainter(
-                    kind: widget.kind,
-                    color: glyphColor,
+    return Semantics(
+      button: true,
+      label: widget.tooltip,
+      child: Tooltip(
+        message: widget.tooltip,
+        excludeFromSemantics: true,
+        waitDuration: const Duration(milliseconds: 500),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onPressed,
+            child: SizedBox(
+              width: 32.0,
+              height: widget.height,
+              child: ColoredBox(
+                color: _hovered ? widget.hoverBackground : Colors.transparent,
+                child: Center(
+                  child: CustomPaint(
+                    size: const Size.square(10.0),
+                    painter: _WindowCaptionGlyphPainter(
+                      kind: widget.kind,
+                      color: glyphColor,
+                    ),
                   ),
                 ),
               ),

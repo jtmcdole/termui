@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -216,12 +217,14 @@ Future<_LinuxChromeHarness> _pumpLinuxScaffold(
 Future<void> _emitWindowStateChanged(
   WidgetTester tester, {
   bool? maximized,
+  bool? fullscreen,
   bool? focused,
 }) async {
   const codec = StandardMethodCodec();
   final data = codec.encodeMethodCall(
     MethodCall('windowStateChanged', <String, Object?>{
       'maximized': ?maximized,
+      'fullscreen': ?fullscreen,
       'focused': ?focused,
     }),
   );
@@ -290,6 +293,27 @@ void main() {
         ),
       );
       expect(
+        LinuxDecorationLayout.parse(''),
+        equals(
+          const LinuxDecorationLayout(
+            leading: <LinuxWindowButton>[],
+            trailing: <LinuxWindowButton>[],
+          ),
+        ),
+      );
+      expect(
+        LinuxDecorationLayout.parse('close,minimize'),
+        equals(
+          const LinuxDecorationLayout(
+            leading: <LinuxWindowButton>[
+              LinuxWindowButton.close,
+              LinuxWindowButton.minimize,
+            ],
+            trailing: <LinuxWindowButton>[],
+          ),
+        ),
+      );
+      expect(
         LinuxDecorationLayout.parse(
           'appmenu,close,close:minimize,spacer,maximize,close',
         ),
@@ -336,12 +360,39 @@ void main() {
           );
         }
 
-        // Hover and tap caption controls.
+        // Hover and tap caption controls, verifying button semantics & hover bg.
+        final semanticsHandle = tester.ensureSemantics();
+        try {
+          await tester.pump();
+          final closeSemantics = tester.getSemantics(closeBtn);
+          expect(closeSemantics.flagsCollection.isButton, isTrue);
+          expect(closeSemantics.label, equals('Close'));
+          expect(tester.getSemantics(minBtn).flagsCollection.isButton, isTrue);
+          expect(tester.getSemantics(maxBtn).flagsCollection.isButton, isTrue);
+        } finally {
+          semanticsHandle.dispose();
+        }
+
+        final closeColoredBoxFinder = find.descendant(
+          of: closeBtn,
+          matching: find.byType(ColoredBox),
+        );
+        expect(
+          tester.widget<ColoredBox>(closeColoredBoxFinder).color,
+          equals(Colors.transparent),
+        );
         final hover = await tester.createGesture(kind: PointerDeviceKind.mouse);
         await hover.addPointer(location: Offset.zero);
         await hover.moveTo(tester.getCenter(closeBtn));
         await tester.pump();
+        expect(
+          tester.widget<ColoredBox>(closeColoredBoxFinder).color,
+          equals(
+            Color(harness.workspace.activeTerminalTheme.resolveAnsi256(1).argb),
+          ),
+        );
         await hover.removePointer();
+        await tester.pump();
 
         harness.calls.clear();
         await tester.tap(minBtn);
@@ -444,6 +495,26 @@ void main() {
           findsOneWidget,
         );
 
+        // Fullscreen hides border & resize handles too, restoring on exit.
+        await _emitWindowStateChanged(tester, fullscreen: true);
+        expect(
+          find.byKey(const ValueKey('fterm-linux-window-border')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('fterm-resize-edge-se')),
+          findsNothing,
+        );
+        await _emitWindowStateChanged(tester, fullscreen: false);
+        expect(
+          find.byKey(const ValueKey('fterm-linux-window-border')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('fterm-resize-edge-se')),
+          findsOneWidget,
+        );
+
         // Left dock, hidden dock, and autoHideSingleTab keep a top titlebar strip.
         harness.workspace.setDockPosition(DockPosition.left);
         await tester.pump();
@@ -526,9 +597,9 @@ void main() {
     );
 
     testWidgets(
-      'disables integrated Linux chrome when native runner reports integratedChrome false',
+      'disables integrated Linux chrome when native runner reports integratedChrome false and syncs initial startup mode',
       (tester) async {
-        await _pumpLinuxScaffold(
+        final harness = await _pumpLinuxScaffold(
           tester,
           chromeState: <String, Object?>{
             'integratedChrome': false,
@@ -545,8 +616,65 @@ void main() {
           findsNothing,
         );
         expect(find.byKey(const ValueKey('fterm-resize-edge-n')), findsNothing);
+        // Persisted default is integrated, while runner booted in system mode
+        // (e.g. via FTERM_LINUX_DECORATIONS=system).
+        expect(
+          harness.workspace.initialLinuxWindowDecorationMode,
+          equals(LinuxWindowDecorationMode.system),
+        );
+        expect(harness.workspace.linuxWindowDecorationRestartRequired, isTrue);
+        harness.workspace.setLinuxWindowDecorationMode(.system);
+        expect(harness.workspace.linuxWindowDecorationRestartRequired, isFalse);
       },
     );
+
+    testWidgets(
+      'offsets _AutomationCornerPill below integrated titlebar strip when tab bar is hidden',
+      (tester) async {
+        final harness = await _pumpLinuxScaffold(
+          tester,
+          chromeState: <String, Object?>{
+            'integratedChrome': true,
+            'maximized': false,
+            'decorationLayout': 'icon:minimize,maximize,close',
+          },
+        );
+        final port = await tester.runAsync(() async {
+          final sock = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+          final p = sock.port;
+          await sock.close();
+          return p;
+        });
+        harness.workspace.automationDriver.setPort(port!);
+        await tester.runAsync(
+          () => harness.workspace.automationDriver.setEnabled(true),
+        );
+        harness.workspace.setDockPosition(DockPosition.hidden);
+        await tester.pump();
+        final closeRect = tester.getRect(
+          find.byKey(const ValueKey('fterm-window-btn-close')),
+        );
+        final pillRect = tester.getRect(
+          find.byKey(const ValueKey('fterm-automation-corner-pill')),
+        );
+        expect(pillRect.top, greaterThanOrEqualTo(closeRect.bottom));
+      },
+    );
+
+    test('closeHoverForegroundFor chooses contrasting glyph color for light and dark reds', () {
+      expect(
+        LinuxWindowControlButtons.closeHoverForegroundFor(
+          const Color(0xFFF38BA8),
+        ),
+        equals(const Color(0xFF111111)),
+      );
+      expect(
+        LinuxWindowControlButtons.closeHoverForegroundFor(
+          const Color(0xFFC42B1C),
+        ),
+        equals(Colors.white),
+      );
+    });
 
     testWidgets(
       'skips inner Flutter resize handles when nativeResizeBorders is true and dims border on focus loss',
@@ -735,8 +863,7 @@ void main() {
           findsNothing,
         );
 
-        // Switch back to System and test Restart Now confirmation flow
-        // (active local shell triggers confirmation first).
+        // Switch back to System and test Cancel Restart + external clear hygiene.
         await tester.tap(systemBtn);
         await tester.pump();
         final restartBtn = find.byKey(
@@ -748,6 +875,49 @@ void main() {
         final confirmBtn = find.byKey(
           const ValueKey('settings-linux-decorations-confirm-restart'),
         );
+        final cancelBtn = find.byKey(
+          const ValueKey('settings-linux-decorations-cancel-restart'),
+        );
+        expect(confirmBtn, findsOneWidget);
+        expect(cancelBtn, findsOneWidget);
+        expect(relaunchCalls, equals(0));
+
+        // Cancel dismisses confirmation without relaunching.
+        await tester.tap(cancelBtn);
+        await tester.pump();
+        expect(confirmBtn, findsNothing);
+        expect(restartBtn, findsOneWidget);
+        expect(relaunchCalls, equals(0));
+
+        // Arm confirmation, then reset settings externally (reload/reset);
+        // re-triggering restart-required should not re-open confirmation.
+        await tester.tap(restartBtn);
+        await tester.pump();
+        expect(confirmBtn, findsOneWidget);
+        workspace.resetSettingsToDefaults();
+        await tester.pump();
+        expect(workspace.linuxWindowDecorationRestartRequired, isFalse);
+        await tester.tap(systemBtn);
+        await tester.pump();
+        expect(workspace.linuxWindowDecorationRestartRequired, isTrue);
+        expect(confirmBtn, findsNothing);
+        expect(restartBtn, findsOneWidget);
+
+        // Reloading storage with integrated clears restart-required again.
+        storage.setItem(
+          ftermPreferencesStorageKey,
+          const FtermPreferences().toJsonString(),
+        );
+        workspace.reloadSettingsFromStorage();
+        await tester.pump();
+        expect(workspace.linuxWindowDecorationRestartRequired, isFalse);
+
+        // Confirm restart flow with active local shell.
+        await tester.tap(systemBtn);
+        await tester.pump();
+        await tester.ensureVisible(restartBtn);
+        await tester.tap(restartBtn);
+        await tester.pump();
         expect(confirmBtn, findsOneWidget);
         expect(relaunchCalls, equals(0));
 
@@ -760,6 +930,84 @@ void main() {
           storage.data[ftermPreferencesStorageKey],
           contains('"linuxWindowDecorationMode":"system"'),
         );
+      },
+    );
+
+    testWidgets(
+      'Restart Now relaunches immediately when no local shells or shares are active',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        var relaunchCalls = 0;
+        var exitCalls = 0;
+        final transport = WsClientTransport(
+          serverUri: Uri.parse('ws://127.0.0.1:9/v1/client'),
+        );
+        final workspace = FtermWorkspaceController(
+          launchConfig: CastLaunchConfig(promptForConnection: false),
+          repository: CastClientRepository(transport: transport),
+          localHostDriver: _FakeLocalHostDriver(),
+          audioController: FtermAudioController(),
+          storage: _MemorySettingsStorage(),
+          resizeDebounce: Duration.zero,
+          onRelaunchApp: (_) async {
+            relaunchCalls += 1;
+            return true;
+          },
+          onRequestExit: () async {
+            exitCalls += 1;
+          },
+        );
+        addTearDown(() async {
+          await tester.runAsync(workspace.dispose);
+          await tester.pumpWidget(const SizedBox.shrink());
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            themeMode: ThemeMode.dark,
+            darkTheme: ThemeData(brightness: Brightness.dark),
+            home: Scaffold(
+              body: ListenableBuilder(
+                listenable: workspace.chromeNotifier,
+                builder: (_, _) => SingleChildScrollView(
+                  child: SettingsInterfaceSection(
+                    workspace: workspace,
+                    palette: FtermOverlayPalette.fromTerminalTheme(
+                      workspace.activeTerminalTheme,
+                    ),
+                    isWeb: false,
+                    platformOverride: TargetPlatform.linux,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final systemBtn = find.byKey(
+          const ValueKey('settings-linux-decorations-system'),
+        );
+        await tester.ensureVisible(systemBtn);
+        await tester.tap(systemBtn);
+        await tester.pump();
+        final restartBtn = find.byKey(
+          const ValueKey('settings-linux-decorations-restart-now'),
+        );
+        await tester.ensureVisible(restartBtn);
+        await tester.tap(restartBtn);
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 3));
+        expect(
+          find.byKey(
+            const ValueKey('settings-linux-decorations-confirm-restart'),
+          ),
+          findsNothing,
+        );
+        expect(relaunchCalls, equals(1));
+        expect(exitCalls, equals(1));
       },
     );
   });

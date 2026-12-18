@@ -350,7 +350,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final Future<void> Function() _onRequestExit;
   final Future<bool> Function(List<String> args) _onRelaunchApp;
   final GpuDriverPreference _initialGpuDriverPreference;
-  final LinuxWindowDecorationMode _initialLinuxWindowDecorationMode;
+  LinuxWindowDecorationMode _initialLinuxWindowDecorationMode;
   String? _activeGpuAdapterName;
   int? _activeGpuVramMb;
 
@@ -1226,6 +1226,13 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Linux window decoration style active when this process launched.
   LinuxWindowDecorationMode get initialLinuxWindowDecorationMode =>
       _initialLinuxWindowDecorationMode;
+
+  /// Syncs the active startup decoration mode reported by the native runner.
+  void setInitialLinuxWindowDecorationMode(LinuxWindowDecorationMode mode) {
+    if (_disposed || _initialLinuxWindowDecorationMode == mode) return;
+    _initialLinuxWindowDecorationMode = mode;
+    _notifyChromeChanged();
+  }
 
   /// Whether changing [linuxWindowDecorationMode] requires restarting `fterm`.
   bool get linuxWindowDecorationRestartRequired =>

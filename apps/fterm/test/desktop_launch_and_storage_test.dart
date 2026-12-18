@@ -299,6 +299,7 @@ void _defineDesktopLaunchConfigTests() {
         environment: const {
           'PATH': '/usr/bin',
           'FTERM_GPU_PREFERENCE': 'highPerformance',
+          'FTERM_LINUX_DECORATIONS': 'system',
         },
         processStarter:
             (
