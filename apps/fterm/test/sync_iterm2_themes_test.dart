@@ -1436,6 +1436,69 @@ Storm:
       }, equals({'user:storm', 'user:custom'}));
     });
 
+    test('compileUserBundle preserves dotted theme names and skips non-theme extensions', () {
+      final tempDir = Directory.systemTemp.createTempSync('user_dotted_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+
+      File(p.join(tempDir.path, 'Hopscotch.256'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      File(p.join(tempDir.path, 'Rothko — No. 4'))
+          .writeAsStringSync(_sampleGhosttyLight);
+      File(p.join(tempDir.path, '🇺🇸 U.S. Navy'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      // Conventional non-theme extensions and trailing-dot names are skipped.
+      File(p.join(tempDir.path, 'notes.txt'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      File(p.join(tempDir.path, 'existing_bundle.json'))
+          .writeAsStringSync(_sampleGhosttyDark);
+      if (!Platform.isWindows) {
+        File(p.join(tempDir.path, 'trailing.'))
+            .writeAsStringSync(_sampleGhosttyDark);
+      }
+
+      final bundleJson = compileUserBundle(sourceDir: tempDir);
+      final parsed = parseThemeBundleJson(bundleJson, source: .user);
+      expect(parsed.warnings, isEmpty);
+      expect(
+        {for (final e in parsed.entries) e.id: e.name},
+        equals(<String, String>{
+          'user:hopscotch_256': 'Hopscotch.256',
+          'user:rothko_no_4': 'Rothko — No. 4',
+          'user:u_s_navy': '🇺🇸 U.S. Navy',
+        }),
+      );
+
+      expect(
+        isSupportedThemeFilename(
+          'trailing.',
+          allowedExtensions: knownLooseThemeExtensions,
+        ),
+        isFalse,
+      );
+      expect(
+        isSupportedThemeFilename(
+          '.hidden',
+          allowedExtensions: knownLooseThemeExtensions,
+        ),
+        isFalse,
+      );
+      expect(
+        isSupportedThemeFilename(
+          '',
+          allowedExtensions: knownLooseThemeExtensions,
+        ),
+        isFalse,
+      );
+      expect(
+        stripKnownThemeExtension('Hopscotch.256'),
+        equals('Hopscotch.256'),
+      );
+      expect(
+        stripKnownThemeExtension('Hopscotch.256.ghostty'),
+        equals('Hopscotch.256'),
+      );
+    });
+
     test(
       'compileUserBundle trims whitespace-only and padded filename stems',
       () {

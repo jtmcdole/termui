@@ -32,6 +32,57 @@ const Duration defaultThemeWatchDebounce = Duration(milliseconds: 150);
 /// Web `localStorage` key used to persist user-imported themes.
 const String userThemesWebStorageKey = 'fterm.user_themes.v1';
 
+/// Recognized loose Ghostty-format theme filename extensions (lowercase, with
+/// leading dot).
+const Set<String> knownLooseThemeExtensions = <String>{
+  '.ghostty',
+  '.theme',
+  '.conf',
+};
+
+/// Matches a conventional alphanumeric file extension (such as `.txt`, `.md`,
+/// `.png`, `.yaml`, `.7z`, or `.mp4`) containing at least one ASCII letter.
+///
+/// Dotted theme names like `Hopscotch.256`, `Rothko — No. 4`, or
+/// `🇺🇸 U.S. Navy` have digits-only or whitespace-containing suffixes after
+/// their last dot, so they remain eligible as extensionless Ghostty themes.
+final RegExp _alphanumericFileExtensionPattern = RegExp(
+  r'^\.(?=.*[a-z])[a-z0-9]+$',
+);
+
+/// Returns `true` when [baseName] is a non-dotfile theme filename whose suffix
+/// after the last `.` is either empty, listed in [allowedExtensions], or not a
+/// conventional alphanumeric file extension (allowing dotted theme names like
+/// `Hopscotch.256` or `🇺🇸 U.S. Navy` while rejecting `.txt`, `.md`, `.png`,
+/// and Windows-invalid trailing-dot names like `theme.`).
+bool isSupportedThemeFilename(
+  String baseName, {
+  required Set<String> allowedExtensions,
+}) {
+  if (baseName.isEmpty || baseName.startsWith('.')) return false;
+  final dotIndex = baseName.lastIndexOf('.');
+  if (dotIndex <= 0) return true;
+  final ext = baseName.substring(dotIndex).toLowerCase();
+  if (allowedExtensions.contains(ext)) return true;
+  return ext != '.' && !_alphanumericFileExtensionPattern.hasMatch(ext);
+}
+
+/// Strips a recognized extension in [knownExtensions] from [baseName], leaving
+/// dotted theme names such as `Hopscotch.256` or `🇺🇸 U.S. Navy` intact.
+String stripKnownThemeExtension(
+  String baseName, {
+  Set<String> knownExtensions = knownLooseThemeExtensions,
+}) {
+  final dotIndex = baseName.lastIndexOf('.');
+  if (dotIndex > 0) {
+    final ext = baseName.substring(dotIndex).toLowerCase();
+    if (knownExtensions.contains(ext)) {
+      return baseName.substring(0, dotIndex);
+    }
+  }
+  return baseName;
+}
+
 /// Debounced notification emitted when one or more custom theme files in the
 /// user's themes directory change.
 final class ThemeDirectoryChange {

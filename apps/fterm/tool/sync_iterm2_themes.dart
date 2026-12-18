@@ -43,7 +43,13 @@ import 'package:args/args.dart';
 import 'package:fterm/src/themes/ghostty_theme_parser.dart';
 import 'package:fterm/src/themes/theme_catalog_models.dart';
 import 'package:fterm/src/themes/theme_user_store.dart'
-    show ThemeStoreQuotaException, maxThemeBundleBytes, maxUserThemeEntries;
+    show
+        ThemeStoreQuotaException,
+        isSupportedThemeFilename,
+        knownLooseThemeExtensions,
+        maxThemeBundleBytes,
+        maxUserThemeEntries,
+        stripKnownThemeExtension;
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart';
 import 'package:xml/xml.dart';
@@ -720,15 +726,23 @@ String compileUserBundle({required Directory sourceDir}) {
   return encoded;
 }
 
+const Set<String> _userCompilerThemeExtensions = <String>{
+  ...knownLooseThemeExtensions,
+  '.itermcolors',
+};
+
 ThemeCatalogEntry? _parseUserThemeFile(
   File file, {
   required String basename,
   required Set<String> seenIds,
 }) {
-  final ext = p.extension(basename).toLowerCase();
-  final isIterm = ext == '.itermcolors';
-  const ghosttyExts = <String>{'', '.ghostty', '.theme', '.conf'};
-  if (!isIterm && !ghosttyExts.contains(ext)) return null;
+  if (!isSupportedThemeFilename(
+    basename,
+    allowedExtensions: _userCompilerThemeExtensions,
+  )) {
+    return null;
+  }
+  final isIterm = p.extension(basename).toLowerCase() == '.itermcolors';
 
   if (FileSystemEntity.typeSync(file.path, followLinks: false) != .file) {
     stderr.writeln('Skipping non-regular file "$basename".');
@@ -752,9 +766,10 @@ ThemeCatalogEntry? _parseUserThemeFile(
     return null;
   }
 
-  final rawStem = ext.isEmpty
-      ? basename
-      : basename.substring(0, basename.length - ext.length);
+  final rawStem = stripKnownThemeExtension(
+    basename,
+    knownExtensions: _userCompilerThemeExtensions,
+  );
   final slug = normalizeThemeSlug(rawStem);
   final rawName = rawStem.trim().isEmpty ? slug : rawStem.trim();
   final TerminalColorTheme parsedTheme;
