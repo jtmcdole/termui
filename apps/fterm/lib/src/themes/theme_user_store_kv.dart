@@ -210,13 +210,8 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
     }
   }
 
-  static String _stripLooseThemeExtension(String baseName) {
-    final ext = p.extension(baseName).toLowerCase();
-    if (ext == '.ghostty' || ext == '.theme' || ext == '.conf') {
-      return baseName.substring(0, baseName.length - ext.length).trim();
-    }
-    return baseName.trim();
-  }
+  static String _stripLooseThemeExtension(String baseName) =>
+      stripKnownThemeExtension(baseName).trim();
 
   static bool _isQuotaError(Object error) {
     final lower = error.toString().toLowerCase();

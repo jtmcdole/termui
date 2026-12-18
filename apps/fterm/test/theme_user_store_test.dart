@@ -264,9 +264,23 @@ void _defineIoThemeUserStoreTests() {
 
         await File(p.join(themesDir.path, 'valid.ghostty'))
             .writeAsString(_ghosttyPayload());
+        await File(p.join(themesDir.path, 'Hopscotch.256'))
+            .writeAsString(_ghosttyPayload());
+        await File(p.join(themesDir.path, 'Rothko — No. 4'))
+            .writeAsString(_ghosttyPayload());
+        await File(p.join(themesDir.path, '🇺🇸 U.S. Navy'))
+            .writeAsString(_ghosttyPayload());
 
         final result = await store.loadUserThemes();
-        expect(result.entries.map((e) => e.id), equals(<String>['user:valid']));
+        expect(
+          {for (final e in result.entries) e.id: e.name},
+          equals(<String, String>{
+            'user:valid': 'valid',
+            'user:hopscotch_256': 'Hopscotch.256',
+            'user:rothko_no_4': 'Rothko — No. 4',
+            'user:u_s_navy': '🇺🇸 U.S. Navy',
+          }),
+        );
       },
     );
 
@@ -355,6 +369,7 @@ void _defineIoThemeUserStoreTests() {
         '.hidden.ghostty',
         '.json',
         'notes.txt',
+        'trailing.',
       ]) {
         await expectLater(
           store.importThemeBytes(badName, validBytes),

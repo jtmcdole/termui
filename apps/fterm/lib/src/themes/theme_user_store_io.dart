@@ -76,21 +76,20 @@ String? resolveDesktopThemesDirectoryPath({
   return p.posix.join(home, '.config', 'fterm', 'themes');
 }
 
+const Set<String> _desktopUserThemeExtensions = <String>{
+  ...knownLooseThemeExtensions,
+  '.json',
+};
+
 /// Returns `true` when [pathOrName] has a non-dotfile basename with an
 /// accepted user theme extension (extensionless, `.ghostty`, `.theme`,
-/// `.conf`, or `.json`).
-bool isSupportedUserThemeFilename(String pathOrName) {
-  final base = p.basename(pathOrName);
-  if (base.isEmpty || base.startsWith('.')) {
-    return false;
-  }
-  final ext = p.extension(base).toLowerCase();
-  return ext.isEmpty ||
-      ext == '.ghostty' ||
-      ext == '.theme' ||
-      ext == '.conf' ||
-      ext == '.json';
-}
+/// `.conf`, `.json`, or a dotted Ghostty theme name such as `Hopscotch.256` or
+/// `🇺🇸 U.S. Navy`).
+bool isSupportedUserThemeFilename(String pathOrName) =>
+    isSupportedThemeFilename(
+      p.basename(pathOrName),
+      allowedExtensions: _desktopUserThemeExtensions,
+    );
 
 String? _nonEmptyPath(String? raw) {
   if (raw == null) return null;
@@ -545,16 +544,11 @@ final class IoThemeUserStore implements ThemeUserStore {
     return trimmed;
   }
 
-  static String _stripThemeExtension(String baseName) {
-    final ext = p.extension(baseName).toLowerCase();
-    if (ext == '.ghostty' ||
-        ext == '.theme' ||
-        ext == '.conf' ||
-        ext == '.json') {
-      return baseName.substring(0, baseName.length - ext.length).trim();
-    }
-    return baseName.trim();
-  }
+  static String _stripThemeExtension(String baseName) =>
+      stripKnownThemeExtension(
+        baseName,
+        knownExtensions: _desktopUserThemeExtensions,
+      ).trim();
 
   Future<void> _ensureThemesDirectoryAsync() async {
     if (_disposed) return;
