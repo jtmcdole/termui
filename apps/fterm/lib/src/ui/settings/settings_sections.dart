@@ -382,6 +382,9 @@ final class _InterfaceWindowPanelState extends State<_InterfaceWindowPanel> {
     final showRememberedRow =
         ws.windowStartupPolicy == .rememberLast &&
         filter.showItem('interface-window-startup-policy');
+    final showLinuxDecorations =
+        widget.capabilities.isLinuxDesktop &&
+        filter.showItem('interface-linux-window-decorations');
 
     return BlenderSettingsPanel(
       id: 'interface-window',
@@ -393,6 +396,12 @@ final class _InterfaceWindowPanelState extends State<_InterfaceWindowPanel> {
       child: SettingsSpacedColumn(
         spacing: 8,
         children: [
+          if (showLinuxDecorations)
+            _LinuxWindowDecorationRow(
+              workspace: ws,
+              palette: palette,
+              capabilities: widget.capabilities,
+            ),
           if (filter.showItem('interface-window-startup-policy'))
             _renderSettingRow(
               'interface-window-startup-policy',
@@ -425,6 +434,104 @@ final class _InterfaceWindowPanelState extends State<_InterfaceWindowPanel> {
             ),
         ],
       ),
+    );
+  }
+}
+
+final class _LinuxWindowDecorationRow extends StatefulWidget {
+  final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
+  final FtermCapabilityContext capabilities;
+
+  const _LinuxWindowDecorationRow({
+    required this.workspace,
+    required this.palette,
+    required this.capabilities,
+  });
+
+  @override
+  State<_LinuxWindowDecorationRow> createState() =>
+      _LinuxWindowDecorationRowState();
+}
+
+final class _LinuxWindowDecorationRowState
+    extends State<_LinuxWindowDecorationRow> {
+  bool _awaitingRestartConfirm = false;
+
+  void _handleRestartPressed() {
+    final counts = widget.workspace.activeLocalSessionCounts;
+    if (counts.activeLocalShells > 0 || counts.activeLiveShares > 0) {
+      setState(() => _awaitingRestartConfirm = true);
+      return;
+    }
+    unawaited(widget.workspace.restartApplication());
+  }
+
+  void _confirmRestart() {
+    setState(() => _awaitingRestartConfirm = false);
+    unawaited(widget.workspace.restartApplication());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ws = widget.workspace;
+    final palette = widget.palette;
+    return SettingsSpacedColumn(
+      spacing: 8,
+      children: [
+        _renderSettingRow(
+          'interface-linux-window-decorations',
+          workspace: ws,
+          palette: palette,
+          capabilities: widget.capabilities,
+          onBeforeWrite: () {
+            if (_awaitingRestartConfirm) {
+              setState(() => _awaitingRestartConfirm = false);
+            }
+          },
+        ),
+        if (ws.linuxWindowDecorationRestartRequired)
+          _buildRestartControls(ws, palette),
+      ],
+    );
+  }
+
+  Widget _buildRestartControls(
+    FtermWorkspaceController ws,
+    FtermOverlayPalette palette,
+  ) {
+    if (!_awaitingRestartConfirm) {
+      return Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: .center,
+        children: [
+          Text(
+            'Restart fterm to apply window decoration change.',
+            key: const ValueKey('settings-linux-decorations-restart-hint'),
+            style: TextStyle(color: palette.accent, fontSize: 10.5),
+          ),
+          OutlinedButton.icon(
+            key: const ValueKey('settings-linux-decorations-restart-now'),
+            onPressed: _handleRestartPressed,
+            icon: const Icon(Icons.restart_alt, size: 14),
+            label: const Text('Restart Now'),
+          ),
+        ],
+      );
+    }
+    final impact = formatActiveSessionImpact(ws.activeLocalSessionCounts);
+    return _ActiveSessionRestartConfirm(
+      message: 'Restart now? This closes $impact.',
+      messageColor: palette.accent,
+      messageKey: const ValueKey(
+        'settings-linux-decorations-restart-confirm-text',
+      ),
+      confirmKey: const ValueKey('settings-linux-decorations-confirm-restart'),
+      cancelKey: const ValueKey('settings-linux-decorations-cancel-restart'),
+      onConfirm: _confirmRestart,
+      onCancel: () => setState(() => _awaitingRestartConfirm = false),
+      inlineLayout: true,
     );
   }
 }
