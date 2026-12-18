@@ -258,10 +258,11 @@ final class CastClientRepository {
   /// initiating a new connection.
   ///
   /// When [endpoint] is provided, replaces the standby transport target with
-  /// [endpoint] (applying [iapTokenProvider] and [tlsCaPath] when their
-  /// corresponding replace flags are `true`); otherwise preserves the current
-  /// [CastEndpoint] on a fresh standby transport so a subsequent [connect]
-  /// call can re-dial cleanly.
+  /// [endpoint]; otherwise preserves the current [CastEndpoint] on a fresh
+  /// standby transport so a subsequent [connect] call can re-dial cleanly.
+  /// On the default [WsClientTransport.copyWithEndpoint] path (when no custom
+  /// `transportFactory` was provided), [iapTokenProvider] and [tlsCaPath] are
+  /// applied whenever their corresponding replace flags are `true`.
   Future<void> disconnect({
     CastEndpoint? endpoint,
     IapTokenProvider? iapTokenProvider,
@@ -335,11 +336,11 @@ final class CastClientRepository {
     _priorRxBytes += previous.rxBytes;
     _priorTxBytes += previous.txBytes;
     _latestDirectorySummaries.clear();
-    _resetAttachedPortsConnectionState();
     _transport = nextTransport;
     _reconnectAttempt = 0;
     _fatalAuthError = false;
     _protocolMismatchBackoff = false;
+    _resetAttachedPortsConnectionState();
     return (previous: previous, next: nextTransport, epoch: epoch);
   }
 
@@ -786,7 +787,9 @@ final class CastClientRepository {
     _hasReceivedDirectory = false;
     _relaySupportsShaderFrames = false;
     _relayAllowsScrollbackOverride = false;
-    for (final group in _attachedPortGroups.values) {
+    final groups = _attachedPortGroups.values.toList(growable: false);
+    for (final group in groups) {
+      if (_disposed) return;
       group.subscribedOnTransport = false;
       group.subscribedWithShaderFrames = false;
       group.slot.handleSessionEnded(exited: false);

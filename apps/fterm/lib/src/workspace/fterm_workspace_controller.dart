@@ -1921,14 +1921,14 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Web) so future launches do not auto-connect.
   Future<void> disconnectRelay({bool forgetCredentials = false}) async {
     if (_disposed) return;
-    _uploadCoordinator.cancel();
+    _overlayMachine.cancelFileUpload();
     _cancelAllPendingRemoteSpawns();
     _shouldAutoConnectRelay = false;
     _statusBanner = null;
     _lastConnectError = null;
     _remoteDirectorySessions.clear();
     _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
-    _relayConnection.markWebResumeReconciled();
+    _relayConnection.resetWebResumeReconciled();
     _relayConnection.markUnconnected();
     final resetRelayUri = localHostDriver.isSupported
         ? CastLaunchConfig.defaultServerUri
@@ -1975,6 +1975,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     _relayCredentials = RelayCredentials.empty;
     clearStoredRelayCredentials(_storage);
     if (!localHostDriver.isSupported) {
+      _dismissedRemoteSessions.clear();
       clearWebWorkspaceResumeSnapshot(_storage);
     }
   }
@@ -1986,12 +1987,21 @@ final class FtermWorkspaceController extends ChangeNotifier {
             when host.shareSnapshot.state != LocalShareState.unshared)
           host,
     ];
-    if (hosts.isEmpty) {
-      _ownedSharedSessionIds.clear();
-      return;
+    try {
+      if (hosts.isNotEmpty) {
+        await Future.wait([for (final host in hosts) _stopShareForHost(host)]);
+      }
+    } finally {
+      final activeSharedIds = <SessionId>{
+        for (final pane in _panes.values)
+          if (pane.localHost?.shareSnapshot case LocalShareSnapshot(
+            state: != LocalShareState.unshared,
+            sessionId: final sessionId?,
+          ))
+            sessionId,
+      };
+      _ownedSharedSessionIds.retainAll(activeSharedIds);
     }
-    await Future.wait([for (final host in hosts) _stopShareForHost(host)]);
-    _ownedSharedSessionIds.clear();
   }
 
   ({

@@ -2404,5 +2404,58 @@ void main() {
         await repo.disconnect();
       },
     );
+
+    test(
+      'commits standby transport before notifying port listeners so re-entrant dispose closes next transport without leaking',
+      () async {
+        const sessionId = SessionId('swap-order-s1');
+        final server = _FakeServerTransportHarness();
+        final repo = CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+            token: 'initial-tok',
+            channelFactory: server.openChannel,
+          ),
+        );
+        addTearDown(() async {
+          await repo.dispose();
+          await server.close();
+        });
+
+        await repo.connect();
+        final originalTransport = repo.transport;
+        final port = repo.openTerminalPort(
+          sessionId,
+          initialCols: 80,
+          initialRows: 24,
+        );
+        addTearDown(port.dispose);
+
+        WsClientTransport? observedTransport;
+        var observedConnected = true;
+        Uri? observedUri;
+        Future<void>? disposeFuture;
+        final nextUri = Uri.parse('ws://127.0.0.1:9002/v1/client');
+        port.addListener(() {
+          if (observedTransport != null) return;
+          observedTransport = repo.transport;
+          observedConnected = repo.transport.isConnected;
+          observedUri = repo.serverUri;
+          disposeFuture = repo.dispose();
+        });
+
+        await repo.disconnect(endpoint: (serverUri: nextUri, token: ''));
+        await disposeFuture;
+
+        check(observedTransport).isNotNull();
+        check(identical(observedTransport, originalTransport)).isFalse;
+        check(observedConnected).isFalse;
+        check(observedUri).equals(nextUri);
+        // Re-entrant dispose() must have closed the swapped standby transport.
+        await observedTransport!.messages.drain<void>().timeout(
+          const Duration(seconds: 2),
+        );
+      },
+    );
   });
 }

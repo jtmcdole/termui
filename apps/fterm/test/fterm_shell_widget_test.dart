@@ -3355,6 +3355,47 @@ void main() {
           findsOneWidget,
         );
 
+        // Reconnect from Relay Settings, then tap live Disconnect & Forget in Connect overlay.
+        await tester.tap(find.byKey(const ValueKey('picker-connect-relay')));
+        await tester.pump();
+        final reconnectBtn = find.byKey(
+          const ValueKey('connect-submit-button'),
+        );
+        await tester.ensureVisible(reconnectBtn);
+        await tester.pump();
+        await tester.tap(reconnectBtn);
+        await settleCastApp(tester, cycles: 5);
+        expect(
+          liveWs!.connectionState,
+          equals(ClientConnectionState.authenticated),
+        );
+
+        await tester.tap(find.byKey(const ValueKey('fterm-connect-button')));
+        await tester.pump();
+        final liveForgetBtn = find.byKey(
+          const ValueKey('connect-forget-button'),
+        );
+        expect(liveForgetBtn, findsOneWidget);
+        expect(find.text('Disconnect & Forget'), findsOneWidget);
+        await tester.ensureVisible(liveForgetBtn);
+        await tester.pump();
+        await tester.tap(liveForgetBtn);
+        await settleCastApp(tester, cycles: 2);
+
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-connect')),
+          findsNothing,
+        );
+        expect(
+          liveWs!.connectionState,
+          equals(ClientConnectionState.unconnected),
+        );
+        expect(liveWs!.hasSavedRelayCredentials, isFalse);
+        expect(
+          loadStoredRelayCredentials(liveStorage),
+          equals(RelayCredentials.empty),
+        );
+
         await tester.runAsync(() => liveWs!.dispose());
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(liveHarness.dispose);

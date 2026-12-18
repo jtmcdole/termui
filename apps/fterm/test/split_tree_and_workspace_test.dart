@@ -1609,6 +1609,7 @@ final class _FakeLocalPaneHost implements LocalPaneHost {
       StreamController<LocalShareSnapshot>.broadcast();
   LocalShareSnapshot _snapshot = LocalShareSnapshot.unshared;
   int startShareCalls = 0;
+  Completer<void>? stopShareGate;
 
   _FakeLocalPaneHost({required this.id, required this.harness});
 
@@ -4011,9 +4012,17 @@ void _defineHardeningRegressionTests() {
 
       await webWs.start();
       await _pumpUntil(
-        () => webWs.connectionState == ClientConnectionState.authenticated,
+        () =>
+            webWs.connectionState == ClientConnectionState.authenticated &&
+            webWs.tabs.length >= 2,
       );
       expect(webWs.hasSavedRelayCredentials, isTrue);
+
+      // Dismiss one remote tab before forgetting so we verify forget clears
+      // _dismissedRemoteSessions too.
+      final preForgetTabCount = webWs.tabs.length;
+      await webWs.closeTab(preForgetTabCount - 1);
+      expect(webWs.tabs, hasLength(preForgetTabCount - 1));
 
       await webWs.disconnectRelay(forgetCredentials: true);
       expect(webWs.connectionState, equals(ClientConnectionState.unconnected));
@@ -4028,6 +4037,136 @@ void _defineHardeningRegressionTests() {
         loadWebWorkspaceResumeSnapshot(webStorage),
         equals(WebWorkspaceResumeSnapshot.empty),
       );
+
+      // Post-forget tab actions while unconnected must not rewrite the cleared
+      // Web resume snapshot back into storage.
+      webWs.selectTab(0);
+      await webWs.closeTab(0);
+      expect(webWs.tabs, isEmpty);
+      expect(
+        loadWebWorkspaceResumeSnapshot(webStorage),
+        equals(WebWorkspaceResumeSnapshot.empty),
+      );
+
+      // Reconnecting later re-enables Web resume persistence and auto-opens
+      // sessions that had been dismissed before forgetting.
+      await webWs.connectRelay(serverUri: webUri, clientToken: harness.token);
+      await _pumpUntil(
+        () =>
+            webWs.connectionState == ClientConnectionState.authenticated &&
+            webWs.tabs.isNotEmpty,
+      );
+      expect(loadWebWorkspaceResumeSnapshot(webStorage).tabs, isNotEmpty);
+    });
+
+    test('disconnectRelay cancels staged file uploads and preserves concurrent local shares during share teardown', () async {
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      await harness.startCaster(id: 'upload-r1', title: 'remote-upload');
+
+      final driver = _FakeLocalHostDriver(harness: harness);
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            channelFactory: harness.openClientChannel,
+          ),
+        ),
+        localHostDriver: driver,
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+        clientToken: harness.token,
+      );
+      await _pumpUntil(
+        () =>
+            ws.connectionState == ClientConnectionState.authenticated &&
+            ws.availableRemoteSessions.isNotEmpty,
+      );
+
+      // Open remote tab and stage dropped files for upload.
+      ws.openRemoteSessionTab(const SessionId('upload-r1'));
+      ws.stageDroppedFiles([
+        MemoryDroppedFileSource(
+          name: 'secret.txt',
+          bytes: Uint8List.fromList(utf8.encode('staged-body')),
+        ),
+      ]);
+      expect(ws.activeOverlay, equals(FtermOverlay.fileUpload));
+      expect(ws.pendingUploadFiles, hasLength(1));
+
+      // Disconnecting cancels and clears staged upload files and closes fileUpload.
+      await ws.disconnectRelay();
+      expect(ws.activeOverlay, equals(FtermOverlay.none));
+      expect(ws.pendingUploadFiles, isEmpty);
+      expect(await ws.confirmFileUpload(), isFalse);
+
+      // Reconnect, stage files, switch to Session Picker, then disconnect:
+      // staged files clear while Session Picker stays open.
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+        clientToken: harness.token,
+      );
+      await _pumpUntil(
+        () => ws.connectionState == ClientConnectionState.authenticated,
+      );
+      ws.stageDroppedFiles([
+        MemoryDroppedFileSource(
+          name: 'secret2.txt',
+          bytes: Uint8List.fromList(utf8.encode('staged-body-2')),
+        ),
+      ]);
+      ws.setOverlay(FtermOverlay.sessionPicker);
+      expect(ws.pendingUploadFiles, hasLength(1));
+      await ws.disconnectRelay();
+      expect(ws.activeOverlay, equals(FtermOverlay.sessionPicker));
+      expect(ws.pendingUploadFiles, isEmpty);
+
+      // Concurrent share start while disconnectRelay awaits an earlier host stop:
+      // the newly started share ID must remain tracked in ownedSharedSessionIds.
+      ws.dismissOverlay();
+      await ws.openLocalShellTab();
+      final firstHost = driver.hosts[0];
+      final secondHost = driver.hosts[1];
+      ws.selectTab(0);
+      expect(
+        await ws.togglePaneShare(
+          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+          casterToken: 'caster-secret',
+        ),
+        isTrue,
+      );
+      final firstShareId = firstHost.shareSnapshot.sessionId!;
+      expect(ws.ownedSharedSessionIds, contains(firstShareId));
+
+      final stopGate = Completer<void>();
+      firstHost.stopShareGate = stopGate;
+      final disconnectFuture = ws.disconnectRelay();
+      await Future<void>.delayed(Duration.zero);
+
+      // While firstHost.stopShare() is draining, share the second local tab.
+      ws.selectTab(ws.tabs.length - 1);
+      expect(
+        await ws.togglePaneShare(
+          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+          casterToken: 'caster-secret',
+        ),
+        isTrue,
+      );
+      final secondShareId = secondHost.shareSnapshot.sessionId!;
+      stopGate.complete();
+      await disconnectFuture;
+
+      expect(ws.ownedSharedSessionIds, isNot(contains(firstShareId)));
+      expect(ws.ownedSharedSessionIds, contains(secondShareId));
     });
   });
 }
