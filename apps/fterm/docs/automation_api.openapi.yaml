@@ -188,10 +188,12 @@ paths:
       operationId: updateUi
       tags:
         - UI
-      summary: Update font settings, theme, Perf HUD, or modal overlay
+      summary: Update font settings, theme, appearance mode, Perf HUD, or modal overlay
       description: |
-        Applies any subset of `fontSize`, `fontFamily`, `fontSource`, `theme`, `perfHud`, and `overlay`, then awaits one frame settle.
-        Selecting a `theme` matches `TerminalColorTheme.presets` by ID or case-insensitive name and switches `appearanceMode` polarity (`light` or `dark`) to match the preset.
+        Applies any subset of `fontSize`, `fontFamily`, `fontSource`, `theme`, `darkThemeId`, `lightThemeId`, `appearanceMode`, `perfHud`, and `overlay`, then awaits one frame settle.
+        Whenever `theme`, `darkThemeId`, or `lightThemeId` is supplied, the theme catalog is loaded on demand and references are resolved by canonicalized ID (including legacy aliases) or case-insensitive display name (`built_in` > `bundled` > `user`).
+        Combining `theme` with `darkThemeId` or `lightThemeId` returns `400 Bad Request`.
+        When `theme` is supplied without `appearanceMode`, `appearanceMode` switches to match the resolved theme's brightness (`dark` or `light`) and updates that slot. When `appearanceMode` is explicitly supplied alongside `theme`, the explicit `appearanceMode` is honored while updating the slot matching the resolved theme's brightness.
         When `fontFamily` is omitted and `fontSource` is supplied, `400 Bad Request` is returned. When only `fontFamily` is supplied, `fontSource` is inferred as `bundled` for bundled fonts (`Cascadia Mono`, `MesloLGS NF`) or `system` otherwise. An empty `fontFamily` resets to bundled `Cascadia Mono`. For `fontSource: google`, the request awaits download/hydration and returns `400` if unknown or `502` on upstream failure.
       requestBody:
         required: true
@@ -206,6 +208,11 @@ paths:
                   fontSize: 16
                   perfHud: true
                   overlay: none
+              systemModeWithDarkTheme:
+                summary: Keep system appearance mode while selecting TokyoNight Storm for the dark slot
+                dataValue:
+                  appearanceMode: system
+                  theme: TokyoNight Storm
       responses:
         '200':
           description: Updated UI state snapshot.
@@ -233,6 +240,69 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+
+  /v1/themes:
+    get:
+      operationId: listThemes
+      tags:
+        - UI
+      summary: List all available terminal color themes and active slot selections
+      description: Loads the curated and user theme catalog on demand and returns the active theme, appearance mode, canonical `darkThemeId` / `lightThemeId`, and summary metadata for every available theme.
+      responses:
+        '200':
+          description: Active theme state and full catalog summary list.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThemesEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenHost'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/themes/{themeId}:
+    get:
+      operationId: getThemeDetail
+      tags:
+        - UI
+      summary: Read full 21/22-color palette and license metadata for a single theme
+      description: |
+        Resolves `{themeId}` after URL-component decoding by canonicalized ID (including legacy aliases such as `catppuccin_mocha` -> `iterm2:catppuccin_mocha`) or case-insensitive display name.
+        Returns `400 Bad Request` on invalid percent-encoding or UTF-8, `404 Not Found` for unknown themes or nested/empty paths, and `405 Method Not Allowed` for non-GET methods.
+      parameters:
+        - name: themeId
+          in: path
+          required: true
+          description: URL-encoded theme ID (e.g., `iterm2%3Atokyonight_storm`), legacy alias, or display name.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Full theme palette and metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ThemeDetailEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ForbiddenHost'
+        '404':
+          description: Theme was not found (`theme_not_found`) or path was malformed (`not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/shader:
     get:
@@ -1272,7 +1342,7 @@ components:
           $ref: '#/components/schemas/TabSpawnResult'
 
     # -------------------------------------------------------------------------
-    # UI
+    # UI & Themes
     # -------------------------------------------------------------------------
     UiSnapshot:
       type: object
@@ -1282,6 +1352,8 @@ components:
         - fontSource
         - theme
         - appearanceMode
+        - darkThemeId
+        - lightThemeId
         - availableThemes
         - perfHud
         - overlay
@@ -1304,8 +1376,16 @@ components:
             - system
             - dark
             - light
+        darkThemeId:
+          type: string
+          description: Canonical theme ID configured for the dark appearance slot.
+        lightThemeId:
+          type: string
+          description: Canonical theme ID configured for the light appearance slot.
         availableThemes:
           type: array
+          deprecated: true
+          description: Deprecated. Contains the active theme ID plus the 6 core built-in theme IDs (deduplicated). Use `GET /v1/themes` for the full theme catalog.
           items:
             type: string
         perfHud:
@@ -1343,7 +1423,20 @@ components:
           description: Explicit font origin (`bundled`, `system`, or `google`).
         theme:
           type: string
-          description: Preset ID or case-insensitive preset name from `availableThemes`.
+          description: Catalog theme ID (including legacy aliases) or case-insensitive display name. Cannot be combined with `darkThemeId` or `lightThemeId`.
+        darkThemeId:
+          type: string
+          description: Catalog theme ID (including legacy aliases) or case-insensitive display name to assign to the dark appearance slot. Cannot be combined with `theme`.
+        lightThemeId:
+          type: string
+          description: Catalog theme ID (including legacy aliases) or case-insensitive display name to assign to the light appearance slot. Cannot be combined with `theme`.
+        appearanceMode:
+          type: string
+          enum:
+            - system
+            - dark
+            - light
+          description: Appearance mode (`system`, `dark`, or `light`). When supplied alongside `theme`, this value takes precedence while `theme` updates its brightness slot.
         perfHud:
           type: boolean
         overlay:
@@ -1353,7 +1446,149 @@ components:
             - settings
             - help
             - about
+            - thanks
             - whatsNew
+            - commandPalette
+
+    ThemeSummary:
+      type: object
+      required:
+        - id
+        - name
+        - brightness
+        - source
+        - visualGroup
+      properties:
+        id:
+          type: string
+          description: Stable canonical theme ID (`termui_dark`, `iterm2:<slug>`, or `user:<slug>`).
+        name:
+          type: string
+        brightness:
+          type: string
+          enum:
+            - dark
+            - light
+        source:
+          type: string
+          enum:
+            - built_in
+            - bundled
+            - user
+        pairedThemeId:
+          type: string
+          description: Optional counterpart theme ID of opposite polarity.
+        visualGroup:
+          type: string
+          enum:
+            - high_contrast
+            - neutral
+            - cool_blue
+            - purple_violet
+            - green_teal
+            - warm_earth
+
+    ThemeColors:
+      type: object
+      required:
+        - foreground
+        - background
+        - cursorColor
+        - cursorTextColor
+        - selectionBackground
+        - ansi
+      properties:
+        foreground:
+          type: string
+          pattern: '^#[0-9A-Fa-f]{6}$'
+        background:
+          type: string
+          pattern: '^#[0-9A-Fa-f]{6}$'
+        cursorColor:
+          type: string
+          pattern: '^#[0-9A-Fa-f]{6}$'
+        cursorTextColor:
+          type: string
+          pattern: '^#[0-9A-Fa-f]{6}$'
+        selectionBackground:
+          type: string
+          pattern: '^#[0-9A-Fa-f]{6}$'
+        selectionForeground:
+          type: string
+          pattern: '^#[0-9A-Fa-f]{6}$'
+          description: Optional explicit selection foreground hex color (omitted on themes without a dedicated selection foreground).
+        ansi:
+          type: array
+          minItems: 16
+          maxItems: 16
+          items:
+            type: string
+            pattern: '^#[0-9A-Fa-f]{6}$'
+
+    ThemeDetail:
+      allOf:
+        - $ref: '#/components/schemas/ThemeSummary'
+        - type: object
+          required:
+            - colors
+          properties:
+            license:
+              type: string
+              description: Optional SPDX license identifier (present on curated themes).
+            sourceUrl:
+              type: string
+              format: uri
+              description: Optional upstream source repository URL.
+            colors:
+              $ref: '#/components/schemas/ThemeColors'
+
+    ThemesSnapshot:
+      type: object
+      required:
+        - theme
+        - appearanceMode
+        - darkThemeId
+        - lightThemeId
+        - themes
+      properties:
+        theme:
+          type: string
+        appearanceMode:
+          type: string
+          enum:
+            - system
+            - dark
+            - light
+        darkThemeId:
+          type: string
+        lightThemeId:
+          type: string
+        themes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ThemeSummary'
+
+    ThemesEnvelope:
+      type: object
+      required:
+        - ok
+        - result
+      properties:
+        ok:
+          const: true
+        result:
+          $ref: '#/components/schemas/ThemesSnapshot'
+
+    ThemeDetailEnvelope:
+      type: object
+      required:
+        - ok
+        - result
+      properties:
+        ok:
+          const: true
+        result:
+          $ref: '#/components/schemas/ThemeDetail'
 
     # -------------------------------------------------------------------------
     # Shaders & Shader Editor

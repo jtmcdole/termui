@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:material_ui/material_ui.dart' show Icons;
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart' as tui;
+import 'package:termui_cast_client_core/termui_cast_client_core.dart'
+    show ThemeAppearanceMode;
 import 'package:termui_cast_protocol/termui_cast_protocol.dart'
     show SessionId, SessionSummary;
 import 'package:termui_flutter/termui_flutter.dart'
@@ -18,7 +20,8 @@ import '../../commands/settings_descriptors.dart';
 import '../../commands/shortcut_catalog.dart';
 import '../../font_loader.dart'
     show bundledSelectableFontFamilies, castPrimaryFontFamily;
-import '../../themes/theme_catalog_models.dart' show canonicalizeThemeId;
+import '../../themes/theme_catalog_models.dart'
+    show ThemeCatalogEntry, coreFtermBuiltInThemes;
 import '../../workspace/fterm_workspace_controller.dart';
 import '../settings/settings_catalog.dart';
 import 'fuzzy_matcher.dart';
@@ -44,6 +47,9 @@ const String quickSwitchRemoteGroup = 'Remote Sessions';
 
 /// Section header for session-MRU commands in Quick Switcher mode.
 const String quickSwitchRecentGroup = 'Recently Used Commands';
+
+/// Stable command ID for the inline Command Palette color-theme picker.
+const String paletteChooseThemeCommandId = 'theme.choose';
 
 const List<String> _shaderParamAxes = <String>['x', 'y', 'z'];
 
@@ -344,35 +350,67 @@ String _slugifyColorName(String name) {
 
 List<PaletteItem> _buildThemeCommands(PaletteContext ctx) {
   final ws = ctx.workspace;
-  final activeId = ws.activeTerminalTheme.id;
+  final activeTheme = ws.activeTerminalTheme;
+  final activeId = activeTheme.id;
   return <PaletteItem>[
-    for (final preset in tui.TerminalColorTheme.presets)
+    PaletteItem(
+      id: paletteChooseThemeCommandId,
+      category: 'Appearance',
+      title: 'Theme: Choose Color Theme...',
+      subtitle: 'Current: ${activeTheme.name}',
+      keywords:
+          'theme color scheme palette dark light iterm2 choose select picker '
+          'browse preview',
+      icon: Icons.palette_outlined,
+      onExecute: () {},
+    ),
+    for (final preset in coreFtermBuiltInThemes)
       PaletteItem(
         id: 'theme.preset.${preset.id}',
         category: 'Theme',
         title: preset.id,
         subtitle: '${preset.name} (${preset.brightness.name})',
-        activeBadge: activeId == canonicalizeThemeId(preset.id)
-            ? 'Active'
-            : null,
+        activeBadge: activeId == preset.id ? 'Active' : null,
         keywords:
             'theme color scheme palette ${preset.id} ${preset.name} '
             '${preset.brightness.name}',
         icon: Icons.palette_outlined,
-        onExecute: () => _applyThemePreset(ws, preset),
+        onExecute: () => _commitPaletteTheme(ws, preset),
       ),
   ];
 }
 
-void _applyThemePreset(
+/// Commits a selected [ThemeCatalogEntry] from the Command Palette onto [ws].
+///
+/// When `appearanceMode` is [ThemeAppearanceMode.system] and [entry]'s
+/// brightness matches `ws.platformBrightness`, keeps `system` mode active and
+/// updates that brightness slot. Otherwise switches `appearanceMode` to match
+/// [entry]'s brightness so the selection takes visible effect immediately.
+void commitPaletteThemeEntry(
   FtermWorkspaceController ws,
-  tui.TerminalColorTheme preset,
-) {
+  ThemeCatalogEntry entry,
+) => _commitPaletteTheme(ws, entry.theme, themeId: entry.id);
+
+void _commitPaletteTheme(
+  FtermWorkspaceController ws,
+  tui.TerminalColorTheme theme, {
+  String? themeId,
+}) {
   final current = ws.workspaceSettings.themeSettings;
-  final next = preset.brightness == .light
-      ? current.copyWith(appearanceMode: .light, lightThemeId: preset.id)
-      : current.copyWith(appearanceMode: .dark, darkThemeId: preset.id);
-  ws.setThemeSettings(next);
+  final matchesSystemSlot =
+      current.appearanceMode == ThemeAppearanceMode.system &&
+      theme.brightness == ws.platformBrightness;
+  final nextMode = matchesSystemSlot
+      ? null
+      : (theme.brightness == tui.TerminalBrightness.light
+            ? ThemeAppearanceMode.light
+            : ThemeAppearanceMode.dark);
+  ws.selectThemeForSlot(
+    slot: theme.brightness,
+    themeId: themeId ?? theme.id,
+    theme: theme,
+    appearanceMode: nextMode,
+  );
 }
 
 String _bundledFontIdSuffix(String family) =>

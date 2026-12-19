@@ -16,7 +16,7 @@ import '../fonts/google_font_service.dart';
 import '../fonts/system_font_models.dart';
 import '../shader_editor/shader_editor_controller.dart';
 import '../shader_editor/shader_editor_pane.dart';
-import '../themes/theme_catalog_models.dart' show canonicalizeThemeId;
+import '../themes/theme_catalog_models.dart';
 import '../workspace/fterm_pane_controller.dart';
 import '../workspace/fterm_workspace_controller.dart';
 import '../workspace/local_host_driver.dart';
@@ -41,6 +41,7 @@ final class AutomationRouter {
     '/v1/state',
     '/v1/window/bounds',
     '/v1/ui',
+    '/v1/themes',
     '/v1/shader',
     '/v1/shader/editor',
     '/v1/tabs',
@@ -77,6 +78,9 @@ final class AutomationRouter {
   Future<AutomationHttpResponse> handleRequest(
     AutomationHttpRequest request,
   ) async {
+    if (request.path.startsWith('/v1/themes/')) {
+      return _handleThemeDetailRoute(request.method, request.path);
+    }
     final path = _normalizePath(request.path);
     final body = request.body ?? const <String, Object?>{};
     return switch ((request.method, path)) {
@@ -85,6 +89,7 @@ final class AutomationRouter {
       ('POST', '/v1/window/bounds') => _handlePostWindowBounds(body),
       ('GET', '/v1/ui') => _handleGetUi(),
       ('POST', '/v1/ui') => _handlePostUi(body),
+      ('GET', '/v1/themes') => _handleGetThemes(),
       ('GET', '/v1/shader') => _handleGetShader(),
       ('POST', '/v1/shader') => _handlePostShader(body),
       ('GET', '/v1/shader/editor') => _handleGetShaderEditor(),
@@ -204,6 +209,115 @@ final class AutomationRouter {
   }
 
   // ---------------------------------------------------------------------------
+  // GET /v1/themes & GET /v1/themes/<theme_id>
+  // ---------------------------------------------------------------------------
+
+  Future<AutomationHttpResponse> _handleGetThemes() async {
+    await _workspace.themeCatalog.ensureLoaded();
+    final themeSettings = _workspace.workspaceSettings.themeSettings;
+    return AutomationHttpResponse.ok(<String, Object?>{
+      'theme': _workspace.activeTerminalTheme.id,
+      'appearanceMode': themeSettings.appearanceMode.name,
+      'darkThemeId': canonicalizeThemeId(themeSettings.darkThemeId),
+      'lightThemeId': canonicalizeThemeId(themeSettings.lightThemeId),
+      'themes': <Map<String, Object?>>[
+        for (final entry in _workspace.themeCatalog.entries)
+          _serializeThemeSummary(entry),
+      ],
+    });
+  }
+
+  Future<AutomationHttpResponse> _handleThemeDetailRoute(
+    String method,
+    String rawPath,
+  ) async {
+    final rawSegment = rawPath.substring('/v1/themes/'.length);
+    if (rawSegment.isEmpty || rawSegment.contains('/')) {
+      return AutomationHttpResponse.error(
+        statusCode: 404,
+        code: 'not_found',
+        message: 'Unknown automation endpoint: $rawPath.',
+      );
+    }
+    if (method != 'GET') {
+      return AutomationHttpResponse.error(
+        statusCode: 405,
+        code: 'method_not_allowed',
+        message: 'Method $method is not allowed for $rawPath.',
+      );
+    }
+    return _handleGetThemeDetail(rawSegment);
+  }
+
+  Future<AutomationHttpResponse> _handleGetThemeDetail(
+    String rawSegment,
+  ) async {
+    final String decodedId;
+    try {
+      decodedId = Uri.decodeComponent(rawSegment);
+    } on ArgumentError {
+      return _badRequest('Invalid percent-encoding in theme id "$rawSegment".');
+    } on FormatException {
+      return _badRequest(
+        'Invalid UTF-8 percent-encoding in theme id "$rawSegment".',
+      );
+    }
+
+    await _workspace.themeCatalog.ensureLoaded();
+    final entry = _resolveCatalogTheme(decodedId);
+    if (entry == null) {
+      return AutomationHttpResponse.error(
+        statusCode: 404,
+        code: 'theme_not_found',
+        message: 'Unknown theme "$decodedId".',
+      );
+    }
+    return AutomationHttpResponse.ok(_serializeThemeDetail(entry));
+  }
+
+  static Map<String, Object?> _serializeThemeSummary(ThemeCatalogEntry entry) =>
+      <String, Object?>{
+        'id': entry.id,
+        'name': entry.name,
+        'brightness': entry.brightness.name,
+        'source': entry.source.wireName,
+        'pairedThemeId': ?entry.pairedThemeId,
+        'visualGroup': entry.visualGroup.wireName,
+      };
+
+  static Map<String, Object?> _serializeThemeDetail(ThemeCatalogEntry entry) {
+    final theme = entry.theme;
+    final colors = <String, Object?>{
+      'foreground': tui.CustomPaletteOverrides.formatHexRgb(theme.foreground),
+      'background': tui.CustomPaletteOverrides.formatHexRgb(theme.background),
+      'cursorColor': tui.CustomPaletteOverrides.formatHexRgb(theme.cursorColor),
+      'cursorTextColor': tui.CustomPaletteOverrides.formatHexRgb(
+        theme.cursorTextColor,
+      ),
+      'selectionBackground': tui.CustomPaletteOverrides.formatHexRgb(
+        theme.selectionBackground,
+      ),
+      if (theme.selectionForeground case final selFg?)
+        'selectionForeground': tui.CustomPaletteOverrides.formatHexRgb(selFg),
+      'ansi': <String>[
+        for (var i = 0; i < 16; i++)
+          tui.CustomPaletteOverrides.formatHexRgb(theme.ansi[i]),
+      ],
+    };
+    return <String, Object?>{
+      'id': entry.id,
+      'name': entry.name,
+      'brightness': entry.brightness.name,
+      'source': entry.source.wireName,
+      'pairedThemeId': ?entry.pairedThemeId,
+      'visualGroup': entry.visualGroup.wireName,
+      'license': ?entry.license,
+      'sourceUrl': ?entry.sourceUrl,
+      'colors': colors,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
   // GET / POST /v1/ui
   // ---------------------------------------------------------------------------
 
@@ -215,7 +329,7 @@ final class AutomationRouter {
   ) async {
     final _UiUpdateRequest parsed;
     try {
-      parsed = _parseUiUpdateRequest(body);
+      parsed = await _parseUiUpdateRequest(body);
     } on FormatException catch (error) {
       return _badRequest(error.message);
     }
@@ -242,19 +356,7 @@ final class AutomationRouter {
     if (parsed.fontSize case final size?) {
       _workspace.setFontSize(size);
     }
-    if (parsed.theme case final preset?) {
-      final current = _workspace.workspaceSettings.themeSettings;
-      final next = preset.brightness == tui.TerminalBrightness.light
-          ? current.copyWith(
-              appearanceMode: ThemeAppearanceMode.light,
-              lightThemeId: preset.id,
-            )
-          : current.copyWith(
-              appearanceMode: ThemeAppearanceMode.dark,
-              darkThemeId: preset.id,
-            );
-      _workspace.setThemeSettings(next);
-    }
+    _applyUiThemeUpdate(parsed);
     if (parsed.perfHud case final enabled?) {
       _workspace.setShowPerfHud(enabled);
     }
@@ -265,17 +367,11 @@ final class AutomationRouter {
     return AutomationHttpResponse.ok(_buildUiSnapshot());
   }
 
-  _UiUpdateRequest _parseUiUpdateRequest(Map<String, Object?> body) {
+  Future<_UiUpdateRequest> _parseUiUpdateRequest(
+    Map<String, Object?> body,
+  ) async {
     final fontSize = _readOptionalPositiveDouble(body, 'fontSize');
     final (fontFamily, fontSource, resetFontFamily) = _parseUiFontRequest(body);
-    final rawTheme = _readOptionalString(body, 'theme');
-    tui.TerminalColorTheme? theme;
-    if (rawTheme != null) {
-      theme = _resolveThemePreset(rawTheme);
-      if (theme == null) {
-        throw FormatException('Unknown theme preset "$rawTheme".');
-      }
-    }
     final perfHud = _readOptionalBool(body, 'perfHud');
     final rawOverlay = _readOptionalString(body, 'overlay');
     FtermOverlay? overlay;
@@ -285,15 +381,125 @@ final class AutomationRouter {
         throw FormatException('Unsupported overlay "$rawOverlay".');
       }
     }
+    final themeUpdate = await _parseUiThemeRequest(body);
     return (
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontSource: fontSource,
       resetFontFamily: resetFontFamily,
-      theme: theme,
+      theme: themeUpdate.theme,
+      darkTheme: themeUpdate.darkTheme,
+      lightTheme: themeUpdate.lightTheme,
+      appearanceMode: themeUpdate.appearanceMode,
       perfHud: perfHud,
       overlay: overlay,
     );
+  }
+
+  Future<_UiThemeUpdateRequest> _parseUiThemeRequest(
+    Map<String, Object?> body,
+  ) async {
+    final rawTheme = _readOptionalString(body, 'theme');
+    final rawDarkThemeId = _readOptionalString(body, 'darkThemeId');
+    final rawLightThemeId = _readOptionalString(body, 'lightThemeId');
+    final rawAppearanceMode = _readOptionalString(body, 'appearanceMode');
+
+    if (rawTheme != null &&
+        (rawDarkThemeId != null || rawLightThemeId != null)) {
+      throw const FormatException(
+        'Field "theme" cannot be combined with "darkThemeId" or "lightThemeId".',
+      );
+    }
+
+    ThemeAppearanceMode? appearanceMode;
+    if (rawAppearanceMode != null) {
+      appearanceMode = _parseAppearanceMode(rawAppearanceMode);
+      if (appearanceMode == null) {
+        throw FormatException(
+          'Unsupported appearanceMode "$rawAppearanceMode".',
+        );
+      }
+    }
+
+    if (rawTheme != null || rawDarkThemeId != null || rawLightThemeId != null) {
+      await _workspace.themeCatalog.ensureLoaded();
+    }
+
+    return (
+      theme: rawTheme == null ? null : _requireCatalogTheme(rawTheme, 'theme'),
+      darkTheme: rawDarkThemeId == null
+          ? null
+          : _requireCatalogTheme(rawDarkThemeId, 'darkThemeId'),
+      lightTheme: rawLightThemeId == null
+          ? null
+          : _requireCatalogTheme(rawLightThemeId, 'lightThemeId'),
+      appearanceMode: appearanceMode,
+    );
+  }
+
+  ThemeCatalogEntry _requireCatalogTheme(String raw, String fieldName) {
+    final entry = _resolveCatalogTheme(raw);
+    if (entry == null) {
+      throw FormatException('Unknown $fieldName "$raw".');
+    }
+    return entry;
+  }
+
+  void _applyUiThemeUpdate(_UiUpdateRequest parsed) {
+    if (parsed.theme case final entry?) {
+      final targetMode =
+          parsed.appearanceMode ??
+          (entry.brightness == tui.TerminalBrightness.light
+              ? ThemeAppearanceMode.light
+              : ThemeAppearanceMode.dark);
+      _workspace.selectThemeForSlot(
+        slot: entry.brightness,
+        themeId: entry.id,
+        theme: entry.theme,
+        appearanceMode: targetMode,
+      );
+      return;
+    }
+
+    if (parsed.darkTheme != null && parsed.lightTheme != null) {
+      final current = _workspace.workspaceSettings.themeSettings;
+      final next = current.copyWith(
+        appearanceMode: parsed.appearanceMode ?? current.appearanceMode,
+        darkThemeId: parsed.darkTheme!.id,
+        lightThemeId: parsed.lightTheme!.id,
+      );
+      if (next != current) {
+        _workspace.setThemeSettings(next);
+      } else {
+        _workspace.rollbackThemePreview();
+      }
+      return;
+    }
+
+    if (parsed.darkTheme case final darkEntry?) {
+      _workspace.selectThemeForSlot(
+        slot: tui.TerminalBrightness.dark,
+        themeId: darkEntry.id,
+        theme: darkEntry.theme,
+        appearanceMode: parsed.appearanceMode,
+      );
+      return;
+    }
+
+    if (parsed.lightTheme case final lightEntry?) {
+      _workspace.selectThemeForSlot(
+        slot: tui.TerminalBrightness.light,
+        themeId: lightEntry.id,
+        theme: lightEntry.theme,
+        appearanceMode: parsed.appearanceMode,
+      );
+      return;
+    }
+
+    if (parsed.appearanceMode case final mode?) {
+      final current = _workspace.workspaceSettings.themeSettings;
+      _workspace.setThemeSettings(current.copyWith(appearanceMode: mode));
+    }
   }
 
   static (String?, FtermFontSource?, bool) _parseUiFontRequest(
@@ -355,32 +561,45 @@ final class AutomationRouter {
     }
   }
 
-  Map<String, Object?> _buildUiSnapshot() => <String, Object?>{
-    'fontSize': _workspace.effectiveFontSize,
-    'fontFamily': _workspace.effectiveFontFamily,
-    'fontSource': _workspace.activeFontSource.wireName,
-    'theme': _workspace.activeTerminalTheme.id,
-    'appearanceMode':
-        _workspace.workspaceSettings.themeSettings.appearanceMode.name,
-    'availableThemes': <String>[
-      for (final preset in tui.TerminalColorTheme.presets) preset.id,
-    ],
-    'perfHud': _workspace.showPerfHud,
-    'overlay': _workspace.activeOverlay.name,
-  };
-
-  static tui.TerminalColorTheme? _resolveThemePreset(String raw) {
-    final query = raw.trim().toLowerCase();
-    if (query.isEmpty) return null;
-    for (final preset in tui.TerminalColorTheme.presets) {
-      if (preset.id.toLowerCase() == query ||
-          canonicalizeThemeId(preset.id).toLowerCase() == query ||
-          preset.name.toLowerCase() == query) {
-        return preset;
-      }
-    }
-    return null;
+  Map<String, Object?> _buildUiSnapshot() {
+    final themeSettings = _workspace.workspaceSettings.themeSettings;
+    final activeThemeId = _workspace.activeTerminalTheme.id;
+    final availableThemes = <String>[
+      ...<String>{
+        activeThemeId,
+        for (final preset in coreFtermBuiltInThemes) preset.id,
+      },
+    ];
+    return <String, Object?>{
+      'fontSize': _workspace.effectiveFontSize,
+      'fontFamily': _workspace.effectiveFontFamily,
+      'fontSource': _workspace.activeFontSource.wireName,
+      'theme': activeThemeId,
+      'appearanceMode': themeSettings.appearanceMode.name,
+      'darkThemeId': canonicalizeThemeId(themeSettings.darkThemeId),
+      'lightThemeId': canonicalizeThemeId(themeSettings.lightThemeId),
+      'availableThemes': availableThemes,
+      'perfHud': _workspace.showPerfHud,
+      'overlay': _workspace.activeOverlay.name,
+    };
   }
+
+  ThemeCatalogEntry? _resolveCatalogTheme(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final catalog = _workspace.themeCatalog;
+    return catalog.byId(trimmed) ??
+        catalog.byId(trimmed.toLowerCase()) ??
+        catalog.byName(trimmed);
+  }
+
+  static ThemeAppearanceMode? _parseAppearanceMode(String raw) =>
+      switch (raw.trim().toLowerCase()) {
+        'system' => ThemeAppearanceMode.system,
+        'dark' => ThemeAppearanceMode.dark,
+        'light' => ThemeAppearanceMode.light,
+        _ => null,
+      };
 
   static FtermOverlay? _parseUiOverlay(String raw) => switch (raw.trim()) {
     'none' => FtermOverlay.none,
@@ -1641,12 +1860,22 @@ final class AutomationRouter {
   }
 }
 
+typedef _UiThemeUpdateRequest = ({
+  ThemeCatalogEntry? theme,
+  ThemeCatalogEntry? darkTheme,
+  ThemeCatalogEntry? lightTheme,
+  ThemeAppearanceMode? appearanceMode,
+});
+
 typedef _UiUpdateRequest = ({
   double? fontSize,
   String? fontFamily,
   FtermFontSource? fontSource,
   bool resetFontFamily,
-  tui.TerminalColorTheme? theme,
+  ThemeCatalogEntry? theme,
+  ThemeCatalogEntry? darkTheme,
+  ThemeCatalogEntry? lightTheme,
+  ThemeAppearanceMode? appearanceMode,
   bool? perfHud,
   FtermOverlay? overlay,
 });
