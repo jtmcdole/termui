@@ -12,6 +12,7 @@ import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_editor/shader_editor_controller.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/ui/fterm_overlays.dart';
+import 'package:fterm/src/ui/settings/settings_primitives.dart';
 import 'package:fterm/src/ui/settings/settings_shader_panels.dart';
 import 'package:fterm/src/workspace/cli_shader_state.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
@@ -637,5 +638,39 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             .having((d) => d.keywords, 'keywords', contains('budget')),
       );
     });
+
+    testWidgets(
+      'shows empty-state hint when search isolates shaders-frame-budget with no custom shader',
+      (tester) async {
+        final env = _buildWorkspace();
+        addTearDown(env.workspace.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: SettingsShadersSection(
+                  workspace: env.workspace,
+                  palette: FtermOverlayPalette.fromTerminalTheme(
+                    env.workspace.activeTerminalTheme,
+                  ),
+                  isWeb: false,
+                  filter: const SettingsPanelFilter(
+                    onlyPanelId: 'shaders-custom-params',
+                    visibleItemIds: <String>{'shaders-frame-budget'},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          find.textContaining('Enable a custom .glsl shader'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

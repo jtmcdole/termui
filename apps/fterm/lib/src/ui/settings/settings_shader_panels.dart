@@ -497,6 +497,12 @@ final class _ShadersCustomParamsPanel extends StatelessWidget {
               workspace: workspace,
               entries: customBudgets,
               palette: palette,
+            )
+          else if (showBudgets && !showCustom && !showParams)
+            Text(
+              'Enable a custom .glsl shader to configure per-shader watchdog '
+              'frame budgets.',
+              style: TextStyle(color: palette.muted, fontSize: 11),
             ),
           if (showParams && primaryPass != null)
             _ShaderParamSliders(
