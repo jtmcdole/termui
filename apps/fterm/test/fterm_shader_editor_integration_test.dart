@@ -1288,6 +1288,10 @@ void main() {
               if (args?['text'] case final String text) {
                 copiedWrites.add(text);
               }
+            } else if (call.method == 'Clipboard.getData') {
+              return copiedWrites.isEmpty
+                  ? null
+                  : <String, Object?>{'text': copiedWrites.last};
             }
             return null;
           },
@@ -1347,6 +1351,12 @@ void main() {
         ], LogicalKeyboardKey.keyZ);
         expect(editorPane.source, isEmpty);
 
+        // Cmd+V pastes clipboard text back into the focused macOS shader editor.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+        ], LogicalKeyboardKey.keyV);
+        expect(editorPane.source, equals(_validBgGlsl));
+
         await tester.runAsync(ws.dispose);
         env.store.dispose();
         await tester.pumpWidget(const SizedBox.shrink());
@@ -1368,6 +1378,10 @@ void main() {
               if (args?['text'] case final String text) {
                 copiedWrites.add(text);
               }
+            } else if (call.method == 'Clipboard.getData') {
+              return copiedWrites.isEmpty
+                  ? null
+                  : <String, Object?>{'text': copiedWrites.last};
             }
             return null;
           },
@@ -1726,6 +1740,63 @@ void main() {
       wsRace.setOverlay(FtermOverlay.settings);
       expect(await wsRace.pasteClipboardToFocusedEditor(), isFalse);
       wsRace.dismissOverlay();
+
+      // Confirming close aborts paste before calling clipboardReader, and
+      // toggling Save As mid-read aborts paste so filename never leaks to code.
+      var confirmReadCalls = 0;
+      Completer<String?>? midReadGate;
+      final envPromptRace = _createEnv(
+        clipboardReader: () {
+          confirmReadCalls++;
+          final gate = midReadGate;
+          if (gate != null) return gate.future;
+          return Future<String?>.value('draft_name');
+        },
+      );
+      final wsPromptRace = envPromptRace.workspace;
+      addTearDown(() async {
+        await wsPromptRace.dispose();
+        envPromptRace.store.dispose();
+      });
+      await wsPromptRace.openShaderEditorTab();
+      final promptEditor = wsPromptRace.focusedEditorPane!;
+      promptEditor.controller.textController.text = 'vec4 c;';
+      expect(promptEditor.controller.requestClose(), isFalse);
+      expect(await wsPromptRace.pasteClipboardToFocusedEditor(), isFalse);
+      expect(confirmReadCalls, equals(0));
+      promptEditor.controller.cancelCloseConfirmation();
+
+      midReadGate = Completer<String?>();
+      promptEditor.controller.beginSaveAs();
+      final saveAsPaste = wsPromptRace.pasteClipboardToFocusedEditor();
+      promptEditor.controller.cancelSaveAs();
+      midReadGate.complete('should_not_paste_into_code');
+      expect(await saveAsPaste, isFalse);
+      expect(promptEditor.source, equals('vec4 c;'));
+
+      // Cmd+Shift+V (macOS), Ctrl+Shift+V, and Shift+Insert route through
+      // FtermShortcutDispatcher._isEditorPasteShortcut.
+      expect(
+        macWeb.handleHostShortcut(down(LogicalKeyboardKey.keyV), const {
+          ev.Modifier.meta,
+          ev.Modifier.shift,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      expect(
+        winWeb.handleHostShortcut(down(LogicalKeyboardKey.keyV), const {
+          ev.Modifier.control,
+          ev.Modifier.shift,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      expect(
+        winWeb.handleHostShortcut(down(LogicalKeyboardKey.insert), const {
+          ev.Modifier.shift,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      await Future<void>.delayed(Duration.zero);
 
       // Sync clipboard writer throw returns false and skips status banner.
       final envSyncThrow = _createEnv(

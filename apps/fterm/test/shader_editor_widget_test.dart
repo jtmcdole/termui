@@ -1641,8 +1641,30 @@ void main() {
       expect(syncThrowPane.cutSelection(), isFalse);
       expect(syncThrowCtrl.source, equals('float y = 2.0;'));
 
-      // Cut via direct Meta+X removes selection as one undoable step.
+      // Rejecting Future<bool> writer must not throw a TypeError on ignore().
+      final futureBoolCtrl = ShaderEditorController(
+        shaderName: 'future_bool.glsl',
+        initialSource: 'float z = 3.0;',
+      );
+      final futureBoolPane = ShaderEditorPane(
+        paneId: 'future-bool',
+        controller: futureBoolCtrl,
+        onCopyText: (_) => Future<bool>.error(StateError('non-void future')),
+      );
+      addTearDown(() {
+        futureBoolPane.dispose();
+        futureBoolCtrl.dispose();
+      });
+      expect(futureBoolPane.selectAll(), isTrue);
+      expect(futureBoolPane.copySelection(), isTrue);
+      await Future<void>.delayed(Duration.zero);
+
+      // Cut via direct Meta+X removes selection as one undoable step and emits
+      // a single bufferListenable notification (no nested double-render).
       final original = ctrl.source;
+      var cutBufferNotifies = 0;
+      void onCutBufferChange() => cutBufferNotifies++;
+      pane.bufferListenable.addListener(onCutBufferChange);
       expect(
         pane.handleInputEvent(
           const ev.KeyEvent(
@@ -1653,6 +1675,8 @@ void main() {
         ),
         isTrue,
       );
+      pane.bufferListenable.removeListener(onCutBufferChange);
+      expect(cutBufferNotifies, equals(1));
       expect(ctrl.source, isEmpty);
       expect(copied.last, equals(original));
       expect(pane.copyAllSource(), isFalse);

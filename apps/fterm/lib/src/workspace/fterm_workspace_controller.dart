@@ -2267,7 +2267,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   Future<bool> pasteClipboardToFocusedEditor() async {
     if (_disposed || activeOverlay != FtermOverlay.none) return false;
     final editor = focusedEditorPane;
-    if (editor == null) return false;
+    if (editor == null || editor.controller.confirmingClose) return false;
+    final wasPromptingSaveAs = editor.controller.promptingSaveAs;
     final String? text;
     try {
       text = await _clipboardReader();
@@ -2278,7 +2279,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         text == null ||
         text.isEmpty ||
         activeOverlay != FtermOverlay.none ||
-        focusedEditorPane != editor) {
+        focusedEditorPane != editor ||
+        editor.controller.promptingSaveAs != wasPromptingSaveAs) {
       return false;
     }
     return editor.pasteText(text);
