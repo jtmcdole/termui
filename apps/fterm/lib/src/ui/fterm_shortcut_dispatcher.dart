@@ -217,9 +217,9 @@ final class FtermShortcutDispatcher {
       return _modsEqual(mods, const {ev.Modifier.control});
     }
     if (key != LogicalKeyboardKey.keyC) return false;
+    if (_isMacOs && _modsEqual(mods, const {ev.Modifier.meta})) return true;
     return _modsEqual(mods, const {ev.Modifier.control}) ||
-        _modsEqual(mods, const {ev.Modifier.control, ev.Modifier.shift}) ||
-        _modsEqual(mods, const {ev.Modifier.meta});
+        _modsEqual(mods, const {ev.Modifier.control, ev.Modifier.shift});
   }
 
   bool _isEditorCutShortcut(LogicalKeyboardKey key, Set<ev.Modifier> mods) {

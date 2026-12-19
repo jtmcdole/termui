@@ -1667,16 +1667,27 @@ void main() {
       );
       expect(writes, equals(<String>['alpha beta']));
 
-      // Ctrl+X repeat does not double-write; Ctrl+V pastes on Windows Web.
+      // Linux/Windows Meta+C must pass through (not hijacked as editor copy).
+      expect(
+        winWeb.handleHostShortcut(down(LogicalKeyboardKey.keyC), const {
+          ev.Modifier.meta,
+        }),
+        equals(HostShortcutResult.unhandled),
+      );
+      expect(writes, equals(<String>['alpha beta']));
+
+      // Ctrl+Shift+X also cuts on Linux/Windows; repeat does not double-write.
       expect(
         winWeb.handleHostShortcut(down(LogicalKeyboardKey.keyX), const {
           ev.Modifier.control,
+          ev.Modifier.shift,
         }),
         equals(HostShortcutResult.handled),
       );
       expect(
         winWeb.handleHostShortcut(repeat(LogicalKeyboardKey.keyX), const {
           ev.Modifier.control,
+          ev.Modifier.shift,
         }),
         equals(HostShortcutResult.handled),
       );
@@ -1691,6 +1702,45 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       expect(editor.source, equals('pasted_token'));
+
+      // Mid-read tab/overlay switch aborts paste without mutating background editor.
+      final pendingRead = Completer<String?>();
+      final envRace = _createEnv(clipboardReader: () => pendingRead.future);
+      final wsRace = envRace.workspace;
+      addTearDown(() async {
+        await wsRace.dispose();
+        envRace.store.dispose();
+      });
+      await wsRace.openLocalShellTab();
+      await wsRace.openShaderEditorTab();
+      final raceEditor = wsRace.focusedEditorPane!;
+      raceEditor.controller.textController.text = 'original';
+      final pasteFuture = wsRace.pasteClipboardToFocusedEditor();
+      wsRace.selectTab(0);
+      pendingRead.complete('leaked');
+      expect(await pasteFuture, isFalse);
+      expect(raceEditor.source, equals('original'));
+
+      // Overlay active before read also aborts paste without calling reader.
+      wsRace.selectTab(1);
+      wsRace.setOverlay(FtermOverlay.settings);
+      expect(await wsRace.pasteClipboardToFocusedEditor(), isFalse);
+      wsRace.dismissOverlay();
+
+      // Sync clipboard writer throw returns false and skips status banner.
+      final envSyncThrow = _createEnv(
+        clipboardWriter: (_) => throw StateError('sync write failed'),
+      );
+      final wsSyncThrow = envSyncThrow.workspace;
+      addTearDown(() async {
+        await wsSyncThrow.dispose();
+        envSyncThrow.store.dispose();
+      });
+      await wsSyncThrow.openShaderEditorTab();
+      final throwEditor = wsSyncThrow.focusedEditorPane!;
+      throwEditor.controller.textController.text = 'shader';
+      expect(wsSyncThrow.copyShaderEditorSource(throwEditor.paneId), isFalse);
+      expect(wsSyncThrow.statusBanner, isNull);
 
       // Clipboard read failure returns false without throwing.
       throwRead = true;

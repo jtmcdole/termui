@@ -2265,7 +2265,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// Reads plain text from the host clipboard and pastes it into the currently
   /// focused shader editor pane, if any.
   Future<bool> pasteClipboardToFocusedEditor() async {
-    if (_disposed) return false;
+    if (_disposed || activeOverlay != FtermOverlay.none) return false;
     final editor = focusedEditorPane;
     if (editor == null) return false;
     final String? text;
@@ -2274,8 +2274,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     } on Object {
       return false;
     }
-    if (_disposed || text == null || text.isEmpty) return false;
-    if (_editorPanes[editor.paneId] != editor) return false;
+    if (_disposed ||
+        text == null ||
+        text.isEmpty ||
+        activeOverlay != FtermOverlay.none ||
+        focusedEditorPane != editor) {
+      return false;
+    }
     return editor.pasteText(text);
   }
 
@@ -6231,9 +6236,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   static Future<void> _defaultWriteHostClipboard(String text) =>
       Clipboard.setData(ClipboardData(text: text));
 
-  void _writeHostClipboard(String text) {
-    if (_disposed || text.isEmpty) return;
-    unawaited(_clipboardWriter(text).catchError((_) {}));
+  Future<void> _writeHostClipboard(String text) {
+    if (_disposed || text.isEmpty) return Future<void>.value();
+    return _clipboardWriter(text);
   }
 
   bool _canPaneReadClipboard(String paneId) {
