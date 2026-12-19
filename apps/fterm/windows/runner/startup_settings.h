@@ -12,6 +12,12 @@ enum class StartupGpuPreference {
   kPowerSaving,
 };
 
+// Must match Dart's WindowsWindowDecorationMode default (integrated).
+enum class StartupWindowDecorationMode {
+  kIntegrated,
+  kSystem,
+};
+
 struct StartupWindowGeometry {
   std::optional<double> x;
   std::optional<double> y;
@@ -23,6 +29,8 @@ struct StartupWindowGeometry {
 
 struct StartupSettings {
   StartupGpuPreference gpu_preference = StartupGpuPreference::kAuto;
+  StartupWindowDecorationMode window_decoration_mode =
+      StartupWindowDecorationMode::kIntegrated;
   std::optional<StartupWindowGeometry> window_geometry;
 };
 
@@ -31,8 +39,14 @@ struct StartupSettings {
 std::optional<StartupGpuPreference> ParseGpuPreferenceValue(
     const std::string& raw);
 
-// Parses startup settings (GPU preference and saved window geometry) from the
-// raw contents of `%APPDATA%\fterm\settings.json`.
+// Parses a Windows decoration mode token ("integrated" or "system",
+// ASCII-trimmed and case-insensitive) from FTERM_WINDOWS_DECORATIONS or
+// settings.json. Rejects unknown aliases.
+std::optional<StartupWindowDecorationMode> ParseWindowDecorationModeValue(
+    const std::string& raw);
+
+// Parses startup settings (GPU preference, decoration mode, and saved window
+// geometry) from the raw contents of `%APPDATA%\fterm\settings.json`.
 StartupSettings ParseStartupSettingsJson(const std::string& content);
 
 }  // namespace fterm

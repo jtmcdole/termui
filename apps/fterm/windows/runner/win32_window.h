@@ -25,8 +25,24 @@ class Win32Window {
         : width(width), height(height) {}
   };
 
+  enum class WindowFrameMode {
+    kSystem,
+    kIntegrated,
+  };
+
   Win32Window();
   virtual ~Win32Window();
+
+  // Configures the initial decoration frame mode before Create() is called.
+  void SetFrameMode(WindowFrameMode mode);
+
+  // Returns the active decoration frame mode.
+  WindowFrameMode frame_mode() const { return frame_mode_; }
+
+  // Switches the decoration frame mode live on an existing HWND without
+  // recreating the window or restarting the Flutter engine. Returns true when
+  // the mode changed.
+  bool ApplyFrameModeLive(WindowFrameMode mode);
 
   // Creates a win32 window with |title| that is positioned and sized using
   // |origin| and |size|. New windows are created on the monitor nearest
@@ -87,8 +103,23 @@ class Win32Window {
   // Called when Destroy is called.
   virtual void OnDestroy();
 
+  // Removes the FLUTTERVIEW WM_NCHITTEST subclass hook if currently installed.
+  void DetachChildContentHooks();
+
+  // Returns the hosted child HWND, or nullptr if unset.
+  HWND GetChildContent() const { return child_content_; }
+
  private:
   friend class WindowClassRegistrar;
+
+  static LRESULT CALLBACK ChildHitTestSubclassProc(HWND hwnd,
+                                                   UINT message,
+                                                   WPARAM wparam,
+                                                   LPARAM lparam,
+                                                   UINT_PTR subclass_id,
+                                                   DWORD_PTR ref_data) noexcept;
+
+  LRESULT HitTestTopBand(POINT screen_pt) const;
 
   // OS callback called by message pump. Handles the WM_NCCREATE message which
   // is passed when the non-client area is being created and enables automatic
@@ -108,6 +139,8 @@ class Win32Window {
 
   bool quit_on_close_ = false;
   bool is_cloaked_ = false;
+  bool child_subclass_installed_ = false;
+  WindowFrameMode frame_mode_ = WindowFrameMode::kSystem;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

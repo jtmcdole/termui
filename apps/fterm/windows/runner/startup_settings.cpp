@@ -337,6 +337,18 @@ std::optional<StartupGpuPreference> ParseGpuPreferenceValue(
   return std::nullopt;
 }
 
+std::optional<StartupWindowDecorationMode> ParseWindowDecorationModeValue(
+    const std::string& raw) {
+  const std::string normalized = ToLowerAscii(TrimAscii(raw));
+  if (normalized == "integrated") {
+    return StartupWindowDecorationMode::kIntegrated;
+  }
+  if (normalized == "system") {
+    return StartupWindowDecorationMode::kSystem;
+  }
+  return std::nullopt;
+}
+
 StartupSettings ParseStartupSettingsJson(const std::string& content) {
   StartupSettings settings;
   if (content.empty()) {
@@ -346,6 +358,12 @@ StartupSettings ParseStartupSettingsJson(const std::string& content) {
   if (auto gpu_raw = ExtractStringMember(prefs, "gpuDriverPreference")) {
     if (auto parsed = ParseGpuPreferenceValue(*gpu_raw)) {
       settings.gpu_preference = *parsed;
+    }
+  }
+  if (auto dec_raw =
+          ExtractStringMember(prefs, "windowsWindowDecorationMode")) {
+    if (auto parsed = ParseWindowDecorationModeValue(*dec_raw)) {
+      settings.window_decoration_mode = *parsed;
     }
   }
   settings.window_geometry = ResolveStartupWindowGeometry(prefs);

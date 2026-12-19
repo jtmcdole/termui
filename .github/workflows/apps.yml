@@ -160,7 +160,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $objDir | Out-Null
           $startupOut = Join-Path $env:RUNNER_TEMP "startup_settings_test.exe"
           $readerOut = Join-Path $env:RUNNER_TEMP "settings_file_reader_test.exe"
-          cmd /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -no_logo && cl /nologo /std:c++17 /EHsc /W4 /WX /D_HAS_EXCEPTIONS=0 /Fo:`"$objDir/`" /Fe:`"$startupOut`" apps\fterm\windows\runner\startup_settings.cpp apps\fterm\windows\test\startup_settings_test.cpp && `"$startupOut`" && cl /nologo /std:c++17 /EHsc /W4 /WX /D_HAS_EXCEPTIONS=0 /Fo:`"$objDir/`" /Fe:`"$readerOut`" apps\fterm\windows\runner\settings_file_reader.cpp apps\fterm\windows\test\settings_file_reader_test.cpp && `"$readerOut`""
+          $mathOut = Join-Path $env:RUNNER_TEMP "window_frame_math_test.exe"
+          cmd /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -no_logo && cl /nologo /std:c++17 /EHsc /W4 /WX /D_HAS_EXCEPTIONS=0 /Fo:`"$objDir/`" /Fe:`"$startupOut`" apps\fterm\windows\runner\startup_settings.cpp apps\fterm\windows\test\startup_settings_test.cpp && `"$startupOut`" && cl /nologo /std:c++17 /EHsc /W4 /WX /D_HAS_EXCEPTIONS=0 /Fo:`"$objDir/`" /Fe:`"$readerOut`" apps\fterm\windows\runner\settings_file_reader.cpp apps\fterm\windows\test\settings_file_reader_test.cpp && `"$readerOut`" && cl /nologo /std:c++17 /EHsc /W4 /WX /D_HAS_EXCEPTIONS=0 /Fo:`"$objDir/`" /Fe:`"$mathOut`" apps\fterm\windows\runner\window_frame_math.cpp apps\fterm\windows\test\window_frame_math_test.cpp && `"$mathOut`""
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Golden Failures

@@ -7,9 +7,11 @@ void main() {
     test('initial defaults match baseline expectations', () {
       expect(WindowChromeState.initial.integratedChrome, isFalse);
       expect(WindowChromeState.initial.nativeResizeBorders, isFalse);
+      expect(WindowChromeState.initial.nativeTopBorder, isTrue);
       expect(WindowChromeState.initial.maximized, isFalse);
       expect(WindowChromeState.initial.fullscreen, isFalse);
       expect(WindowChromeState.initial.focused, isTrue);
+      expect(WindowChromeState.initial.decorationMode, isNull);
       expect(
         WindowChromeState.initial.decorationLayout,
         LinuxDecorationLayout.defaultLayout,
@@ -28,16 +30,20 @@ void main() {
       final parsed = WindowChromeState.fromChannelMap(<Object?, Object?>{
         'integratedChrome': true,
         'nativeResizeBorders': true,
+        'nativeTopBorder': false,
         'maximized': true,
         'fullscreen': true,
         'focused': false,
+        'decorationMode': 'integrated',
         'decorationLayout': 'close,minimize:maximize',
       });
       expect(parsed.integratedChrome, isTrue);
       expect(parsed.nativeResizeBorders, isTrue);
+      expect(parsed.nativeTopBorder, isFalse);
       expect(parsed.maximized, isTrue);
       expect(parsed.fullscreen, isTrue);
       expect(parsed.focused, isFalse);
+      expect(parsed.decorationMode, 'integrated');
       expect(
         parsed.decorationLayout,
         LinuxDecorationLayout.parse('close,minimize:maximize'),
@@ -46,9 +52,11 @@ void main() {
       final wrongTypes = WindowChromeState.fromChannelMap(<Object?, Object?>{
         'integratedChrome': 'true',
         'nativeResizeBorders': 1,
+        'nativeTopBorder': 'false',
         'maximized': 'yes',
         'fullscreen': 0,
         'focused': 'false',
+        'decorationMode': 123,
         'decorationLayout': 42,
       });
       expect(wrongTypes, WindowChromeState.initial);
@@ -58,9 +66,11 @@ void main() {
       const base = WindowChromeState(
         integratedChrome: true,
         nativeResizeBorders: true,
+        nativeTopBorder: false,
         maximized: false,
         fullscreen: false,
         focused: true,
+        decorationMode: 'integrated',
       );
 
       final unchanged = base.mergeStateChanged(<Object?, Object?>{
@@ -76,9 +86,11 @@ void main() {
       });
       expect(updated.integratedChrome, isTrue);
       expect(updated.nativeResizeBorders, isTrue);
+      expect(updated.nativeTopBorder, isFalse);
       expect(updated.maximized, isTrue);
       expect(updated.fullscreen, isFalse);
       expect(updated.focused, isFalse);
+      expect(updated.decorationMode, 'integrated');
       expect(updated == base, isFalse);
       expect(updated.hashCode, isNot(base.hashCode));
     });
