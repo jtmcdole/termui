@@ -23,6 +23,74 @@ final class ShaderEditorView extends tui.StatelessWidget {
   /// Maximum number of diagnostic rows rendered in the footer.
   static const int maxFooterRows = 5;
 
+  static final Map<tui.TextFieldShortcut, tui.TextFieldAction>
+  _editorShortcuts =
+      Map<tui.TextFieldShortcut, tui.TextFieldAction>.unmodifiable(
+        <tui.TextFieldShortcut, tui.TextFieldAction>{
+          ...tui.TextField.defaultShortcuts,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.left,
+            modifiers: {ev.Modifier.alt},
+          ): tui.TextFieldAction.moveWordLeft,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.right,
+            modifiers: {ev.Modifier.alt},
+          ): tui.TextFieldAction.moveWordRight,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.left,
+            modifiers: {ev.Modifier.alt, ev.Modifier.shift},
+          ): tui.TextFieldAction.selectWordLeft,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.right,
+            modifiers: {ev.Modifier.alt, ev.Modifier.shift},
+          ): tui.TextFieldAction.selectWordRight,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.delete,
+            modifiers: {ev.Modifier.alt},
+          ): tui.TextFieldAction.deleteWordRight,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.character,
+            key: 'd',
+            modifiers: {ev.Modifier.alt},
+          ): tui.TextFieldAction.deleteWordRight,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.left,
+            modifiers: {ev.Modifier.meta},
+          ): tui.TextFieldAction.moveToLineStart,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.right,
+            modifiers: {ev.Modifier.meta},
+          ): tui.TextFieldAction.moveToLineEnd,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.left,
+            modifiers: {ev.Modifier.meta, ev.Modifier.shift},
+          ): tui.TextFieldAction.selectToLineStart,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.right,
+            modifiers: {ev.Modifier.meta, ev.Modifier.shift},
+          ): tui.TextFieldAction.selectToLineEnd,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.backspace,
+            modifiers: {ev.Modifier.meta},
+          ): tui.TextFieldAction.deleteToLineStart,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.character,
+            key: 'a',
+            modifiers: {ev.Modifier.meta},
+          ): tui.TextFieldAction.selectAll,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.character,
+            key: 'z',
+            modifiers: {ev.Modifier.meta},
+          ): tui.TextFieldAction.undo,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.character,
+            key: 'z',
+            modifiers: {ev.Modifier.meta, ev.Modifier.shift},
+          ): tui.TextFieldAction.redo,
+        },
+      );
+
   /// Controller owning editor text, diagnostics, and preview configuration.
   final ShaderEditorController controller;
 
@@ -141,6 +209,7 @@ final class ShaderEditorView extends tui.StatelessWidget {
                 controller: controller.textController,
                 multiline: true,
                 tabSize: 2,
+                customShortcuts: _editorShortcuts,
                 focused:
                     focused &&
                     !controller.confirmingClose &&

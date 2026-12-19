@@ -102,6 +102,10 @@ final class _SaveShaderAsTabAction extends _TabContextAction {
   const _SaveShaderAsTabAction();
 }
 
+final class _CopyShaderSourceTabAction extends _TabContextAction {
+  const _CopyShaderSourceTabAction();
+}
+
 final class _PreviewSoloTabAction extends _TabContextAction {
   const _PreviewSoloTabAction();
 }
@@ -2458,6 +2462,13 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         label: 'Save Shader As… ($saveAsShortcut)',
         palette: menuPalette,
       ),
+      _tabMenuRow(
+        key: const ValueKey('tab-menu-copy-shader'),
+        value: const _CopyShaderSourceTabAction(),
+        icon: Icons.copy_outlined,
+        label: 'Copy Shader Source',
+        palette: menuPalette,
+      ),
       const PopupMenuDivider(height: 9),
       CheckedPopupMenuItem<_TabContextAction>(
         key: const ValueKey('tab-menu-preview-solo'),
@@ -2502,6 +2513,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
           widget.workspace.selectTab(index);
           widget.workspace.focusPane(editorPane.paneId);
           editorPane.controller.beginSaveAs();
+        }
+      case _CopyShaderSourceTabAction():
+        if (editorPane != null) {
+          widget.workspace.copyShaderEditorSource(editorPane.paneId);
         }
       case _PreviewSoloTabAction():
         if (editorPane != null) {

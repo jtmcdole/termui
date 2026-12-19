@@ -15,10 +15,12 @@ import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/shader_profile_store_io.dart'
     show IoShaderProfileStore;
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
+import 'package:fterm/src/ui/fterm_shortcut_dispatcher.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
 import 'package:fterm/src/workspace/split_tree_model.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:termui/terminal/event.dart' as ev;
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
@@ -309,7 +311,11 @@ final class _FakeDesktopLocalHostDriver implements LocalHostDriver {
   _FakeShaderProfileStore store,
   _ValidatingMockGpuBackend backend,
 })
-_createEnv({ShaderProfileStore? storeOverride}) {
+_createEnv({
+  ShaderProfileStore? storeOverride,
+  Future<String?> Function()? clipboardReader,
+  Future<void> Function(String text)? clipboardWriter,
+}) {
   final storage = _MemorySettingsStorage();
   final store = _FakeShaderProfileStore();
   final backend = _ValidatingMockGpuBackend();
@@ -328,6 +334,8 @@ _createEnv({ShaderProfileStore? storeOverride}) {
     resizeDebounce: Duration.zero,
     shaderController: shaderController,
     shaderProfileStore: storeOverride ?? store,
+    clipboardReader: clipboardReader,
+    clipboardWriter: clipboardWriter,
   );
   return (workspace: workspace, store: store, backend: backend);
 }
@@ -353,14 +361,15 @@ String _rowText(tui.Buffer buf, int y) =>
 
 Future<void> _pumpApp(
   WidgetTester tester,
-  FtermWorkspaceController workspace,
-) async {
+  FtermWorkspaceController workspace, {
+  TargetPlatform platform = TargetPlatform.linux,
+}) async {
   await tester.pumpWidget(
     MaterialApp(
       home: FtermShellScaffold(
         workspace: workspace,
         onOpenUrl: (_) {},
-        platformOverride: TargetPlatform.linux,
+        platformOverride: platform,
         isWebOverride: false,
       ),
     ),
@@ -370,6 +379,24 @@ Future<void> _pumpApp(
     () => Future<void>.delayed(const Duration(milliseconds: 50)),
   );
   await tester.pump();
+  await tester.pump();
+}
+
+Future<void> _sendKeyChord(
+  WidgetTester tester,
+  List<LogicalKeyboardKey> modifiers,
+  LogicalKeyboardKey key,
+) async {
+  for (final mod in modifiers) {
+    await tester.sendKeyDownEvent(mod);
+  }
+  await tester.sendKeyDownEvent(key);
+  await tester.sendKeyUpEvent(key);
+  for (final mod in modifiers.reversed) {
+    await tester.sendKeyUpEvent(mod);
+  }
+  await tester.pump();
+  await tester.runAsync(() => Future<void>.delayed(Duration.zero));
   await tester.pump();
 }
 
@@ -1242,6 +1269,468 @@ void main() {
           .map((e) => e.shaderName)
           .toSet();
       expect(cloneNames, hasLength(2));
+    });
+  });
+
+  group('Issue #679: copying shader source from editor', () {
+    testWidgets(
+      'macOS Cmd+A, Cmd+C, Cmd+X, Cmd+Z/Cmd+Shift+Z copy and edit shader text via host clipboard',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final copiedWrites = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              final args = call.arguments as Map<Object?, Object?>?;
+              if (args?['text'] case final String text) {
+                copiedWrites.add(text);
+              }
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+
+        final env = _createEnv();
+        final ws = env.workspace;
+        env.store.shaders['copy_mac.glsl'] = _validBgGlsl;
+        await tester.runAsync(
+          () => ws.openShaderEditorTab(pathOrKey: 'copy_mac.glsl'),
+        );
+        await _pumpApp(tester, ws, platform: TargetPlatform.macOS);
+
+        final editorPane = ws.focusedEditorPane!;
+        // Collapsed selection: Cmd+C must not clobber clipboard.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+        ], LogicalKeyboardKey.keyC);
+        expect(copiedWrites, isEmpty);
+
+        // Cmd+A selects all text in the focused shader editor.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+        ], LogicalKeyboardKey.keyA);
+        expect(
+          editorPane.controller.textController.selectedText,
+          equals(_validBgGlsl),
+        );
+
+        // Cmd+C copies selected shader text to the host clipboard.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+        ], LogicalKeyboardKey.keyC);
+        expect(copiedWrites, equals(<String>[_validBgGlsl]));
+
+        // Cmd+X cuts selection to clipboard; Cmd+Z undoes; Cmd+Shift+Z redoes.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+        ], LogicalKeyboardKey.keyX);
+        expect(copiedWrites, equals(<String>[_validBgGlsl, _validBgGlsl]));
+        expect(editorPane.source, isEmpty);
+
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+        ], LogicalKeyboardKey.keyZ);
+        expect(editorPane.source, equals(_validBgGlsl));
+
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+          LogicalKeyboardKey.shiftLeft,
+        ], LogicalKeyboardKey.keyZ);
+        expect(editorPane.source, isEmpty);
+
+        await tester.runAsync(ws.dispose);
+        env.store.dispose();
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'Linux Ctrl+C, Ctrl+Shift+C, Ctrl+Insert, Ctrl+X, and tab context menu Copy Shader Source write to host clipboard',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final copiedWrites = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              final args = call.arguments as Map<Object?, Object?>?;
+              if (args?['text'] case final String text) {
+                copiedWrites.add(text);
+              }
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+
+        final env = _createEnv();
+        final ws = env.workspace;
+        env.store.shaders['copy_linux.glsl'] = _validBgGlsl;
+        await tester.runAsync(
+          () => ws.openShaderEditorTab(pathOrKey: 'copy_linux.glsl'),
+        );
+        await _pumpApp(tester, ws, platform: TargetPlatform.linux);
+
+        final editorPane = ws.focusedEditorPane!;
+        // Select all via Ctrl+A.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+        ], LogicalKeyboardKey.keyA);
+        expect(
+          editorPane.controller.textController.selectedText,
+          equals(_validBgGlsl),
+        );
+
+        // Copy via Ctrl+C, Ctrl+Shift+C, and Ctrl+Insert.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+        ], LogicalKeyboardKey.keyC);
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+          LogicalKeyboardKey.shiftLeft,
+        ], LogicalKeyboardKey.keyC);
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+        ], LogicalKeyboardKey.insert);
+        expect(
+          copiedWrites,
+          equals(<String>[_validBgGlsl, _validBgGlsl, _validBgGlsl]),
+        );
+
+        // Right-click tab -> Copy Shader Source copies even without selection.
+        editorPane.controller.textController.value = tui.TextEditingValue(
+          text: _validBgGlsl,
+          selection: const tui.TextSelection.collapsed(offset: 0),
+        );
+        await tester.pump();
+        final tabFinder = find.byKey(
+          ValueKey('fterm-tab-${ws.activeTab!.tabId}'),
+        );
+        await tester.tap(tabFinder, buttons: kSecondaryMouseButton);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(
+          find.byKey(const ValueKey('tab-menu-copy-shader')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('tab-menu-copy-shader')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        expect(copiedWrites, hasLength(4));
+        expect(copiedWrites.last, equals(_validBgGlsl));
+
+        // Cut via Ctrl+X.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+        ], LogicalKeyboardKey.keyA);
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+        ], LogicalKeyboardKey.keyX);
+        expect(copiedWrites, hasLength(5));
+        expect(copiedWrites.last, equals(_validBgGlsl));
+        expect(editorPane.source, isEmpty);
+
+        await tester.runAsync(ws.dispose);
+        env.store.dispose();
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'Windows Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z, Ctrl+Shift+Z round-trip shader text via host clipboard',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        String? clipboardText;
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async {
+            if (call.method == 'Clipboard.setData') {
+              final args = call.arguments as Map<Object?, Object?>?;
+              clipboardText = args?['text'] as String?;
+            } else if (call.method == 'Clipboard.getData') {
+              return clipboardText == null
+                  ? null
+                  : <String, Object?>{'text': clipboardText};
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+
+        final env = _createEnv();
+        final ws = env.workspace;
+        env.store.shaders['copy_win.glsl'] = _validBgGlsl;
+        await tester.runAsync(
+          () => ws.openShaderEditorTab(pathOrKey: 'copy_win.glsl'),
+        );
+        await _pumpApp(tester, ws, platform: TargetPlatform.windows);
+
+        final editorPane = ws.focusedEditorPane!;
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+        ], LogicalKeyboardKey.keyA);
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+        ], LogicalKeyboardKey.keyX);
+        expect(clipboardText, equals(_validBgGlsl));
+        expect(editorPane.source, isEmpty);
+
+        // Ctrl+V pastes clipboard text back into the focused shader editor.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+        ], LogicalKeyboardKey.keyV);
+        expect(editorPane.source, equals(_validBgGlsl));
+
+        // Ctrl+Z undoes paste; Ctrl+Shift+Z redoes paste.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+        ], LogicalKeyboardKey.keyZ);
+        expect(editorPane.source, isEmpty);
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.controlLeft,
+          LogicalKeyboardKey.shiftLeft,
+        ], LogicalKeyboardKey.keyZ);
+        expect(editorPane.source, equals(_validBgGlsl));
+
+        await tester.runAsync(ws.dispose);
+        env.store.dispose();
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'macOS Option word navigation/deletion and Cmd line navigation/delete work end-to-end in FtermShellScaffold',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final env = _createEnv();
+        final ws = env.workspace;
+        env.store.shaders['mac_nav.glsl'] = 'vec2 uv = fragCoord;';
+        await tester.runAsync(
+          () => ws.openShaderEditorTab(pathOrKey: 'mac_nav.glsl'),
+        );
+        await _pumpApp(tester, ws, platform: TargetPlatform.macOS);
+
+        final editorPane = ws.focusedEditorPane!;
+        // Option+Shift+Right selects first word ('vec2').
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.altLeft,
+          LogicalKeyboardKey.shiftLeft,
+        ], LogicalKeyboardKey.arrowRight);
+        expect(
+          editorPane.controller.textController.selectedText,
+          equals('vec2'),
+        );
+
+        // Cmd+Right jumps to end of line; Cmd+Shift+Left selects whole line.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+        ], LogicalKeyboardKey.arrowRight);
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+          LogicalKeyboardKey.shiftLeft,
+        ], LogicalKeyboardKey.arrowLeft);
+        expect(
+          editorPane.controller.textController.selectedText,
+          equals('vec2 uv = fragCoord;'),
+        );
+
+        // Collapse at end and press Cmd+Backspace -> deletes to line start.
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+        ], LogicalKeyboardKey.arrowRight);
+        await _sendKeyChord(tester, const [
+          LogicalKeyboardKey.metaLeft,
+        ], LogicalKeyboardKey.backspace);
+        expect(editorPane.source, isEmpty);
+
+        await tester.runAsync(ws.dispose);
+        env.store.dispose();
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    test('FtermShortcutDispatcher scopes editor chords to focused editor on Desktop & Web, respects overlays/repeats/prompts, and handles clipboard errors', () async {
+      final writes = <String>[];
+      String? clipRead = 'pasted_token';
+      var throwRead = false;
+      final env = _createEnv(
+        clipboardReader: () async {
+          if (throwRead) throw StateError('read failed');
+          return clipRead;
+        },
+        clipboardWriter: (text) async => writes.add(text),
+      );
+      final ws = env.workspace;
+      addTearDown(() async {
+        await ws.dispose();
+        env.store.dispose();
+      });
+
+      // Open a shell tab first: focusedEditorPane is null, so editor chords
+      // stay unhandled and never hijack PTY panes.
+      await ws.openLocalShellTab();
+      final macWeb = FtermShortcutDispatcher(
+        workspace: ws,
+        platformOverride: TargetPlatform.macOS,
+        isWebOverride: true,
+      );
+      final winWeb = FtermShortcutDispatcher(
+        workspace: ws,
+        platformOverride: TargetPlatform.windows,
+        isWebOverride: true,
+      );
+      KeyDownEvent down(LogicalKeyboardKey k) => KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.keyA,
+        logicalKey: k,
+        timeStamp: Duration.zero,
+      );
+      KeyRepeatEvent repeat(LogicalKeyboardKey k) => KeyRepeatEvent(
+        physicalKey: PhysicalKeyboardKey.keyA,
+        logicalKey: k,
+        timeStamp: const Duration(milliseconds: 50),
+      );
+
+      expect(
+        macWeb.handleHostShortcut(down(LogicalKeyboardKey.keyA), const {
+          ev.Modifier.meta,
+        }),
+        equals(HostShortcutResult.unhandled),
+      );
+      expect(
+        winWeb.handleHostShortcut(down(LogicalKeyboardKey.keyV), const {
+          ev.Modifier.control,
+        }),
+        equals(HostShortcutResult.unhandled),
+      );
+      expect(ws.copyShaderEditorSource('missing'), isFalse);
+      expect(await ws.pasteClipboardToFocusedEditor(), isFalse);
+
+      // Open shader editor tab -> works on Web too.
+      await ws.openShaderEditorTab();
+      final editor = ws.focusedEditorPane!;
+      editor.controller.textController.text = 'alpha beta';
+      editor.controller.textController.value = const tui.TextEditingValue(
+        text: 'alpha beta',
+        selection: tui.TextSelection.collapsed(offset: 0),
+      );
+
+      // Cmd+A + Cmd+C on macOS Web; KeyRepeatEvent consumed without duplicate writes.
+      expect(
+        macWeb.handleHostShortcut(down(LogicalKeyboardKey.keyA), const {
+          ev.Modifier.meta,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      expect(
+        macWeb.handleHostShortcut(repeat(LogicalKeyboardKey.keyA), const {
+          ev.Modifier.meta,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      expect(
+        macWeb.handleHostShortcut(down(LogicalKeyboardKey.keyC), const {
+          ev.Modifier.meta,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      expect(
+        macWeb.handleHostShortcut(repeat(LogicalKeyboardKey.keyC), const {
+          ev.Modifier.meta,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      expect(writes, equals(<String>['alpha beta']));
+
+      // Ctrl+X repeat does not double-write; Ctrl+V pastes on Windows Web.
+      expect(
+        winWeb.handleHostShortcut(down(LogicalKeyboardKey.keyX), const {
+          ev.Modifier.control,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      expect(
+        winWeb.handleHostShortcut(repeat(LogicalKeyboardKey.keyX), const {
+          ev.Modifier.control,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      expect(editor.source, isEmpty);
+      expect(writes, equals(<String>['alpha beta', 'alpha beta']));
+
+      expect(
+        winWeb.handleHostShortcut(down(LogicalKeyboardKey.keyV), const {
+          ev.Modifier.control,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(editor.source, equals('pasted_token'));
+
+      // Clipboard read failure returns false without throwing.
+      throwRead = true;
+      expect(await ws.pasteClipboardToFocusedEditor(), isFalse);
+      throwRead = false;
+      clipRead = '';
+      expect(await ws.pasteClipboardToFocusedEditor(), isFalse);
+
+      // Save As prompt: Cmd+Left is consumed without mutating editor,
+      // while Ctrl+V pastes into Save As draft name.
+      clipRead = '_copy';
+      editor.controller.beginSaveAs();
+      expect(
+        macWeb.handleHostShortcut(down(LogicalKeyboardKey.arrowLeft), const {
+          ev.Modifier.meta,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      expect(
+        winWeb.handleHostShortcut(down(LogicalKeyboardKey.keyV), const {
+          ev.Modifier.control,
+        }),
+        equals(HostShortcutResult.handled),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(editor.controller.saveAsDraftName, endsWith('_copy'));
+      editor.controller.cancelSaveAs();
+
+      // copyShaderEditorSource updates status banner.
+      expect(ws.copyShaderEditorSource(editor.paneId), isTrue);
+      expect(ws.statusBanner, contains('Copied ${editor.shaderName}'));
+
+      // Overlay active: editor shortcuts yield so overlay TextFields keep them.
+      ws.setOverlay(FtermOverlay.settings);
+      expect(
+        macWeb.handleHostShortcut(down(LogicalKeyboardKey.keyC), const {
+          ev.Modifier.meta,
+        }),
+        equals(HostShortcutResult.unhandled),
+      );
     });
   });
 }

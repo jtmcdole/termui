@@ -20,6 +20,7 @@ import '../commands/fterm_shortcut_spec.dart';
 import '../commands/settings_descriptors.dart';
 import '../commands/shortcut_catalog.dart';
 import '../input/key_chord.dart';
+import '../shader_editor/shader_editor_pane.dart';
 import '../workspace/fterm_workspace_controller.dart';
 
 /// Dispatches `fterm` modal `Ctrl+\` chords, desktop OS shortcuts, and `F12`
@@ -175,11 +176,115 @@ final class FtermShortcutDispatcher {
     if (_handleFontZoomShortcut(event, modifiers)) {
       return true;
     }
+    if (_handleFocusedEditorShortcut(event, modifiers)) {
+      return true;
+    }
     if (event is KeyDownEvent && _handleDesktopShortcut(event, modifiers)) {
       return true;
     }
     return _handleF12Gate(event, modifiers);
   }
+
+  static bool _modsEqual(Set<ev.Modifier> actual, Set<ev.Modifier> expected) =>
+      actual.length == expected.length && actual.containsAll(expected);
+
+  bool _handleFocusedEditorShortcut(KeyEvent event, Set<ev.Modifier> mods) {
+    final editor = workspace.focusedEditorPane;
+    if (editor == null) return false;
+    final key = event.logicalKey;
+    final isDown = event is KeyDownEvent;
+
+    if (_isEditorCopyShortcut(key, mods)) {
+      if (isDown) editor.copySelection();
+      return true;
+    }
+    if (_isEditorCutShortcut(key, mods)) {
+      if (isDown) editor.cutSelection();
+      return true;
+    }
+    if (!_isMacOs &&
+        key == LogicalKeyboardKey.keyV &&
+        _modsEqual(mods, const {ev.Modifier.control})) {
+      if (isDown) unawaited(workspace.pasteClipboardToFocusedEditor());
+      return true;
+    }
+    if (!_isMacOs) return false;
+    return _handleMacOsEditorShortcut(editor, key, mods, isDown: isDown);
+  }
+
+  bool _isEditorCopyShortcut(LogicalKeyboardKey key, Set<ev.Modifier> mods) {
+    if (key == LogicalKeyboardKey.insert) {
+      return _modsEqual(mods, const {ev.Modifier.control});
+    }
+    if (key != LogicalKeyboardKey.keyC) return false;
+    return _modsEqual(mods, const {ev.Modifier.control}) ||
+        _modsEqual(mods, const {ev.Modifier.control, ev.Modifier.shift}) ||
+        _modsEqual(mods, const {ev.Modifier.meta});
+  }
+
+  bool _isEditorCutShortcut(LogicalKeyboardKey key, Set<ev.Modifier> mods) {
+    if (key != LogicalKeyboardKey.keyX) return false;
+    if (_isMacOs && _modsEqual(mods, const {ev.Modifier.meta})) return true;
+    return _modsEqual(mods, const {ev.Modifier.control}) ||
+        _modsEqual(mods, const {ev.Modifier.control, ev.Modifier.shift});
+  }
+
+  bool _handleMacOsEditorShortcut(
+    ShaderEditorPane editor,
+    LogicalKeyboardKey key,
+    Set<ev.Modifier> mods, {
+    required bool isDown,
+  }) {
+    final isCmdOnly = _modsEqual(mods, const {ev.Modifier.meta});
+    final isCmdShift = _modsEqual(mods, const {
+      ev.Modifier.meta,
+      ev.Modifier.shift,
+    });
+    if (!isCmdOnly && !isCmdShift) return false;
+
+    if (isCmdOnly && key == LogicalKeyboardKey.keyA) {
+      if (isDown) editor.selectAll();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyZ) {
+      if (isCmdOnly) {
+        editor.undo();
+      } else {
+        editor.redo();
+      }
+      return true;
+    }
+    final forwarded = _macOsEditorNavKey(key, mods, isCmdOnly: isCmdOnly);
+    if (forwarded == null) return false;
+    if (!editor.controller.confirmingClose &&
+        !editor.controller.promptingSaveAs) {
+      editor.handleInputEvent(forwarded);
+    }
+    return true;
+  }
+
+  static ev.KeyEvent? _macOsEditorNavKey(
+    LogicalKeyboardKey key,
+    Set<ev.Modifier> mods, {
+    required bool isCmdOnly,
+  }) => switch (key) {
+    LogicalKeyboardKey.arrowLeft => ev.KeyEvent(
+      'left',
+      ev.KeyType.left,
+      modifiers: mods,
+    ),
+    LogicalKeyboardKey.arrowRight => ev.KeyEvent(
+      'right',
+      ev.KeyType.right,
+      modifiers: mods,
+    ),
+    LogicalKeyboardKey.backspace when isCmdOnly => ev.KeyEvent(
+      'backspace',
+      ev.KeyType.backspace,
+      modifiers: mods,
+    ),
+    _ => null,
+  };
 
   bool _handleEmergencyStopShortcut(
     KeyEvent event,
