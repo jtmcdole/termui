@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:termui/termui.dart';
 import 'package:test/test.dart';
 
@@ -343,5 +345,127 @@ void _definePaletteAndContrastTests() {
       );
       expect(() => customized.ansi[0] = Colors.red, throwsUnsupportedError);
     });
+
+    test(
+      'TerminalContrast.srgbToOklab and inferBrightness classify colors accurately',
+      () {
+        final black = TerminalContrast.srgbToOklab(const Color(0, 0, 0));
+        expect(black.l, closeTo(0.0, 1e-4));
+        expect(black.a, closeTo(0.0, 1e-4));
+        expect(black.b, closeTo(0.0, 1e-4));
+
+        final white = TerminalContrast.srgbToOklab(const Color(255, 255, 255));
+        expect(white.l, closeTo(1.0, 1e-4));
+        expect(white.a, closeTo(0.0, 1e-4));
+        expect(white.b, closeTo(0.0, 1e-4));
+
+        // TokyoNight Storm background #24283B -> L ~ 0.2819, a ~ 0.0029, b ~ -0.0354.
+        final stormBg = TerminalContrast.srgbToOklab(
+          const Color(0x24, 0x28, 0x3B),
+        );
+        expect(stormBg.l, closeTo(0.2819, 1e-3));
+        expect(stormBg.a, closeTo(0.0029, 1e-3));
+        expect(stormBg.b, closeTo(-0.0354, 1e-3));
+
+        expect(
+          TerminalContrast.inferBrightness(
+            TerminalColorTheme.termuiDark.background,
+          ),
+          equals(TerminalBrightness.dark),
+        );
+        expect(
+          TerminalContrast.inferBrightness(
+            TerminalColorTheme.termuiLight.background,
+          ),
+          equals(TerminalBrightness.light),
+        );
+        expect(
+          TerminalContrast.inferBrightness(const Color(0x24, 0x28, 0x3B)),
+          equals(TerminalBrightness.dark),
+        );
+        expect(
+          TerminalContrast.inferBrightness(const Color(0xFD, 0xF6, 0xE3)),
+          equals(TerminalBrightness.light),
+        );
+      },
+    );
+
+    test('property: TerminalContrast.srgbToOklab bounds (fixed seed)', () {
+      const seed = 0x7E430001;
+      final rng = math.Random(seed);
+      Color randomColor() =>
+          Color(rng.nextInt(256), rng.nextInt(256), rng.nextInt(256));
+
+      for (var trial = 0; trial < 50; trial++) {
+        final bg = randomColor();
+        final lab = TerminalContrast.srgbToOklab(bg);
+        final reason = 'Failed at seed=$seed trial=$trial';
+        expect(lab.l.isFinite, isTrue, reason: reason);
+        expect(lab.a.isFinite, isTrue, reason: reason);
+        expect(lab.b.isFinite, isTrue, reason: reason);
+        expect(lab.l, inInclusiveRange(-1e-6, 1.0 + 1e-6), reason: reason);
+      }
+    });
+
+    test('TerminalColorTheme.copyWith preserves and updates fields safely', () {
+      final original = TerminalColorTheme.gruvboxDark;
+      final identicalCopy = original.copyWith();
+      expect(identicalCopy, equals(original));
+
+      final customAnsi = [
+        for (var i = 0; i < 16; i++) Color(i * 10, i * 11, i * 12),
+      ];
+      final updated = original.copyWith(
+        id: 'custom_id',
+        name: 'Custom Name',
+        brightness: .light,
+        foreground: const Color(1, 2, 3),
+        background: const Color(4, 5, 6),
+        cursorColor: const Color(7, 8, 9),
+        cursorTextColor: const Color(10, 11, 12),
+        selectionBackground: const Color(13, 14, 15),
+        selectionForeground: const Color(16, 17, 18),
+        ansi: customAnsi,
+      );
+      expect(updated.id, equals('custom_id'));
+      expect(updated.name, equals('Custom Name'));
+      expect(updated.brightness, equals(TerminalBrightness.light));
+      expect(updated.foreground, equals(const Color(1, 2, 3)));
+      expect(updated.background, equals(const Color(4, 5, 6)));
+      expect(updated.cursorColor, equals(const Color(7, 8, 9)));
+      expect(updated.cursorTextColor, equals(const Color(10, 11, 12)));
+      expect(updated.selectionBackground, equals(const Color(13, 14, 15)));
+      expect(updated.selectionForeground, equals(const Color(16, 17, 18)));
+      expect(updated.ansi, equals(customAnsi));
+      expect(() => updated.ansi[0] = Colors.black, throwsUnsupportedError);
+
+      final cleared = updated.copyWith(clearSelectionForeground: true);
+      expect(cleared.selectionForeground, isNull);
+
+      expect(
+        () => original.copyWith(ansi: const [Colors.black]),
+        throwsRangeError,
+      );
+    });
+
+    test(
+      'TerminalContrast.srgbToLinear and linearToSrgbByte round-trip 0..255',
+      () {
+        for (var v = 0; v < 256; v++) {
+          final linear = TerminalContrast.srgbToLinear(v / 255.0);
+          expect(
+            TerminalContrast.relativeLuminance(Color(v, v, v)),
+            closeTo(linear, 1e-12),
+          );
+          expect(TerminalContrast.linearToSrgbByte(linear), equals(v));
+        }
+        expect(TerminalContrast.srgbToLinear(-0.5), equals(0.0));
+        expect(TerminalContrast.srgbToLinear(1.5), equals(1.0));
+        expect(TerminalContrast.srgbToLinear(double.nan), equals(0.0));
+        expect(TerminalContrast.linearToSrgbByte(-0.5), equals(0));
+        expect(TerminalContrast.linearToSrgbByte(1.5), equals(255));
+        expect(TerminalContrast.linearToSrgbByte(double.nan), equals(0));
+      },
+    );
   });
 }

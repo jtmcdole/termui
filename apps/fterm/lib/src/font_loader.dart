@@ -1,3 +1,7 @@
+// TODO(#657): Extract `_bundledLicenseAssets` and `ensureFtermLicensesRegistered`
+// into a dedicated license registration module; this file has grown beyond
+// fonts to also register `fterm` and `iTerm2-Color-Schemes` licenses.
+
 import 'package:flutter/foundation.dart'
     show
         LicenseEntry,
@@ -82,6 +86,10 @@ const List<({List<String> packages, String assetPath})> _bundledLicenseAssets =
       (
         packages: [_notoColorEmojiFontFamily],
         assetPath: 'fonts/OFL-NotoColorEmoji.txt',
+      ),
+      (
+        packages: ['iTerm2-Color-Schemes'],
+        assetPath: 'assets/themes/LICENSE-iterm2-themes.txt',
       ),
     ];
 

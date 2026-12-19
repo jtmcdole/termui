@@ -216,6 +216,10 @@ void main() {
           ], 'SIL Open Font License 1.1'),
           const LicenseEntryWithLineBreaks(['fterm'], 'MIT License A'),
           const LicenseEntryWithLineBreaks(['fterm'], 'MIT License A'),
+          const LicenseEntryWithLineBreaks(['termui'], 'MIT License (termui)'),
+          const LicenseEntryWithLineBreaks([
+            'iTerm2-Color-Schemes',
+          ], 'MIT License (iTerm2-Color-Schemes)'),
           const LicenseEntryWithLineBreaks(['alpha_pkg'], 'BSD-3'),
         ],
       );
@@ -233,6 +237,8 @@ void main() {
           'MesloLGS NF',
           'Symbols Nerd Font Mono',
           'Noto Color Emoji',
+          'iTerm2-Color-Schemes',
+          'termui',
           'alpha_pkg',
           'zlib_extra',
         ]),
@@ -343,6 +349,10 @@ void main() {
         );
         expect(
           find.byKey(const ValueKey('licenses-pkg-Noto Color Emoji')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('licenses-pkg-iTerm2-Color-Schemes')),
           findsOneWidget,
         );
         expect(

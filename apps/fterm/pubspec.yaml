@@ -18,6 +18,7 @@ dependencies:
     sdk: flutter
   google_fonts: ^9.0.0
   hierarchical_state_machine: ^3.0.0
+  json_annotation: ^4.12.0
   material_ui: ^1.3.0
   path: ^1.9.1
   source_span: ^1.10.0
@@ -32,12 +33,18 @@ dependencies:
   web: ^1.1.0
 
 dev_dependencies:
+  args: ^2.7.0
+  build_runner: ^2.10.0
+  checked_yaml: ^2.0.4
   fake_async: ^1.3.3
   flutter_test:
     sdk: flutter
+  json_serializable: ^6.11.0
   termui_cast_server: ^0.7.0
   termui_shared_examples: any
   termui_test: ^0.4.19
+  xml: ^7.2.0
+  yaml: ^3.1.4
 
 flutter:
   uses-material-design: true
@@ -53,6 +60,8 @@ flutter:
         - web
         - android
     - assets/thanks/
+    - assets/themes/curated_themes.json
+    - assets/themes/LICENSE-iterm2-themes.txt
     - web/favicon.svg
   fonts:
     - family: Cascadia Mono

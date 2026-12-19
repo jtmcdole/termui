@@ -4,3 +4,4 @@
 *.woff2 binary
 *.ansi text eol=lf
 *.png binary
+apps/fterm/assets/themes/* text eol=lf
