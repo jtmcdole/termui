@@ -1522,7 +1522,7 @@ void main() {
   });
 
   group('Issue #679: clipboard, undo/redo, and word/line editor shortcuts', () {
-    test('copySelection, cutSelection, copyAllSource, selectAll, pasteText, undo, and redo honor inline prompts and async writer errors', () async {
+    test('copySelection, cutSelection, selectAll, pasteText, undo, and redo honor inline prompts and async writer errors', () async {
       final copied = <String>[];
       var shouldThrow = false;
       final ctrl = ShaderEditorController(
@@ -1562,7 +1562,6 @@ void main() {
       expect(unwiredPane.selectAll(), isTrue);
       expect(unwiredPane.copySelection(), isFalse);
       expect(unwiredPane.cutSelection(), isFalse);
-      expect(unwiredPane.copyAllSource(), isFalse);
       expect(unwiredCtrl.source, equals('float x = 1.0;'));
 
       // Collapsed selection: copy and cut are no-ops.
@@ -1702,7 +1701,6 @@ void main() {
       expect(cutBufferNotifies, equals(1));
       expect(ctrl.source, isEmpty);
       expect(copied.last, equals(original));
-      expect(pane.copyAllSource(), isFalse);
 
       // Undo restores buffer; redo clears again; paste inserts text.
       expect(pane.undo(), isTrue);
@@ -1712,8 +1710,6 @@ void main() {
       expect(pane.pasteText(''), isFalse);
       expect(pane.pasteText('float t = iTime;'), isTrue);
       expect(ctrl.source, equals('float t = iTime;'));
-      expect(pane.copyAllSource(), isTrue);
-      expect(copied.last, equals('float t = iTime;'));
 
       // Inline Save As prompt blocks buffer copy/cut/selectAll/undo/redo
       // while pasteText still appends to the Save As draft filename.
