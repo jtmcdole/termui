@@ -159,10 +159,11 @@ void main() {
       expect(machine.connectionState, ClientConnectionState.authenticated);
       expect(machine.authErrorMessage, isNull);
 
-      // Recover directly via markUnconnected re-enters recoverable.
+      // Recover directly via markUnconnected re-enters recoverable and clears error.
       machine.markAuthFailed('Revoked');
       machine.markUnconnected();
       expect(machine.connectionState, ClientConnectionState.unconnected);
+      expect(machine.authErrorMessage, isNull);
       machine.markConnectFailed();
       expect(machine.connectionState, ClientConnectionState.reconnecting);
     });

@@ -36,6 +36,7 @@ import 'package:termui_cast_client_core/termui_cast_client_core.dart'
         TerminalThemeSettings,
         ThemeAppearanceMode,
         WsClientTransport,
+        clientConnectingEvent,
         clientMessageReceivedEvent;
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
@@ -2945,6 +2946,206 @@ void _definePersistentIapAndGcloudTests() {
       expect(ws.connectionState, equals(ClientConnectionState.authenticated));
       expect(ws.statusBanner, isNull);
       expect(ws.lastConnectError, isNull);
+    });
+  });
+
+  group('FileSettingsStorage.removeItem and desktop relay forget persistence', () {
+    test('removeItem deletes persisted keys, preserves siblings, handles legacy migration, and skips resume key', () async {
+      final tmp = Directory.systemTemp.createTempSync(
+        'fterm_remove_item_test_',
+      );
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final settingsFile = File(p.join(tmp.path, 'fterm', 'settings.json'));
+      final legacyFile = File(p.join(tmp.path, 'termui_cast', 'settings.json'));
+      final storage = FileSettingsStorage(settingsFile, legacyFile: legacyFile);
+
+      // Removing an absent key does not create settings.json.
+      storage.removeItem(ftermRelayCredentialsStorageKey);
+      await storage.flush();
+      expect(settingsFile.existsSync(), isFalse);
+
+      // Removing the Web resume key is ignored on desktop FileSettingsStorage.
+      clearWebWorkspaceResumeSnapshot(storage);
+      await storage.flush();
+      expect(settingsFile.existsSync(), isFalse);
+
+      // Removing a key migrated from legacyFile writes primary settings.json
+      // without the removed key so a fresh reader does not resurrect legacy data.
+      legacyFile.parent.createSync(recursive: true);
+      legacyFile.writeAsStringSync(
+        jsonEncode(<String, Object?>{
+          ftermPreferencesStorageKey: const FtermPreferences(audioMuted: true)
+              .toJsonString(),
+          ftermRelayCredentialsStorageKey: const RelayCredentials(
+            serverUrl: 'ws://127.0.0.1:8420/v1/client',
+            clientToken: 'legacy-token',
+          ).toJsonString(),
+        }),
+      );
+      storage.invalidateCache();
+      expect(
+        loadStoredRelayCredentials(storage).serverUrl,
+        equals('ws://127.0.0.1:8420/v1/client'),
+      );
+
+      clearStoredRelayCredentials(storage);
+      await storage.flush();
+
+      expect(settingsFile.existsSync(), isTrue);
+      final decoded =
+          jsonDecode(settingsFile.readAsStringSync()) as Map<Object?, Object?>;
+      expect(decoded.containsKey(ftermRelayCredentialsStorageKey), isFalse);
+      expect(decoded.containsKey(ftermPreferencesStorageKey), isTrue);
+
+      final fresh = FileSettingsStorage(settingsFile, legacyFile: legacyFile);
+      expect(loadStoredRelayCredentials(fresh), equals(RelayCredentials.empty));
+      expect(loadStoredPreferences(fresh).audioMuted, isTrue);
+
+      // Plain SettingsStorage (non-removable) falls back to writing empty values.
+      final plain = _CountingSettingsStorage();
+      saveStoredRelayCredentials(
+        plain,
+        const RelayCredentials(
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          clientToken: 'tok',
+        ),
+      );
+      saveWebWorkspaceResumeSnapshot(
+        plain,
+        const WebWorkspaceResumeSnapshot(
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          tabs: [WebTabResumeState(root: WebResumePaneLeaf('s1'))],
+        ),
+      );
+      clearStoredRelayCredentials(plain);
+      clearWebWorkspaceResumeSnapshot(plain);
+      expect(loadStoredRelayCredentials(plain), equals(RelayCredentials.empty));
+      expect(
+        loadWebWorkspaceResumeSnapshot(plain),
+        equals(WebWorkspaceResumeSnapshot.empty),
+      );
+    });
+
+    test('disconnectRelay(forgetCredentials: true) removes fterm.relay_credentials.v1 from settings.json so next desktop launch does not auto-connect', () async {
+      final tmp = Directory.systemTemp.createTempSync(
+        'fterm_forget_restart_test_',
+      );
+      addTearDown(() => tmp.deleteSync(recursive: true));
+
+      final settingsFile = File(p.join(tmp.path, 'fterm', 'settings.json'));
+      final initialStorage = FileSettingsStorage(settingsFile);
+      saveStoredPreferences(
+        initialStorage,
+        const FtermPreferences(autoHideSingleTab: true),
+      );
+      saveStoredRelayCredentials(
+        initialStorage,
+        const RelayCredentials(
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          clientToken: 'stale-client-token',
+          casterToken: 'stale-caster-token',
+        ),
+      );
+      await initialStorage.flush();
+
+      // First launch: hydrated desktop credentials trigger auto-connect to dead relay.
+      final firstAttempts = <Uri>[];
+      final firstStorage = FileSettingsStorage(settingsFile);
+      final firstRepo = CastClientRepository(
+        transport: WsClientTransport(
+          channelFactory: () => Future<StreamChannel<Uint8List>>.error(
+            const SocketException('Connection refused'),
+          ),
+        ),
+        baseReconnectDelay: const Duration(seconds: 30),
+      );
+      clientConnectingEvent.addListener(firstRepo.bus, firstAttempts.add);
+      final firstDriver = _RecordingDesktopHostDriver();
+      final firstWs = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: firstRepo,
+        localHostDriver: firstDriver,
+        audioController: FtermAudioController(),
+        storage: firstStorage,
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(() async {
+        await firstWs.dispose();
+        await firstDriver.dispose();
+      });
+
+      await firstWs.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        firstAttempts,
+        equals([Uri.parse('ws://127.0.0.1:8420/v1/client')]),
+      );
+      expect(
+        firstWs.connectionState,
+        equals(ClientConnectionState.reconnecting),
+      );
+      expect(firstWs.canDisconnectRelay, isTrue);
+      expect(firstWs.hasSavedRelayCredentials, isTrue);
+      expect(
+        firstWs.savedRelayServerUrl,
+        equals('ws://127.0.0.1:8420/v1/client'),
+      );
+
+      // Forget credentials and disconnect.
+      await firstWs.disconnectRelay(forgetCredentials: true);
+      expect(
+        firstWs.connectionState,
+        equals(ClientConnectionState.unconnected),
+      );
+      expect(firstWs.canDisconnectRelay, isFalse);
+      expect(firstWs.hasSavedRelayCredentials, isFalse);
+      expect(firstWs.activeRelayUri, equals(CastLaunchConfig.defaultServerUri));
+      expect(firstWs.activeClientToken, isEmpty);
+      expect(firstWs.activeCasterToken, isEmpty);
+      expect(firstWs.lastConnectError, isNull);
+
+      // settings.json on disk no longer contains relay credentials, keeping preferences.
+      final onDisk =
+          jsonDecode(settingsFile.readAsStringSync()) as Map<Object?, Object?>;
+      expect(onDisk.containsKey(ftermRelayCredentialsStorageKey), isFalse);
+      expect(onDisk.containsKey(ftermPreferencesStorageKey), isTrue);
+
+      // Second launch reading the same settings.json must NOT dial any relay.
+      final secondAttempts = <Uri>[];
+      final secondStorage = FileSettingsStorage(settingsFile);
+      final secondRepo = CastClientRepository(
+        transport: WsClientTransport(
+          channelFactory: () => Future<StreamChannel<Uint8List>>.error(
+            const SocketException('Should never dial'),
+          ),
+        ),
+      );
+      clientConnectingEvent.addListener(secondRepo.bus, secondAttempts.add);
+      final secondDriver = _RecordingDesktopHostDriver();
+      final secondWs = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: secondRepo,
+        localHostDriver: secondDriver,
+        audioController: FtermAudioController(),
+        storage: secondStorage,
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(() async {
+        await secondWs.dispose();
+        await secondDriver.dispose();
+      });
+
+      await secondWs.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(secondAttempts, isEmpty);
+      expect(
+        secondWs.connectionState,
+        equals(ClientConnectionState.unconnected),
+      );
+      expect(secondWs.hasSavedRelayCredentials, isFalse);
+      expect(secondWs.preferences.autoHideSingleTab, isTrue);
+      expect(secondWs.tabs, hasLength(1));
     });
   });
 }

@@ -1083,6 +1083,33 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// `gcloud` IAP signer.
   Map<String, String> get activeGcloudEnvironment => _activeGcloudEnvironment;
 
+  /// Whether non-empty relay credentials or a saved relay URL are currently
+  /// persisted in storage (`0600` desktop `settings.json` or Web
+  /// `sessionStorage`).
+  bool get hasSavedRelayCredentials => !_relayCredentials.isEmpty;
+
+  /// Persisted relay server URL (`''` when none is saved).
+  String get savedRelayServerUrl => _relayCredentials.serverUrl;
+
+  /// Whether any local desktop shell pane currently has a live, connecting, or
+  /// errored outbound relay share.
+  bool get hasActiveLocalShares {
+    for (final pane in _panes.values) {
+      final host = pane.localHost;
+      if (host != null &&
+          host.shareSnapshot.state != LocalShareState.unshared) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether an active, connecting, reconnecting, or auth-failed relay client
+  /// connection or an outbound local pane share can be disconnected.
+  bool get canDisconnectRelay =>
+      connectionState != ClientConnectionState.unconnected ||
+      hasActiveLocalShares;
+
   /// Probes `PATH` and standard SDK locations for an installed `gcloud`
   /// executable on desktop, returning `null` when unavailable or on Web.
   String? probeGcloudExecutable() =>
@@ -1882,6 +1909,99 @@ final class FtermWorkspaceController extends ChangeNotifier {
           : null,
       replaceTlsCaPath: true,
     );
+  }
+
+  /// Disconnects the relay client transport, cancels automatic reconnection,
+  /// aborts in-flight uploads and pending remote shell spawns, and stops any
+  /// active outbound local pane shares.
+  ///
+  /// When [forgetCredentials] is `true`, also resets active relay URL, bearer
+  /// tokens, Cloud Run IAP, and custom TLS CA settings back to defaults and
+  /// clears persisted relay credentials (and Web workspace resume state on
+  /// Web) so future launches do not auto-connect.
+  Future<void> disconnectRelay({bool forgetCredentials = false}) async {
+    if (_disposed) return;
+    _overlayMachine.cancelFileUpload();
+    _cancelAllPendingRemoteSpawns();
+    _shouldAutoConnectRelay = false;
+    _statusBanner = null;
+    _lastConnectError = null;
+    _remoteDirectorySessions.clear();
+    _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
+    _relayConnection.resetWebResumeReconciled();
+    _relayConnection.markUnconnected();
+    final resetRelayUri = localHostDriver.isSupported
+        ? CastLaunchConfig.defaultServerUri
+        : launchConfig.serverUri;
+    if (forgetCredentials) {
+      _forgetSavedRelayConfiguration(resetRelayUri);
+    }
+    if (_overlayMachine.activeOverlay == FtermOverlay.connect) {
+      _overlayMachine.open(FtermOverlay.none);
+    }
+    _notifyChromeChanged();
+    final disconnectFuture = forgetCredentials
+        ? repository.disconnect(
+            endpoint: (serverUri: resetRelayUri, token: ''),
+            iapTokenProvider: null,
+            replaceIapTokenProvider: true,
+            tlsCaPath: null,
+            replaceTlsCaPath: true,
+          )
+        : repository.disconnect();
+    await Future.wait([
+      disconnectFuture,
+      _stopAllLocalPaneShares(),
+      if (_storage case final BatchSettingsStorage batch when forgetCredentials)
+        batch.flush(),
+    ]);
+    if (!_disposed) {
+      _notifyChromeChanged();
+    }
+  }
+
+  void _forgetSavedRelayConfiguration(Uri resetRelayUri) {
+    _activeRelayUri = resetRelayUri;
+    _activeClientToken = '';
+    _activeCasterToken = '';
+    _activeIapServiceAccount = '';
+    _activeIapKeyFilePath = '';
+    _activeGcloudPath = '';
+    _activeGcloudEnvironment = const <String, String>{};
+    _activeTlsCaPath = '';
+    _hasRuntimeIapOverride = true;
+    _iapProviderCache.clear();
+    _persistWebCredentialsOnAuth = false;
+    _relayCredentials = RelayCredentials.empty;
+    clearStoredRelayCredentials(_storage);
+    if (!localHostDriver.isSupported) {
+      _dismissedRemoteSessions.clear();
+      clearWebWorkspaceResumeSnapshot(_storage);
+    }
+  }
+
+  Future<void> _stopAllLocalPaneShares() async {
+    final hosts = <LocalPaneHost>[
+      for (final pane in _panes.values)
+        if (pane.localHost case final host?
+            when host.shareSnapshot.state != LocalShareState.unshared)
+          host,
+    ];
+    try {
+      if (hosts.isNotEmpty) {
+        await Future.wait([for (final host in hosts) _stopShareForHost(host)]);
+      }
+    } finally {
+      final activeSharedIds = <SessionId>{
+        for (final pane in _panes.values)
+          if (pane.localHost?.shareSnapshot case LocalShareSnapshot(
+            state: != LocalShareState.unshared,
+            sessionId: final sessionId?,
+          ))
+            sessionId,
+      };
+      _ownedSharedSessionIds.retainAll(activeSharedIds);
+    }
   }
 
   ({

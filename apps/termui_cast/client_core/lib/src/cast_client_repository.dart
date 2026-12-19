@@ -231,6 +231,70 @@ final class CastClientRepository {
     String? tlsCaPath,
     bool replaceTlsCaPath = false,
   }) async {
+    _validateReplaceFlags(
+      iapTokenProvider: iapTokenProvider,
+      replaceIapTokenProvider: replaceIapTokenProvider,
+      tlsCaPath: tlsCaPath,
+      replaceTlsCaPath: replaceTlsCaPath,
+    );
+    if (_disposed) return;
+    final swapped = _swapTransport(
+      endpoint: endpoint,
+      iapTokenProvider: iapTokenProvider,
+      replaceIapTokenProvider: replaceIapTokenProvider,
+      tlsCaPath: tlsCaPath,
+      replaceTlsCaPath: replaceTlsCaPath,
+    );
+    await swapped.previous.close();
+    if (_disposed || swapped.epoch != _epoch) {
+      await swapped.next.close();
+      return;
+    }
+    await connect(retryOnFailure: retryOnFailure);
+  }
+
+  /// Disconnects the active transport, cancels any scheduled reconnect timer,
+  /// clears cached directory summaries, and resets attached ports without
+  /// initiating a new connection.
+  ///
+  /// When [endpoint] is provided, replaces the standby transport target with
+  /// [endpoint]; otherwise preserves the current [CastEndpoint] on a fresh
+  /// standby transport so a subsequent [connect] call can re-dial cleanly.
+  /// On the default [WsClientTransport.copyWithEndpoint] path (when no custom
+  /// `transportFactory` was provided), [iapTokenProvider] and [tlsCaPath] are
+  /// applied whenever their corresponding replace flags are `true`.
+  Future<void> disconnect({
+    CastEndpoint? endpoint,
+    IapTokenProvider? iapTokenProvider,
+    bool replaceIapTokenProvider = false,
+    String? tlsCaPath,
+    bool replaceTlsCaPath = false,
+  }) async {
+    _validateReplaceFlags(
+      iapTokenProvider: iapTokenProvider,
+      replaceIapTokenProvider: replaceIapTokenProvider,
+      tlsCaPath: tlsCaPath,
+      replaceTlsCaPath: replaceTlsCaPath,
+    );
+    if (_disposed) return;
+    final targetEndpoint =
+        endpoint ?? (serverUri: _transport.serverUri, token: _transport.token);
+    final swapped = _swapTransport(
+      endpoint: targetEndpoint,
+      iapTokenProvider: iapTokenProvider,
+      replaceIapTokenProvider: replaceIapTokenProvider,
+      tlsCaPath: tlsCaPath,
+      replaceTlsCaPath: replaceTlsCaPath,
+    );
+    await swapped.previous.close();
+  }
+
+  static void _validateReplaceFlags({
+    required IapTokenProvider? iapTokenProvider,
+    required bool replaceIapTokenProvider,
+    required String? tlsCaPath,
+    required bool replaceTlsCaPath,
+  }) {
     if (!replaceIapTokenProvider && iapTokenProvider != null) {
       throw ArgumentError.value(
         iapTokenProvider,
@@ -245,7 +309,16 @@ final class CastClientRepository {
         'Requires replaceTlsCaPath: true.',
       );
     }
-    if (_disposed) return;
+  }
+
+  ({WsClientTransport previous, WsClientTransport next, int epoch})
+  _swapTransport({
+    required CastEndpoint endpoint,
+    required IapTokenProvider? iapTokenProvider,
+    required bool replaceIapTokenProvider,
+    required String? tlsCaPath,
+    required bool replaceTlsCaPath,
+  }) {
     final previous = _transport;
     final nextTransport =
         _transportFactory?.call(endpoint) ??
@@ -262,17 +335,13 @@ final class CastClientRepository {
     _detachSubscriptions();
     _priorRxBytes += previous.rxBytes;
     _priorTxBytes += previous.txBytes;
-    _resetAttachedPortsConnectionState();
+    _latestDirectorySummaries.clear();
     _transport = nextTransport;
     _reconnectAttempt = 0;
     _fatalAuthError = false;
     _protocolMismatchBackoff = false;
-    await previous.close();
-    if (_disposed || epoch != _epoch) {
-      await nextTransport.close();
-      return;
-    }
-    await connect(retryOnFailure: retryOnFailure);
+    _resetAttachedPortsConnectionState();
+    return (previous: previous, next: nextTransport, epoch: epoch);
   }
 
   void _attachSubscriptions() {
@@ -718,7 +787,9 @@ final class CastClientRepository {
     _hasReceivedDirectory = false;
     _relaySupportsShaderFrames = false;
     _relayAllowsScrollbackOverride = false;
-    for (final group in _attachedPortGroups.values) {
+    final groups = _attachedPortGroups.values.toList(growable: false);
+    for (final group in groups) {
+      if (_disposed) return;
       group.subscribedOnTransport = false;
       group.subscribedWithShaderFrames = false;
       group.slot.handleSessionEnded(exited: false);

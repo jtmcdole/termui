@@ -61,6 +61,12 @@ abstract interface class SettingsStorage {
   void setItem(String key, String value);
 }
 
+/// Optional [SettingsStorage] extension supporting explicit key deletion.
+abstract interface class RemovableSettingsStorage implements SettingsStorage {
+  /// Removes [key] from backing storage if present.
+  void removeItem(String key);
+}
+
 /// Optional [SettingsStorage] extension supporting multi-key coalesced writes,
 /// cache invalidation on external reload, and awaiting pending async flushes.
 abstract interface class BatchSettingsStorage implements SettingsStorage {
@@ -1670,6 +1676,17 @@ void saveStoredRelayCredentials(
   credentials.toJsonString(),
 );
 
+/// Clears persisted [RelayCredentials] from [storage], deleting the storage key
+/// when [storage] implements [RemovableSettingsStorage] or writing
+/// [RelayCredentials.empty] otherwise.
+void clearStoredRelayCredentials(SettingsStorage storage) {
+  if (storage case final RemovableSettingsStorage removable) {
+    removable.removeItem(ftermRelayCredentialsStorageKey);
+    return;
+  }
+  saveStoredRelayCredentials(storage, RelayCredentials.empty);
+}
+
 final class _LeafBudget {
   int remaining;
 
@@ -2091,6 +2108,15 @@ void saveWebWorkspaceResumeSnapshot(
   WebWorkspaceResumeSnapshot snapshot,
 ) =>
     storage.setItem(ftermWebWorkspaceResumeStorageKey, snapshot.toJsonString());
+
+/// Clears any persisted [WebWorkspaceResumeSnapshot] from [storage].
+void clearWebWorkspaceResumeSnapshot(SettingsStorage storage) {
+  if (storage case final RemovableSettingsStorage removable) {
+    removable.removeItem(ftermWebWorkspaceResumeStorageKey);
+    return;
+  }
+  saveWebWorkspaceResumeSnapshot(storage, WebWorkspaceResumeSnapshot.empty);
+}
 
 /// Coalesces rapid [CastWorkspaceSettings] and [FtermPreferences] mutations:
 /// persists immediately when idle, or coalesces rapid updates into one trailing

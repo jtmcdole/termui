@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:checks/checks.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart';
 import 'package:termui_cast_client_core/src/session_slot.dart';
@@ -2093,6 +2094,367 @@ void main() {
         check(repo.requestSpawnSession(spawnableId)).isTrue;
         await Future<void>.delayed(Duration.zero);
         check(server.received.whereType<SpawnSessionFrame>().length).equals(1);
+      },
+    );
+  });
+
+  group('CastClientRepository.disconnect', () {
+    test(
+      'cancels pending reconnect backoff timer without emitting disconnect and allows subsequent connect',
+      () {
+        fakeAsync((async) {
+          var dialAttempts = 0;
+          var failDials = true;
+          final connectErrors = <Object>[];
+          final disconnectEvents = <bool>[];
+          final connectFailedEvents = <bool>[];
+          final server = _FakeServerTransportHarness();
+
+          final repo = CastClientRepository(
+            transport: WsClientTransport(
+              serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+              token: 'tok-retry',
+              channelFactory: () {
+                dialAttempts++;
+                if (failDials) {
+                  return Future<StreamChannel<Uint8List>>.error(
+                    StateError('connection refused #$dialAttempts'),
+                  );
+                }
+                return server.openChannel();
+              },
+            ),
+            onConnectError: connectErrors.add,
+            baseReconnectDelay: const Duration(milliseconds: 200),
+            maxReconnectDelay: const Duration(seconds: 1),
+          );
+          clientDisconnectedEvent.addListener(repo.bus, disconnectEvents.add);
+          clientConnectFailedEvent.addListener(
+            repo.bus,
+            connectFailedEvents.add,
+          );
+
+          unawaited(repo.connect(retryOnFailure: true));
+          async.flushMicrotasks();
+          check(dialAttempts).equals(1);
+          check(connectErrors.length).equals(1);
+          check(connectFailedEvents.length).equals(1);
+
+          // Advance once to prove reconnect loop is actively retrying.
+          async.elapse(const Duration(seconds: 1));
+          check(dialAttempts).isGreaterOrEqual(2);
+          final attemptsBeforeDisconnect = dialAttempts;
+          final errorsBeforeDisconnect = connectErrors.length;
+          final failedBeforeDisconnect = connectFailedEvents.length;
+
+          unawaited(repo.disconnect());
+          async.flushMicrotasks();
+
+          // Advancing well past maxReconnectDelay must trigger zero further dials.
+          async.elapse(const Duration(minutes: 5));
+          check(dialAttempts).equals(attemptsBeforeDisconnect);
+          check(connectErrors.length).equals(errorsBeforeDisconnect);
+          check(connectFailedEvents.length).equals(failedBeforeDisconnect);
+          check(disconnectEvents).isEmpty;
+
+          // Subsequent connect() re-dials the preserved endpoint cleanly.
+          failDials = false;
+          unawaited(repo.connect(retryOnFailure: true));
+          async.flushMicrotasks();
+          check(dialAttempts).equals(attemptsBeforeDisconnect + 1);
+          check(repo.transport.isConnected).isTrue;
+          check(
+            repo.serverUri,
+          ).equals(Uri.parse('ws://127.0.0.1:8420/v1/client'));
+          check(repo.token).equals('tok-retry');
+
+          unawaited(repo.dispose());
+          unawaited(server.close());
+          async.flushMicrotasks();
+        });
+      },
+    );
+
+    test(
+      'ignores stale in-flight dial error and closes stale late-resolving channel after disconnect',
+      () {
+        fakeAsync((async) {
+          final failingDial = Completer<StreamChannel<Uint8List>>();
+          final connectErrors = <Object>[];
+          final connectFailedEvents = <bool>[];
+          var dialCount = 0;
+
+          final repo = CastClientRepository(
+            transport: WsClientTransport(
+              channelFactory: () {
+                dialCount++;
+                return failingDial.future;
+              },
+            ),
+            onConnectError: connectErrors.add,
+            baseReconnectDelay: const Duration(milliseconds: 100),
+          );
+          clientConnectFailedEvent.addListener(
+            repo.bus,
+            connectFailedEvents.add,
+          );
+
+          unawaited(repo.connect(retryOnFailure: true));
+          async.flushMicrotasks();
+          check(dialCount).equals(1);
+
+          unawaited(repo.disconnect());
+          async.flushMicrotasks();
+
+          // Stale dial failure after disconnect must not log, emit, or schedule retries.
+          failingDial.completeError(StateError('late connect error'));
+          async.flushMicrotasks();
+          async.elapse(const Duration(minutes: 1));
+
+          check(connectErrors).isEmpty;
+          check(connectFailedEvents).isEmpty;
+          check(dialCount).equals(1);
+
+          // Late-resolving channel after disconnect must be closed cleanly without
+          // surfacing frames or disconnects.
+          final lateDial = Completer<StreamChannel<Uint8List>>();
+          final lateServer = _FakeServerTransportHarness();
+          final lateMessages = <CastMessage>[];
+          final lateDisconnects = <bool>[];
+          final lateRepo = CastClientRepository(
+            transport: WsClientTransport(channelFactory: () => lateDial.future),
+          );
+          clientMessageReceivedEvent.addListener(
+            lateRepo.bus,
+            lateMessages.add,
+          );
+          clientDisconnectedEvent.addListener(
+            lateRepo.bus,
+            lateDisconnects.add,
+          );
+
+          unawaited(lateRepo.connect(retryOnFailure: true));
+          async.flushMicrotasks();
+          unawaited(lateRepo.disconnect());
+          async.flushMicrotasks();
+
+          lateDial.complete(lateServer.openChannel());
+          async.flushMicrotasks();
+          check(lateRepo.transport.isConnected).isFalse;
+          check(lateMessages).isEmpty;
+          check(lateDisconnects).isEmpty;
+
+          unawaited(lateRepo.dispose());
+          unawaited(lateServer.close());
+          unawaited(repo.dispose());
+          async.flushMicrotasks();
+        });
+      },
+    );
+
+    test(
+      'closes authenticated channel without posting disconnect, clears directory summaries, resets ports, and clears fatal auth',
+      () async {
+        const sessionId = SessionId('disc-s1');
+        var server = _FakeServerTransportHarness();
+        final disconnectEvents = <bool>[];
+        final repo = CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+            token: 'secret-tok',
+            channelFactory: () => server.openChannel(),
+          ),
+        );
+        clientDisconnectedEvent.addListener(repo.bus, disconnectEvents.add);
+        addTearDown(() async {
+          await repo.dispose();
+          await server.close();
+        });
+
+        await repo.connect();
+        server.send(const AuthAcceptedFrame(role: .client));
+        server.send(
+          const SessionDirectoryFrame(
+            sessions: [
+              SessionSummary(
+                id: sessionId,
+                title: 'bash',
+                cols: 80,
+                rows: 24,
+                allowSpawn: true,
+              ),
+            ],
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final port = repo.openTerminalPort(
+          sessionId,
+          initialCols: 80,
+          initialRows: 24,
+        );
+        addTearDown(port.dispose);
+        server.send(
+          BufferSnapshotFrame(
+            snapshot: _makeSnapshot(
+              sessionId: sessionId,
+              seq: 1,
+              cols: 80,
+              rows: 24,
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        check(repo.transport.isConnected).isTrue;
+        check(repo.requestSpawnSession(sessionId)).isTrue;
+
+        // Trigger a fatal auth error first to also confirm disconnect() resets it.
+        server.send(const ErrorFrame(code: 'auth_failed', message: 'revoked'));
+        await Future<void>.delayed(Duration.zero);
+        check(repo.willAutoReconnect).isFalse;
+
+        final rxBefore = repo.totalRxBytes;
+        final txBefore = repo.totalTxBytes;
+        check(rxBefore).isGreaterThan(0);
+        check(txBefore).isGreaterThan(0);
+
+        await repo.disconnect();
+
+        check(repo.transport.isConnected).isFalse;
+        check(disconnectEvents).isEmpty;
+        check(repo.totalRxBytes).equals(rxBefore);
+        check(repo.totalTxBytes).equals(txBefore);
+        check(repo.requestSpawnSession(sessionId)).isFalse;
+        check(repo.willAutoReconnect).isTrue;
+        check(port.slot.state).equals(ClientSessionSyncState.unsubscribed);
+
+        // Re-connecting to a fresh server re-authenticates and resubscribes the open port.
+        await server.close();
+        server = _FakeServerTransportHarness();
+        await repo.connect();
+        server.send(const AuthAcceptedFrame(role: .client));
+        await Future<void>.delayed(Duration.zero);
+
+        check(
+          server.received.whereType<SubscribeSessionFrame>().map(
+            (f) => f.sessionId,
+          ),
+        ).contains(sessionId);
+      },
+    );
+
+    test(
+      'scrubs endpoint, IAP provider, and TLS CA when replaced, validates preconditions without mutating state, and is no-op after dispose',
+      () async {
+        final server = _FakeServerTransportHarness();
+        Future<String> iapProvider() async => 'iap-jwt';
+        final repo = CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: Uri.parse('wss://relay.example.com/v1/client'),
+            token: 'saved-secret',
+            iapTokenProvider: iapProvider,
+            tlsCaPath: '/certs/ca.pem',
+            channelFactory: server.openChannel,
+          ),
+        );
+        addTearDown(() async {
+          await repo.dispose();
+          await server.close();
+        });
+
+        await repo.connect();
+        check(repo.transport.isConnected).isTrue;
+
+        // Invalid flags must throw before mutating the active connection.
+        await check(
+          repo.disconnect(iapTokenProvider: iapProvider),
+        ).throws<ArgumentError>();
+        await check(
+          repo.disconnect(tlsCaPath: '/certs/other.pem'),
+        ).throws<ArgumentError>();
+        await check(
+          repo.disconnect(
+            endpoint: (
+              serverUri: Uri.parse('http://invalid.example.com'),
+              token: '',
+            ),
+          ),
+        ).throws<FormatException>();
+        check(repo.transport.isConnected).isTrue;
+        check(repo.token).equals('saved-secret');
+
+        // Explicit disconnect + credential scrub resets standby transport cleanly.
+        await repo.disconnect(
+          endpoint: (serverUri: WsClientTransport.defaultServerUri, token: ''),
+          iapTokenProvider: null,
+          replaceIapTokenProvider: true,
+          tlsCaPath: null,
+          replaceTlsCaPath: true,
+        );
+
+        check(repo.transport.isConnected).isFalse;
+        check(repo.serverUri).equals(WsClientTransport.defaultServerUri);
+        check(repo.token).isEmpty;
+        check(repo.transport.iapTokenProvider).isNull;
+        check(repo.transport.tlsCaPath).isNull;
+
+        // Post-dispose disconnect is a safe no-op.
+        await repo.dispose();
+        await repo.disconnect();
+      },
+    );
+
+    test(
+      'commits standby transport before notifying port listeners so re-entrant dispose closes next transport without leaking',
+      () async {
+        const sessionId = SessionId('swap-order-s1');
+        final server = _FakeServerTransportHarness();
+        final repo = CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+            token: 'initial-tok',
+            channelFactory: server.openChannel,
+          ),
+        );
+        addTearDown(() async {
+          await repo.dispose();
+          await server.close();
+        });
+
+        await repo.connect();
+        final originalTransport = repo.transport;
+        final port = repo.openTerminalPort(
+          sessionId,
+          initialCols: 80,
+          initialRows: 24,
+        );
+        addTearDown(port.dispose);
+
+        WsClientTransport? observedTransport;
+        var observedConnected = true;
+        Uri? observedUri;
+        Future<void>? disposeFuture;
+        final nextUri = Uri.parse('ws://127.0.0.1:9002/v1/client');
+        port.addListener(() {
+          if (observedTransport != null) return;
+          observedTransport = repo.transport;
+          observedConnected = repo.transport.isConnected;
+          observedUri = repo.serverUri;
+          disposeFuture = repo.dispose();
+        });
+
+        await repo.disconnect(endpoint: (serverUri: nextUri, token: ''));
+        await disposeFuture;
+
+        check(observedTransport).isNotNull();
+        check(identical(observedTransport, originalTransport)).isFalse;
+        check(observedConnected).isFalse;
+        check(observedUri).equals(nextUri);
+        // Re-entrant dispose() must have closed the swapped standby transport.
+        await observedTransport!.messages.drain<void>().timeout(
+          const Duration(seconds: 2),
+        );
       },
     );
   });

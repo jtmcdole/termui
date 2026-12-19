@@ -1609,6 +1609,7 @@ final class _FakeLocalPaneHost implements LocalPaneHost {
       StreamController<LocalShareSnapshot>.broadcast();
   LocalShareSnapshot _snapshot = LocalShareSnapshot.unshared;
   int startShareCalls = 0;
+  Completer<void>? stopShareGate;
 
   _FakeLocalPaneHost({required this.id, required this.harness});
 
@@ -3849,6 +3850,323 @@ void _defineHardeningRegressionTests() {
       port.bumpIncremental(start: 0, length: 1);
 
       expect(pane.displayBuffer.selectableRegions, isEmpty);
+    });
+
+    test('disconnectRelay stops relay and local shares, optionally forgets credentials and Web resume, and allows reconnecting', () async {
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      await harness.startCaster(id: 'disc-r1', title: 'remote-box');
+
+      // 1. Desktop workspace: connect, share a local pane, disconnect without forgetting,
+      //    then forget saved credentials, then reconnect cleanly.
+      final desktopStorage = _InMemorySettingsStorage();
+      final desktopDriver = _FakeLocalHostDriver(harness: harness);
+      final desktopRepo = CastClientRepository(
+        transport: WsClientTransport(channelFactory: harness.openClientChannel),
+      );
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: desktopRepo,
+        localHostDriver: desktopDriver,
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: desktopStorage,
+        resizeDebounce: Duration.zero,
+        iapProviderBuilder:
+            ({
+              required serverUri,
+              serviceAccount,
+              keyFilePath,
+              gcloudPath,
+              gcloudEnvironment,
+            }) =>
+                () async => 'iap-jwt',
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      expect(ws.connectionState, equals(ClientConnectionState.unconnected));
+      expect(ws.canDisconnectRelay, isFalse);
+      expect(ws.hasSavedRelayCredentials, isFalse);
+
+      await ws.connectRelay(
+        serverUri: Uri.parse('wss://relay.example.com/v1/client'),
+        clientToken: harness.token,
+        casterToken: 'caster-secret',
+        iapServiceAccount: 'viewer@proj.iam.gserviceaccount.com',
+        gcloudPath: '/opt/gcloud',
+        gcloudEnvironment: const <String, String>{
+          'HTTPS_PROXY': 'http://127.0.0.1:8080',
+        },
+        tlsCaPath: '/certs/ca.pem',
+      );
+      await _pumpUntil(
+        () =>
+            ws.connectionState == ClientConnectionState.authenticated &&
+            ws.availableRemoteSessions.isNotEmpty,
+      );
+
+      // Share local pane to confirm disconnectRelay stops active outbound shares too.
+      final shared = await ws.togglePaneShare(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+        casterToken: 'caster-secret',
+      );
+      expect(shared, isTrue);
+      expect(ws.hasActiveLocalShares, isTrue);
+      expect(ws.ownedSharedSessionIds, isNotEmpty);
+
+      // Open Connect overlay and disconnect without forgetting credentials.
+      ws.setOverlay(FtermOverlay.connect);
+      ws.recordRelayConnectError(StateError('transient error'));
+      await ws.disconnectRelay();
+
+      expect(ws.activeOverlay, equals(FtermOverlay.none));
+      expect(ws.connectionState, equals(ClientConnectionState.unconnected));
+      expect(ws.hasActiveLocalShares, isFalse);
+      expect(ws.ownedSharedSessionIds, isEmpty);
+      expect(ws.canDisconnectRelay, isFalse);
+      expect(ws.availableRemoteSessions, isEmpty);
+      expect(ws.lastConnectError, isNull);
+      expect(ws.statusBanner, isNull);
+      // Active and stored credentials remain available when forgetCredentials is false.
+      expect(ws.hasSavedRelayCredentials, isTrue);
+      expect(
+        ws.activeRelayUri,
+        equals(Uri.parse('wss://relay.example.com/v1/client')),
+      );
+      expect(ws.activeClientToken, equals(harness.token));
+      expect(ws.activeCasterToken, equals('caster-secret'));
+
+      // Now forget saved credentials while already unconnected.
+      await ws.disconnectRelay(forgetCredentials: true);
+      expect(ws.hasSavedRelayCredentials, isFalse);
+      expect(ws.savedRelayServerUrl, isEmpty);
+      expect(ws.activeRelayUri, equals(CastLaunchConfig.defaultServerUri));
+      expect(ws.activeClientToken, isEmpty);
+      expect(ws.activeCasterToken, isEmpty);
+      expect(ws.activeIapServiceAccount, isEmpty);
+      expect(ws.activeIapKeyFilePath, isEmpty);
+      expect(ws.activeGcloudPath, isEmpty);
+      expect(ws.activeGcloudEnvironment, isEmpty);
+      expect(ws.activeTlsCaPath, isEmpty);
+      expect(
+        loadStoredRelayCredentials(desktopStorage),
+        equals(RelayCredentials.empty),
+      );
+      expect(desktopRepo.serverUri, equals(CastLaunchConfig.defaultServerUri));
+      expect(desktopRepo.token, isEmpty);
+
+      // Reconnecting afterward works cleanly.
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:9001/v1/client'),
+        clientToken: harness.token,
+      );
+      await _pumpUntil(
+        () => ws.connectionState == ClientConnectionState.authenticated,
+      );
+      expect(ws.hasSavedRelayCredentials, isTrue);
+
+      await ws.dispose();
+      // Post-dispose disconnectRelay is a no-op.
+      await ws.disconnectRelay(forgetCredentials: true);
+
+      // 2. Web workspace: forgetting keeps same-origin launchConfig.serverUri,
+      //    clears token, stored credentials, and Web resume snapshot.
+      final webStorage = _RecordingSettingsStorage();
+      final webUri = Uri.parse('wss://web.example.com/term/v1/client');
+      saveStoredRelayCredentials(
+        webStorage,
+        RelayCredentials(
+          serverUrl: webUri.toString(),
+          clientToken: harness.token,
+        ),
+      );
+      saveWebWorkspaceResumeSnapshot(
+        webStorage,
+        WebWorkspaceResumeSnapshot(
+          serverUrl: webUri.toString(),
+          tabs: const [WebTabResumeState(root: WebResumePaneLeaf('disc-r1'))],
+        ),
+      );
+      final webWs = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(
+          serverUri: webUri,
+          promptForConnection: false,
+        ),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: webUri,
+            token: harness.token,
+            channelFactory: harness.openClientChannel,
+          ),
+        ),
+        localHostDriver: _StubOnlyLocalHostDriver(),
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: webStorage,
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(webWs.dispose);
+
+      await webWs.start();
+      await _pumpUntil(
+        () =>
+            webWs.connectionState == ClientConnectionState.authenticated &&
+            webWs.tabs.length >= 2,
+      );
+      expect(webWs.hasSavedRelayCredentials, isTrue);
+
+      // Dismiss one remote tab before forgetting so we verify forget clears
+      // _dismissedRemoteSessions too.
+      final preForgetTabCount = webWs.tabs.length;
+      await webWs.closeTab(preForgetTabCount - 1);
+      expect(webWs.tabs, hasLength(preForgetTabCount - 1));
+
+      await webWs.disconnectRelay(forgetCredentials: true);
+      expect(webWs.connectionState, equals(ClientConnectionState.unconnected));
+      expect(webWs.activeRelayUri, equals(webUri));
+      expect(webWs.activeClientToken, isEmpty);
+      expect(webWs.hasSavedRelayCredentials, isFalse);
+      expect(
+        loadStoredRelayCredentials(webStorage),
+        equals(RelayCredentials.empty),
+      );
+      expect(
+        loadWebWorkspaceResumeSnapshot(webStorage),
+        equals(WebWorkspaceResumeSnapshot.empty),
+      );
+
+      // Post-forget tab actions while unconnected must not rewrite the cleared
+      // Web resume snapshot back into storage.
+      webWs.selectTab(0);
+      await webWs.closeTab(0);
+      expect(webWs.tabs, isEmpty);
+      expect(
+        loadWebWorkspaceResumeSnapshot(webStorage),
+        equals(WebWorkspaceResumeSnapshot.empty),
+      );
+
+      // Reconnecting later re-enables Web resume persistence and auto-opens
+      // sessions that had been dismissed before forgetting.
+      await webWs.connectRelay(serverUri: webUri, clientToken: harness.token);
+      await _pumpUntil(
+        () =>
+            webWs.connectionState == ClientConnectionState.authenticated &&
+            webWs.tabs.isNotEmpty,
+      );
+      expect(loadWebWorkspaceResumeSnapshot(webStorage).tabs, isNotEmpty);
+    });
+
+    test('disconnectRelay cancels staged file uploads and preserves concurrent local shares during share teardown', () async {
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      await harness.startCaster(id: 'upload-r1', title: 'remote-upload');
+
+      final driver = _FakeLocalHostDriver(harness: harness);
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            channelFactory: harness.openClientChannel,
+          ),
+        ),
+        localHostDriver: driver,
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+        clientToken: harness.token,
+      );
+      await _pumpUntil(
+        () =>
+            ws.connectionState == ClientConnectionState.authenticated &&
+            ws.availableRemoteSessions.isNotEmpty,
+      );
+
+      // Open remote tab and stage dropped files for upload.
+      ws.openRemoteSessionTab(const SessionId('upload-r1'));
+      ws.stageDroppedFiles([
+        MemoryDroppedFileSource(
+          name: 'secret.txt',
+          bytes: Uint8List.fromList(utf8.encode('staged-body')),
+        ),
+      ]);
+      expect(ws.activeOverlay, equals(FtermOverlay.fileUpload));
+      expect(ws.pendingUploadFiles, hasLength(1));
+
+      // Disconnecting cancels and clears staged upload files and closes fileUpload.
+      await ws.disconnectRelay();
+      expect(ws.activeOverlay, equals(FtermOverlay.none));
+      expect(ws.pendingUploadFiles, isEmpty);
+      expect(await ws.confirmFileUpload(), isFalse);
+
+      // Reconnect, stage files, switch to Session Picker, then disconnect:
+      // staged files clear while Session Picker stays open.
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+        clientToken: harness.token,
+      );
+      await _pumpUntil(
+        () => ws.connectionState == ClientConnectionState.authenticated,
+      );
+      ws.stageDroppedFiles([
+        MemoryDroppedFileSource(
+          name: 'secret2.txt',
+          bytes: Uint8List.fromList(utf8.encode('staged-body-2')),
+        ),
+      ]);
+      ws.setOverlay(FtermOverlay.sessionPicker);
+      expect(ws.pendingUploadFiles, hasLength(1));
+      await ws.disconnectRelay();
+      expect(ws.activeOverlay, equals(FtermOverlay.sessionPicker));
+      expect(ws.pendingUploadFiles, isEmpty);
+
+      // Concurrent share start while disconnectRelay awaits an earlier host stop:
+      // the newly started share ID must remain tracked in ownedSharedSessionIds.
+      ws.dismissOverlay();
+      await ws.openLocalShellTab();
+      final firstHost = driver.hosts[0];
+      final secondHost = driver.hosts[1];
+      ws.selectTab(0);
+      expect(
+        await ws.togglePaneShare(
+          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+          casterToken: 'caster-secret',
+        ),
+        isTrue,
+      );
+      final firstShareId = firstHost.shareSnapshot.sessionId!;
+      expect(ws.ownedSharedSessionIds, contains(firstShareId));
+
+      final stopGate = Completer<void>();
+      firstHost.stopShareGate = stopGate;
+      final disconnectFuture = ws.disconnectRelay();
+      await Future<void>.delayed(Duration.zero);
+
+      // While firstHost.stopShare() is draining, share the second local tab.
+      ws.selectTab(ws.tabs.length - 1);
+      expect(
+        await ws.togglePaneShare(
+          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+          casterToken: 'caster-secret',
+        ),
+        isTrue,
+      );
+      final secondShareId = secondHost.shareSnapshot.sessionId!;
+      stopGate.complete();
+      await disconnectFuture;
+
+      expect(ws.ownedSharedSessionIds, isNot(contains(firstShareId)));
+      expect(ws.ownedSharedSessionIds, contains(secondShareId));
     });
   });
 }
