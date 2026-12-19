@@ -34,6 +34,9 @@ void warnPlatformCliSecret(String flag) {}
 /// Identity file path canonicalizer on Web where `dart:io` is unavailable.
 String canonicalizePlatformFilePath(String rawPath) => rawPath;
 
+/// Returns `null` on Web where `dart:io` `Directory.current` is unavailable.
+String? readPlatformCurrentDirectory() => null;
+
 /// Unsupported desktop relaunch stub on Web.
 Future<bool> relaunchPlatformDesktopApp({List<String> args = const []}) async =>
     false;
