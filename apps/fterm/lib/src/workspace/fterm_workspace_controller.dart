@@ -4829,6 +4829,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     return key.isEmpty ? null : _preferences.shaderFrameBudgets[key];
   }
 
+  /// Returns the `// @fterm-frame-budget:` directive parsed for custom shader
+  /// [shaderEntry], checking active compiled passes and cached static analyses.
+  ShaderFrameBudget? shaderFrameBudgetDirectiveFor(String shaderEntry) {
+    final key = shaderEntry.trim();
+    if (key.isEmpty ||
+        TerminalShaderPreset.fromWireName(key) != TerminalShaderPreset.none) {
+      return null;
+    }
+    return _analysisForEntry(key, TerminalShaderStage.foreground)?.frameBudget;
+  }
+
   /// Sets or clears (`budget == null`) the persisted GPU watchdog frame budget
   /// override for custom shader [shaderEntry].
   ///
@@ -4842,9 +4853,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         TerminalShaderPreset.fromWireName(key) != TerminalShaderPreset.none) {
       return;
     }
-    final normalized = budget == null
-        ? null
-        : ShaderFrameBudget.tryParseWireValue(budget.wireValue);
+    final normalized = ShaderFrameBudget.normalize(budget);
     if (budget != null && normalized == null) return;
     if (_preferences.shaderFrameBudgets[key] == normalized) return;
     final next = <String, ShaderFrameBudget>{

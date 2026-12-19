@@ -1281,7 +1281,7 @@ final class FtermPreferences {
     final normalized = <String, ShaderFrameBudget>{
       for (final MapEntry(:key, :value) in budgets.entries)
         if (key.trim() case final cleanKey when cleanKey.isNotEmpty)
-          cleanKey: ?ShaderFrameBudget.tryParseWireValue(value.wireValue),
+          cleanKey: ?ShaderFrameBudget.normalize(value),
     };
     return normalized.isEmpty
         ? const <String, ShaderFrameBudget>{}

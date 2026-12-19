@@ -72,6 +72,21 @@ sealed class ShaderFrameBudget {
     }
     return ShaderFrameBudget.limit(Duration(milliseconds: ms));
   }
+
+  /// Validates [budget] against [minLimit]..[maxLimit] (`1ms..2000ms`) or
+  /// [ShaderFrameBudget.unlimited], returning a millisecond-normalized budget
+  /// or `null` when [budget] is `null` or out of range.
+  static ShaderFrameBudget? normalize(ShaderFrameBudget? budget) =>
+      switch (budget) {
+        null => null,
+        ShaderFrameBudgetUnlimited() => const ShaderFrameBudget.unlimited(),
+        ShaderFrameBudgetLimit(:final threshold)
+            when threshold >= minLimit && threshold <= maxLimit =>
+          ShaderFrameBudget.limit(
+            Duration(milliseconds: threshold.inMilliseconds),
+          ),
+        ShaderFrameBudgetLimit() => null,
+      };
 }
 
 /// Custom per-frame slow-frame quarantine threshold for a specific shader.

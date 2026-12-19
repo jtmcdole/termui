@@ -17,6 +17,7 @@ import 'package:fterm/src/ui/settings/settings_shader_panels.dart';
 import 'package:fterm/src/workspace/cli_shader_state.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
+import 'package:fterm/src/workspace/tab_shader_rules.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
@@ -444,6 +445,12 @@ void main() {
         '/shaders/heavy.glsl',
         const ShaderFrameBudget.limit(Duration(seconds: 5)),
       );
+      env.workspace.setShaderFrameBudget(
+        '/shaders/heavy.glsl',
+        const ShaderFrameBudget.limit(
+          Duration(milliseconds: 2000, microseconds: 500),
+        ),
+      );
       expect(env.workspace.shaderFrameBudgets, isEmpty);
     });
   });
@@ -668,6 +675,41 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
         expect(
           find.textContaining('Enable a custom .glsl shader'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'surfaces custom shaders from tab auto-shader rules in Settings UI',
+      (tester) async {
+        final env = _buildWorkspace(
+          initialPreferences: const FtermPreferences().copyWith(
+            tabAutoShaderRules: TabAutoShaderRules.fromRules(
+              <TabAutoShaderRule>[
+                TabAutoShaderRule(
+                  pattern: 'prod-*',
+                  spec: TabShaderSpec(
+                    foregroundChain: const <String>['/shaders/rule_heavy.glsl'],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        addTearDown(env.workspace.dispose);
+
+        await pumpSection(tester, env.workspace);
+
+        final sectionFinder = find.byKey(
+          const ValueKey('settings-shader-frame-budgets'),
+        );
+        expect(sectionFinder, findsOneWidget);
+        expect(
+          find.descendant(
+            of: sectionFinder,
+            matching: find.text('rule_heavy.glsl'),
+          ),
           findsOneWidget,
         );
       },

@@ -151,6 +151,9 @@ final class ShaderPassSpec {
   final bool honorSourceFrameBudget;
 
   /// Creates a shader pass specification with normalized 8-float [params].
+  ///
+  /// Throws a [RangeError] if [frameBudget] is a [ShaderFrameBudgetLimit]
+  /// outside [ShaderFrameBudget.minLimit]..[ShaderFrameBudget.maxLimit].
   ShaderPassSpec({
     required this.id,
     required this.stage,
@@ -161,7 +164,19 @@ final class ShaderPassSpec {
     Float32List? params,
     this.frameBudget,
     this.honorSourceFrameBudget = false,
-  }) : params = _normalizeFloatList(params, paramCount);
+  }) : params = _normalizeFloatList(params, paramCount) {
+    if (frameBudget case ShaderFrameBudgetLimit(:final threshold)
+        when threshold < ShaderFrameBudget.minLimit ||
+            threshold > ShaderFrameBudget.maxLimit) {
+      throw RangeError.range(
+        threshold.inMicroseconds,
+        ShaderFrameBudget.minLimit.inMicroseconds,
+        ShaderFrameBudget.maxLimit.inMicroseconds,
+        'frameBudget',
+        'Frame budget threshold must be within 1ms..2000ms.',
+      );
+    }
+  }
 
   /// Returns a copy of this specification with specified fields replaced.
   ShaderPassSpec copyWith({

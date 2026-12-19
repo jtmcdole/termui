@@ -826,6 +826,52 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         expect(ShaderFrameBudget.tryParseWireValue('0ms'), isNull);
         expect(ShaderFrameBudget.tryParseWireValue('2001ms'), isNull);
         expect(ShaderFrameBudget.tryParseWireValue('bogus'), isNull);
+
+        // ShaderFrameBudget.normalize validates microsecond bounds directly.
+        expect(ShaderFrameBudget.normalize(null), isNull);
+        expect(
+          ShaderFrameBudget.normalize(const ShaderFrameBudget.unlimited()),
+          const ShaderFrameBudget.unlimited(),
+        );
+        expect(
+          ShaderFrameBudget.normalize(
+            const ShaderFrameBudget.limit(
+              Duration(milliseconds: 100, microseconds: 400),
+            ),
+          ),
+          const ShaderFrameBudget.limit(Duration(milliseconds: 100)),
+        );
+        expect(
+          ShaderFrameBudget.normalize(
+            const ShaderFrameBudget.limit(Duration(microseconds: 500)),
+          ),
+          isNull,
+        );
+        expect(
+          ShaderFrameBudget.normalize(
+            const ShaderFrameBudget.limit(
+              Duration(milliseconds: 2000, microseconds: 500),
+            ),
+          ),
+          isNull,
+        );
+
+        // ShaderPassSpec rejects out-of-range frameBudget at construction.
+        for (final invalid in const <Duration>[
+          Duration.zero,
+          Duration(microseconds: 500),
+          Duration(milliseconds: 2000, microseconds: 1),
+          Duration(milliseconds: 2001),
+        ]) {
+          expect(
+            () => ShaderPassSpec(
+              id: 'host:invalid.glsl',
+              stage: TerminalShaderStage.foreground,
+              frameBudget: ShaderFrameBudget.limit(invalid),
+            ),
+            throwsRangeError,
+          );
+        }
       },
     );
   });

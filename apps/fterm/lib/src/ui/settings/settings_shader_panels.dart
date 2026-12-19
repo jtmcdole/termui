@@ -1248,19 +1248,18 @@ List<({String entry, ShaderFrameBudget? directive})> _activeCustomShaderBudgets(
   FtermWorkspaceController workspace,
 ) {
   final cfg = workspace.activeShaderConfig;
-  final passIdsByEntry = <String, String>{
+  final rawEntries = <String>[
+    ...workspace.backgroundShaderChain,
+    ...workspace.foregroundShaderChain,
+    ..._collectTabCustomShaderEntries(workspace),
     for (final pass in [...cfg.backgroundPasses, ...cfg.foregroundPasses])
       if ((pass.preset == null || pass.preset == .none) &&
           pass.customSourcePath != null)
-        pass.customSourcePath!.trim(): pass.id,
-  };
+        pass.customSourcePath!,
+  ];
   final seen = <String>{};
   final entries = <String>[
-    for (final raw in [
-      ...workspace.backgroundShaderChain,
-      ...workspace.foregroundShaderChain,
-      ...passIdsByEntry.keys,
-    ])
+    for (final raw in rawEntries)
       if (raw.trim() case final trimmed
           when trimmed.isNotEmpty &&
               TerminalShaderPreset.fromWireName(trimmed) == .none &&
@@ -1269,16 +1268,23 @@ List<({String entry, ShaderFrameBudget? directive})> _activeCustomShaderBudgets(
   ];
   return <({String entry, ShaderFrameBudget? directive})>[
     for (final entry in entries)
-      (
-        entry: entry,
-        directive: switch (passIdsByEntry[entry]) {
-          final passId? =>
-            workspace.shaderController.analysisForPass(passId)?.frameBudget,
-          null => null,
-        },
-      ),
+      (entry: entry, directive: workspace.shaderFrameBudgetDirectiveFor(entry)),
   ];
 }
+
+List<String> _collectTabCustomShaderEntries(
+  FtermWorkspaceController workspace,
+) => <String>[
+  for (final tab in workspace.tabs)
+    if (tab.pinnedShader case final pinned?) ...[
+      ...pinned.backgroundChain,
+      ...pinned.foregroundChain,
+    ],
+  for (final rule in workspace.tabAutoShaderRules.rules) ...[
+    ...rule.spec.backgroundChain,
+    ...rule.spec.foregroundChain,
+  ],
+];
 
 final class _CustomShaderFrameBudgetsSection extends StatelessWidget {
   final FtermWorkspaceController workspace;
