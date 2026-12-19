@@ -720,7 +720,7 @@ final class FtermPreferences {
     this.tabAutoShaderMode = .live,
     this.cachedDarkTheme,
     this.cachedLightTheme,
-    this.themeSortMode = ThemeSortMode.visualGroups,
+    this.themeSortMode = .visualGroups,
   });
 
   /// Returns [fontSize] (or [fallback] when unset), clamped to
@@ -1369,12 +1369,7 @@ final class FtermPreferences {
       'customWindowGeometry': ?customWindowGeometry?.toJson(),
       ..._tabColorJsonEntries(),
       ..._tabShaderJsonEntries(),
-      if (cachedDarkTheme case final dark?)
-        'cachedDarkTheme': encodeTerminalColorThemeJson(dark),
-      if (cachedLightTheme case final light?)
-        'cachedLightTheme': encodeTerminalColorThemeJson(light),
-      if (themeSortMode != ThemeSortMode.visualGroups)
-        'themeSortMode': themeSortMode.wireName,
+      ..._themeJsonEntries(),
     });
   }
 
@@ -1394,6 +1389,14 @@ final class FtermPreferences {
       'tabAutoShaderRules': tabAutoShaderRules.toJsonList(),
     if (tabAutoShaderMode != TabAutoMatchMode.live)
       'tabAutoShaderMode': tabAutoShaderMode.wireName,
+  };
+
+  Map<String, Object?> _themeJsonEntries() => <String, Object?>{
+    if (cachedDarkTheme case final dark?)
+      'cachedDarkTheme': encodeTerminalColorThemeJson(dark),
+    if (cachedLightTheme case final light?)
+      'cachedLightTheme': encodeTerminalColorThemeJson(light),
+    if (themeSortMode != .visualGroups) 'themeSortMode': themeSortMode.wireName,
   };
 
   @override

@@ -1632,6 +1632,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   ({
     Color background,
+    Color effectiveBackground,
     Color textColor,
     Color iconColor,
     Color? groupStripe,
@@ -1669,6 +1670,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   ({
     Color background,
+    Color effectiveBackground,
     Color textColor,
     Color iconColor,
     Color? groupStripe,
@@ -1690,18 +1692,14 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       (false, false) => Colors.transparent,
     };
     final effectiveBg = Color.alphaBlend(bg, chromeBg);
-    final dirtyTextColor = clampShellColorContrast(
-      warning,
-      effectiveBg,
-      minRatio: 4.5,
-    );
     final textColor = switch ((dirtyEditor, selected)) {
-      (true, _) => dirtyTextColor,
+      (true, _) => clampShellColorContrast(warning, effectiveBg, minRatio: 4.5),
       (false, true) => foreground,
       (false, false) => foreground.withValues(alpha: 0.68),
     };
     return (
       background: bg,
+      effectiveBackground: effectiveBg,
       textColor: textColor,
       iconColor: foreground.withValues(alpha: 0.55),
       groupStripe: null,
@@ -1714,6 +1712,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   ({
     Color background,
+    Color effectiveBackground,
     Color textColor,
     Color iconColor,
     Color? groupStripe,
@@ -1734,29 +1733,54 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         : Color(TabColorPalette.applyOpacity(tabColorArgb, 0.42));
     final composited = Color.alphaBlend(effectiveOverlay, baseSurface);
     final contrastFg = settingsContrastingOnColor(composited);
-    final dirtyTextColor = resolveTintedTabDirtyTextColor(
-      warning: warning,
-      tabBackground: composited,
-    );
     final textColor = switch ((dirtyEditor, selected)) {
-      (true, _) => dirtyTextColor,
+      (true, _) => clampShellColorContrast(warning, composited, minRatio: 4.5),
       (false, true) => contrastFg,
       (false, false) => contrastFg.withValues(alpha: 0.88),
     };
     final dragBackground = Color.alphaBlend(Color(tabColorArgb), activeBg);
     final dragTextColor = dirtyEditor
-        ? resolveTintedTabDirtyTextColor(
-            warning: warning,
-            tabBackground: dragBackground,
-          )
+        ? clampShellColorContrast(warning, dragBackground, minRatio: 4.5)
         : settingsContrastingOnColor(dragBackground);
     return (
       background: composited,
+      effectiveBackground: composited,
       textColor: textColor,
       iconColor: contrastFg.withValues(alpha: 0.72),
       groupStripe: Color(0xFF000000 | (tabColorArgb & 0x00FFFFFF)),
       dragBackground: dragBackground,
       dragTextColor: dragTextColor,
+    );
+  }
+
+  Widget _buildTabBellBadge(
+    FtermTabState tab, {
+    required tui.TerminalColorTheme theme,
+    required Color warning,
+    required Color background,
+    required EdgeInsets margin,
+  }) {
+    final bellColors = resolveShellSolidBadgeColors(
+      rawFill: warning,
+      preferredText: Color(theme.background.argb),
+      surfaceBackground: background,
+    );
+    return Container(
+      key: ValueKey('fterm-tab-bell-${tab.tabId}'),
+      margin: margin,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+      decoration: BoxDecoration(
+        color: bellColors.fill,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        '${tab.unreadBellCount}',
+        style: TextStyle(
+          color: bellColors.text,
+          fontSize: 9,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
     );
   }
 
@@ -1786,20 +1810,6 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       dirtyEditor: dirtyEditor,
       tabColorArgb: tabColorArgb,
     );
-    final tabEffectiveBg = Color.alphaBlend(
-      colors.background,
-      _chromeBackground(theme),
-    );
-    final dirtyBorderColor = clampShellColorContrast(
-      warning,
-      tabEffectiveBg,
-      minRatio: 3.0,
-    );
-    final bellColors = resolveShellSolidBadgeColors(
-      rawFill: warning,
-      preferredText: Color(theme.background.argb),
-      surfaceBackground: tabEffectiveBg,
-    );
 
     final chip = GestureDetector(
       key: ValueKey('fterm-tab-${tab.tabId}'),
@@ -1819,7 +1829,14 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                 : BorderSide.none,
             right: BorderSide(color: fg.withValues(alpha: 0.12), width: 1),
             bottom: dirtyEditor
-                ? BorderSide(color: dirtyBorderColor, width: 2)
+                ? BorderSide(
+                    color: clampShellColorContrast(
+                      warning,
+                      colors.effectiveBackground,
+                      minRatio: 3.0,
+                    ),
+                    width: 2,
+                  )
                 : BorderSide.none,
           ),
         ),
@@ -1829,7 +1846,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
             ..._buildTabStatusBadges(
               theme,
               tabId: tab.tabId,
-              background: tabEffectiveBg,
+              background: colors.effectiveBackground,
               shareState: shareState,
               remote: remote,
               exited: exited,
@@ -1851,22 +1868,12 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               ),
             ),
             if (tab.unreadBellCount > 0)
-              Container(
-                key: ValueKey('fterm-tab-bell-${tab.tabId}'),
+              _buildTabBellBadge(
+                tab,
+                theme: theme,
+                warning: warning,
+                background: colors.effectiveBackground,
                 margin: const EdgeInsets.only(left: 5),
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                decoration: BoxDecoration(
-                  color: bellColors.fill,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '${tab.unreadBellCount}',
-                  style: TextStyle(
-                    color: bellColors.text,
-                    fontSize: 9,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
               ),
             const SizedBox(width: 4),
             InkWell(
@@ -1921,21 +1928,13 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       dirtyEditor: dirtyEditor,
       tabColorArgb: tabColorArgb,
     );
-    final tabEffectiveBg = Color.alphaBlend(
-      colors.background,
-      _chromeBackground(theme),
-    );
-    final dirtyBorderColor = clampShellColorContrast(
-      warning,
-      tabEffectiveBg,
-      minRatio: 3.0,
-    );
-    final bellColors = resolveShellSolidBadgeColors(
-      rawFill: warning,
-      preferredText: Color(theme.background.argb),
-      surfaceBackground: tabEffectiveBg,
-    );
-    final leftBorderColor = dirtyEditor ? dirtyBorderColor : colors.groupStripe;
+    final leftBorderColor = dirtyEditor
+        ? clampShellColorContrast(
+            warning,
+            colors.effectiveBackground,
+            minRatio: 3.0,
+          )
+        : colors.groupStripe;
     final tile = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onSecondaryTapDown: (details) =>
@@ -1957,7 +1956,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               ..._buildTabStatusBadges(
                 theme,
                 tabId: tab.tabId,
-                background: tabEffectiveBg,
+                background: colors.effectiveBackground,
                 shareState: shareState,
                 remote: remote,
                 exited: exited,
@@ -1979,25 +1978,12 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                 ),
               ),
               if (tab.unreadBellCount > 0)
-                Container(
-                  key: ValueKey('fterm-tab-bell-${tab.tabId}'),
+                _buildTabBellBadge(
+                  tab,
+                  theme: theme,
+                  warning: warning,
+                  background: colors.effectiveBackground,
                   margin: const EdgeInsets.only(right: 4),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 1,
-                  ),
-                  decoration: BoxDecoration(
-                    color: bellColors.fill,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    '${tab.unreadBellCount}',
-                    style: TextStyle(
-                      color: bellColors.text,
-                      fontSize: 9,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
                 ),
               InkWell(
                 key: ValueKey('fterm-tab-close-${tab.tabId}'),
@@ -2635,11 +2621,6 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final fg = Color(theme.foreground.argb);
     final showBadge =
         !_isWeb && widget.workspace.updateViewModel.hasActionableUpdate;
-    final accent = clampShellColorContrast(
-      Color(theme.resolveAnsi256(4).argb),
-      _chromeBackground(theme),
-      minRatio: 3.0,
-    );
     return Tooltip(
       message: showBadge
           ? 'Settings — update available (Ctrl+\\ ,)'
@@ -2663,7 +2644,11 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                     width: 6,
                     height: 6,
                     decoration: BoxDecoration(
-                      color: accent,
+                      color: clampShellColorContrast(
+                        Color(theme.resolveAnsi256(4).argb),
+                        _chromeBackground(theme),
+                        minRatio: 3.0,
+                      ),
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -2754,12 +2739,14 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final fg = Color(theme.foreground.argb);
     final count = widget.workspace.availableRemoteSessions.length;
     final hasSessions = count > 0;
-    final badge = resolveShellSolidBadgeColors(
-      rawFill: Color(theme.resolveAnsi256(2).argb),
-      preferredText: Color(theme.background.argb),
-      surfaceBackground: _chromeBackground(theme),
-    );
-    final color = hasSessions ? badge.fill : fg.withValues(alpha: 0.72);
+    final badge = hasSessions
+        ? resolveShellSolidBadgeColors(
+            rawFill: Color(theme.resolveAnsi256(2).argb),
+            preferredText: Color(theme.background.argb),
+            surfaceBackground: _chromeBackground(theme),
+          )
+        : null;
+    final color = badge?.fill ?? fg.withValues(alpha: 0.72);
     final tooltip = hasSessions
         ? 'Remote sessions ($count) (Ctrl+\\ c)'
         : 'Sessions & shells (Ctrl+\\ c)';
@@ -2776,7 +2763,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
             alignment: Alignment.center,
             children: [
               Icon(Icons.dns_outlined, size: 14, color: color),
-              if (hasSessions)
+              if (badge != null)
                 Positioned(
                   right: 1,
                   top: 3,
@@ -3979,7 +3966,7 @@ String _formatAutomationIndicatorTooltip(AutomationDriverViewModel driver) {
 /// Returns the opaque tab bar and chrome background derived from [theme].
 Color resolveShellChromeBackground(tui.TerminalColorTheme theme) {
   final bg = Color(theme.background.argb);
-  final isDark = theme.brightness == tui.TerminalBrightness.dark;
+  final isDark = theme.brightness == .dark;
   return isDark
       ? Color.lerp(bg, const Color(0xFFFFFFFF), 0.05)!
       : Color.lerp(bg, const Color(0xFF000000), 0.05)!;
@@ -4036,10 +4023,11 @@ Color clampShellColorContrast(
   return (fill: fill, text: text);
 }
 
-/// Resolves the `NEW` What's New pill fill, its alpha-composited background
-/// over the shell chrome bar, and WCAG AA (`>= 4.5:1`) accent foreground.
-({Color fill, Color effectiveBackground, Color foreground})
-resolveWhatsNewPillColors(tui.TerminalColorTheme theme) {
+/// Resolves the `NEW` What's New pill fill and WCAG AA (`>= 4.5:1`) accent
+/// foreground over the shell chrome bar.
+({Color fill, Color foreground}) resolveWhatsNewPillColors(
+  tui.TerminalColorTheme theme,
+) {
   final chromeBg = resolveShellChromeBackground(theme);
   final rawAccent = Color(theme.resolveAnsi256(4).argb);
   final fill = rawAccent.withValues(alpha: 0.18);
@@ -4049,19 +4037,8 @@ resolveWhatsNewPillColors(tui.TerminalColorTheme theme) {
     effectiveBackground,
     minRatio: 4.5,
   );
-  return (
-    fill: fill,
-    effectiveBackground: effectiveBackground,
-    foreground: foreground,
-  );
+  return (fill: fill, foreground: foreground);
 }
-
-/// Resolves dirty-editor warning text over a tinted tab's [tabBackground] at
-/// WCAG AA (`>= 4.5:1`) contrast.
-Color resolveTintedTabDirtyTextColor({
-  required Color warning,
-  required Color tabBackground,
-}) => clampShellColorContrast(warning, tabBackground, minRatio: 4.5);
 
 Color _automationIndicatorDotColor(
   tui.TerminalColorTheme theme, {
@@ -4149,10 +4126,8 @@ final class _AutomationCornerPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final fg = Color(theme.foreground.argb);
     final bg = Color(theme.background.argb);
-    final pillBg = Color.alphaBlend(
-      Color.lerp(bg, fg, 0.14)!.withValues(alpha: 0.88),
-      bg,
-    );
+    final pillFill = Color.lerp(bg, fg, 0.14)!.withValues(alpha: 0.88);
+    final pillBg = Color.alphaBlend(pillFill, bg);
     final dotColor = _automationIndicatorDotColor(
       theme,
       allowPty: driver.allowPty,
@@ -4172,7 +4147,7 @@ final class _AutomationCornerPill extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
               decoration: BoxDecoration(
-                color: Color.lerp(bg, fg, 0.14)!.withValues(alpha: 0.88),
+                color: pillFill,
                 borderRadius: BorderRadius.circular(4),
                 border: Border.all(color: fg.withValues(alpha: 0.2)),
               ),

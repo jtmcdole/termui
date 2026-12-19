@@ -76,11 +76,6 @@ String? resolveDesktopThemesDirectoryPath({
   return p.posix.join(home, '.config', 'fterm', 'themes');
 }
 
-const Set<String> _desktopUserThemeExtensions = <String>{
-  ...knownLooseThemeExtensions,
-  '.json',
-};
-
 /// Returns `true` when [pathOrName] has a non-dotfile basename with an
 /// accepted user theme extension (extensionless, `.ghostty`, `.theme`,
 /// `.conf`, `.json`, or a dotted Ghostty theme name such as `Hopscotch.256` or
@@ -88,21 +83,13 @@ const Set<String> _desktopUserThemeExtensions = <String>{
 bool isSupportedUserThemeFilename(String pathOrName) =>
     isSupportedThemeFilename(
       p.basename(pathOrName),
-      allowedExtensions: _desktopUserThemeExtensions,
+      allowedExtensions: knownUserThemeExtensions,
     );
 
 String? _nonEmptyPath(String? raw) {
   if (raw == null) return null;
   final trimmed = raw.trim();
   return trimmed.isEmpty ? null : trimmed;
-}
-
-Directory _defaultThemesDirectory() {
-  final resolved = resolveDesktopThemesDirectoryPath();
-  if (resolved != null) {
-    return Directory(resolved);
-  }
-  return Directory(p.join(Directory.current.path, 'themes'));
 }
 
 /// Asynchronous filesystem-backed [ThemeUserStore] for desktop platforms.
@@ -131,10 +118,10 @@ final class IoThemeUserStore implements ThemeUserStore {
 
   /// Creates an [IoThemeUserStore] rooted at [directory].
   IoThemeUserStore({
-    Directory? directory,
+    required this.directory,
     this.watchDebounce = defaultThemeWatchDebounce,
     this.watchDirectory,
-  }) : directory = directory ?? _defaultThemesDirectory();
+  });
 
   @override
   String get themesDirectoryPath => directory.path;
@@ -162,12 +149,12 @@ final class IoThemeUserStore implements ThemeUserStore {
       followLinks: false,
     );
     if (_disposed) return const ThemeUserLoadResult.empty();
-    if (dirType == FileSystemEntityType.notFound) {
+    if (dirType == .notFound) {
       _looseFileById = <String, String>{};
       _hasScanned = true;
       return const ThemeUserLoadResult.empty();
     }
-    if (dirType == FileSystemEntityType.link) {
+    if (dirType == .link) {
       _looseFileById = <String, String>{};
       _hasScanned = false;
       return ThemeUserLoadResult(
@@ -175,27 +162,29 @@ final class IoThemeUserStore implements ThemeUserStore {
         warnings: <String>[
           'Refusing to scan symlinked themes directory: ${directory.path}',
         ],
+        degraded: true,
       );
     }
-    if (dirType != FileSystemEntityType.directory) {
+    if (dirType != .directory) {
       _looseFileById = <String, String>{};
       _hasScanned = false;
       return ThemeUserLoadResult(
         entries: const <ThemeCatalogEntry>[],
         warnings: <String>['Themes path is not a directory: ${directory.path}'],
+        degraded: true,
       );
     }
 
     final files = await _listSortedThemeFiles();
     if (_disposed) return const ThemeUserLoadResult.empty();
     final state = _ScanState();
-    for (final file in files) {
+    for (final (:file, :baseName) in files) {
       if (_disposed) return const ThemeUserLoadResult.empty();
       if (state.isAtEntryLimit) {
         state.warnEntryLimitOnce();
         break;
       }
-      await _scanFile(file, state);
+      await _scanFile(file, baseName, state);
     }
     if (_disposed) return const ThemeUserLoadResult.empty();
 
@@ -214,23 +203,23 @@ final class IoThemeUserStore implements ThemeUserStore {
   ) async {
     final safeName = _validateImportFilename(filename);
     final isJson = p.extension(safeName).toLowerCase() == '.json';
-    final maxBytes = isJson ? maxThemeBundleBytes : maxLooseThemeBytes;
-    if (bytes.length > maxBytes) {
-      throw ThemeStoreQuotaException(
-        'Theme file "$safeName" (${bytes.length} bytes) exceeds the '
-        '$maxBytes-byte limit.',
-        byteLength: bytes.length,
-        maxBytes: maxBytes,
-      );
-    }
-    final content = utf8.decode(bytes);
-    final imported = _parseValidatedImport(safeName, content, isJson: isJson);
+    final imported = parseImportedUserThemeBytes(
+      safeName,
+      bytes,
+      jsonBundleCanDelete: false,
+    );
 
     return _enqueue(() async {
       if (_disposed) {
         throw StateError('ThemeUserStore has been disposed.');
       }
       await _ensureThemesDirectoryAsync();
+      if (_disposed) {
+        throw StateError('ThemeUserStore has been disposed.');
+      }
+      final supersededPath = isJson
+          ? null
+          : await _resolveDeletableLooseFile(imported.single.id);
       if (_disposed) {
         throw StateError('ThemeUserStore has been disposed.');
       }
@@ -241,8 +230,25 @@ final class IoThemeUserStore implements ThemeUserStore {
       }
       await File(targetPath).writeAsBytes(bytes, flush: true);
       _hasScanned = false;
+      if (supersededPath != null) {
+        await _deleteSupersededLooseFile(supersededPath, targetPath);
+      }
       return List<ThemeCatalogEntry>.unmodifiable(imported);
     });
+  }
+
+  Future<void> _deleteSupersededLooseFile(
+    String supersededPath,
+    String targetPath,
+  ) async {
+    try {
+      if (await FileSystemEntity.identical(supersededPath, targetPath)) {
+        return;
+      }
+      await File(supersededPath).delete();
+    } on PathNotFoundException {
+      // Already removed concurrently.
+    }
   }
 
   @override
@@ -278,7 +284,7 @@ final class IoThemeUserStore implements ThemeUserStore {
       directory.path,
       followLinks: false,
     );
-    if (_disposed || dirType != FileSystemEntityType.directory) {
+    if (_disposed || dirType != .directory) {
       _looseFileById = <String, String>{};
       _hasScanned = false;
       return false;
@@ -292,7 +298,7 @@ final class IoThemeUserStore implements ThemeUserStore {
     if (path == null) return null;
     final entityType = await FileSystemEntity.type(path, followLinks: false);
     if (_disposed) return null;
-    if (entityType != FileSystemEntityType.file) {
+    if (entityType != .file) {
       _looseFileById.remove(id);
       return null;
     }
@@ -320,31 +326,35 @@ final class IoThemeUserStore implements ThemeUserStore {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    final sessions = _activeWatchers.toList(growable: false);
+    final sessions = [..._activeWatchers];
     _activeWatchers.clear();
     for (final session in sessions) {
       unawaited(session.close());
     }
   }
 
-  Future<List<File>> _listSortedThemeFiles() async {
-    final files = <File>[];
+  Future<List<({File file, String baseName})>> _listSortedThemeFiles() async {
+    final files = <({File file, String baseName})>[];
     await for (final entity in directory.list(followLinks: false)) {
-      if (entity is File && isSupportedUserThemeFilename(entity.path)) {
-        files.add(entity);
+      if (entity is! File) continue;
+      final baseName = p.basename(entity.path);
+      if (isSupportedThemeFilename(
+        baseName,
+        allowedExtensions: knownUserThemeExtensions,
+      )) {
+        files.add((file: entity, baseName: baseName));
       }
     }
-    files.sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+    files.sort((a, b) => a.baseName.compareTo(b.baseName));
     return files;
   }
 
-  Future<void> _scanFile(File file, _ScanState state) async {
-    final baseName = p.basename(file.path);
+  Future<void> _scanFile(File file, String baseName, _ScanState state) async {
     final entityType = await FileSystemEntity.type(
       file.path,
       followLinks: false,
     );
-    if (entityType != FileSystemEntityType.file) {
+    if (entityType != .file) {
       return;
     }
     final isJson = p.extension(baseName).toLowerCase() == '.json';
@@ -416,15 +426,9 @@ final class IoThemeUserStore implements ThemeUserStore {
   }
 
   void _loadJsonBundle(String baseName, String content, _ScanState state) {
-    final remainingCapacity = maxUserThemeEntries - state.entries.length;
     final ParsedThemeBundle parsed;
     try {
-      parsed = parseThemeBundleJson(
-        content,
-        source: FtermThemeSource.user,
-        canDelete: false,
-        maxEntries: remainingCapacity + 1,
-      );
+      parsed = parseThemeBundleJson(content, source: .user, canDelete: false);
     } on FormatException catch (error) {
       state.warnings.add('Skipped "$baseName": ${error.message}');
       return;
@@ -462,11 +466,7 @@ final class IoThemeUserStore implements ThemeUserStore {
       return;
     }
     state.entries.add(
-      ThemeCatalogEntry.fromTheme(
-        theme: theme,
-        source: FtermThemeSource.user,
-        canDelete: true,
-      ),
+      ThemeCatalogEntry.fromTheme(theme: theme, source: .user, canDelete: true),
     );
     state.looseFileById[id] = filePath;
   }
@@ -484,36 +484,6 @@ final class IoThemeUserStore implements ThemeUserStore {
       state.warnings.add('Skipped "$baseName": ${error.message}');
       return null;
     }
-  }
-
-  List<ThemeCatalogEntry> _parseValidatedImport(
-    String safeName,
-    String content, {
-    required bool isJson,
-  }) {
-    if (isJson) {
-      final parsed = parseThemeBundleJson(
-        content,
-        source: FtermThemeSource.user,
-        canDelete: false,
-      );
-      if (parsed.entries.isEmpty) {
-        throw const ThemeParseException(
-          'Theme bundle contains no valid themes.',
-        );
-      }
-      return parsed.entries;
-    }
-    final stem = _stripThemeExtension(safeName);
-    final id = 'user:${normalizeThemeSlug(stem)}';
-    final theme = GhosttyThemeParser.parse(content, id: id, name: stem);
-    return <ThemeCatalogEntry>[
-      ThemeCatalogEntry.fromTheme(
-        theme: theme,
-        source: FtermThemeSource.user,
-        canDelete: true,
-      ),
-    ];
   }
 
   static final RegExp _invalidFilenameChars = RegExp(r'[<>:"|?*\x00-\x1F]');
@@ -547,7 +517,7 @@ final class IoThemeUserStore implements ThemeUserStore {
   static String _stripThemeExtension(String baseName) =>
       stripKnownThemeExtension(
         baseName,
-        knownExtensions: _desktopUserThemeExtensions,
+        knownExtensions: knownUserThemeExtensions,
       ).trim();
 
   Future<void> _ensureThemesDirectoryAsync() async {
@@ -557,15 +527,15 @@ final class IoThemeUserStore implements ThemeUserStore {
       followLinks: false,
     );
     if (_disposed) return;
-    if (dirType == FileSystemEntityType.link) {
+    if (dirType == .link) {
       throw FileSystemException(
         'Refusing to use symlinked themes directory.',
         directory.path,
       );
     }
-    if (dirType == FileSystemEntityType.notFound) {
+    if (dirType == .notFound) {
       await directory.create(recursive: true);
-    } else if (dirType != FileSystemEntityType.directory) {
+    } else if (dirType != .directory) {
       throw FileSystemException(
         'Themes path exists and is not a directory.',
         directory.path,
@@ -575,7 +545,7 @@ final class IoThemeUserStore implements ThemeUserStore {
 
   static Future<void> _rejectSymlinkAsync(String path) async {
     final entityType = await FileSystemEntity.type(path, followLinks: false);
-    if (entityType == FileSystemEntityType.link) {
+    if (entityType == .link) {
       throw FileSystemException('Refusing to access symlinked path.', path);
     }
   }
@@ -690,7 +660,7 @@ final class _ThemeDirectoryWatchSession {
   void _flushPending() {
     _debounceTimer = null;
     if (_closed || _pendingPaths.isEmpty || _controller.isClosed) return;
-    final paths = _pendingPaths.toList()..sort();
+    final paths = [..._pendingPaths]..sort();
     _pendingPaths.clear();
     _controller.add(ThemeDirectoryChange(paths: paths));
   }

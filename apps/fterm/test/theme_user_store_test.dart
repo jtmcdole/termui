@@ -241,7 +241,7 @@ void _defineIoThemeUserStoreTests() {
     );
 
     test(
-      'ignores dotfiles, subdirectories, unsupported extensions, and symlinks',
+      'ignores dotfiles, subdirectories, and unsupported extensions',
       () async {
         await themesDir.create(recursive: true);
         await File(p.join(themesDir.path, '.hidden.ghostty'))
@@ -254,13 +254,6 @@ void _defineIoThemeUserStoreTests() {
         await nestedDir.create();
         await File(p.join(nestedDir.path, 'inner.ghostty'))
             .writeAsString(_ghosttyPayload());
-
-        final outsideFile = File(p.join(tempRoot.path, 'outside.ghostty'));
-        await outsideFile.writeAsString(_ghosttyPayload());
-        if (!Platform.isWindows) {
-          await Link(p.join(themesDir.path, 'linked.ghostty'))
-              .create(outsideFile.path);
-        }
 
         await File(p.join(themesDir.path, 'valid.ghostty'))
             .writeAsString(_ghosttyPayload());
@@ -284,28 +277,56 @@ void _defineIoThemeUserStoreTests() {
       },
     );
 
-    test(
-      'refuses to scan symlinked themes directory',
-      skip: Platform.isWindows
-          ? 'Symlink creation requires elevated privileges on Windows'
-          : null,
-      () async {
-        final realDir = Directory(p.join(tempRoot.path, 'real_themes'));
-        await realDir.create(recursive: true);
-        await File(p.join(realDir.path, 'valid.ghostty'))
-            .writeAsString(_ghosttyPayload());
-        final linkedDir = Link(p.join(tempRoot.path, 'linked_themes'));
-        await linkedDir.create(realDir.path);
+    test('ignores symlinked loose theme files', () async {
+      await themesDir.create(recursive: true);
+      final outsideFile = File(p.join(tempRoot.path, 'outside.ghostty'));
+      await outsideFile.writeAsString(_ghosttyPayload());
+      try {
+        await Link(p.join(themesDir.path, 'linked.ghostty'))
+            .create(outsideFile.path);
+      } on FileSystemException catch (error) {
+        if (Platform.isWindows) {
+          markTestSkipped(
+            'Symlink creation unavailable on Windows: ${error.message}',
+          );
+          return;
+        }
+        rethrow;
+      }
 
-        final linkedStore = IoThemeUserStore(
-          directory: Directory(linkedDir.path),
-        );
-        addTearDown(linkedStore.dispose);
-        final result = await linkedStore.loadUserThemes();
-        expect(result.entries, isEmpty);
-        expect(result.warnings, contains(contains('symlinked')));
-      },
-    );
+      await File(p.join(themesDir.path, 'valid.ghostty'))
+          .writeAsString(_ghosttyPayload());
+      final result = await store.loadUserThemes();
+      expect(result.entries.map((e) => e.id), equals(<String>['user:valid']));
+    });
+
+    test('refuses to scan symlinked themes directory', () async {
+      final realDir = Directory(p.join(tempRoot.path, 'real_themes'));
+      await realDir.create(recursive: true);
+      await File(p.join(realDir.path, 'valid.ghostty'))
+          .writeAsString(_ghosttyPayload());
+      final linkedDir = Link(p.join(tempRoot.path, 'linked_themes'));
+      try {
+        await linkedDir.create(realDir.path);
+      } on FileSystemException catch (error) {
+        if (Platform.isWindows) {
+          markTestSkipped(
+            'Symlink creation unavailable on Windows: ${error.message}',
+          );
+          return;
+        }
+        rethrow;
+      }
+
+      final linkedStore = IoThemeUserStore(
+        directory: Directory(linkedDir.path),
+      );
+      addTearDown(linkedStore.dispose);
+      final result = await linkedStore.loadUserThemes();
+      expect(result.entries, isEmpty);
+      expect(result.degraded, isTrue);
+      expect(result.warnings, contains(contains('symlinked')));
+    });
 
     test(
       'enforces pre-read size caps on loose files and JSON bundles',
@@ -331,11 +352,8 @@ void _defineIoThemeUserStoreTests() {
         final result = await store.loadUserThemes();
         expect(result.entries.map((e) => e.id), equals(<String>['user:ok']));
         expect(result.warnings.length, equals(2));
-        expect(
-          result.warnings.any((w) => w.contains('too_big.ghostty')),
-          isTrue,
-        );
-        expect(result.warnings.any((w) => w.contains('too_big.json')), isTrue);
+        expect(result.warnings, contains(contains('too_big.ghostty')));
+        expect(result.warnings, contains(contains('too_big.json')));
       },
     );
 
@@ -474,7 +492,7 @@ void _defineIoThemeUserStoreTests() {
       );
     });
 
-    test('deleteUserTheme lazily scans before first load and importThemeBytes rejects symlink targets', () async {
+    test('deleteUserTheme lazily scans before first load', () async {
       final themesDir = await Directory.systemTemp.createTemp(
         'fterm_theme_store_edge_',
       );
@@ -489,24 +507,93 @@ void _defineIoThemeUserStoreTests() {
       // deleteUserTheme before loadUserThemes triggers lazy scan and deletes file.
       expect(await store.deleteUserTheme('user:lazy'), isTrue);
       expect(await looseFile.exists(), isFalse);
-
-      if (!Platform.isWindows) {
-        final externalTarget = File(p.join(themesDir.path, '.external'));
-        await externalTarget.writeAsString('secret');
-        final symlinkPath = p.join(themesDir.path, 'Linked.ghostty');
-        await Link(symlinkPath).create(externalTarget.path);
-        // importThemeBytes refuses to overwrite a symlink target.
-        await expectLater(
-          store.importThemeBytes(
-            'Linked.ghostty',
-            _utf8Bytes(_ghosttyPayload(background: '#111111')),
-          ),
-          throwsA(isA<FileSystemException>()),
-        );
-      }
     });
 
-    test('deleteUserTheme refuses symlinked parent directory, respects sorted precedence, and rescans on miss', () async {
+    test('importThemeBytes refuses to overwrite a symlink target', () async {
+      final themesDir = await Directory.systemTemp.createTemp(
+        'fterm_theme_store_symlink_target_',
+      );
+      addTearDown(() => themesDir.delete(recursive: true));
+
+      final externalTarget = File(p.join(themesDir.path, '.external'));
+      await externalTarget.writeAsString('secret');
+      final symlinkPath = p.join(themesDir.path, 'Linked.ghostty');
+      try {
+        await Link(symlinkPath).create(externalTarget.path);
+      } on FileSystemException catch (error) {
+        if (Platform.isWindows) {
+          markTestSkipped(
+            'Symlink creation unavailable on Windows: ${error.message}',
+          );
+          return;
+        }
+        rethrow;
+      }
+
+      final store = IoThemeUserStore(directory: themesDir);
+      addTearDown(store.dispose);
+
+      await expectLater(
+        store.importThemeBytes(
+          'Linked.ghostty',
+          _utf8Bytes(_ghosttyPayload(background: '#111111')),
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+    });
+
+    test(
+      'importThemeBytes replaces earlier-sorting loose file with matching slug',
+      () async {
+        final themesDir = await Directory.systemTemp.createTemp(
+          'fterm_theme_store_replace_slug_',
+        );
+        addTearDown(() => themesDir.delete(recursive: true));
+
+        final store = IoThemeUserStore(directory: themesDir);
+        addTearDown(store.dispose);
+
+        await store.importThemeBytes(
+          'Ocean.ghostty',
+          _utf8Bytes(_ghosttyPayload(background: '#111111')),
+        );
+        await store.importThemeBytes(
+          'ocean.theme',
+          _utf8Bytes(_ghosttyPayload(background: '#222222')),
+        );
+
+        final result = await store.loadUserThemes();
+        expect(result.warnings, isEmpty);
+        expect(result.entries, hasLength(1));
+        expect(result.entries.single.id, equals('user:ocean'));
+        expect(
+          result.entries.single.theme.background,
+          equals(const Color(0x22, 0x22, 0x22)),
+        );
+        expect(
+          await File(p.join(themesDir.path, 'Ocean.ghostty')).exists(),
+          isFalse,
+        );
+        expect(
+          await File(p.join(themesDir.path, 'ocean.theme')).exists(),
+          isTrue,
+        );
+
+        // Re-importing under the same filename updates in place without deleting itself.
+        await store.importThemeBytes(
+          'ocean.theme',
+          _utf8Bytes(_ghosttyPayload(background: '#333333')),
+        );
+        final updated = await store.loadUserThemes();
+        expect(updated.entries, hasLength(1));
+        expect(
+          updated.entries.single.theme.background,
+          equals(const Color(0x33, 0x33, 0x33)),
+        );
+      },
+    );
+
+    test('deleteUserTheme respects sorted precedence for external duplicates, rescans on miss, and rejects Windows-invalid names', () async {
       final themesDir = await Directory.systemTemp.createTemp(
         'fterm_theme_store_hardening_',
       );
@@ -516,24 +603,18 @@ void _defineIoThemeUserStoreTests() {
         }
       });
 
-      // 1. Sorted precedence: My Theme.conf wins over My Theme.ghostty even
-      // when My Theme.ghostty is imported second.
+      // 1. Sorted precedence when multiple external files share a canonical slug.
       final confFile = File(p.join(themesDir.path, 'My Theme.conf'));
       await confFile.writeAsString(_ghosttyPayload(background: '#111111'));
+      final ghosttyFile = File(p.join(themesDir.path, 'My Theme.ghostty'));
+      await ghosttyFile.writeAsString(_ghosttyPayload(background: '#222222'));
       final store = IoThemeUserStore(directory: themesDir);
       addTearDown(store.dispose);
 
       await store.loadUserThemes();
-      await store.importThemeBytes(
-        'My Theme.ghostty',
-        _utf8Bytes(_ghosttyPayload(background: '#222222')),
-      );
       expect(await store.deleteUserTheme('user:my_theme'), isTrue);
       expect(await confFile.exists(), isFalse);
-      expect(
-        await File(p.join(themesDir.path, 'My Theme.ghostty')).exists(),
-        isTrue,
-      );
+      expect(await ghosttyFile.exists(), isTrue);
 
       // 2. Rescans on cache miss for externally added file after initial scan.
       final externalFile = File(p.join(themesDir.path, 'Added Later.ghostty'));
@@ -555,9 +636,11 @@ void _defineIoThemeUserStoreTests() {
           reason: 'Expected "$badName" to be rejected',
         );
       }
+    });
 
-      // 4. Refuses to delete through a themes directory swapped to a symlink.
-      if (!Platform.isWindows) {
+    test(
+      'deleteUserTheme refuses to delete through a swapped symlinked directory',
+      () async {
         final swapRoot = await Directory.systemTemp.createTemp(
           'fterm_theme_swap_root_',
         );
@@ -576,12 +659,53 @@ void _defineIoThemeUserStoreTests() {
         await swapStore.loadUserThemes();
 
         await realSubdir.delete(recursive: true);
-        await Link(realSubdir.path).create(outsideDir.path);
+        try {
+          await Link(realSubdir.path).create(outsideDir.path);
+        } on FileSystemException catch (error) {
+          if (Platform.isWindows) {
+            markTestSkipped(
+              'Symlink creation unavailable on Windows: ${error.message}',
+            );
+            return;
+          }
+          rethrow;
+        }
 
         expect(await swapStore.deleteUserTheme('user:keep'), isFalse);
         expect(await outsideSecret.exists(), isTrue);
-      }
-    });
+      },
+    );
+
+    test(
+      'cross-file duplicate IDs do not drop unique themes below 2000 cap',
+      () async {
+        final themesDir = await Directory.systemTemp.createTemp(
+          'fterm_theme_store_dedupe_cap_',
+        );
+        addTearDown(() => themesDir.delete(recursive: true));
+
+        final firstEntries = <ThemeCatalogEntry>[
+          for (var i = 0; i < maxUserThemeEntries - 1; i++)
+            _makeEntry(id: 't_$i', name: 'Theme $i'),
+        ];
+        final secondEntries = <ThemeCatalogEntry>[
+          _makeEntry(id: 't_0', name: 'Theme 0'),
+          _makeEntry(id: 't_1', name: 'Theme 1'),
+          _makeEntry(id: 't_unique', name: 'Unique Theme'),
+        ];
+        await File(p.join(themesDir.path, 'a.json'))
+            .writeAsString(_bundleJson(firstEntries));
+        await File(p.join(themesDir.path, 'b.json'))
+            .writeAsString(_bundleJson(secondEntries));
+
+        final store = IoThemeUserStore(directory: themesDir);
+        addTearDown(store.dispose);
+        final res = await store.loadUserThemes();
+        expect(res.entries, hasLength(maxUserThemeEntries));
+        expect(res.entries.map((e) => e.id), contains('user:t_unique'));
+        expect(res.warnings, isNot(contains(contains('maximum of 2 entries'))));
+      },
+    );
 
     test(
       'truncates JSON bundles exceeding maxUserThemeEntries with warning',
@@ -597,6 +721,8 @@ void _defineIoThemeUserStoreTests() {
         ];
         await File(p.join(themesDir.path, 'bulk.json'))
             .writeAsString(_bundleJson(bigEntries));
+        await File(p.join(themesDir.path, 'z_extra.ghostty'))
+            .writeAsString(_ghosttyPayload());
 
         final store = IoThemeUserStore(directory: themesDir);
         addTearDown(store.dispose);
@@ -604,8 +730,12 @@ void _defineIoThemeUserStoreTests() {
         final result = await store.loadUserThemes();
         expect(result.entries, hasLength(maxUserThemeEntries));
         expect(
-          result.warnings.join(' '),
-          contains('$maxUserThemeEntries-entry limit'),
+          result.warnings,
+          contains(contains('maximum of $maxUserThemeEntries entries')),
+        );
+        expect(
+          result.warnings,
+          contains(contains('$maxUserThemeEntries-entry limit')),
         );
       },
     );
@@ -705,22 +835,70 @@ void _defineIoWatcherTests() {
           ]),
         );
 
-        // Queue another event, then close upstream watch stream to verify onDone cleanup.
+        // Queue another event, then dispose the store while the watcher is active.
         watchController.add((
           path: '/tmp/fake_themes/pending.ghostty',
           destination: null,
         ));
         async.elapse(const Duration(milliseconds: 50));
-        unawaited(watchController.close());
+        store.dispose();
         async.flushMicrotasks();
         async.elapse(const Duration(milliseconds: 300));
         expect(changes, hasLength(1));
         expect(async.pendingTimers, isEmpty);
+        expect(watchController.hasListener, isFalse);
 
-        store.dispose();
         unawaited(sub.cancel());
       });
     });
+
+    test(
+      'real watcher startup emits error and closes when themes path is a file',
+      () async {
+        final tempRoot = await Directory.systemTemp.createTemp(
+          'fterm_watch_err_',
+        );
+        addTearDown(() => tempRoot.delete(recursive: true));
+        final blockingFile = File(p.join(tempRoot.path, 'themes'));
+        await blockingFile.writeAsString('not-a-directory');
+
+        final store = IoThemeUserStore(directory: Directory(blockingFile.path));
+        addTearDown(store.dispose);
+
+        final errors = <Object>[];
+        final done = Completer<void>();
+        final sub = store.watchChanges().listen(
+          (_) {},
+          onError: errors.add,
+          onDone: done.complete,
+        );
+        addTearDown(sub.cancel);
+
+        await done.future;
+        expect(errors, isNotEmpty);
+        expect(errors.single, isA<FileSystemException>());
+      },
+    );
+
+    test(
+      'real watcher starts and disposes cleanly on an existing directory',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'fterm_watch_real_',
+        );
+        addTearDown(() => tempDir.delete(recursive: true));
+
+        final store = IoThemeUserStore(directory: tempDir);
+        final done = Completer<void>();
+        final sub = store.watchChanges().listen((_) {}, onDone: done.complete);
+        addTearDown(sub.cancel);
+
+        // Give _startAsync a microtask/event turn to attach Directory.watch().
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        store.dispose();
+        await done.future;
+      },
+    );
   });
 }
 
@@ -765,6 +943,18 @@ void _defineKeyValueThemeUserStoreTests() {
           ),
         );
         expect(bundle, hasLength(2));
+
+        // Colons and Windows fake paths still classify as JSON bundles (Web URL-path safety).
+        final colonJson = await store.importThemeBytes(
+          r'C:\fakepath\Theme: Dark.json',
+          _utf8Bytes(
+            _bundleJson(<ThemeCatalogEntry>[
+              _makeEntry(id: 'colon_dark', name: 'Colon Dark'),
+            ]),
+          ),
+        );
+        expect(colonJson.single.id, equals('user:colon_dark'));
+        expect(await store.deleteUserTheme('user:colon_dark'), isTrue);
 
         final loaded = await store.loadUserThemes();
         expect(loaded.warnings, isEmpty);
@@ -859,33 +1049,102 @@ void _defineKeyValueThemeUserStoreTests() {
       );
     });
 
-    test('degrades gracefully with a warning on malformed storage', () async {
+    test('degrades gracefully on load and propagates errors on mutation for malformed storage', () async {
+      final backing = <String, String>{
+        userThemesWebStorageKey: '{not-valid-json',
+      };
       final store = KeyValueThemeUserStore(
-        read: (_) => '{not-valid-json',
-        write: (_, _) {},
+        read: (key) => backing[key],
+        write: (key, value) => backing[key] = value,
       );
       final result = await store.loadUserThemes();
       expect(result.entries, isEmpty);
+      expect(result.degraded, isTrue);
       expect(result.warnings, isNotEmpty);
       expect(result.warnings.single, contains('Failed to parse'));
+
+      // Mutations report corrupt storage instead of silently overwriting it.
+      await expectLater(
+        store.importThemeBytes('ok.ghostty', _utf8Bytes(_ghosttyPayload())),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains(userThemesWebStorageKey),
+          ),
+        ),
+      );
+      await expectLater(
+        store.deleteUserTheme('user:anything'),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains(userThemesWebStorageKey),
+          ),
+        ),
+      );
+      expect(backing[userThemesWebStorageKey], equals('{not-valid-json'));
     });
 
-    test('handles read SecurityError, invalid UTF-8, and entry-count cap with null byteLength', () async {
-      // 1. Read throwing (privacy-mode SecurityError) degrades with warning.
+    test('handles read SecurityError, unsupported extensions, oversized payloads, invalid UTF-8, and entry-count truncation', () async {
+      // 1. Read throwing (privacy-mode SecurityError) degrades on load and propagates on mutation.
       final blockedStore = KeyValueThemeUserStore(
         read: (_) => throw StateError('SecurityError: storage denied'),
         write: (_, _) {},
       );
       final blockedResult = await blockedStore.loadUserThemes();
       expect(blockedResult.entries, isEmpty);
+      expect(blockedResult.degraded, isTrue);
       expect(blockedResult.warnings.single, contains('SecurityError'));
+      await expectLater(
+        blockedStore.importThemeBytes(
+          'ok.ghostty',
+          _utf8Bytes(_ghosttyPayload()),
+        ),
+        throwsStateError,
+      );
+      await expectLater(
+        blockedStore.deleteUserTheme('user:ok'),
+        throwsStateError,
+      );
 
-      // 2. Invalid UTF-8 throws FormatException.
+      // 2. Unsupported extension (.txt), oversized loose/JSON imports, and invalid UTF-8.
       final backing = <String, String>{};
       final store = KeyValueThemeUserStore(
         read: (k) => backing[k],
         write: (k, v) => backing[k] = v,
         maxBytes: 10 * 1024 * 1024,
+      );
+      await expectLater(
+        store.importThemeBytes('notes.txt', _utf8Bytes(_ghosttyPayload())),
+        throwsFormatException,
+      );
+      await expectLater(
+        store.importThemeBytes(
+          'too_big.ghostty',
+          Uint8List(maxLooseThemeBytes + 1),
+        ),
+        throwsA(
+          isA<ThemeStoreQuotaException>().having(
+            (e) => e.maxBytes,
+            'maxBytes',
+            equals(maxLooseThemeBytes),
+          ),
+        ),
+      );
+      await expectLater(
+        store.importThemeBytes(
+          'too_big.json',
+          Uint8List(maxThemeBundleBytes + 1),
+        ),
+        throwsA(
+          isA<ThemeStoreQuotaException>().having(
+            (e) => e.maxBytes,
+            'maxBytes',
+            equals(maxThemeBundleBytes),
+          ),
+        ),
       );
       await expectLater(
         store.importThemeBytes(
@@ -900,13 +1159,24 @@ void _defineKeyValueThemeUserStoreTests() {
         for (var i = 0; i < maxUserThemeEntries + 1; i++)
           _makeEntry(id: 'kv_$i', name: 'KV $i'),
       ];
+      final oversizedBundle = _bundleJson(tooMany);
       await expectLater(
-        store.importThemeBytes('many.json', _utf8Bytes(_bundleJson(tooMany))),
+        store.importThemeBytes('many.json', _utf8Bytes(oversizedBundle)),
         throwsA(
           isA<ThemeStoreQuotaException>()
               .having((e) => e.byteLength, 'byteLength', isNull)
               .having((e) => e.maxBytes, 'maxBytes', isNull),
         ),
+      );
+
+      // 4. Persisted storage already over maxUserThemeEntries truncates with warning.
+      backing[userThemesWebStorageKey] = oversizedBundle;
+      final truncated = await store.loadUserThemes();
+      expect(truncated.degraded, isFalse);
+      expect(truncated.entries, hasLength(maxUserThemeEntries));
+      expect(
+        truncated.warnings,
+        contains(contains('Truncated persisted user themes')),
       );
     });
 

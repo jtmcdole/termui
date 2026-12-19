@@ -5,7 +5,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/themes/theme_catalog_models.dart';
 import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
+import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart' as tui;
+
+Directory _locateFtermRoot() {
+  final cwd = Directory.current;
+  if (File(p.join(cwd.path, 'pubspec.yaml')).existsSync() &&
+      File(p.join(cwd.path, 'assets', 'themes', 'curated_themes.json'))
+          .existsSync()) {
+    return cwd;
+  }
+  final nested = Directory(p.join(cwd.path, 'apps', 'fterm'));
+  if (File(p.join(nested.path, 'pubspec.yaml')).existsSync()) {
+    return nested;
+  }
+  return cwd;
+}
 
 double _contrastRatio(Color a, Color b) => tui.TerminalContrast.contrastRatio(
   tui.Color.argb(a.toARGB32()),
@@ -47,7 +62,14 @@ void main() {
   late List<tui.TerminalColorTheme> allThemes;
 
   setUpAll(() {
-    final bundleFile = File('assets/themes/curated_themes.json');
+    final bundleFile = File(
+      p.join(
+        _locateFtermRoot().path,
+        'assets',
+        'themes',
+        'curated_themes.json',
+      ),
+    );
     expect(bundleFile.existsSync(), isTrue);
     final parsed = parseThemeBundleJson(
       bundleFile.readAsStringSync(),
@@ -139,6 +161,68 @@ void main() {
         );
       }
     });
+
+    test(
+      'falls back cleanly to highest-contrast polarity on mid-luminance themes',
+      () {
+        for (final (id, brightness, bg, fg)
+            in <(String, tui.TerminalBrightness, tui.Color, tui.Color)>[
+              (
+                'mid_gray_dark',
+                .dark,
+                const tui.Color(0x6E, 0x6E, 0x6E),
+                const tui.Color(0x70, 0x70, 0x70),
+              ),
+              (
+                'mid_gray_split_dark',
+                .dark,
+                const tui.Color(0x69, 0x69, 0x69),
+                const tui.Color(0x70, 0x70, 0x70),
+              ),
+              (
+                'mid_gray_light',
+                .light,
+                const tui.Color(0x84, 0x84, 0x84),
+                const tui.Color(0x80, 0x80, 0x80),
+              ),
+            ]) {
+          final theme = tui.TerminalColorTheme.termuiDark.copyWith(
+            id: id,
+            name: id,
+            brightness: brightness,
+            background: bg,
+            foreground: fg,
+            ansi: List<tui.Color>.filled(16, fg),
+          );
+          final palette = FtermOverlayPalette.fromTerminalTheme(theme);
+          for (final color in <Color>[
+            palette.foreground,
+            palette.accent,
+            palette.danger,
+            palette.warning,
+          ]) {
+            expect(
+              _contrastRatio(color, palette.surface),
+              greaterThanOrEqualTo(4.0),
+              reason: '$id $color vs surface',
+            );
+            expect(
+              _contrastRatio(color, palette.surfaceAlt),
+              greaterThanOrEqualTo(4.0),
+              reason: '$id $color vs surfaceAlt',
+            );
+          }
+          expect(
+            _contrastRatio(palette.muted, palette.surface),
+            greaterThanOrEqualTo(3.0),
+          );
+          expect(
+            _contrastRatio(palette.muted, palette.surfaceAlt),
+            greaterThanOrEqualTo(3.0),
+          );
+        }
+      },
+    );
   });
 
   group('Shell chrome & badge contrast guardrails', () {
@@ -160,17 +244,14 @@ void main() {
         );
 
         final pill = resolveWhatsNewPillColors(theme);
+        final pillEffectiveBg = Color.alphaBlend(pill.fill, chromeBg);
         expect(
-          (pill.effectiveBackground.toARGB32() >>> 24),
+          (pillEffectiveBg.toARGB32() >>> 24),
           equals(0xFF),
           reason: '${theme.id} blended NEW pill background must be opaque',
         );
         expect(
-          pill.effectiveBackground,
-          equals(Color.alphaBlend(pill.fill, chromeBg)),
-        );
-        expect(
-          _contrastRatio(pill.foreground, pill.effectiveBackground),
+          _contrastRatio(pill.foreground, pillEffectiveBg),
           greaterThanOrEqualTo(4.5),
           reason: '${theme.id} NEW pill foreground vs blended fill',
         );
@@ -221,7 +302,10 @@ void main() {
 
         final pill = resolveWhatsNewPillColors(theme);
         expect(
-          _contrastRatio(pill.foreground, pill.effectiveBackground),
+          _contrastRatio(
+            pill.foreground,
+            Color.alphaBlend(pill.fill, chromeBg),
+          ),
           greaterThanOrEqualTo(4.5),
         );
 
@@ -232,9 +316,10 @@ void main() {
           Color(0xFFFFD88A),
           Color(0xFF4A4428),
         ]) {
-          final dirtyFg = resolveTintedTabDirtyTextColor(
-            warning: warning,
-            tabBackground: tintedBg,
+          final dirtyFg = clampShellColorContrast(
+            warning,
+            tintedBg,
+            minRatio: 4.5,
           );
           expect(
             _contrastRatio(dirtyFg, tintedBg),

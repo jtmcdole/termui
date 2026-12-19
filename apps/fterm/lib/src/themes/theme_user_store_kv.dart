@@ -1,9 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:path/path.dart' as p;
-
-import 'ghostty_theme_parser.dart';
 import 'theme_catalog_models.dart';
 import 'theme_user_store.dart';
 
@@ -45,6 +42,7 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
       return ThemeUserLoadResult(
         entries: const <ThemeCatalogEntry>[],
         warnings: <String>['Failed to read persisted user themes: $error'],
+        degraded: true,
       );
     }
     if (raw == null || raw.trim().isEmpty) {
@@ -54,7 +52,7 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
     try {
       parsed = parseThemeBundleJson(
         raw,
-        source: FtermThemeSource.user,
+        source: .user,
         canDelete: true,
         maxEntries: maxUserThemeEntries + 1,
       );
@@ -64,6 +62,7 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
         warnings: <String>[
           'Failed to parse persisted user themes: ${error.message}',
         ],
+        degraded: true,
       );
     }
     if (parsed.entries.length <= maxUserThemeEntries) {
@@ -81,17 +80,43 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
     );
   }
 
+  List<ThemeCatalogEntry> _readExistingEntriesForMutation() {
+    final raw = _read(storageKey);
+    if (raw == null || raw.trim().isEmpty) {
+      return const <ThemeCatalogEntry>[];
+    }
+    final ParsedThemeBundle parsed;
+    try {
+      parsed = parseThemeBundleJson(
+        raw,
+        source: .user,
+        canDelete: true,
+        maxEntries: maxUserThemeEntries + 1,
+      );
+    } on FormatException catch (error) {
+      throw FormatException(
+        'Persisted user themes in "$storageKey" are corrupted '
+        '(${error.message}); clear or repair "$storageKey" before modifying '
+        'user themes.',
+      );
+    }
+    return parsed.entries.length <= maxUserThemeEntries
+        ? parsed.entries
+        : parsed.entries.sublist(0, maxUserThemeEntries);
+  }
+
   @override
   Future<List<ThemeCatalogEntry>> importThemeBytes(
     String filename,
     Uint8List bytes,
   ) async {
-    final trimmedName = filename.trim();
-    if (trimmedName.isEmpty) {
-      throw const FormatException('Theme filename must not be empty.');
-    }
-    final imported = _parseImportedBytes(trimmedName, bytes);
-    final existing = _loadUserThemesSync().entries;
+    final imported = parseImportedUserThemeBytes(
+      filename,
+      bytes,
+      jsonBundleCanDelete: true,
+      maxJsonEntries: maxUserThemeEntries + 1,
+    );
+    final existing = _readExistingEntriesForMutation();
     final merged = <String, ThemeCatalogEntry>{
       for (final entry in existing) entry.id: entry,
       for (final entry in imported) entry.id: entry,
@@ -102,13 +127,13 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
         '$maxUserThemeEntries-theme limit.',
       );
     }
-    _persistEntries(merged.values.toList(growable: false));
+    _persistEntries(merged.values);
     return List<ThemeCatalogEntry>.unmodifiable(imported);
   }
 
   @override
   Future<bool> deleteUserTheme(String id) async {
-    final existing = _loadUserThemesSync().entries;
+    final existing = _readExistingEntriesForMutation();
     final remaining = <ThemeCatalogEntry>[
       for (final entry in existing)
         if (entry.id != id) entry,
@@ -127,64 +152,8 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
   @override
   void dispose() {}
 
-  List<ThemeCatalogEntry> _parseImportedBytes(
-    String filename,
-    Uint8List bytes,
-  ) {
-    final baseName = p.basename(filename);
-    final isJson = p.extension(baseName).toLowerCase() == '.json';
-    if (isJson) {
-      if (bytes.length > maxThemeBundleBytes) {
-        throw ThemeStoreQuotaException(
-          'Theme bundle "$baseName" (${bytes.length} bytes) exceeds the '
-          '$maxThemeBundleBytes-byte limit.',
-          byteLength: bytes.length,
-          maxBytes: maxThemeBundleBytes,
-        );
-      }
-      final content = utf8.decode(bytes);
-      final parsed = parseThemeBundleJson(
-        content,
-        source: FtermThemeSource.user,
-        canDelete: true,
-        maxEntries: maxUserThemeEntries + 1,
-      );
-      if (parsed.entries.isEmpty) {
-        throw const ThemeParseException(
-          'Theme bundle contains no valid themes.',
-        );
-      }
-      return parsed.entries;
-    }
-    if (bytes.length > maxLooseThemeBytes) {
-      throw ThemeStoreQuotaException(
-        'Theme file "$baseName" (${bytes.length} bytes) exceeds the '
-        '$maxLooseThemeBytes-byte limit.',
-        byteLength: bytes.length,
-        maxBytes: maxLooseThemeBytes,
-      );
-    }
-    final content = utf8.decode(bytes);
-    final stem = _stripLooseThemeExtension(baseName);
-    final displayName = stem.isEmpty ? 'Custom Theme' : stem;
-    final id = 'user:${normalizeThemeSlug(displayName)}';
-    final theme = GhosttyThemeParser.parse(content, id: id, name: displayName);
-    return <ThemeCatalogEntry>[
-      ThemeCatalogEntry.fromTheme(
-        theme: theme,
-        source: FtermThemeSource.user,
-        canDelete: true,
-      ),
-    ];
-  }
-
-  void _persistEntries(List<ThemeCatalogEntry> entries) {
-    final payload = jsonEncode(<String, Object?>{
-      'schemaVersion': 1,
-      'themes': <Map<String, Object?>>[
-        for (final entry in entries) entry.toBundleJson(),
-      ],
-    });
+  void _persistEntries(Iterable<ThemeCatalogEntry> entries) {
+    final payload = encodeThemeBundleJson(entries: entries);
     final byteLength = utf8.encode(payload).length;
     if (byteLength > maxBytes) {
       throw ThemeStoreQuotaException(
@@ -210,11 +179,8 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
     }
   }
 
-  static String _stripLooseThemeExtension(String baseName) =>
-      stripKnownThemeExtension(baseName).trim();
-
   static bool _isQuotaError(Object error) {
-    final lower = error.toString().toLowerCase();
+    final lower = '$error'.toLowerCase();
     return lower.contains('quotaexceeded') ||
         lower.contains('quota_exceeded') ||
         lower.contains('quota exceeded') ||

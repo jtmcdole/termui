@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -9,8 +10,11 @@ import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/themes/theme_catalog_controller.dart';
 import 'package:fterm/src/themes/theme_catalog_models.dart';
 import 'package:fterm/src/themes/theme_user_store.dart';
+import 'package:fterm/src/themes/theme_user_store_io.dart';
+import 'package:fterm/src/themes/theme_user_store_kv.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
+import 'package:path/path.dart' as p;
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
@@ -879,7 +883,9 @@ void main() {
       expect(ws.activeTerminalTheme.id, equals('user:my_theme'));
       expect(ws.activeTerminalTheme.background, equals(userV1.background));
 
-      // Post-Frame-1 refresh completes and updates to v2 + persists cache.
+      // Post-Frame-1 refresh started automatically and updates to v2 + persists cache.
+      expect(ws.themeCatalog.isLoading, isTrue);
+      expect(assetLoads, equals(1));
       await ws.themeCatalog.ensureLoaded();
       expect(assetLoads, equals(1));
       expect(ws.activeTerminalTheme.background, equals(userV2.background));
@@ -908,6 +914,8 @@ void main() {
         },
       );
       addTearDown(ws2.dispose);
+      expect(ws2.themeCatalog.isLoading, isTrue);
+      expect(assetLoads2, equals(1));
       await ws2.themeCatalog.ensureLoaded();
       expect(assetLoads2, equals(1));
       expect(ws2.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
@@ -1263,6 +1271,8 @@ void main() {
       ws2.updatePreferences(
         ws2.preferences.copyWith(clearCachedDarkTheme: true),
       );
+      expect(ws2.themeCatalog.isLoading, isTrue);
+      expect(assetLoads, equals(1));
       await ws2.themeCatalog.ensureLoaded();
       expect(assetLoads, equals(1));
       expect(ws2.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
@@ -1308,7 +1318,257 @@ void main() {
       expect(ws.activeTerminalTheme.id, equals('termui_light'));
       expect(host.colorSchemeUpdates, equals(<tui.TerminalBrightness>[.light]));
     });
+
+    test(
+      'commitCommandPalettePreview restores unpersisted previewTheme',
+      () async {
+        final storage = _MemorySettingsStorage();
+        final driver = _RecordingLocalHostDriver();
+        final ws = _createWorkspace(
+          storage: storage,
+          localHostDriver: driver,
+          themeCatalogLoader: () async => defaultBundleJson,
+        );
+        addTearDown(ws.dispose);
+
+        await ws.openLocalShellTab();
+        driver.hosts.single.colorSchemeUpdates.clear();
+
+        ws.previewTheme(tui.TerminalColorTheme.solarizedLight);
+        expect(ws.activeTerminalTheme.id, equals('solarized_light'));
+
+        ws.commitCommandPalettePreview();
+        expect(ws.activeTerminalTheme.id, equals('termui_dark'));
+        expect(driver.hosts.single.colorSchemeUpdates, isEmpty);
+      },
+    );
+
+    test(
+      'ensureLoaded does not emit DEC 2031 when active theme is unchanged',
+      () async {
+        final storage = _MemorySettingsStorage();
+        final driver = _RecordingLocalHostDriver();
+        final ws = _createWorkspace(
+          storage: storage,
+          localHostDriver: driver,
+          themeCatalogLoader: () async => defaultBundleJson,
+        );
+        addTearDown(ws.dispose);
+
+        await ws.openLocalShellTab();
+        driver.hosts.single.colorSchemeUpdates.clear();
+
+        await ws.themeCatalog.ensureLoaded();
+        expect(driver.hosts.single.colorSchemeUpdates, isEmpty);
+      },
+    );
+
+    test('KV SecurityError, corrupt JSON, and non-dir IO store enter ThemeCatalogDegraded and preserve cached snapshots', () async {
+      final myTheme = tui.TerminalColorTheme.termuiDark.copyWith(
+        id: 'user:my_theme',
+        name: 'My Theme',
+        background: const tui.Color(0x12, 0x23, 0x34),
+      );
+
+      // 1. KeyValueThemeUserStore SecurityError.
+      final kvStorage = _MemorySettingsStorage();
+      saveStoredSettings(
+        kvStorage,
+        const CastWorkspaceSettings(
+          themeSettings: TerminalThemeSettings(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'user:my_theme',
+          ),
+        ),
+      );
+      saveStoredPreferences(
+        kvStorage,
+        FtermPreferences(cachedDarkTheme: myTheme),
+      );
+      final kvBlocked = KeyValueThemeUserStore(
+        read: (_) => throw StateError('SecurityError: storage denied'),
+        write: (_, _) {},
+      );
+      final wsKv = _createWorkspace(
+        storage: kvStorage,
+        themeUserStore: kvBlocked,
+        themeCatalogLoader: () async => defaultBundleJson,
+      );
+      addTearDown(wsKv.dispose);
+      await wsKv.themeCatalog.ensureLoaded();
+      expect(wsKv.themeCatalog.isDegraded, isTrue);
+      expect(wsKv.isPersistedThemeMissing('user:my_theme'), isFalse);
+      expect(wsKv.preferences.cachedDarkTheme, equals(myTheme));
+
+      // 2. KeyValueThemeUserStore corrupt JSON.
+      final kvCorruptStorage = _MemorySettingsStorage();
+      saveStoredSettings(
+        kvCorruptStorage,
+        const CastWorkspaceSettings(
+          themeSettings: TerminalThemeSettings(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'user:my_theme',
+          ),
+        ),
+      );
+      saveStoredPreferences(
+        kvCorruptStorage,
+        FtermPreferences(cachedDarkTheme: myTheme),
+      );
+      final kvCorrupt = KeyValueThemeUserStore(
+        read: (_) => '{not-valid-json',
+        write: (_, _) {},
+      );
+      final wsCorrupt = _createWorkspace(
+        storage: kvCorruptStorage,
+        themeUserStore: kvCorrupt,
+        themeCatalogLoader: () async => defaultBundleJson,
+      );
+      addTearDown(wsCorrupt.dispose);
+      await wsCorrupt.themeCatalog.ensureLoaded();
+      expect(wsCorrupt.themeCatalog.isDegraded, isTrue);
+      expect(wsCorrupt.isPersistedThemeMissing('user:my_theme'), isFalse);
+      expect(wsCorrupt.preferences.cachedDarkTheme, equals(myTheme));
+
+      // 3. IoThemeUserStore non-directory root.
+      final tempRoot = await Directory.systemTemp.createTemp(
+        'fterm_catalog_nondir_',
+      );
+      addTearDown(() => tempRoot.delete(recursive: true));
+      final blockingFile = File(p.join(tempRoot.path, 'themes'));
+      await blockingFile.writeAsString('not a directory');
+      final ioStorage = _MemorySettingsStorage();
+      saveStoredSettings(
+        ioStorage,
+        const CastWorkspaceSettings(
+          themeSettings: TerminalThemeSettings(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'user:my_theme',
+          ),
+        ),
+      );
+      saveStoredPreferences(
+        ioStorage,
+        FtermPreferences(cachedDarkTheme: myTheme),
+      );
+      final wsIo = _createWorkspace(
+        storage: ioStorage,
+        themeUserStore: IoThemeUserStore(
+          directory: Directory(blockingFile.path),
+        ),
+        themeCatalogLoader: () async => defaultBundleJson,
+      );
+      addTearDown(wsIo.dispose);
+      await wsIo.themeCatalog.ensureLoaded();
+      expect(wsIo.themeCatalog.isDegraded, isTrue);
+      expect(wsIo.isPersistedThemeMissing('user:my_theme'), isFalse);
+      expect(wsIo.preferences.cachedDarkTheme, equals(myTheme));
+    });
+
+    test('ensureLoaded loads bundled and user themes concurrently', () async {
+      final bundleCompleter = Completer<String>();
+      final userCompleter = Completer<ThemeUserLoadResult>();
+      var userLoads = 0;
+      final store = _ManualQueueThemeUserStore(() {
+        userLoads++;
+        return userCompleter.future;
+      });
+      final catalog = ThemeCatalogController(
+        bundleAssetLoader: () => bundleCompleter.future,
+        userStore: store,
+      );
+      addTearDown(catalog.dispose);
+
+      final future = catalog.ensureLoaded();
+      // User theme load started immediately without waiting for bundle asset.
+      expect(userLoads, equals(1));
+
+      userCompleter.complete(const ThemeUserLoadResult.empty());
+      bundleCompleter.complete(defaultBundleJson);
+      await future;
+      expect(catalog.isLoaded, isTrue);
+    });
+
+    test(
+      'watcher re-subscribes on retry after stream closes with onDone',
+      () async {
+        var watchCalls = 0;
+        var failFirstLoad = true;
+        late StreamController<ThemeDirectoryChange> firstController;
+        final secondController =
+            StreamController<ThemeDirectoryChange>.broadcast();
+        addTearDown(secondController.close);
+
+        final store = _WatchRetryThemeUserStore(
+          onLoad: () async {
+            if (failFirstLoad) {
+              failFirstLoad = false;
+              return ThemeUserLoadResult(
+                entries: const <ThemeCatalogEntry>[],
+                warnings: const <String>['temporary error'],
+                degraded: true,
+              );
+            }
+            return const ThemeUserLoadResult.empty();
+          },
+          onWatch: () {
+            watchCalls++;
+            if (watchCalls == 1) {
+              firstController = StreamController<ThemeDirectoryChange>();
+              return firstController.stream;
+            }
+            return secondController.stream;
+          },
+        );
+        final catalog = ThemeCatalogController(
+          bundleAssetLoader: () async => defaultBundleJson,
+          userStore: store,
+        );
+        addTearDown(catalog.dispose);
+
+        await catalog.ensureLoaded();
+        expect(catalog.isDegraded, isTrue);
+        expect(watchCalls, equals(1));
+
+        // Simulate watcher stream closing on error/done.
+        await firstController.close();
+        await Future<void>.delayed(Duration.zero);
+
+        // Retrying ensureLoaded re-attaches the watcher.
+        await catalog.ensureLoaded();
+        expect(catalog.isLoaded, isTrue);
+        expect(watchCalls, equals(2));
+      },
+    );
   });
+}
+
+final class _WatchRetryThemeUserStore implements ThemeUserStore {
+  final Future<ThemeUserLoadResult> Function() onLoad;
+  final Stream<ThemeDirectoryChange> Function() onWatch;
+
+  _WatchRetryThemeUserStore({required this.onLoad, required this.onWatch});
+
+  @override
+  String? get themesDirectoryPath => null;
+
+  @override
+  Future<ThemeUserLoadResult> loadUserThemes() => onLoad();
+
+  @override
+  Future<List<ThemeCatalogEntry>> importThemeBytes(
+    String filename,
+    Uint8List bytes,
+  ) async => const <ThemeCatalogEntry>[];
+
+  @override
+  Future<bool> deleteUserTheme(String id) async => false;
+
+  @override
+  Stream<ThemeDirectoryChange> watchChanges() => onWatch();
+
+  @override
+  void dispose() {}
 }
 
 final class _ManualQueueThemeUserStore implements ThemeUserStore {

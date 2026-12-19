@@ -4315,8 +4315,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _onCommitCommandPalettePreview() {
     _commandPalettePreviewSnapshot = null;
-    _hasThemePreview = false;
-    _previewBaseBrightness = null;
+    rollbackThemePreview();
     _clearAllPaneSearchHighlights();
   }
 
@@ -4530,8 +4529,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     final current = _workspaceSettings.themeSettings;
     final nextThemeSettings = current.copyWith(
       appearanceMode: appearanceMode ?? current.appearanceMode,
-      darkThemeId: slot == tui.TerminalBrightness.dark ? canonicalId : null,
-      lightThemeId: slot == tui.TerminalBrightness.light ? canonicalId : null,
+      darkThemeId: slot == .dark ? canonicalId : null,
+      lightThemeId: slot == .light ? canonicalId : null,
     );
     final cacheableTheme =
         theme != null &&
@@ -4541,7 +4540,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         : null;
     final prevPreferences = _preferences;
     if (cacheableTheme != null) {
-      _preferences = slot == tui.TerminalBrightness.dark
+      _preferences = slot == .dark
           ? _preferences.copyWith(cachedDarkTheme: cacheableTheme)
           : _preferences.copyWith(cachedLightTheme: cacheableTheme);
     }
@@ -6885,7 +6884,22 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (_disposed) return;
     _syncCachedThemeSnapshots(persist: true);
     if (!_hasThemePreview) {
-      _applyColorResolver();
+      final settings = _workspaceSettings.themeSettings;
+      final nextTheme = settings.resolveActiveTheme(
+        _platformBrightness,
+        themeLookup: (id) => _resolveThemeById(
+          id,
+          preferences: _preferences,
+          catalog: themeCatalog,
+        ),
+      );
+      if (nextTheme != _colorResolver.theme ||
+          settings != _colorResolver.settings) {
+        _applyColorResolverInstance(
+          TerminalColorResolver(theme: nextTheme, settings: settings),
+          notifyHostColorScheme: true,
+        );
+      }
     }
     _notifyChromeChanged();
   }
