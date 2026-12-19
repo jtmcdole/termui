@@ -119,6 +119,33 @@ String _formatWindowGeometrySummary(WindowGeometry geom) {
   return '$size$pos$max';
 }
 
+const List<FtermEnumOption<LinuxWindowDecorationMode>>
+_linuxWindowDecorationOptions = <FtermEnumOption<LinuxWindowDecorationMode>>[
+  FtermEnumOption<LinuxWindowDecorationMode>(
+    idSuffix: 'integrated',
+    value: .integrated,
+    label: 'Integrated',
+    settingsKey: ValueKey('settings-linux-decorations-integrated'),
+    extraKeywords: 'integrated compact single tabbar csd shadow',
+  ),
+  FtermEnumOption<LinuxWindowDecorationMode>(
+    idSuffix: 'system',
+    value: .system,
+    label: 'System',
+    settingsKey: ValueKey('settings-linux-decorations-system'),
+    extraKeywords: 'system native titlebar ssd kde breeze gnome headerbar',
+  ),
+];
+
+String _linuxWindowDecorationSummary(
+  FtermWorkspaceController ws,
+  FtermCapabilityContext _,
+) => switch (ws.linuxWindowDecorationMode) {
+  .integrated =>
+    'Compact 28px tab bar with GTK drop shadow and outer resize borders.',
+  .system => 'Native desktop titlebar (KDE Breeze / GNOME) without Flutter window buttons.',
+};
+
 const List<FtermEnumOption<ThemeAppearanceMode>> _appearanceModeOptions =
     <FtermEnumOption<ThemeAppearanceMode>>[
       FtermEnumOption<ThemeAppearanceMode>(
@@ -683,6 +710,31 @@ const FtermCustomSettingDescriptor _interfaceWindowCustomBounds =
       paletteExcludedReason:
           'Numeric width, height, and screen coordinate inputs edited inline '
           'in Settings.',
+    );
+
+final FtermEnumSettingDescriptor<LinuxWindowDecorationMode>
+_interfaceLinuxWindowDecorations =
+    FtermEnumSettingDescriptor<LinuxWindowDecorationMode>(
+      id: 'interface-linux-window-decorations',
+      paletteIdPrefix: 'interface.linux_window_decorations',
+      section: .interface,
+      panelId: 'interface-window',
+      panelTitle: 'Window',
+      settingsLabel: 'Window Decorations',
+      searchTitle: 'Linux Window Decorations (Integrated / System Titlebar)',
+      settingsHintBuilder: _linuxWindowDecorationSummary,
+      settingsHintKey: const ValueKey('settings-linux-decorations-hint'),
+      renderStyle: .segmented,
+      paletteCategory: 'Interface',
+      paletteTitlePrefix: 'Window Decorations',
+      keywords:
+          'linux window decorations titlebar headerbar csd ssd integrated '
+          'system kde breeze gnome frame border shadow restart',
+      icon: Icons.web_asset,
+      visibility: .linuxDesktop,
+      optionsBuilder: (_) => _linuxWindowDecorationOptions,
+      read: (ws) => ws.linuxWindowDecorationMode,
+      write: (ws, mode) => ws.setLinuxWindowDecorationMode(mode),
     );
 
 // ---------------------------------------------------------------------------
@@ -1641,6 +1693,7 @@ final List<FtermDescriptor> allSettingDescriptors =
       _interfaceOsc52,
       _interfaceWindowStartupPolicy,
       _interfaceWindowCustomBounds,
+      _interfaceLinuxWindowDecorations,
       // Themes
       _themesAppearanceMode,
       _themesPreset,
@@ -1761,6 +1814,7 @@ final List<FtermDescriptor> paletteSettingsEnumDescriptors =
       _interfaceDockPosition,
       _interfaceTabAutoColorMode,
       _interfaceWindowStartupPolicy,
+      _interfaceLinuxWindowDecorations,
       _keyboardMetaPolicy,
       _shellPreset,
       _systemGpuDriver,

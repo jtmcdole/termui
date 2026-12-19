@@ -1,12 +1,18 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <glib/gstdio.h>
 #include <pango/pangocairo.h>
+#include <sys/stat.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -18,12 +24,19 @@ struct _MyApplication {
   char** dart_entrypoint_arguments;
   GtkWindow* window;
   FlMethodChannel* window_channel;
+  GtkGesture* press_gesture;
+  GdkEvent* last_primary_press_event;
+  GdkEvent* last_secondary_press_event;
   guint configure_debounce_id;
   guint programmatic_guard_id;
   gboolean is_maximized;
   gboolean is_minimized;
+  gboolean is_fullscreen;
+  gboolean is_focused;
   gboolean always_on_top;
   gboolean applying_programmatic_bounds;
+  gboolean integrated_chrome;
+  gboolean native_resize_borders;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -348,6 +361,21 @@ gboolean OnWindowConfigureEvent(GtkWidget* /*widget*/,
   return FALSE;
 }
 
+void NotifyWindowStateChanged(MyApplication* self) {
+  if (self->window_channel == nullptr) {
+    return;
+  }
+  g_autoptr(FlValue) payload = fl_value_new_map();
+  fl_value_set_string_take(payload, "maximized",
+                           fl_value_new_bool(self->is_maximized));
+  fl_value_set_string_take(payload, "fullscreen",
+                           fl_value_new_bool(self->is_fullscreen));
+  fl_value_set_string_take(payload, "focused",
+                           fl_value_new_bool(self->is_focused));
+  fl_method_channel_invoke_method(self->window_channel, "windowStateChanged",
+                                  payload, nullptr, nullptr, nullptr);
+}
+
 gboolean OnWindowStateEvent(GtkWidget* /*widget*/, GdkEventWindowState* event,
                             gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
@@ -355,13 +383,528 @@ gboolean OnWindowStateEvent(GtkWidget* /*widget*/, GdkEventWindowState* event,
       (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
   const gboolean next_minimized =
       (event->new_window_state & GDK_WINDOW_STATE_ICONIFIED) != 0;
+  const gboolean next_fullscreen =
+      (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
   const bool max_changed = (next_maximized != self->is_maximized);
+  const bool max_event_changed =
+      (event->changed_mask & GDK_WINDOW_STATE_MAXIMIZED) != 0;
+  const bool fs_changed = (next_fullscreen != self->is_fullscreen);
+  const bool fs_event_changed =
+      (event->changed_mask & GDK_WINDOW_STATE_FULLSCREEN) != 0;
   self->is_maximized = next_maximized;
   self->is_minimized = next_minimized;
-  if (max_changed && !next_minimized) {
-    ScheduleWindowBoundsNotification(self);
+  self->is_fullscreen = next_fullscreen;
+  if (max_changed || max_event_changed || fs_changed || fs_event_changed) {
+    NotifyWindowStateChanged(self);
+    if (max_changed && !next_minimized) {
+      ScheduleWindowBoundsNotification(self);
+    }
   }
   return FALSE;
+}
+
+enum class LinuxDecorationMode {
+  kCsdHybrid,
+  kBorderless,
+  kSystem,
+};
+
+bool SkipJsonWhitespace(const std::string& json, size_t* cursor) {
+  while (*cursor < json.size() &&
+         std::isspace(static_cast<unsigned char>(json[*cursor]))) {
+    ++(*cursor);
+  }
+  return *cursor < json.size();
+}
+
+std::optional<std::string> ParseJsonString(const std::string& json,
+                                           size_t* cursor) {
+  if (*cursor >= json.size() || json[*cursor] != '"') {
+    return std::nullopt;
+  }
+  ++(*cursor);
+  std::string out;
+  while (*cursor < json.size()) {
+    const char ch = json[(*cursor)++];
+    if (ch == '"') {
+      return out;
+    }
+    if (ch == '\\') {
+      if (*cursor >= json.size()) {
+        return std::nullopt;
+      }
+      const char esc = json[(*cursor)++];
+      switch (esc) {
+        case '"':
+        case '\\':
+        case '/':
+          out.push_back(esc);
+          break;
+        case 'n':
+          out.push_back('\n');
+          break;
+        case 'r':
+          out.push_back('\r');
+          break;
+        case 't':
+          out.push_back('\t');
+          break;
+        case 'b':
+          out.push_back('\b');
+          break;
+        case 'f':
+          out.push_back('\f');
+          break;
+        default:
+          out.push_back(esc);
+          break;
+      }
+      continue;
+    }
+    out.push_back(ch);
+  }
+  return std::nullopt;
+}
+
+bool SkipJsonContainer(const std::string& json, size_t* cursor, char open,
+                       char close) {
+  if (*cursor >= json.size() || json[*cursor] != open) {
+    return false;
+  }
+  int depth = 0;
+  while (*cursor < json.size()) {
+    const char ch = json[*cursor];
+    if (ch == '"') {
+      if (!ParseJsonString(json, cursor).has_value()) {
+        return false;
+      }
+      continue;
+    }
+    ++(*cursor);
+    if (ch == open) {
+      ++depth;
+    } else if (ch == close && --depth == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool SkipJsonValue(const std::string& json, size_t* cursor) {
+  if (!SkipJsonWhitespace(json, cursor)) {
+    return false;
+  }
+  const char ch = json[*cursor];
+  if (ch == '"') {
+    return ParseJsonString(json, cursor).has_value();
+  }
+  if (ch == '{') {
+    return SkipJsonContainer(json, cursor, '{', '}');
+  }
+  if (ch == '[') {
+    return SkipJsonContainer(json, cursor, '[', ']');
+  }
+  const size_t start = *cursor;
+  while (*cursor < json.size()) {
+    const char c = json[*cursor];
+    if (c == ',' || c == '}' || c == ']' ||
+        std::isspace(static_cast<unsigned char>(c))) {
+      break;
+    }
+    ++(*cursor);
+  }
+  return *cursor > start;
+}
+
+std::optional<std::string> FindJsonProperty(const std::string& json,
+                                            const char* target_key,
+                                            bool allow_object) {
+  size_t cursor = 0;
+  if (!SkipJsonWhitespace(json, &cursor) || json[cursor] != '{') {
+    return std::nullopt;
+  }
+  ++cursor;
+  while (SkipJsonWhitespace(json, &cursor)) {
+    if (json[cursor] == '}') {
+      return std::nullopt;
+    }
+    const auto key = ParseJsonString(json, &cursor);
+    if (!key.has_value() || !SkipJsonWhitespace(json, &cursor) ||
+        json[cursor] != ':') {
+      return std::nullopt;
+    }
+    ++cursor;
+    if (!SkipJsonWhitespace(json, &cursor)) {
+      return std::nullopt;
+    }
+    if (*key == target_key) {
+      if (json[cursor] == '"') {
+        return ParseJsonString(json, &cursor);
+      }
+      if (allow_object && json[cursor] == '{') {
+        const size_t start = cursor;
+        if (!SkipJsonContainer(json, &cursor, '{', '}')) {
+          return std::nullopt;
+        }
+        return json.substr(start, cursor - start);
+      }
+      return std::nullopt;
+    }
+    if (!SkipJsonValue(json, &cursor)) {
+      return std::nullopt;
+    }
+    if (!SkipJsonWhitespace(json, &cursor)) {
+      return std::nullopt;
+    }
+    if (json[cursor] == ',') {
+      ++cursor;
+      continue;
+    }
+    if (json[cursor] == '}') {
+      return std::nullopt;
+    }
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+std::optional<LinuxDecorationMode> ParseDecorationModeToken(
+    const std::string& raw, bool allow_env_aliases) {
+  size_t start = 0;
+  while (start < raw.size() &&
+         std::isspace(static_cast<unsigned char>(raw[start]))) {
+    ++start;
+  }
+  size_t end = raw.size();
+  while (end > start &&
+         std::isspace(static_cast<unsigned char>(raw[end - 1]))) {
+    --end;
+  }
+  const std::string token = raw.substr(start, end - start);
+  if (token.empty()) {
+    return std::nullopt;
+  }
+  if (g_ascii_strcasecmp(token.c_str(), "system") == 0 ||
+      (allow_env_aliases && g_ascii_strcasecmp(token.c_str(), "csd") == 0)) {
+    return LinuxDecorationMode::kSystem;
+  }
+  if (allow_env_aliases &&
+      g_ascii_strcasecmp(token.c_str(), "borderless") == 0) {
+    return LinuxDecorationMode::kBorderless;
+  }
+  if (g_ascii_strcasecmp(token.c_str(), "integrated") == 0 ||
+      (allow_env_aliases &&
+       g_ascii_strcasecmp(token.c_str(), "csd-hybrid") == 0)) {
+    return LinuxDecorationMode::kCsdHybrid;
+  }
+  return std::nullopt;
+}
+
+std::optional<LinuxDecorationMode> ReadPersistedDecorationMode() {
+  constexpr gsize kMaxSettingsBytes = 2 * 1024 * 1024;
+  const gchar* home = g_getenv("HOME");
+  if (home == nullptr || home[0] == '\0') {
+    return std::nullopt;
+  }
+  g_autofree gchar* config_dir =
+      g_build_filename(home, ".config", "fterm", nullptr);
+  g_autofree gchar* settings_path =
+      g_build_filename(config_dir, "settings.json", nullptr);
+  if (g_file_test(config_dir, G_FILE_TEST_IS_SYMLINK)) {
+    return std::nullopt;
+  }
+  GStatBuf st = {};
+  if (g_lstat(settings_path, &st) != 0 || !S_ISREG(st.st_mode) ||
+      st.st_size <= 0 || static_cast<gsize>(st.st_size) > kMaxSettingsBytes) {
+    return std::nullopt;
+  }
+  g_autofree gchar* contents = nullptr;
+  gsize length = 0;
+  if (!g_file_get_contents(settings_path, &contents, &length, nullptr) ||
+      contents == nullptr || length == 0 || length > kMaxSettingsBytes) {
+    return std::nullopt;
+  }
+  const std::string raw_file(contents, length);
+  const auto prefs_json =
+      FindJsonProperty(raw_file, "fterm.preferences.v1", /*allow_object=*/true);
+  if (!prefs_json.has_value()) {
+    return std::nullopt;
+  }
+  const auto mode_token = FindJsonProperty(
+      *prefs_json, "linuxWindowDecorationMode", /*allow_object=*/false);
+  if (!mode_token.has_value()) {
+    return std::nullopt;
+  }
+  return ParseDecorationModeToken(*mode_token, /*allow_env_aliases=*/false);
+}
+
+LinuxDecorationMode ResolveDecorationMode() {
+  const gchar* env_mode = g_getenv("FTERM_LINUX_DECORATIONS");
+  if (env_mode != nullptr && env_mode[0] != '\0') {
+    const auto parsed =
+        ParseDecorationModeToken(env_mode, /*allow_env_aliases=*/true);
+    if (parsed.has_value()) {
+      return *parsed;
+    }
+  }
+  const auto persisted = ReadPersistedDecorationMode();
+  return persisted.value_or(LinuxDecorationMode::kCsdHybrid);
+}
+
+bool IsGnomeDesktop() {
+  const gchar* desktop = g_getenv("XDG_CURRENT_DESKTOP");
+  if (desktop == nullptr || desktop[0] == '\0') {
+    return false;
+  }
+  return g_strstr_len(desktop, -1, "GNOME") != nullptr;
+}
+
+void InstallCollapsedTitlebarCss(GtkWindow* window) {
+  static constexpr const char* kCollapsedCss =
+      "window.fterm-csd-hybrid .fterm-collapsed-titlebar,"
+      "window.fterm-csd-hybrid .fterm-collapsed-titlebar:backdrop {"
+      "  min-height: 0;"
+      "  min-width: 0;"
+      "  padding: 0;"
+      "  margin: 0;"
+      "  border: 0;"
+      "  border-width: 0;"
+      "  background: transparent;"
+      "  background-image: none;"
+      "  box-shadow: none;"
+      "}"
+      "window.fterm-csd-hybrid.csd decoration {"
+      "  border-radius: 0;"
+      "}";
+  g_autoptr(GtkCssProvider) provider = gtk_css_provider_new();
+  gtk_css_provider_load_from_data(provider, kCollapsedCss, -1, nullptr);
+  GdkScreen* screen = gtk_window_get_screen(window);
+  if (screen != nullptr) {
+    gtk_style_context_add_provider_for_screen(
+        screen, GTK_STYLE_PROVIDER(provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  }
+}
+
+#ifdef GDK_WINDOWING_WAYLAND
+void AnnounceWaylandCsd(GtkWidget* widget, gpointer /*user_data*/) {
+  GdkWindow* gdk_window = gtk_widget_get_window(widget);
+  if (gdk_window != nullptr && GDK_IS_WAYLAND_WINDOW(gdk_window)) {
+    // Tell SSD-preferring Wayland compositors (e.g. KDE KWin via
+    // org_kde_kwin_server_decoration) not to add a server-side titlebar on top
+    // of our Flutter chrome.
+    gdk_wayland_window_announce_csd(gdk_window);
+  }
+}
+#endif
+
+void ConfigureWindowDecorations(MyApplication* self, GtkWindow* window) {
+  gtk_window_set_title(window, "fterm");
+  const LinuxDecorationMode mode = ResolveDecorationMode();
+  if (mode == LinuxDecorationMode::kCsdHybrid) {
+    gtk_style_context_add_class(gtk_widget_get_style_context(GTK_WIDGET(window)),
+                                "fterm-csd-hybrid");
+    InstallCollapsedTitlebarCss(window);
+    GtkWidget* titlebar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(titlebar),
+                                "fterm-collapsed-titlebar");
+    gtk_widget_show(titlebar);
+    gtk_window_set_titlebar(window, titlebar);
+    self->integrated_chrome = TRUE;
+    self->native_resize_borders = TRUE;
+#ifdef GDK_WINDOWING_WAYLAND
+    g_signal_connect_after(window, "realize", G_CALLBACK(AnnounceWaylandCsd),
+                           nullptr);
+    g_signal_connect_after(window, "map", G_CALLBACK(AnnounceWaylandCsd),
+                           nullptr);
+#endif
+    return;
+  }
+
+  if (mode == LinuxDecorationMode::kBorderless) {
+    gtk_window_set_decorated(window, FALSE);
+    self->integrated_chrome = TRUE;
+    self->native_resize_borders = FALSE;
+#ifdef GDK_WINDOWING_WAYLAND
+    g_signal_connect_after(window, "realize", G_CALLBACK(AnnounceWaylandCsd),
+                           nullptr);
+    g_signal_connect_after(window, "map", G_CALLBACK(AnnounceWaylandCsd),
+                           nullptr);
+#endif
+    return;
+  }
+
+  self->integrated_chrome = FALSE;
+  self->native_resize_borders = TRUE;
+  gboolean use_header_bar = IsGnomeDesktop() ? TRUE : FALSE;
+#ifdef GDK_WINDOWING_X11
+  GdkScreen* screen = gtk_window_get_screen(window);
+  if (GDK_IS_X11_SCREEN(screen)) {
+    const gchar* wm_name = gdk_x11_screen_get_window_manager_name(screen);
+    use_header_bar = (g_strcmp0(wm_name, "GNOME Shell") == 0) ? TRUE : FALSE;
+  }
+#endif
+  if (use_header_bar) {
+    GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
+    gtk_widget_show(GTK_WIDGET(header_bar));
+    gtk_header_bar_set_title(header_bar, "fterm");
+    gtk_header_bar_set_show_close_button(header_bar, TRUE);
+    gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
+  }
+}
+
+FlValue* QueryWindowChromeState(MyApplication* self) {
+  g_autofree gchar* layout = nullptr;
+  GtkSettings* settings = gtk_settings_get_default();
+  if (settings != nullptr) {
+    g_object_get(settings, "gtk-decoration-layout", &layout, nullptr);
+  }
+  const gboolean maximized =
+      self->window != nullptr
+          ? (self->is_maximized || gtk_window_is_maximized(self->window))
+          : self->is_maximized;
+  const gboolean focused =
+      self->window != nullptr ? gtk_window_is_active(self->window) : FALSE;
+  self->is_maximized = maximized;
+  self->is_focused = focused;
+  FlValue* map = fl_value_new_map();
+  fl_value_set_string_take(map, "integratedChrome",
+                           fl_value_new_bool(self->integrated_chrome));
+  fl_value_set_string_take(map, "nativeResizeBorders",
+                           fl_value_new_bool(self->native_resize_borders));
+  fl_value_set_string_take(map, "maximized", fl_value_new_bool(maximized));
+  fl_value_set_string_take(map, "fullscreen",
+                           fl_value_new_bool(self->is_fullscreen));
+  fl_value_set_string_take(map, "focused", fl_value_new_bool(focused));
+  fl_value_set_string_take(
+      map, "decorationLayout",
+      fl_value_new_string(layout != nullptr ? layout
+                                            : ":minimize,maximize,close"));
+  return map;
+}
+
+void OnWindowGesturePressed(GtkGestureMultiPress* /*gesture*/, gint /*n_press*/,
+                            gdouble /*x*/, gdouble /*y*/, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  GdkEvent* event = gtk_get_current_event();
+  if (event == nullptr || event->type != GDK_BUTTON_PRESS) {
+    g_clear_pointer(&event, gdk_event_free);
+    return;
+  }
+  if (event->button.button == GDK_BUTTON_PRIMARY) {
+    g_clear_pointer(&self->last_primary_press_event, gdk_event_free);
+    g_clear_pointer(&self->last_secondary_press_event, gdk_event_free);
+    self->last_primary_press_event = event;
+  } else if (event->button.button == GDK_BUTTON_SECONDARY) {
+    g_clear_pointer(&self->last_secondary_press_event, gdk_event_free);
+    self->last_secondary_press_event = event;
+  } else {
+    gdk_event_free(event);
+  }
+}
+
+void OnWindowGestureReleased(GtkGestureMultiPress* gesture, gint /*n_press*/,
+                             gdouble /*x*/, gdouble /*y*/, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  const guint button =
+      gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
+  if (button == GDK_BUTTON_PRIMARY) {
+    g_clear_pointer(&self->last_primary_press_event, gdk_event_free);
+  }
+}
+
+void OnWindowGestureCancel(GtkGesture* /*gesture*/,
+                           GdkEventSequence* /*sequence*/, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  g_clear_pointer(&self->last_primary_press_event, gdk_event_free);
+}
+
+gboolean OnWindowFocusIn(GtkWidget* /*widget*/, GdkEventFocus* /*event*/,
+                         gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (!self->is_focused) {
+    self->is_focused = TRUE;
+    NotifyWindowStateChanged(self);
+  }
+  return FALSE;
+}
+
+gboolean OnWindowFocusOut(GtkWidget* /*widget*/, GdkEventFocus* /*event*/,
+                          gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  g_clear_pointer(&self->last_primary_press_event, gdk_event_free);
+  g_clear_pointer(&self->last_secondary_press_event, gdk_event_free);
+  if (self->is_focused) {
+    self->is_focused = FALSE;
+    NotifyWindowStateChanged(self);
+  }
+  return FALSE;
+}
+
+std::optional<GdkWindowEdge> ParseResizeEdge(FlValue* args) {
+  if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
+    return std::nullopt;
+  }
+  const auto edge = TryGetString(args, "edge");
+  if (!edge.has_value()) {
+    return std::nullopt;
+  }
+  if (*edge == "n") return GDK_WINDOW_EDGE_NORTH;
+  if (*edge == "s") return GDK_WINDOW_EDGE_SOUTH;
+  if (*edge == "e") return GDK_WINDOW_EDGE_EAST;
+  if (*edge == "w") return GDK_WINDOW_EDGE_WEST;
+  if (*edge == "ne") return GDK_WINDOW_EDGE_NORTH_EAST;
+  if (*edge == "nw") return GDK_WINDOW_EDGE_NORTH_WEST;
+  if (*edge == "se") return GDK_WINDOW_EDGE_SOUTH_EAST;
+  if (*edge == "sw") return GDK_WINDOW_EDGE_SOUTH_WEST;
+  return std::nullopt;
+}
+
+void BeginWindowMove(MyApplication* self) {
+  if (self->window == nullptr || self->last_primary_press_event == nullptr) {
+    return;
+  }
+  const GdkEventButton btn = self->last_primary_press_event->button;
+  g_clear_pointer(&self->last_primary_press_event, gdk_event_free);
+  gtk_window_begin_move_drag(
+      self->window, static_cast<gint>(btn.button),
+      static_cast<gint>(std::llround(btn.x_root)),
+      static_cast<gint>(std::llround(btn.y_root)), btn.time);
+}
+
+void BeginWindowResize(MyApplication* self, GdkWindowEdge edge) {
+  if (self->window == nullptr || self->is_maximized || self->is_fullscreen ||
+      self->last_primary_press_event == nullptr) {
+    return;
+  }
+  const GdkEventButton btn = self->last_primary_press_event->button;
+  g_clear_pointer(&self->last_primary_press_event, gdk_event_free);
+  gtk_window_begin_resize_drag(
+      self->window, edge, static_cast<gint>(btn.button),
+      static_cast<gint>(std::llround(btn.x_root)),
+      static_cast<gint>(std::llround(btn.y_root)), btn.time);
+}
+
+void ToggleWindowMaximize(MyApplication* self) {
+  if (self->window == nullptr) {
+    return;
+  }
+  if (self->is_maximized) {
+    gtk_window_unmaximize(self->window);
+  } else {
+    gtk_window_maximize(self->window);
+  }
+}
+
+void ShowNativeWindowMenu(MyApplication* self) {
+  if (self->window == nullptr || self->last_secondary_press_event == nullptr) {
+    return;
+  }
+  GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(self->window));
+  if (gdk_window != nullptr) {
+    gdk_window_show_window_menu(gdk_window, self->last_secondary_press_event);
+  }
+  g_clear_pointer(&self->last_secondary_press_event, gdk_event_free);
 }
 
 gboolean StoreClipboardIdle(gpointer user_data) {
@@ -456,17 +999,64 @@ FlValue* QuerySystemFonts() {
   return list;
 }
 
+FlMethodResponse* HandleWindowChromeMethod(MyApplication* self,
+                                           const gchar* method,
+                                           FlValue* args) {
+  if (g_strcmp0(method, "getWindowChromeState") == 0) {
+    g_autoptr(FlValue) state = QueryWindowChromeState(self);
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(state));
+  }
+  if (g_strcmp0(method, "startDrag") == 0) {
+    BeginWindowMove(self);
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  }
+  if (g_strcmp0(method, "startResize") == 0) {
+    const auto edge = ParseResizeEdge(args);
+    if (!edge.has_value()) {
+      return FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "INVALID_ARGUMENTS",
+          "startResize expects a map with a valid edge string.", nullptr));
+    }
+    BeginWindowResize(self, *edge);
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  }
+  if (g_strcmp0(method, "zoomWindow") == 0) {
+    ToggleWindowMaximize(self);
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  }
+  if (g_strcmp0(method, "minimizeWindow") == 0) {
+    if (self->window != nullptr) {
+      gtk_window_iconify(self->window);
+    }
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  }
+  if (g_strcmp0(method, "closeWindow") == 0) {
+    if (self->window != nullptr) {
+      gtk_window_close(self->window);
+    }
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  }
+  if (g_strcmp0(method, "showWindowMenu") == 0) {
+    ShowNativeWindowMenu(self);
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  }
+  return nullptr;
+}
+
 void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
                         gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
   const gchar* method = fl_method_call_get_name(method_call);
-  g_autoptr(FlMethodResponse) response = nullptr;
+  FlValue* args = fl_method_call_get_args(method_call);
+  g_autoptr(FlMethodResponse) response =
+      HandleWindowChromeMethod(self, method, args);
 
-  if (g_strcmp0(method, "getBounds") == 0) {
+  if (response != nullptr) {
+    // Handled by integrated window chrome methods above.
+  } else if (g_strcmp0(method, "getBounds") == 0) {
     g_autoptr(FlValue) bounds = QueryWindowBounds(self);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(bounds));
   } else if (g_strcmp0(method, "setBounds") == 0) {
-    FlValue* args = fl_method_call_get_args(method_call);
     if (args == nullptr || fl_value_get_type(args) != FL_VALUE_TYPE_MAP) {
       response = FL_METHOD_RESPONSE(fl_method_error_response_new(
           "INVALID_ARGUMENTS",
@@ -479,7 +1069,6 @@ void OnWindowMethodCall(FlMethodChannel* /*channel*/, FlMethodCall* method_call,
     g_autoptr(FlValue) result = fl_value_new_bool(TRUE);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
   } else if (g_strcmp0(method, "copyPngToClipboard") == 0) {
-    FlValue* args = fl_method_call_get_args(method_call);
     bool copied = false;
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
       FlValue* png_val = fl_value_lookup_string(args, "png");
@@ -524,32 +1113,7 @@ static void my_application_activate(GApplication* application) {
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
   self->window = window;
 
-  // Use a header bar when running in GNOME as this is the common style used
-  // by applications and is the setup most users will be using (e.g. Ubuntu
-  // desktop).
-  // If running on X and not using GNOME then just use a traditional title bar
-  // in case the window manager does more exotic layout, e.g. tiling.
-  // If running on Wayland assume the header bar will work (may need changing
-  // if future cases occur).
-  gboolean use_header_bar = TRUE;
-#ifdef GDK_WINDOWING_X11
-  GdkScreen* screen = gtk_window_get_screen(window);
-  if (GDK_IS_X11_SCREEN(screen)) {
-    const gchar* wm_name = gdk_x11_screen_get_window_manager_name(screen);
-    if (g_strcmp0(wm_name, "GNOME Shell") != 0) {
-      use_header_bar = FALSE;
-    }
-  }
-#endif
-  if (use_header_bar) {
-    GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
-    gtk_widget_show(GTK_WIDGET(header_bar));
-    gtk_header_bar_set_title(header_bar, "fterm");
-    gtk_header_bar_set_show_close_button(header_bar, TRUE);
-    gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
-  } else {
-    gtk_window_set_title(window, "fterm");
-  }
+  ConfigureWindowDecorations(self, window);
 
   gtk_window_set_default_size(window, 1280, 720);
   ApplyBundledWindowIcon(window);
@@ -584,10 +1148,25 @@ static void my_application_activate(GApplication* application) {
   fl_method_channel_set_method_call_handler(self->window_channel,
                                             OnWindowMethodCall, self, nullptr);
 
+  self->press_gesture = gtk_gesture_multi_press_new(GTK_WIDGET(window));
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(self->press_gesture), 0);
+  gtk_event_controller_set_propagation_phase(
+      GTK_EVENT_CONTROLLER(self->press_gesture), GTK_PHASE_CAPTURE);
+  g_signal_connect(self->press_gesture, "pressed",
+                   G_CALLBACK(OnWindowGesturePressed), self);
+  g_signal_connect(self->press_gesture, "released",
+                   G_CALLBACK(OnWindowGestureReleased), self);
+  g_signal_connect(self->press_gesture, "cancel",
+                   G_CALLBACK(OnWindowGestureCancel), self);
+
+  self->is_focused = FALSE;
   g_signal_connect(window, "configure-event",
                    G_CALLBACK(OnWindowConfigureEvent), self);
   g_signal_connect(window, "window-state-event",
                    G_CALLBACK(OnWindowStateEvent), self);
+  g_signal_connect(window, "focus-in-event", G_CALLBACK(OnWindowFocusIn), self);
+  g_signal_connect(window, "focus-out-event", G_CALLBACK(OnWindowFocusOut),
+                   self);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -648,6 +1227,9 @@ static void my_application_dispose(GObject* object) {
                                               nullptr, nullptr);
     g_clear_object(&self->window_channel);
   }
+  g_clear_pointer(&self->last_primary_press_event, gdk_event_free);
+  g_clear_pointer(&self->last_secondary_press_event, gdk_event_free);
+  g_clear_object(&self->press_gesture);
   self->window = nullptr;
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);

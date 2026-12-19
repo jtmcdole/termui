@@ -350,6 +350,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final Future<void> Function() _onRequestExit;
   final Future<bool> Function(List<String> args) _onRelaunchApp;
   final GpuDriverPreference _initialGpuDriverPreference;
+  LinuxWindowDecorationMode _initialLinuxWindowDecorationMode;
   String? _activeGpuAdapterName;
   int? _activeGpuVramMb;
 
@@ -544,6 +545,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
        _onRequestExit = onRequestExit ?? _defaultRequestExit,
        _onRelaunchApp = onRelaunchApp ?? _defaultRelaunchApp,
        _initialGpuDriverPreference = initialPreferences.gpuDriverPreference,
+       _initialLinuxWindowDecorationMode =
+           initialPreferences.linuxWindowDecorationMode,
        _ownsDiagnosticLog = diagnosticLog == null,
        diagnosticLog =
            diagnosticLog ?? FtermDiagnosticLog(clock: clock ?? const Clock()),
@@ -1215,6 +1218,26 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Whether changing [gpuDriverPreference] requires restarting `fterm`.
   bool get gpuDriverRestartRequired =>
       _preferences.gpuDriverPreference != _initialGpuDriverPreference;
+
+  /// Persisted Linux window decoration style read by the GTK runner at launch.
+  LinuxWindowDecorationMode get linuxWindowDecorationMode =>
+      _preferences.linuxWindowDecorationMode;
+
+  /// Linux window decoration style active when this process launched.
+  LinuxWindowDecorationMode get initialLinuxWindowDecorationMode =>
+      _initialLinuxWindowDecorationMode;
+
+  /// Syncs the active startup decoration mode reported by the native runner.
+  void setInitialLinuxWindowDecorationMode(LinuxWindowDecorationMode mode) {
+    if (_disposed || _initialLinuxWindowDecorationMode == mode) return;
+    _initialLinuxWindowDecorationMode = mode;
+    _notifyChromeChanged();
+  }
+
+  /// Whether changing [linuxWindowDecorationMode] requires restarting `fterm`.
+  bool get linuxWindowDecorationRestartRequired =>
+      _preferences.linuxWindowDecorationMode !=
+      _initialLinuxWindowDecorationMode;
 
   /// Optional maximum ambient shader FPS (`null` = uncapped display vsync).
   int? get maxShaderFps => _preferences.maxShaderFps;
@@ -4445,6 +4468,15 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   void setGpuDriverPreference(GpuDriverPreference preference) {
     if (_disposed || _preferences.gpuDriverPreference == preference) return;
     _preferences = _preferences.copyWith(gpuDriverPreference: preference);
+    _settingsSaver.savePreferences(_preferences);
+    _notifyChromeChanged();
+  }
+
+  /// Updates and persists the Linux desktop window decoration style (takes
+  /// effect on next process launch).
+  void setLinuxWindowDecorationMode(LinuxWindowDecorationMode mode) {
+    if (_disposed || _preferences.linuxWindowDecorationMode == mode) return;
+    _preferences = _preferences.copyWith(linuxWindowDecorationMode: mode);
     _settingsSaver.savePreferences(_preferences);
     _notifyChromeChanged();
   }

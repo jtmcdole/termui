@@ -200,6 +200,7 @@ Future<bool> relaunchPlatformDesktopApp({
   if (env.containsKey('FLUTTER_TEST')) return false;
   env
     ..remove('FTERM_GPU_PREFERENCE')
+    ..remove('FTERM_LINUX_DECORATIONS')
     ..remove('FTERM_AUTOMATION_TOKEN');
   final starter = processStarter ?? Process.start;
   try {
