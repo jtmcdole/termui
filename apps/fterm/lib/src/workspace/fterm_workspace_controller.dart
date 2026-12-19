@@ -2253,12 +2253,22 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   /// Copies the full source of shader editor pane [paneId] to the host
-  /// clipboard and reports a status banner confirmation.
-  bool copyShaderEditorSource(String paneId) {
+  /// clipboard and reports a status banner confirmation when the write
+  /// succeeds.
+  Future<bool> copyShaderEditorSource(String paneId) async {
     if (_disposed) return false;
     final editor = _editorPanes[paneId];
-    if (editor == null || !editor.copyAllSource()) return false;
-    _setStatusBanner('Copied ${editor.shaderName} to clipboard.');
+    if (editor == null) return false;
+    final source = editor.source;
+    if (source.isEmpty) return false;
+    final shaderName = editor.shaderName;
+    try {
+      await _clipboardWriter(source);
+    } on Object {
+      return false;
+    }
+    if (_disposed) return false;
+    _setStatusBanner('Copied $shaderName to clipboard.');
     return true;
   }
 

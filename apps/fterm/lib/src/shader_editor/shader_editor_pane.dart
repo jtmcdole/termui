@@ -592,11 +592,11 @@ final class ShaderEditorPane {
   bool _handleClipboardKey(ev.KeyEvent event) {
     final mods = event.modifiers;
     if (_isCopyKey(event, mods)) {
-      copySelection();
+      if (event.eventType == ev.KeyEventType.press) copySelection();
       return true;
     }
     if (_isCutKey(event, mods)) {
-      cutSelection();
+      if (event.eventType == ev.KeyEventType.press) cutSelection();
       return true;
     }
     return false;

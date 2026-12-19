@@ -1614,6 +1614,29 @@ void main() {
         ),
         isTrue,
       );
+      // KeyEventType.repeat on copy/cut is consumed without duplicating writes.
+      expect(
+        pane.handleInputEvent(
+          const ev.KeyEvent(
+            'c',
+            ev.KeyType.character,
+            modifiers: {ev.Modifier.control},
+            eventType: ev.KeyEventType.repeat,
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        pane.handleInputEvent(
+          const ev.KeyEvent(
+            'x',
+            ev.KeyType.character,
+            modifiers: {ev.Modifier.control},
+            eventType: ev.KeyEventType.repeat,
+          ),
+        ),
+        isTrue,
+      );
       expect(copied, hasLength(5));
 
       // Async clipboard failure is swallowed cleanly; sync throw returns false
