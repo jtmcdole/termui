@@ -66,6 +66,7 @@ final class ShaderEditorPane {
   late final ValueListenable<tui.Buffer> _bufferListenable;
   late final SyntaxTextHighlighter _highlighter;
   late final tui.BuildOwner _buildOwner;
+  late final FutureOr<void> Function(String text)? _onCopyText;
   late final VoidCallback? _onCloseConfirmed;
 
   late tui.TerminalColorTheme _theme;
@@ -90,6 +91,7 @@ final class ShaderEditorPane {
     int initialCols = 80,
     int initialRows = 24,
     GpuFrameWatchdog? gpuFrameWatchdog,
+    FutureOr<void> Function(String text)? onCopyText,
     VoidCallback? onCloseConfirmed,
   }) : _cols = math.max(1, initialCols),
        _rows = math.max(1, initialRows),
@@ -100,6 +102,7 @@ final class ShaderEditorPane {
          math.max(1, initialRows),
        ) {
     _theme = theme;
+    _onCopyText = onCopyText;
     _onCloseConfirmed = onCloseConfirmed;
     _highlighter = SyntaxTextHighlighter(
       language: kGlslLanguageId,
@@ -295,6 +298,104 @@ final class ShaderEditorPane {
     _render(notify: true);
   }
 
+  /// Whether the editor is currently blocked by an inline modal prompt.
+  bool get _isPromptActive =>
+      controller.confirmingClose || controller.promptingSaveAs;
+
+  /// Copies the current non-empty selection to the host clipboard.
+  ///
+  /// Returns `true` when selected text was dispatched to the clipboard writer,
+  /// and `false` when the selection is collapsed, no writer is attached, the
+  /// writer throws synchronously, or an inline prompt is active.
+  bool copySelection() {
+    if (_disposed || _isPromptActive) return false;
+    final selected = controller.textController.selectedText;
+    if (selected.isEmpty) return false;
+    return _emitCopyText(selected);
+  }
+
+  /// Copies the current non-empty selection to the host clipboard and removes
+  /// it from the buffer as one undoable edit.
+  ///
+  /// Leaves the buffer untouched and returns `false` if the selection is
+  /// collapsed, an inline prompt is active, or dispatching to the clipboard
+  /// writer fails synchronously.
+  bool cutSelection() {
+    if (_disposed || _isPromptActive) return false;
+    final selected = controller.textController.selectedText;
+    if (selected.isEmpty || !_emitCopyText(selected)) return false;
+    _runDeferredEdit(() => controller.textController.deleteSelection());
+    return true;
+  }
+
+  /// Selects the entire shader source buffer.
+  bool selectAll() {
+    if (_disposed || _isPromptActive) return false;
+    return handleInputEvent(
+      const ev.KeyEvent(
+        'a',
+        ev.KeyType.character,
+        modifiers: {ev.Modifier.control},
+      ),
+    );
+  }
+
+  /// Undoes the most recent buffer edit, returning `true` when the buffer
+  /// changed.
+  bool undo() {
+    if (_disposed || _isPromptActive) return false;
+    final before = controller.textController.value;
+    _runDeferredEdit(controller.textController.undo);
+    return controller.textController.value != before;
+  }
+
+  /// Redoes the most recently undone buffer edit, returning `true` when the
+  /// buffer changed.
+  bool redo() {
+    if (_disposed || _isPromptActive) return false;
+    final before = controller.textController.value;
+    _runDeferredEdit(controller.textController.redo);
+    return controller.textController.value != before;
+  }
+
+  /// Inserts clipboard [text] into the active editor or Save As prompt,
+  /// returning `false` when disposed, empty, or blocked by close confirmation.
+  bool pasteText(String text) {
+    if (_disposed || controller.confirmingClose || text.isEmpty) return false;
+    return handleInputEvent(ev.PasteEvent(text));
+  }
+
+  bool _emitCopyText(String text) {
+    final writer = _onCopyText;
+    if (writer == null) return false;
+    try {
+      final result = writer(text);
+      if (result is Future<void>) {
+        result.ignore();
+      }
+      return true;
+    } on Object catch (_) {
+      return false;
+    }
+  }
+
+  void _runDeferredEdit(void Function() edit) {
+    final alreadyDeferred = _deferRender;
+    _deferRender = true;
+    if (!alreadyDeferred) {
+      _renderPending = false;
+    }
+    try {
+      edit();
+    } finally {
+      _deferRender = alreadyDeferred;
+    }
+    if (!alreadyDeferred && _renderPending) {
+      _renderPending = false;
+      _render(notify: true);
+    }
+  }
+
   /// Routes a high-level `termui` [event] to the editor chrome or `TextField`.
   bool handleInputEvent(ev.InputEvent event) {
     if (_disposed) return false;
@@ -459,6 +560,7 @@ final class ShaderEditorPane {
       controller.jumpToNextDiagnostic();
       return true;
     }
+    if (_handleClipboardKey(event)) return true;
     if (event.type != ev.KeyType.character || event.key.toLowerCase() != 's') {
       return false;
     }
@@ -477,6 +579,43 @@ final class ShaderEditorPane {
       return true;
     }
     return false;
+  }
+
+  bool _handleClipboardKey(ev.KeyEvent event) {
+    final mods = event.modifiers;
+    if (_isCopyKey(event, mods)) {
+      if (event.eventType == ev.KeyEventType.press) copySelection();
+      return true;
+    }
+    if (_isCutKey(event, mods)) {
+      if (event.eventType == ev.KeyEventType.press) cutSelection();
+      return true;
+    }
+    return false;
+  }
+
+  static bool _modsEqual(Set<ev.Modifier> actual, Set<ev.Modifier> expected) =>
+      actual.length == expected.length && actual.containsAll(expected);
+
+  static bool _isCopyKey(ev.KeyEvent event, Set<ev.Modifier> mods) {
+    if (event.type == ev.KeyType.insert) {
+      return _modsEqual(mods, const {ev.Modifier.control});
+    }
+    if (event.type != ev.KeyType.character || event.key.toLowerCase() != 'c') {
+      return false;
+    }
+    return _modsEqual(mods, const {ev.Modifier.control}) ||
+        _modsEqual(mods, const {ev.Modifier.control, ev.Modifier.shift}) ||
+        _modsEqual(mods, const {ev.Modifier.meta});
+  }
+
+  static bool _isCutKey(ev.KeyEvent event, Set<ev.Modifier> mods) {
+    if (event.type != ev.KeyType.character || event.key.toLowerCase() != 'x') {
+      return false;
+    }
+    return _modsEqual(mods, const {ev.Modifier.control}) ||
+        _modsEqual(mods, const {ev.Modifier.control, ev.Modifier.shift}) ||
+        _modsEqual(mods, const {ev.Modifier.meta});
   }
 
   bool _handleConfirmCloseKey(ev.KeyEvent event) {

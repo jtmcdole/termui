@@ -1520,4 +1520,364 @@ void main() {
       expect(row1, contains('Enter a valid filename'));
     });
   });
+
+  group('Issue #679: clipboard, undo/redo, and word/line editor shortcuts', () {
+    test('copySelection, cutSelection, selectAll, pasteText, undo, and redo honor inline prompts and async writer errors', () async {
+      final copied = <String>[];
+      var shouldThrow = false;
+      final ctrl = ShaderEditorController(
+        shaderName: 'clip.glsl',
+        initialSource: 'vec2 uv = fragCoord;\nfragColor = vec4(uv, 0.0, 1.0);',
+      );
+      final pane = ShaderEditorPane(
+        paneId: 'clip',
+        controller: ctrl,
+        initialCols: 80,
+        initialRows: 12,
+        onCopyText: (text) async {
+          if (shouldThrow) throw StateError('clipboard unavailable');
+          copied.add(text);
+        },
+      );
+      addTearDown(() {
+        pane.dispose();
+        ctrl.dispose();
+      });
+
+      // Empty undo/redo history returns false; unwired pane returns false on copy/cut.
+      expect(pane.undo(), isFalse);
+      expect(pane.redo(), isFalse);
+      final unwiredCtrl = ShaderEditorController(
+        shaderName: 'unwired.glsl',
+        initialSource: 'float x = 1.0;',
+      );
+      final unwiredPane = ShaderEditorPane(
+        paneId: 'unwired',
+        controller: unwiredCtrl,
+      );
+      addTearDown(() {
+        unwiredPane.dispose();
+        unwiredCtrl.dispose();
+      });
+      expect(unwiredPane.selectAll(), isTrue);
+      expect(unwiredPane.copySelection(), isFalse);
+      expect(unwiredPane.cutSelection(), isFalse);
+      expect(unwiredCtrl.source, equals('float x = 1.0;'));
+
+      // Collapsed selection: copy and cut are no-ops.
+      expect(pane.copySelection(), isFalse);
+      expect(pane.cutSelection(), isFalse);
+      expect(copied, isEmpty);
+
+      // Select all, copy via method and direct key chords.
+      expect(pane.selectAll(), isTrue);
+      expect(ctrl.textController.selectedText, equals(ctrl.source));
+      expect(pane.copySelection(), isTrue);
+      expect(
+        pane.handleInputEvent(
+          const ev.KeyEvent(
+            'c',
+            ev.KeyType.character,
+            modifiers: {ev.Modifier.control},
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        pane.handleInputEvent(
+          const ev.KeyEvent(
+            'c',
+            ev.KeyType.character,
+            modifiers: {ev.Modifier.control, ev.Modifier.shift},
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        pane.handleInputEvent(
+          const ev.KeyEvent(
+            'insert',
+            ev.KeyType.insert,
+            modifiers: {ev.Modifier.control},
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        pane.handleInputEvent(
+          const ev.KeyEvent(
+            'c',
+            ev.KeyType.character,
+            modifiers: {ev.Modifier.meta},
+          ),
+        ),
+        isTrue,
+      );
+      // KeyEventType.repeat on copy/cut is consumed without duplicating writes.
+      expect(
+        pane.handleInputEvent(
+          const ev.KeyEvent(
+            'c',
+            ev.KeyType.character,
+            modifiers: {ev.Modifier.control},
+            eventType: ev.KeyEventType.repeat,
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        pane.handleInputEvent(
+          const ev.KeyEvent(
+            'x',
+            ev.KeyType.character,
+            modifiers: {ev.Modifier.control},
+            eventType: ev.KeyEventType.repeat,
+          ),
+        ),
+        isTrue,
+      );
+      expect(copied, hasLength(5));
+
+      // Async clipboard failure is swallowed cleanly; sync throw returns false
+      // and preserves the buffer on cutSelection.
+      shouldThrow = true;
+      expect(pane.copySelection(), isTrue);
+      await Future<void>.delayed(Duration.zero);
+      shouldThrow = false;
+
+      final syncThrowCtrl = ShaderEditorController(
+        shaderName: 'sync_throw.glsl',
+        initialSource: 'float y = 2.0;',
+      );
+      final syncThrowPane = ShaderEditorPane(
+        paneId: 'sync-throw',
+        controller: syncThrowCtrl,
+        onCopyText: (_) => throw StateError('sync clipboard failure'),
+      );
+      addTearDown(() {
+        syncThrowPane.dispose();
+        syncThrowCtrl.dispose();
+      });
+      expect(syncThrowPane.selectAll(), isTrue);
+      expect(syncThrowPane.copySelection(), isFalse);
+      expect(syncThrowPane.cutSelection(), isFalse);
+      expect(syncThrowCtrl.source, equals('float y = 2.0;'));
+
+      // Rejecting Future<bool> writer must not throw a TypeError on ignore().
+      final futureBoolCtrl = ShaderEditorController(
+        shaderName: 'future_bool.glsl',
+        initialSource: 'float z = 3.0;',
+      );
+      final futureBoolPane = ShaderEditorPane(
+        paneId: 'future-bool',
+        controller: futureBoolCtrl,
+        onCopyText: (_) => Future<bool>.error(StateError('non-void future')),
+      );
+      addTearDown(() {
+        futureBoolPane.dispose();
+        futureBoolCtrl.dispose();
+      });
+      expect(futureBoolPane.selectAll(), isTrue);
+      expect(futureBoolPane.copySelection(), isTrue);
+      await Future<void>.delayed(Duration.zero);
+
+      // Cut via direct Meta+X removes selection as one undoable step and emits
+      // a single bufferListenable notification (no nested double-render).
+      final original = ctrl.source;
+      var cutBufferNotifies = 0;
+      void onCutBufferChange() => cutBufferNotifies++;
+      pane.bufferListenable.addListener(onCutBufferChange);
+      expect(
+        pane.handleInputEvent(
+          const ev.KeyEvent(
+            'x',
+            ev.KeyType.character,
+            modifiers: {ev.Modifier.meta},
+          ),
+        ),
+        isTrue,
+      );
+      pane.bufferListenable.removeListener(onCutBufferChange);
+      expect(cutBufferNotifies, equals(1));
+      expect(ctrl.source, isEmpty);
+      expect(copied.last, equals(original));
+
+      // Undo restores buffer; redo clears again; paste inserts text.
+      expect(pane.undo(), isTrue);
+      expect(ctrl.source, equals(original));
+      expect(pane.redo(), isTrue);
+      expect(ctrl.source, isEmpty);
+      expect(pane.pasteText(''), isFalse);
+      expect(pane.pasteText('float t = iTime;'), isTrue);
+      expect(ctrl.source, equals('float t = iTime;'));
+
+      // Inline Save As prompt blocks buffer copy/cut/selectAll/undo/redo
+      // while pasteText still appends to the Save As draft filename.
+      ctrl.beginSaveAs();
+      expect(pane.selectAll(), isFalse);
+      expect(pane.copySelection(), isFalse);
+      expect(pane.cutSelection(), isFalse);
+      expect(pane.undo(), isFalse);
+      expect(pane.redo(), isFalse);
+      expect(pane.pasteText('_v2'), isTrue);
+      expect(ctrl.saveAsDraftName, endsWith('_v2'));
+      ctrl.cancelSaveAs();
+
+      // Confirming close also blocks editing actions including pasteText.
+      expect(ctrl.requestClose(), isFalse);
+      expect(ctrl.confirmingClose, isTrue);
+      expect(pane.selectAll(), isFalse);
+      expect(pane.copySelection(), isFalse);
+      expect(pane.cutSelection(), isFalse);
+      expect(pane.undo(), isFalse);
+      expect(pane.redo(), isFalse);
+      expect(pane.pasteText('blocked'), isFalse);
+      expect(ctrl.source, equals('float t = iTime;'));
+    });
+
+    test('supports Alt/Option word navigation, word selection, forward word delete, and Meta/Cmd line navigation & delete', () {
+      final ctrl = ShaderEditorController(
+        shaderName: 'nav.glsl',
+        initialSource: 'vec2 uv = fragCoord;',
+      );
+      final pane = ShaderEditorPane(
+        paneId: 'nav',
+        controller: ctrl,
+        initialCols: 80,
+        initialRows: 10,
+      );
+      addTearDown(() {
+        pane.dispose();
+        ctrl.dispose();
+      });
+
+      // Alt+Right moves forward by word; Alt+Left moves back by word.
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'right',
+          ev.KeyType.right,
+          modifiers: {ev.Modifier.alt},
+        ),
+      );
+      expect(ctrl.textController.value.selection.cursorColumn, equals(4));
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'left',
+          ev.KeyType.left,
+          modifiers: {ev.Modifier.alt},
+        ),
+      );
+      expect(ctrl.textController.value.selection.cursorColumn, equals(0));
+
+      // Alt+Shift+Right selects word forward; Alt+Shift+Left reverses.
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'right',
+          ev.KeyType.right,
+          modifiers: {ev.Modifier.alt, ev.Modifier.shift},
+        ),
+      );
+      expect(ctrl.textController.selectedText, equals('vec2'));
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'left',
+          ev.KeyType.left,
+          modifiers: {ev.Modifier.alt, ev.Modifier.shift},
+        ),
+      );
+      expect(ctrl.textController.selectedText, isEmpty);
+
+      // Alt+Delete deletes word forward; Alt+D also deletes word forward.
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'delete',
+          ev.KeyType.delete,
+          modifiers: {ev.Modifier.alt},
+        ),
+      );
+      expect(ctrl.source, equals(' uv = fragCoord;'));
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'd',
+          ev.KeyType.character,
+          modifiers: {ev.Modifier.alt},
+        ),
+      );
+      expect(ctrl.source, equals(' = fragCoord;'));
+
+      // Meta+Right jumps to line end; Meta+Shift+Left selects to line start.
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'right',
+          ev.KeyType.right,
+          modifiers: {ev.Modifier.meta},
+        ),
+      );
+      expect(
+        ctrl.textController.value.selection.cursorColumn,
+        equals(' = fragCoord;'.length),
+      );
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'left',
+          ev.KeyType.left,
+          modifiers: {ev.Modifier.meta, ev.Modifier.shift},
+        ),
+      );
+      expect(ctrl.textController.selectedText, equals(' = fragCoord;'));
+
+      // Meta+Left collapses to line start; Meta+Shift+Right selects to end.
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'left',
+          ev.KeyType.left,
+          modifiers: {ev.Modifier.meta},
+        ),
+      );
+      expect(ctrl.textController.value.selection.cursorColumn, equals(0));
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'right',
+          ev.KeyType.right,
+          modifiers: {ev.Modifier.meta, ev.Modifier.shift},
+        ),
+      );
+      expect(ctrl.textController.selectedText, equals(' = fragCoord;'));
+
+      // Collapse at end and press Meta+Backspace -> deletes to line start.
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'right',
+          ev.KeyType.right,
+          modifiers: {ev.Modifier.meta},
+        ),
+      );
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'backspace',
+          ev.KeyType.backspace,
+          modifiers: {ev.Modifier.meta},
+        ),
+      );
+      expect(ctrl.source, isEmpty);
+
+      // Meta+Z undoes, Meta+Shift+Z redoes.
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'z',
+          ev.KeyType.character,
+          modifiers: {ev.Modifier.meta},
+        ),
+      );
+      expect(ctrl.source, equals(' = fragCoord;'));
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'z',
+          ev.KeyType.character,
+          modifiers: {ev.Modifier.meta, ev.Modifier.shift},
+        ),
+      );
+      expect(ctrl.source, isEmpty);
+    });
+  });
 }
