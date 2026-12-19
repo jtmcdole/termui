@@ -1079,6 +1079,12 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                       tab,
                       paneId: editorPane.paneId,
                     ),
+                    draftFrameBudget: switch (editorPane.sourcePath) {
+                      final path? => widget.workspace.shaderFrameBudgetFor(
+                        path,
+                      ),
+                      null => null,
+                    },
                   ),
                   maxAmbientFps: widget.workspace.maxShaderFps?.toDouble(),
                   gpuFrameWatchdog: editorPane.gpuFrameWatchdog,

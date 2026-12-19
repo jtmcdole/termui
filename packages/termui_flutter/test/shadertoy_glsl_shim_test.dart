@@ -1571,7 +1571,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       );
       expect(
         limitAnalysis.frameBudget,
-        equals(const ShaderFrameBudget.limit(Duration(milliseconds: 100))),
+        equals(ShaderFrameBudget.limit(const Duration(milliseconds: 100))),
       );
 
       final aliasAnalysis = ShadertoyGlslShim.analyze(
@@ -1647,11 +1647,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 ''';
       expect(ShadertoyGlslShim.analyze(blockCommented).frameBudget, isNull);
       expect(
-        ShadertoyGlslShim.lint(
-          blockCommented,
-          stage: .background,
-        ).where((d) => d.message.contains('@fterm-frame-budget')),
-        isEmpty,
+        ShadertoyGlslShim.lint(blockCommented, stage: .background),
+        isNot(
+          contains(
+            isA<ShaderDiagnostic>().having(
+              (d) => d.message,
+              'message',
+              contains('@fterm-frame-budget'),
+            ),
+          ),
+        ),
       );
 
       const continuedComment = '''
@@ -1671,16 +1676,74 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   fragColor = vec4(1.0);
 }
 ''';
-      final diags = ShadertoyGlslShim.lint(
-        blankLineAndEmpty,
+      expect(
+        ShadertoyGlslShim.lint(blankLineAndEmpty, stage: .background),
+        contains(
+          isA<ShaderDiagnostic>()
+              .having((d) => d.line, 'line', 3)
+              .having((d) => d.column, 'column', 3)
+              .having((d) => d.message, 'message', contains('""')),
+        ),
+      );
+    });
+
+    test('skips invalid leading directives to parse a valid follow-up and warns on duplicate valid directives', () {
+      const invalidThenValid = '''
+// @fterm-stage: bg
+// @fterm-frame-budget: 5000ms
+// @fterm-frame-budget: 100ms
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      expect(
+        ShadertoyGlslShim.analyze(invalidThenValid).frameBudget,
+        equals(ShaderFrameBudget.limit(const Duration(milliseconds: 100))),
+      );
+      final invalidFirstDiags = ShadertoyGlslShim.lint(
+        invalidThenValid,
         stage: .background,
       );
-      final budgetDiag = diags.firstWhere(
-        (d) => d.message.contains('@fterm-frame-budget'),
+      expect(
+        invalidFirstDiags,
+        contains(
+          isA<ShaderDiagnostic>()
+              .having((d) => d.line, 'line', 2)
+              .having((d) => d.message, 'message', contains('5000ms')),
+        ),
       );
-      expect(budgetDiag.line, 3);
-      expect(budgetDiag.column, 3);
-      expect(budgetDiag.message, contains('""'));
+      expect(
+        invalidFirstDiags,
+        isNot(
+          contains(isA<ShaderDiagnostic>().having((d) => d.line, 'line', 3)),
+        ),
+      );
+
+      const twoValid = '''
+// @fterm-stage: bg
+// @fterm-frame-budget: 100ms
+// @fterm-frame-budget: 250ms
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      expect(
+        ShadertoyGlslShim.analyze(twoValid).frameBudget,
+        equals(ShaderFrameBudget.limit(const Duration(milliseconds: 100))),
+      );
+      expect(
+        ShadertoyGlslShim.lint(twoValid, stage: .background),
+        contains(
+          isA<ShaderDiagnostic>()
+              .having((d) => d.line, 'line', 3)
+              .having(
+                (d) => d.severity,
+                'severity',
+                ShaderDiagnosticSeverity.warning,
+              )
+              .having((d) => d.message, 'message', contains('Duplicate')),
+        ),
+      );
     });
   });
 }

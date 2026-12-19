@@ -305,7 +305,13 @@ final class ShaderEditorController extends ChangeNotifier {
 
   /// Builds the live preview [ShaderPassSpec] using [passId], or `null` when
   /// [previewMode] is [ShaderEditorPreviewMode.off] or the source is empty.
-  ShaderPassSpec? buildPreviewPassSpec(String passId) {
+  ///
+  /// Supplying [frameBudget] applies a persisted Settings override ahead of any
+  /// inline `// @fterm-frame-budget:` directive in [source].
+  ShaderPassSpec? buildPreviewPassSpec(
+    String passId, {
+    ShaderFrameBudget? frameBudget,
+  }) {
     if (_previewMode == ShaderEditorPreviewMode.off) return null;
     if (source.trim().isEmpty) return null;
     return ShaderPassSpec(
@@ -315,6 +321,7 @@ final class ShaderEditorController extends ChangeNotifier {
           : TerminalShaderStage.background,
       inlineGlsl: source,
       usesPrevFrame: _lastAnalysis?.usesPrevFrame ?? false,
+      frameBudget: frameBudget,
       honorSourceFrameBudget: true,
     );
   }

@@ -37,9 +37,10 @@ sealed class ShaderFrameBudget {
   /// Creates a [ShaderFrameBudget].
   const ShaderFrameBudget();
 
-  /// Overrides the per-frame slow-frame quarantine threshold to [threshold].
-  const factory ShaderFrameBudget.limit(Duration threshold) =
-      ShaderFrameBudgetLimit;
+  /// Overrides the per-frame slow-frame quarantine threshold to [threshold],
+  /// normalized to whole milliseconds within [minLimit]..[maxLimit]
+  /// (`1ms..2000ms`).
+  factory ShaderFrameBudget.limit(Duration threshold) = ShaderFrameBudgetLimit;
 
   /// Disables sustained slow-frame quarantine for this shader while keeping
   /// hard GPU command failures, completion timeouts, and context-loss guards
@@ -73,33 +74,63 @@ sealed class ShaderFrameBudget {
     return ShaderFrameBudget.limit(Duration(milliseconds: ms));
   }
 
-  /// Validates [budget] against [minLimit]..[maxLimit] (`1ms..2000ms`) or
-  /// [ShaderFrameBudget.unlimited], returning a millisecond-normalized budget
-  /// or `null` when [budget] is `null` or out of range.
-  static ShaderFrameBudget? normalize(ShaderFrameBudget? budget) =>
-      switch (budget) {
-        null => null,
-        ShaderFrameBudgetUnlimited() => const ShaderFrameBudget.unlimited(),
-        ShaderFrameBudgetLimit(:final threshold)
-            when threshold >= minLimit && threshold <= maxLimit =>
-          ShaderFrameBudget.limit(
-            Duration(milliseconds: threshold.inMilliseconds),
-          ),
-        ShaderFrameBudgetLimit() => null,
-      };
+  /// Returns the stricter of [a] and [b], treating `null` as [defaultThreshold]
+  /// and [ShaderFrameBudgetUnlimited] as unbounded (breaking ties toward `null`
+  /// when either side uses the default).
+  static ShaderFrameBudget? stricter(
+    ShaderFrameBudget? a,
+    ShaderFrameBudget? b, {
+    required Duration defaultThreshold,
+  }) {
+    final limitA = thresholdFor(a, defaultThreshold: defaultThreshold);
+    final limitB = thresholdFor(b, defaultThreshold: defaultThreshold);
+    if (limitA == null) return b;
+    if (limitB == null) return a;
+    if (limitB < limitA) return b;
+    if (limitA < limitB) return a;
+    return a == null || b == null ? null : a;
+  }
+
+  /// Resolves the effective slow-frame threshold for [budget], returning
+  /// [defaultThreshold] when `null` and `null` when [budget] is unlimited.
+  static Duration? thresholdFor(
+    ShaderFrameBudget? budget, {
+    required Duration defaultThreshold,
+  }) => switch (budget) {
+    null => defaultThreshold,
+    ShaderFrameBudgetLimit(:final threshold) => threshold,
+    ShaderFrameBudgetUnlimited() => null,
+  };
 }
 
 /// Custom per-frame slow-frame quarantine threshold for a specific shader.
 final class ShaderFrameBudgetLimit extends ShaderFrameBudget {
-  /// Per-frame duration above which frames count toward slow-frame quarantine.
+  /// Whole-millisecond per-frame duration above which frames count toward
+  /// slow-frame quarantine (`1ms..2000ms`).
   final Duration threshold;
 
-  /// Creates a custom slow-frame [threshold] override.
+  /// Creates a validated, millisecond-normalized slow-frame [threshold]
+  /// override.
   ///
-  /// [GpuFrameWatchdog.setActiveCustomShaders] enforces
-  /// [ShaderFrameBudget.minLimit] (`1ms`) through
-  /// [ShaderFrameBudget.maxLimit] (`2000ms`).
-  const ShaderFrameBudgetLimit(this.threshold);
+  /// Throws a [RangeError] if [threshold] is outside
+  /// [ShaderFrameBudget.minLimit] (`1ms`)..[ShaderFrameBudget.maxLimit]
+  /// (`2000ms`).
+  ShaderFrameBudgetLimit(Duration threshold)
+    : threshold = _validateAndNormalize(threshold);
+
+  static Duration _validateAndNormalize(Duration threshold) {
+    if (threshold < ShaderFrameBudget.minLimit ||
+        threshold > ShaderFrameBudget.maxLimit) {
+      throw RangeError.range(
+        threshold.inMicroseconds,
+        ShaderFrameBudget.minLimit.inMicroseconds,
+        ShaderFrameBudget.maxLimit.inMicroseconds,
+        'threshold',
+        'Frame budget threshold must be within 1ms..2000ms.',
+      );
+    }
+    return Duration(milliseconds: threshold.inMilliseconds);
+  }
 
   @override
   String get wireValue => '${threshold.inMilliseconds}ms';
@@ -278,11 +309,10 @@ final class GpuFrameWatchdog {
   /// sustained slow-frame quarantine is disabled via
   /// [ShaderFrameBudget.unlimited].
   Duration? slowFrameThresholdFor(String shaderId) =>
-      switch (_activeFrameBudgets[shaderId]) {
-        null => slowFrameThreshold,
-        ShaderFrameBudgetLimit(:final threshold) => threshold,
-        ShaderFrameBudgetUnlimited() => null,
-      };
+      ShaderFrameBudget.thresholdFor(
+        _activeFrameBudgets[shaderId],
+        defaultThreshold: slowFrameThreshold,
+      );
 
   /// Returns the current consecutive slow-frame streak for [shaderId].
   int consecutiveSlowFramesFor(String shaderId) =>
@@ -383,7 +413,6 @@ final class GpuFrameWatchdog {
     if (normalizedSource.isEmpty) {
       throw ArgumentError.value(source, 'source', 'Must not be blank.');
     }
-    _validateFrameBudgets(frameBudgets);
     if (_disposed) return;
     final nextForSource = <String>{
       for (final id in customShaderIds)
@@ -397,24 +426,6 @@ final class GpuFrameWatchdog {
       _updateSourceFrameBudgets(normalizedSource, nextForSource, frameBudgets);
     }
     _recomputeActiveCustomShaders();
-  }
-
-  static void _validateFrameBudgets(
-    Map<String, ShaderFrameBudget> frameBudgets,
-  ) {
-    for (final MapEntry(:key, :value) in frameBudgets.entries) {
-      if (value case ShaderFrameBudgetLimit(:final threshold)
-          when threshold < ShaderFrameBudget.minLimit ||
-              threshold > ShaderFrameBudget.maxLimit) {
-        throw RangeError.range(
-          threshold.inMicroseconds,
-          ShaderFrameBudget.minLimit.inMicroseconds,
-          ShaderFrameBudget.maxLimit.inMicroseconds,
-          'frameBudgets[$key]',
-          'Frame budget threshold must be within 1ms..2000ms.',
-        );
-      }
-    }
   }
 
   void _updateSourceFrameBudgets(
@@ -448,7 +459,15 @@ final class GpuFrameWatchdog {
       }
     }
     for (final id in union) {
-      if (_activeFrameBudgets[id] != mergedBudgets[id]) {
+      final prev = ShaderFrameBudget.thresholdFor(
+        _activeFrameBudgets[id],
+        defaultThreshold: slowFrameThreshold,
+      );
+      final next = ShaderFrameBudget.thresholdFor(
+        mergedBudgets[id],
+        defaultThreshold: slowFrameThreshold,
+      );
+      if (prev != next) {
         _consecutiveSlowFrames.remove(id);
       }
     }
@@ -469,30 +488,17 @@ final class GpuFrameWatchdog {
         in _activeCustomShadersBySource.entries) {
       if (!ids.contains(shaderId)) continue;
       final candidate = _frameBudgetsBySource[source]?[shaderId];
-      strictest = sawSource ? _stricterBudget(strictest, candidate) : candidate;
+      strictest = sawSource
+          ? ShaderFrameBudget.stricter(
+              strictest,
+              candidate,
+              defaultThreshold: slowFrameThreshold,
+            )
+          : candidate;
       sawSource = true;
     }
     return strictest;
   }
-
-  ShaderFrameBudget? _stricterBudget(
-    ShaderFrameBudget? a,
-    ShaderFrameBudget? b,
-  ) {
-    final limitA = _thresholdForBudget(a);
-    final limitB = _thresholdForBudget(b);
-    if (limitA == null) return b;
-    if (limitB == null) return a;
-    if (limitB < limitA) return b;
-    if (limitA < limitB) return a;
-    return a == null || b == null ? null : a;
-  }
-
-  Duration? _thresholdForBudget(ShaderFrameBudget? budget) => switch (budget) {
-    null => slowFrameThreshold,
-    ShaderFrameBudgetLimit(:final threshold) => threshold,
-    ShaderFrameBudgetUnlimited() => null,
-  };
 
   /// Attaches [handleFrameTimings] to [SchedulerBinding.instance] so Desktop
   /// Flutter raster timings feed this watchdog automatically.

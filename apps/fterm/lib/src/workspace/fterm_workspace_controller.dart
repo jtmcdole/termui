@@ -4893,9 +4893,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// Sets or clears (`budget == null`) the persisted GPU watchdog frame budget
   /// override for custom shader [shaderEntry].
   ///
-  /// Built-in presets and out-of-range limits are ignored so custom overrides
-  /// remain bounded to [ShaderFrameBudget.minLimit]..[ShaderFrameBudget.maxLimit]
-  /// or [ShaderFrameBudget.unlimited].
+  /// Built-in preset wire names and blank keys are ignored.
   void setShaderFrameBudget(String shaderEntry, ShaderFrameBudget? budget) {
     if (_disposed) return;
     final key = shaderEntry.trim();
@@ -4903,14 +4901,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         TerminalShaderPreset.fromWireName(key) != TerminalShaderPreset.none) {
       return;
     }
-    final normalized = ShaderFrameBudget.normalize(budget);
-    if (budget != null && normalized == null) return;
-    if (_preferences.shaderFrameBudgets[key] == normalized) return;
+    if (_preferences.shaderFrameBudgets[key] == budget) return;
     final next = <String, ShaderFrameBudget>{
       for (final MapEntry(key: existingKey, value: existingBudget)
           in _preferences.shaderFrameBudgets.entries)
         if (existingKey != key) existingKey: existingBudget,
-      key: ?normalized,
+      key: ?budget,
     };
     _preferences = _preferences.copyWith(shaderFrameBudgets: next);
     _rebuildActiveShaderConfig();

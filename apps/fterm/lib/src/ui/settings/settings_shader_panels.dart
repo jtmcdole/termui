@@ -1247,15 +1247,10 @@ final class _CustomShaderAddRow extends StatelessWidget {
 List<({String entry, ShaderFrameBudget? directive})> _activeCustomShaderBudgets(
   FtermWorkspaceController workspace,
 ) {
-  final cfg = workspace.activeShaderConfig;
   final rawEntries = <String>[
     ...workspace.backgroundShaderChain,
     ...workspace.foregroundShaderChain,
     ..._collectTabCustomShaderEntries(workspace),
-    for (final pass in [...cfg.backgroundPasses, ...cfg.foregroundPasses])
-      if ((pass.preset == null || pass.preset == .none) &&
-          pass.customSourcePath != null)
-        pass.customSourcePath!,
   ];
   final seen = <String>{};
   final entries = <String>[
@@ -1297,16 +1292,13 @@ final class _CustomShaderFrameBudgetsSection extends StatelessWidget {
     required this.palette,
   });
 
-  static const List<({String wire, String label})> _choices = [
-    (wire: '66ms', label: '66ms (15 FPS)'),
-    (wire: '100ms', label: '100ms (10 FPS)'),
-    (wire: '250ms', label: '250ms (4 FPS)'),
-    (wire: '500ms', label: '500ms (2 FPS)'),
-    (wire: 'unlimited', label: 'Unlimited (e-stop off)'),
-  ];
-
   @override
   Widget build(BuildContext context) {
+    final baseCounts = <String, int>{};
+    for (final item in entries) {
+      final base = p.basename(item.entry);
+      baseCounts[base] = (baseCounts[base] ?? 0) + 1;
+    }
     return Column(
       key: const ValueKey('settings-shader-frame-budgets'),
       mainAxisSize: .min,
@@ -1324,7 +1316,16 @@ final class _CustomShaderFrameBudgetsSection extends StatelessWidget {
         SettingsSpacedColumn(
           spacing: 4,
           children: [
-            for (var i = 0; i < entries.length; i++) _buildRow(i, entries[i]),
+            for (var i = 0; i < entries.length; i++)
+              _CustomShaderFrameBudgetRow(
+                key: ValueKey<String>('shader-budget-row:${entries[i].entry}'),
+                index: i,
+                item: entries[i],
+                disambiguateParent:
+                    (baseCounts[p.basename(entries[i].entry)] ?? 0) > 1,
+                workspace: workspace,
+                palette: palette,
+              ),
           ],
         ),
         const SizedBox(height: 4),
@@ -1336,19 +1337,51 @@ final class _CustomShaderFrameBudgetsSection extends StatelessWidget {
       ],
     );
   }
+}
 
-  Widget _buildRow(
-    int index,
-    ({String entry, ShaderFrameBudget? directive}) item,
-  ) {
+final class _CustomShaderFrameBudgetRow extends StatelessWidget {
+  final int index;
+  final ({String entry, ShaderFrameBudget? directive}) item;
+  final bool disambiguateParent;
+  final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
+
+  const _CustomShaderFrameBudgetRow({
+    super.key,
+    required this.index,
+    required this.item,
+    required this.disambiguateParent,
+    required this.workspace,
+    required this.palette,
+  });
+
+  static const List<({String wire, String label})> _choices = [
+    (wire: '66ms', label: '66ms (15 FPS)'),
+    (wire: '100ms', label: '100ms (10 FPS)'),
+    (wire: '250ms', label: '250ms (4 FPS)'),
+    (wire: '500ms', label: '500ms (2 FPS)'),
+    (wire: 'unlimited', label: 'Unlimited (e-stop off)'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
     final override = workspace.shaderFrameBudgetFor(item.entry);
     final currentWire = override?.wireValue ?? '';
     final defaultLabel = switch (item.directive) {
       final budget? => 'Shader directive (${budget.displayLabel})',
       null => 'Default (33ms)',
     };
+    final choices = <({String wire, String label})>[
+      if (item.directive != null) (wire: '33ms', label: '33ms (30 FPS)'),
+      ..._choices,
+    ];
     final hasPresetMatch =
-        currentWire.isEmpty || _choices.any((c) => c.wire == currentWire);
+        currentWire.isEmpty || choices.any((c) => c.wire == currentWire);
+    final base = p.basename(item.entry);
+    final parent = p.basename(p.dirname(item.entry));
+    final label = disambiguateParent && parent.isNotEmpty && parent != '.'
+        ? '$parent/$base'
+        : base;
     final items = <DropdownMenuItem<String>>[
       DropdownMenuItem<String>(
         value: '',
@@ -1359,14 +1392,14 @@ final class _CustomShaderFrameBudgetsSection extends StatelessWidget {
           value: currentWire,
           child: Text('${override.displayLabel} (custom)', overflow: .ellipsis),
         ),
-      for (final choice in _choices)
+      for (final choice in choices)
         DropdownMenuItem<String>(
           value: choice.wire,
           child: Text(choice.label, overflow: .ellipsis),
         ),
     ];
     return BlenderPropertyRow(
-      label: p.basename(item.entry),
+      label: label,
       palette: palette,
       control: BlenderDropdown<String>(
         dropdownKey: ValueKey('settings-shader-frame-budget-$index'),

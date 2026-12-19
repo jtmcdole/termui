@@ -444,9 +444,9 @@ void main() {
       watchdog.setActiveCustomShaders(
         const <String>['host:heavy.glsl', 'host:normal.glsl'],
         source: 'host',
-        frameBudgets: const <String, ShaderFrameBudget>{
+        frameBudgets: <String, ShaderFrameBudget>{
           'host:heavy.glsl': ShaderFrameBudget.limit(
-            Duration(milliseconds: 100),
+            const Duration(milliseconds: 100),
           ),
         },
       );
@@ -545,15 +545,15 @@ void main() {
         watchdog.setActiveCustomShaders(
           const <String>['host:heavy.glsl'],
           source: 'host',
-          frameBudgets: const <String, ShaderFrameBudget>{
+          frameBudgets: <String, ShaderFrameBudget>{
             'host:heavy.glsl': ShaderFrameBudget.limit(
-              Duration(milliseconds: 120),
+              const Duration(milliseconds: 120),
             ),
           },
         );
         expect(
           watchdog.frameBudgetFor('host:heavy.glsl'),
-          equals(const ShaderFrameBudget.limit(Duration(milliseconds: 120))),
+          equals(ShaderFrameBudget.limit(const Duration(milliseconds: 120))),
         );
 
         watchdog.setActiveCustomShaders(const <String>[], source: 'host');
@@ -613,33 +613,61 @@ void main() {
       watchdog.setActiveCustomShaders(
         const <String>['dual_fx'],
         source: 'host',
-        frameBudgets: const <String, ShaderFrameBudget>{
-          'dual_fx': ShaderFrameBudget.limit(Duration(milliseconds: 200)),
+        frameBudgets: <String, ShaderFrameBudget>{
+          'dual_fx': ShaderFrameBudget.limit(const Duration(milliseconds: 200)),
         },
       );
       watchdog.setActiveCustomShaders(
         const <String>['dual_fx'],
         source: 'preview',
-        frameBudgets: const <String, ShaderFrameBudget>{
-          'dual_fx': ShaderFrameBudget.limit(Duration(milliseconds: 66)),
+        frameBudgets: <String, ShaderFrameBudget>{
+          'dual_fx': ShaderFrameBudget.limit(const Duration(milliseconds: 66)),
         },
       );
       expect(
         watchdog.slowFrameThresholdFor('dual_fx'),
         equals(const Duration(milliseconds: 66)),
       );
+
+      // Reverse order (66ms first, then 200ms) also keeps 66ms.
+      watchdog.setActiveCustomShaders(
+        const <String>['dual_rev'],
+        source: 'host',
+        frameBudgets: <String, ShaderFrameBudget>{
+          'dual_rev': ShaderFrameBudget.limit(const Duration(milliseconds: 66)),
+        },
+      );
+      watchdog.setActiveCustomShaders(
+        const <String>['dual_rev'],
+        source: 'preview',
+        frameBudgets: <String, ShaderFrameBudget>{
+          'dual_rev': ShaderFrameBudget.limit(
+            const Duration(milliseconds: 200),
+          ),
+        },
+      );
+      expect(
+        watchdog.slowFrameThresholdFor('dual_rev'),
+        equals(const Duration(milliseconds: 66)),
+      );
     });
 
-    test('changing an active shader budget resets its slow-frame streak while unchanged re-sync preserves it', () {
+    test('changing an active shader budget resets its slow-frame streak while unchanged effective threshold preserves it', () {
       final watchdog = GpuFrameWatchdog(
         slowFrameThreshold: const Duration(milliseconds: 33),
         consecutiveSlowFrameLimit: 3,
       );
       addTearDown(watchdog.dispose);
 
-      watchdog.setActiveCustomShaders(const <String>[
-        'host:heavy.glsl',
-      ], source: 'host');
+      watchdog.setActiveCustomShaders(
+        const <String>['host:heavy.glsl'],
+        source: 'host',
+        frameBudgets: <String, ShaderFrameBudget>{
+          'host:heavy.glsl': ShaderFrameBudget.limit(
+            const Duration(milliseconds: 33),
+          ),
+        },
+      );
       watchdog.recordShaderFrameDuration(
         'host:heavy.glsl',
         const Duration(milliseconds: 50),
@@ -650,19 +678,26 @@ void main() {
       );
       expect(watchdog.consecutiveSlowFramesFor('host:heavy.glsl'), 2);
 
-      // Re-sync with unchanged budget preserves the streak.
+      // Registering a colliding source with default 33ms keeps effective
+      // threshold at 33ms and preserves the in-progress streak.
       watchdog.setActiveCustomShaders(const <String>[
         'host:heavy.glsl',
-      ], source: 'host');
+      ], source: 'cli');
+      expect(
+        watchdog.slowFrameThresholdFor('host:heavy.glsl'),
+        const Duration(milliseconds: 33),
+      );
+      expect(watchdog.consecutiveSlowFramesFor('host:heavy.glsl'), 2);
+      watchdog.setActiveCustomShaders(const <String>[], source: 'cli');
       expect(watchdog.consecutiveSlowFramesFor('host:heavy.glsl'), 2);
 
       // Raising the budget clears the stale streak under the old threshold.
       watchdog.setActiveCustomShaders(
         const <String>['host:heavy.glsl'],
         source: 'host',
-        frameBudgets: const <String, ShaderFrameBudget>{
+        frameBudgets: <String, ShaderFrameBudget>{
           'host:heavy.glsl': ShaderFrameBudget.limit(
-            Duration(milliseconds: 100),
+            const Duration(milliseconds: 100),
           ),
         },
       );
@@ -708,30 +743,75 @@ void main() {
       expect(watchdog.isQuarantined('host:unlimited.glsl'), isFalse);
     });
 
-    test('rejects out-of-range limit thresholds at the watchdog boundary', () {
-      final watchdog = GpuFrameWatchdog();
-      addTearDown(watchdog.dispose);
+    testWidgets(
+      'completeCommandSubmission discounts fast raster against custom budget',
+      (tester) async {
+        final watchdog = GpuFrameWatchdog(
+          slowFrameThreshold: const Duration(milliseconds: 33),
+          consecutiveSlowFrameLimit: 2,
+        );
+        addTearDown(watchdog.dispose);
+        watchdog.attachFrameTimingsCallback();
+        watchdog.setActiveCustomShaders(
+          const <String>['host:budget100.glsl', 'host:default33.glsl'],
+          source: 'host',
+          frameBudgets: <String, ShaderFrameBudget>{
+            'host:budget100.glsl': ShaderFrameBudget.limit(
+              const Duration(milliseconds: 100),
+            ),
+          },
+        );
+        watchdog.handleFrameTimings(<FrameTiming>[
+          FrameTiming(
+            vsyncStart: 0,
+            buildStart: 0,
+            buildFinish: 1000,
+            rasterStart: 1000,
+            rasterFinish: 51000,
+            rasterFinishWallTime: 51000,
+          ),
+        ]);
+        for (var i = 0; i < 2; i++) {
+          final token = watchdog.beginCommandSubmission(const <String>[
+            'host:budget100.glsl',
+            'host:default33.glsl',
+          ]);
+          watchdog.completeCommandSubmission(
+            token,
+            success: true,
+            gpuDuration: const Duration(milliseconds: 120),
+          );
+        }
+        expect(watchdog.isQuarantined('host:default33.glsl'), isTrue);
+        expect(watchdog.isQuarantined('host:budget100.glsl'), isFalse);
+      },
+    );
 
+    test('ShaderFrameBudget.limit rejects out-of-range thresholds and normalizes fractional ms at construction', () {
       for (final invalid in const <Duration>[
         Duration.zero,
         Duration(microseconds: 500),
+        Duration(milliseconds: 2000, microseconds: 1),
         Duration(milliseconds: 2001),
       ]) {
-        expect(
-          () => watchdog.setActiveCustomShaders(
-            const <String>['host:bad.glsl'],
-            source: 'host',
-            frameBudgets: <String, ShaderFrameBudget>{
-              'host:bad.glsl': ShaderFrameBudget.limit(invalid),
-            },
-          ),
-          throwsRangeError,
-        );
+        expect(() => ShaderFrameBudget.limit(invalid), throwsRangeError);
       }
+
+      final fractional = ShaderFrameBudget.limit(
+        const Duration(milliseconds: 100, microseconds: 500),
+      );
+      expect(
+        fractional,
+        equals(ShaderFrameBudget.limit(const Duration(milliseconds: 100))),
+      );
+      expect(
+        ShaderFrameBudget.tryParseWireValue(fractional.wireValue),
+        equals(fractional),
+      );
     });
 
     testWidgets(
-      'TerminalShaderHost enforces honorSourceFrameBudget fail-closed default and explicit spec precedence',
+      'TerminalShaderHost enforces fail-closed defaults, explicit precedence, and strictest-wins on colliding pass IDs',
       (tester) async {
         const budgetGlsl = '''
 // @fterm-stage: bg
@@ -769,6 +849,48 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
               honorSourceFrameBudget: true,
               frameBudget: const ShaderFrameBudget.unlimited(),
             ),
+            ShaderPassSpec(
+              id: 'shared:fail_closed_first',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: budgetGlsl,
+            ),
+            ShaderPassSpec(
+              id: 'shared:relaxed_first',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: budgetGlsl,
+              honorSourceFrameBudget: true,
+              frameBudget: const ShaderFrameBudget.unlimited(),
+            ),
+            ShaderPassSpec(
+              id: 'shared:limits',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: budgetGlsl,
+              frameBudget: ShaderFrameBudget.limit(
+                const Duration(milliseconds: 66),
+              ),
+            ),
+          ],
+          foregroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'shared:fail_closed_first',
+              stage: TerminalShaderStage.foreground,
+              inlineGlsl: budgetGlsl,
+              honorSourceFrameBudget: true,
+              frameBudget: const ShaderFrameBudget.unlimited(),
+            ),
+            ShaderPassSpec(
+              id: 'shared:relaxed_first',
+              stage: TerminalShaderStage.foreground,
+              inlineGlsl: budgetGlsl,
+            ),
+            ShaderPassSpec(
+              id: 'shared:limits',
+              stage: TerminalShaderStage.foreground,
+              inlineGlsl: budgetGlsl,
+              frameBudget: ShaderFrameBudget.limit(
+                const Duration(milliseconds: 250),
+              ),
+            ),
           ],
         );
         await controller.syncConfig(config);
@@ -796,84 +918,62 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           equals(const Duration(milliseconds: 150)),
         );
         expect(watchdog.slowFrameThresholdFor('bg:user_override.glsl'), isNull);
+        // Colliding host passes must keep the strictest budget (33ms / 66ms).
+        expect(
+          watchdog.slowFrameThresholdFor('shared:fail_closed_first'),
+          equals(GpuFrameWatchdog.defaultSlowFrameThreshold),
+        );
+        expect(
+          watchdog.slowFrameThresholdFor('shared:relaxed_first'),
+          equals(GpuFrameWatchdog.defaultSlowFrameThreshold),
+        );
+        expect(
+          watchdog.slowFrameThresholdFor('shared:limits'),
+          equals(const Duration(milliseconds: 66)),
+        );
       },
     );
 
-    test(
-      'ShaderFrameBudget parses wire values and formats labels consistently',
-      () {
-        final limitA = ShaderFrameBudget.tryParseWireValue('100ms')!;
-        final limitB = const ShaderFrameBudget.limit(
-          Duration(milliseconds: 100),
-        );
-        final unlimitedA = ShaderFrameBudget.tryParseWireValue('OFF')!;
-        const unlimitedB = ShaderFrameBudget.unlimited();
+    test('ShaderFrameBudget and ShaderPassSpec equality, copyWith, and wire codecs behave consistently', () {
+      final limitA = ShaderFrameBudget.tryParseWireValue('100ms')!;
+      final limitB = ShaderFrameBudget.limit(const Duration(milliseconds: 100));
+      final unlimitedA = ShaderFrameBudget.tryParseWireValue('OFF')!;
+      const unlimitedB = ShaderFrameBudget.unlimited();
 
-        expect(limitA, equals(limitB));
-        expect(limitA.hashCode, equals(limitB.hashCode));
-        expect(limitA.wireValue, '100ms');
-        expect(limitA.displayLabel, '100ms');
-        expect(limitA.toString(), 'ShaderFrameBudget.limit(100ms)');
+      expect(limitA, equals(limitB));
+      expect(limitA.hashCode, equals(limitB.hashCode));
+      expect(limitA.wireValue, '100ms');
+      expect(limitA.displayLabel, '100ms');
+      expect(limitA.toString(), 'ShaderFrameBudget.limit(100ms)');
 
-        expect(unlimitedA, equals(unlimitedB));
-        expect(unlimitedA.hashCode, equals(unlimitedB.hashCode));
-        expect(unlimitedA.wireValue, 'unlimited');
-        expect(unlimitedA.displayLabel, 'Off');
-        expect(unlimitedA.toString(), 'ShaderFrameBudget.unlimited()');
+      expect(unlimitedA, equals(unlimitedB));
+      expect(unlimitedA.hashCode, equals(unlimitedB.hashCode));
+      expect(unlimitedA.wireValue, 'unlimited');
+      expect(unlimitedA.displayLabel, 'Off');
+      expect(unlimitedA.toString(), 'ShaderFrameBudget.unlimited()');
 
-        expect(ShaderFrameBudget.tryParseWireValue(null), isNull);
-        expect(ShaderFrameBudget.tryParseWireValue(''), isNull);
-        expect(ShaderFrameBudget.tryParseWireValue('0ms'), isNull);
-        expect(ShaderFrameBudget.tryParseWireValue('2001ms'), isNull);
-        expect(ShaderFrameBudget.tryParseWireValue('bogus'), isNull);
+      expect(ShaderFrameBudget.tryParseWireValue(null), isNull);
+      expect(ShaderFrameBudget.tryParseWireValue(''), isNull);
+      expect(ShaderFrameBudget.tryParseWireValue('0ms'), isNull);
+      expect(ShaderFrameBudget.tryParseWireValue('2001ms'), isNull);
+      expect(ShaderFrameBudget.tryParseWireValue('bogus'), isNull);
 
-        // ShaderFrameBudget.normalize validates microsecond bounds directly.
-        expect(ShaderFrameBudget.normalize(null), isNull);
-        expect(
-          ShaderFrameBudget.normalize(const ShaderFrameBudget.unlimited()),
-          const ShaderFrameBudget.unlimited(),
-        );
-        expect(
-          ShaderFrameBudget.normalize(
-            const ShaderFrameBudget.limit(
-              Duration(milliseconds: 100, microseconds: 400),
-            ),
-          ),
-          const ShaderFrameBudget.limit(Duration(milliseconds: 100)),
-        );
-        expect(
-          ShaderFrameBudget.normalize(
-            const ShaderFrameBudget.limit(Duration(microseconds: 500)),
-          ),
-          isNull,
-        );
-        expect(
-          ShaderFrameBudget.normalize(
-            const ShaderFrameBudget.limit(
-              Duration(milliseconds: 2000, microseconds: 500),
-            ),
-          ),
-          isNull,
-        );
+      // ShaderPassSpec.copyWith(clearFrameBudget: true) and == / hashCode.
+      final baseSpec = ShaderPassSpec(
+        id: 'fg:test.glsl',
+        stage: TerminalShaderStage.foreground,
+        frameBudget: limitB,
+        honorSourceFrameBudget: true,
+      );
+      final cleared = baseSpec.copyWith(clearFrameBudget: true);
+      expect(cleared.frameBudget, isNull);
+      expect(cleared.honorSourceFrameBudget, isTrue);
+      expect(cleared, isNot(equals(baseSpec)));
 
-        // ShaderPassSpec rejects out-of-range frameBudget at construction.
-        for (final invalid in const <Duration>[
-          Duration.zero,
-          Duration(microseconds: 500),
-          Duration(milliseconds: 2000, microseconds: 1),
-          Duration(milliseconds: 2001),
-        ]) {
-          expect(
-            () => ShaderPassSpec(
-              id: 'host:invalid.glsl',
-              stage: TerminalShaderStage.foreground,
-              frameBudget: ShaderFrameBudget.limit(invalid),
-            ),
-            throwsRangeError,
-          );
-        }
-      },
-    );
+      final failClosed = baseSpec.copyWith(honorSourceFrameBudget: false);
+      expect(failClosed, isNot(equals(baseSpec)));
+      expect(failClosed.hashCode, isNot(equals(baseSpec.hashCode)));
+    });
   });
 }
 

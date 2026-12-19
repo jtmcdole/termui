@@ -10,6 +10,7 @@ import 'package:fterm/src/commands/settings_descriptors.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_editor/shader_editor_controller.dart';
+import 'package:fterm/src/shader_editor/shader_editor_pane.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/settings/settings_primitives.dart';
@@ -46,7 +47,7 @@ final class _FakeShaderProfileStore implements ShaderProfileStore {
       StreamController<ShaderDirectoryChange>.broadcast();
 
   @override
-  Future<List<String>> listShaderFiles() async => shaders.keys.toList()..sort();
+  Future<List<String>> listShaderFiles() async => [...shaders.keys]..sort();
 
   @override
   Future<String> loadShaderSource(String pathOrKey) async {
@@ -297,11 +298,11 @@ void main() {
       expect(defaultMap.containsKey('shaderFrameBudgets'), isFalse);
 
       final configured = defaults.copyWith(
-        shaderFrameBudgets: const <String, ShaderFrameBudget>{
+        shaderFrameBudgets: <String, ShaderFrameBudget>{
           '/shaders/heavy.glsl': ShaderFrameBudget.limit(
-            Duration(milliseconds: 100),
+            const Duration(milliseconds: 100),
           ),
-          '  /shaders/raymarch.glsl  ': ShaderFrameBudget.unlimited(),
+          '  /shaders/raymarch.glsl  ': const ShaderFrameBudget.unlimited(),
         },
       );
       final encoded = configured.toJsonString();
@@ -316,7 +317,7 @@ void main() {
       expect(roundTripped.hashCode, equals(configured.hashCode));
       expect(
         roundTripped.shaderFrameBudgets['/shaders/heavy.glsl'],
-        const ShaderFrameBudget.limit(Duration(milliseconds: 100)),
+        ShaderFrameBudget.limit(const Duration(milliseconds: 100)),
       );
       expect(
         roundTripped.shaderFrameBudgets['/shaders/raymarch.glsl'],
@@ -339,8 +340,8 @@ void main() {
       });
       final decoded = FtermPreferences.fromJsonString(rawJson);
       expect(decoded.shaderFrameBudgets, <String, ShaderFrameBudget>{
-        '/shaders/ok.glsl': const ShaderFrameBudget.limit(
-          Duration(milliseconds: 150),
+        '/shaders/ok.glsl': ShaderFrameBudget.limit(
+          const Duration(milliseconds: 150),
         ),
         '/shaders/off.glsl': const ShaderFrameBudget.unlimited(),
       });
@@ -348,21 +349,21 @@ void main() {
 
     test('equality and hashCode are order-independent on budget keys', () {
       final a = const FtermPreferences().copyWith(
-        shaderFrameBudgets: const <String, ShaderFrameBudget>{
-          '/a.glsl': ShaderFrameBudget.limit(Duration(milliseconds: 66)),
-          '/b.glsl': ShaderFrameBudget.unlimited(),
+        shaderFrameBudgets: <String, ShaderFrameBudget>{
+          '/a.glsl': ShaderFrameBudget.limit(const Duration(milliseconds: 66)),
+          '/b.glsl': const ShaderFrameBudget.unlimited(),
         },
       );
       final b = const FtermPreferences().copyWith(
-        shaderFrameBudgets: const <String, ShaderFrameBudget>{
-          '/b.glsl': ShaderFrameBudget.unlimited(),
-          '/a.glsl': ShaderFrameBudget.limit(Duration(milliseconds: 66)),
+        shaderFrameBudgets: <String, ShaderFrameBudget>{
+          '/b.glsl': const ShaderFrameBudget.unlimited(),
+          '/a.glsl': ShaderFrameBudget.limit(const Duration(milliseconds: 66)),
         },
       );
       final c = a.copyWith(
-        shaderFrameBudgets: const <String, ShaderFrameBudget>{
-          '/a.glsl': ShaderFrameBudget.limit(Duration(milliseconds: 100)),
-          '/b.glsl': ShaderFrameBudget.unlimited(),
+        shaderFrameBudgets: <String, ShaderFrameBudget>{
+          '/a.glsl': ShaderFrameBudget.limit(const Duration(milliseconds: 100)),
+          '/b.glsl': const ShaderFrameBudget.unlimited(),
         },
       );
       expect(a, equals(b));
@@ -394,22 +395,22 @@ void main() {
 
       env.workspace.setShaderFrameBudget(
         '/shaders/heavy.glsl',
-        const ShaderFrameBudget.limit(Duration(milliseconds: 100)),
+        ShaderFrameBudget.limit(const Duration(milliseconds: 100)),
       );
       expect(
         env.workspace.shaderFrameBudgetFor('/shaders/heavy.glsl'),
-        const ShaderFrameBudget.limit(Duration(milliseconds: 100)),
+        ShaderFrameBudget.limit(const Duration(milliseconds: 100)),
       );
       expect(
         env.workspace.activeShaderConfig.foregroundPasses[1].frameBudget,
-        const ShaderFrameBudget.limit(Duration(milliseconds: 100)),
+        ShaderFrameBudget.limit(const Duration(milliseconds: 100)),
       );
 
       env.workspace.flushPendingSettings();
       final persisted = loadStoredPreferences(env.storage);
       expect(
         persisted.shaderFrameBudgets['/shaders/heavy.glsl'],
-        const ShaderFrameBudget.limit(Duration(milliseconds: 100)),
+        ShaderFrameBudget.limit(const Duration(milliseconds: 100)),
       );
 
       // Clearing restores null override while preserving honorSourceFrameBudget.
@@ -429,7 +430,7 @@ void main() {
       );
     });
 
-    test('ignores built-in presets and out-of-range limits', () {
+    test('ignores built-in presets and blank keys', () {
       final env = _buildWorkspace();
       addTearDown(env.workspace.dispose);
 
@@ -438,18 +439,8 @@ void main() {
         const ShaderFrameBudget.unlimited(),
       );
       env.workspace.setShaderFrameBudget(
-        '/shaders/heavy.glsl',
-        const ShaderFrameBudget.limit(Duration.zero),
-      );
-      env.workspace.setShaderFrameBudget(
-        '/shaders/heavy.glsl',
-        const ShaderFrameBudget.limit(Duration(seconds: 5)),
-      );
-      env.workspace.setShaderFrameBudget(
-        '/shaders/heavy.glsl',
-        const ShaderFrameBudget.limit(
-          Duration(milliseconds: 2000, microseconds: 500),
-        ),
+        '   ',
+        const ShaderFrameBudget.unlimited(),
       );
       expect(env.workspace.shaderFrameBudgets, isEmpty);
     });
@@ -500,18 +491,34 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       },
     );
 
-    test('ShaderEditorController preview pass honors source directive', () {
+    test('ShaderEditorController and ShaderEditorPane preview honor source directive and Settings override', () {
       final editor = ShaderEditorController(
         shaderName: 'draft.glsl',
+        sourcePath: '/shaders/heavy.glsl',
         initialSource: _directiveCustomGlsl,
       );
-      addTearDown(editor.dispose);
+      final pane = ShaderEditorPane(paneId: 'editor-1', controller: editor);
+      addTearDown(pane.dispose);
 
       editor.setPreviewMode(ShaderEditorPreviewMode.foreground);
       final spec = editor.buildPreviewPassSpec('editor-preview');
       expect(spec, isNotNull);
       expect(spec!.honorSourceFrameBudget, isTrue);
       expect(spec.frameBudget, isNull);
+
+      final overriddenConfig = pane.resolvePreviewShaderConfig(
+        TerminalShaderConfig.empty,
+        draftFrameBudget: const ShaderFrameBudget.unlimited(),
+      );
+      expect(overriddenConfig.foregroundPasses, hasLength(1));
+      expect(
+        overriddenConfig.foregroundPasses.single.frameBudget,
+        const ShaderFrameBudget.unlimited(),
+      );
+      expect(
+        overriddenConfig.foregroundPasses.single.honorSourceFrameBudget,
+        isTrue,
+      );
     });
   });
 
@@ -586,6 +593,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         await tester.tap(dropdownFinder);
         await tester.pumpAndSettle();
 
+        // Directive-bearing shaders include 33ms so users can tighten back.
+        expect(find.text('33ms (30 FPS)'), findsOneWidget);
+
         await tester.tap(find.text('Unlimited (e-stop off)').last);
         await tester.pumpAndSettle();
 
@@ -617,9 +627,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       final env = _buildWorkspace(
         initialPreferences: const FtermPreferences().copyWith(
           foregroundShaderPaths: const <String>['/shaders/custom.glsl'],
-          shaderFrameBudgets: const <String, ShaderFrameBudget>{
+          shaderFrameBudgets: <String, ShaderFrameBudget>{
             '/shaders/custom.glsl': ShaderFrameBudget.limit(
-              Duration(milliseconds: 150),
+              const Duration(milliseconds: 150),
             ),
           },
         ),
@@ -681,7 +691,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     );
 
     testWidgets(
-      'surfaces custom shaders from tab auto-shader rules in Settings UI',
+      'surfaces custom shaders from tab auto-shader rules, pinned tabs, and background chains and disambiguates duplicate basenames',
       (tester) async {
         final env = _buildWorkspace(
           initialPreferences: const FtermPreferences().copyWith(
@@ -690,7 +700,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
                 TabAutoShaderRule(
                   pattern: 'prod-*',
                   spec: TabShaderSpec(
-                    foregroundChain: const <String>['/shaders/rule_heavy.glsl'],
+                    foregroundChain: const <String>['/dir_b/dup.glsl'],
                   ),
                 ),
               ],
@@ -698,6 +708,18 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           ),
         );
         addTearDown(env.workspace.dispose);
+        env.store.shaders['/dir_a/dup.glsl'] = _simpleCustomGlsl;
+        env.store.shaders['/dir_c/pinned_bg.glsl'] = _simpleCustomGlsl;
+
+        await env.workspace.setBackgroundShaderChain(const <String>[
+          '/dir_a/dup.glsl',
+        ]);
+        await env.workspace.openLocalShellTab();
+        env.workspace.setTabShader(
+          spec: TabShaderSpec(
+            backgroundChain: const <String>['/dir_c/pinned_bg.glsl'],
+          ),
+        );
 
         await pumpSection(tester, env.workspace);
 
@@ -708,7 +730,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         expect(
           find.descendant(
             of: sectionFinder,
-            matching: find.text('rule_heavy.glsl'),
+            matching: find.text('dir_a/dup.glsl'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: sectionFinder,
+            matching: find.text('dir_b/dup.glsl'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: sectionFinder,
+            matching: find.text('pinned_bg.glsl'),
           ),
           findsOneWidget,
         );

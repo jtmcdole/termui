@@ -518,14 +518,39 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
 
   Map<String, ShaderFrameBudget> _collectActiveCustomHostFrameBudgets(
     TerminalShaderController ctrl,
-  ) => <String, ShaderFrameBudget>{
-    for (final spec in [
-      ...widget.config.backgroundPasses,
-      ...widget.config.foregroundPasses,
-    ])
-      if (_isCompiledCustomHostPass(ctrl, spec))
-        spec.id: ?_resolveHostPassFrameBudget(ctrl, spec),
-  };
+  ) {
+    final defaultThreshold =
+        widget.watchdog?.slowFrameThreshold ??
+        GpuFrameWatchdog.defaultSlowFrameThreshold;
+    final seen = <String>{};
+    final budgets = <String, ShaderFrameBudget>{};
+    void visit(ShaderPassSpec spec) {
+      if (!_isCompiledCustomHostPass(ctrl, spec)) return;
+      final candidate = _resolveHostPassFrameBudget(ctrl, spec);
+      if (seen.add(spec.id)) {
+        if (candidate != null) budgets[spec.id] = candidate;
+        return;
+      }
+      final strictest = ShaderFrameBudget.stricter(
+        budgets[spec.id],
+        candidate,
+        defaultThreshold: defaultThreshold,
+      );
+      if (strictest == null) {
+        budgets.remove(spec.id);
+      } else {
+        budgets[spec.id] = strictest;
+      }
+    }
+
+    for (final spec in widget.config.backgroundPasses) {
+      visit(spec);
+    }
+    for (final spec in widget.config.foregroundPasses) {
+      visit(spec);
+    }
+    return budgets;
+  }
 
   ShaderFrameBudget? _resolveHostPassFrameBudget(
     TerminalShaderController ctrl,
