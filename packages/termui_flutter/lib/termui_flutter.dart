@@ -97,7 +97,13 @@ export 'src/rendering/gpu_atlas_batch.dart'
         kittyGpuCacheMaxBytes,
         kittyGpuCacheMaxImages;
 export 'src/rendering/gpu_frame_watchdog.dart'
-    show BuiltinShaderPredicate, GpuFrameWatchdog, ShaderQuarantinedCallback;
+    show
+        BuiltinShaderPredicate,
+        GpuFrameWatchdog,
+        ShaderFrameBudget,
+        ShaderFrameBudgetLimit,
+        ShaderFrameBudgetUnlimited,
+        ShaderQuarantinedCallback;
 export 'src/rendering/perf_trace.dart'
     show PerfPhaseStats, PerfTraceSummary, ShaderPerfTrace;
 export 'src/rendering/painter.dart'

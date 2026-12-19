@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 
 import 'package:termui/ui/shader_animation_mode.dart';
 
+import 'gpu_frame_watchdog.dart';
+
 export 'package:termui/ui/shader_animation_mode.dart' show ShaderAnimationMode;
 
 /// Pipeline stage where a terminal fragment shader pass executes.
@@ -137,6 +139,17 @@ final class ShaderPassSpec {
   /// (4..7).
   final Float32List params;
 
+  /// Optional explicit per-pass slow-frame watchdog override taking precedence
+  /// over any inline `// @fterm-frame-budget:` comment directive.
+  final ShaderFrameBudget? frameBudget;
+
+  /// Whether [TerminalShaderHost] may honor an inline `// @fterm-frame-budget:`
+  /// directive parsed from this pass's GLSL source.
+  ///
+  /// Defaults to `false` (fail-closed) so untrusted CLI shaders cannot relax
+  /// their own watchdog threshold; user-configured and editor passes opt in.
+  final bool honorSourceFrameBudget;
+
   /// Creates a shader pass specification with normalized 8-float [params].
   ShaderPassSpec({
     required this.id,
@@ -146,6 +159,8 @@ final class ShaderPassSpec {
     this.inlineGlsl,
     this.usesPrevFrame = false,
     Float32List? params,
+    this.frameBudget,
+    this.honorSourceFrameBudget = false,
   }) : params = _normalizeFloatList(params, paramCount);
 
   /// Returns a copy of this specification with specified fields replaced.
@@ -157,6 +172,9 @@ final class ShaderPassSpec {
     String? inlineGlsl,
     bool? usesPrevFrame,
     Float32List? params,
+    ShaderFrameBudget? frameBudget,
+    bool clearFrameBudget = false,
+    bool? honorSourceFrameBudget,
   }) => ShaderPassSpec(
     id: id ?? this.id,
     stage: stage ?? this.stage,
@@ -165,6 +183,9 @@ final class ShaderPassSpec {
     inlineGlsl: inlineGlsl ?? this.inlineGlsl,
     usesPrevFrame: usesPrevFrame ?? this.usesPrevFrame,
     params: params ?? this.params,
+    frameBudget: clearFrameBudget ? null : (frameBudget ?? this.frameBudget),
+    honorSourceFrameBudget:
+        honorSourceFrameBudget ?? this.honorSourceFrameBudget,
   );
 
   @override
@@ -177,6 +198,8 @@ final class ShaderPassSpec {
           other.customSourcePath == customSourcePath &&
           other.inlineGlsl == inlineGlsl &&
           other.usesPrevFrame == usesPrevFrame &&
+          other.frameBudget == frameBudget &&
+          other.honorSourceFrameBudget == honorSourceFrameBudget &&
           _floatListEquals(other.params, params);
 
   @override
@@ -187,6 +210,8 @@ final class ShaderPassSpec {
     customSourcePath,
     inlineGlsl,
     usesPrevFrame,
+    frameBudget,
+    honorSourceFrameBudget,
     Object.hashAll(params),
   );
 }

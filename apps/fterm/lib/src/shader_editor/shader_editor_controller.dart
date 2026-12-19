@@ -315,6 +315,7 @@ final class ShaderEditorController extends ChangeNotifier {
           : TerminalShaderStage.background,
       inlineGlsl: source,
       usesPrevFrame: _lastAnalysis?.usesPrevFrame ?? false,
+      honorSourceFrameBudget: true,
     );
   }
 

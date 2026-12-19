@@ -26,6 +26,7 @@ import 'package:termui_flutter/termui_flutter.dart'
         ShaderBackendKind,
         ShaderCompileException,
         ShaderDiagnostic,
+        ShaderFrameBudget,
         ShaderPassSpec,
         ShaderStageHint,
         ShadertoyGlslAnalysis,
@@ -4815,6 +4816,49 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     return null;
   }
 
+  /// Per-custom-shader GPU watchdog frame budget overrides persisted in
+  /// preferences.
+  Map<String, ShaderFrameBudget> get shaderFrameBudgets =>
+      _preferences.shaderFrameBudgets;
+
+  /// Returns the explicit Settings frame budget override for custom shader
+  /// [shaderEntry], or `null` when the shader uses its source directive or the
+  /// default 33ms watchdog limit.
+  ShaderFrameBudget? shaderFrameBudgetFor(String shaderEntry) {
+    final key = shaderEntry.trim();
+    return key.isEmpty ? null : _preferences.shaderFrameBudgets[key];
+  }
+
+  /// Sets or clears (`budget == null`) the persisted GPU watchdog frame budget
+  /// override for custom shader [shaderEntry].
+  ///
+  /// Built-in presets and out-of-range limits are ignored so custom overrides
+  /// remain bounded to [ShaderFrameBudget.minLimit]..[ShaderFrameBudget.maxLimit]
+  /// or [ShaderFrameBudget.unlimited].
+  void setShaderFrameBudget(String shaderEntry, ShaderFrameBudget? budget) {
+    if (_disposed) return;
+    final key = shaderEntry.trim();
+    if (key.isEmpty ||
+        TerminalShaderPreset.fromWireName(key) != TerminalShaderPreset.none) {
+      return;
+    }
+    final normalized = budget == null
+        ? null
+        : ShaderFrameBudget.tryParseWireValue(budget.wireValue);
+    if (budget != null && normalized == null) return;
+    if (_preferences.shaderFrameBudgets[key] == normalized) return;
+    final next = <String, ShaderFrameBudget>{
+      for (final MapEntry(key: existingKey, value: existingBudget)
+          in _preferences.shaderFrameBudgets.entries)
+        if (existingKey != key) existingKey: existingBudget,
+      key: ?normalized,
+    };
+    _preferences = _preferences.copyWith(shaderFrameBudgets: next);
+    _rebuildActiveShaderConfig();
+    _settingsSaver.savePreferences(_preferences);
+    _notifyChromeChanged();
+  }
+
   /// Updates float parameter [index] (`0..7`) for shader pass [passId] and
   /// persists it inside [FtermPreferences.customShaderProfileJson].
   void setShaderParam(String passId, int index, double value) {
@@ -5311,6 +5355,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             stage: stage,
             customSourcePath: entry,
             params: shaderParamsFor(passId),
+            frameBudget: shaderFrameBudgetFor(entry),
+            honorSourceFrameBudget: true,
           ),
         );
       }

@@ -488,8 +488,13 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     }
     final ctrl = widget.controller!;
     final activeIds = _collectActiveCustomHostPassIds(ctrl);
-    watchdog.setActiveCustomShaders(activeIds, source: 'host');
-    final activeSet = activeIds.toSet();
+    final frameBudgets = _collectActiveCustomHostFrameBudgets(ctrl);
+    watchdog.setActiveCustomShaders(
+      activeIds,
+      source: 'host',
+      frameBudgets: frameBudgets,
+    );
+    final activeSet = {...activeIds};
     _lastWatchdogPassGenerations.removeWhere(
       (id, _) => !activeSet.contains(id),
     );
@@ -510,6 +515,26 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
         for (final spec in widget.config.foregroundPasses)
           if (_isCompiledCustomHostPass(ctrl, spec)) spec.id,
       ];
+
+  Map<String, ShaderFrameBudget> _collectActiveCustomHostFrameBudgets(
+    TerminalShaderController ctrl,
+  ) => <String, ShaderFrameBudget>{
+    for (final spec in [
+      ...widget.config.backgroundPasses,
+      ...widget.config.foregroundPasses,
+    ])
+      if (_isCompiledCustomHostPass(ctrl, spec))
+        spec.id: ?_resolveHostPassFrameBudget(ctrl, spec),
+  };
+
+  ShaderFrameBudget? _resolveHostPassFrameBudget(
+    TerminalShaderController ctrl,
+    ShaderPassSpec spec,
+  ) =>
+      spec.frameBudget ??
+      (spec.honorSourceFrameBudget
+          ? ctrl.analysisForPass(spec.id)?.frameBudget
+          : null);
 
   @override
   void initState() {

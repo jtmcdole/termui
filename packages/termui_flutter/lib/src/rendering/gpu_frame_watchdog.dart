@@ -15,6 +15,113 @@ typedef ShaderQuarantinedCallback = void Function(
 /// that must never be quarantined as a custom CLI shader.
 typedef BuiltinShaderPredicate = bool Function(String shaderId);
 
+/// Per-shader slow-frame watchdog budget overriding
+/// [GpuFrameWatchdog.slowFrameThreshold] for a specific custom shader.
+///
+/// Only slow-frame quarantine is relaxed by this budget; hard GPU command
+/// failures, completion timeouts ([GpuFrameWatchdog.completionTimeout]), and
+/// WebGL context loss remain active even for [ShaderFrameBudget.unlimited].
+sealed class ShaderFrameBudget {
+  /// Minimum accepted custom millisecond limit (`1 ms`).
+  static const Duration minLimit = Duration(milliseconds: 1);
+
+  /// Maximum accepted custom millisecond limit (`2000 ms`), aligned with
+  /// [GpuFrameWatchdog.defaultCompletionTimeout].
+  static const Duration maxLimit = GpuFrameWatchdog.defaultCompletionTimeout;
+
+  static final RegExp _msPattern = RegExp(
+    r'^(\d+)\s*ms$',
+    caseSensitive: false,
+  );
+
+  /// Creates a [ShaderFrameBudget].
+  const ShaderFrameBudget();
+
+  /// Overrides the per-frame slow-frame quarantine threshold to [threshold].
+  const factory ShaderFrameBudget.limit(Duration threshold) =
+      ShaderFrameBudgetLimit;
+
+  /// Disables sustained slow-frame quarantine for this shader while keeping
+  /// hard GPU command failures, completion timeouts, and context-loss guards
+  /// active.
+  const factory ShaderFrameBudget.unlimited() = ShaderFrameBudgetUnlimited;
+
+  /// Canonical JSON and directive wire value (`'100ms'` or `'unlimited'`).
+  String get wireValue;
+
+  /// Compact human-readable label for settings UIs (e.g. `'100ms'` or `'Off'`).
+  String get displayLabel;
+
+  /// Parses a persisted wire value or directive token (`'100ms'`, `'off'`,
+  /// `'unlimited'`, `'none'`), returning `null` if invalid or out of range
+  /// (`1ms..2000ms`).
+  static ShaderFrameBudget? tryParseWireValue(Object? raw) {
+    if (raw is! String) return null;
+    final token = raw.trim().toLowerCase();
+    if (token.isEmpty) return null;
+    if (token == 'unlimited' || token == 'off' || token == 'none') {
+      return const ShaderFrameBudget.unlimited();
+    }
+    final match = _msPattern.firstMatch(token);
+    if (match == null) return null;
+    final ms = int.tryParse(match.group(1)!);
+    if (ms == null ||
+        ms < minLimit.inMilliseconds ||
+        ms > maxLimit.inMilliseconds) {
+      return null;
+    }
+    return ShaderFrameBudget.limit(Duration(milliseconds: ms));
+  }
+}
+
+/// Custom per-frame slow-frame quarantine threshold for a specific shader.
+final class ShaderFrameBudgetLimit extends ShaderFrameBudget {
+  /// Per-frame duration above which frames count toward slow-frame quarantine.
+  final Duration threshold;
+
+  /// Creates a custom slow-frame [threshold] override (must be positive).
+  const ShaderFrameBudgetLimit(this.threshold);
+
+  @override
+  String get wireValue => '${threshold.inMilliseconds}ms';
+
+  @override
+  String get displayLabel => '${threshold.inMilliseconds}ms';
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ShaderFrameBudgetLimit && other.threshold == threshold;
+
+  @override
+  int get hashCode => Object.hash(ShaderFrameBudgetLimit, threshold);
+
+  @override
+  String toString() => 'ShaderFrameBudget.limit($wireValue)';
+}
+
+/// Disables sustained slow-frame quarantine for a specific shader while
+/// preserving hard GPU failure, timeout, and context-loss guards.
+final class ShaderFrameBudgetUnlimited extends ShaderFrameBudget {
+  /// Creates an unlimited slow-frame budget override.
+  const ShaderFrameBudgetUnlimited();
+
+  @override
+  String get wireValue => 'unlimited';
+
+  @override
+  String get displayLabel => 'Off';
+
+  @override
+  bool operator ==(Object other) => other is ShaderFrameBudgetUnlimited;
+
+  @override
+  int get hashCode => (ShaderFrameBudgetUnlimited).hashCode;
+
+  @override
+  String toString() => 'ShaderFrameBudget.unlimited()';
+}
+
 /// Best-effort per-pane GPU frame watchdog protecting hosts from runaway or
 /// hanging untrusted custom CLI GLSL shaders.
 ///
@@ -88,7 +195,11 @@ final class GpuFrameWatchdog {
 
   final Map<String, Set<String>> _activeCustomShadersBySource =
       <String, Set<String>>{};
+  final Map<String, Map<String, ShaderFrameBudget>> _frameBudgetsBySource =
+      <String, Map<String, ShaderFrameBudget>>{};
   final Set<String> _activeCustomShaderIds = <String>{};
+  final Map<String, ShaderFrameBudget> _activeFrameBudgets =
+      <String, ShaderFrameBudget>{};
   final Set<String> _quarantinedShaderIds = <String>{};
   final Map<String, int> _consecutiveSlowFrames = <String, int>{};
   final Map<String, int> _warmupFramesRemaining = <String, int>{};
@@ -138,6 +249,21 @@ final class GpuFrameWatchdog {
   /// Returns the most recently recorded GPU duration for [shaderId], if any.
   Duration? lastFrameDurationFor(String shaderId) =>
       _lastFrameDurations[shaderId];
+
+  /// Returns the active per-shader [ShaderFrameBudget] override for [shaderId],
+  /// or `null` when [shaderId] uses the watchdog's default [slowFrameThreshold].
+  ShaderFrameBudget? frameBudgetFor(String shaderId) =>
+      _activeFrameBudgets[shaderId];
+
+  /// Returns the effective slow-frame threshold for [shaderId], or `null` when
+  /// sustained slow-frame quarantine is disabled via
+  /// [ShaderFrameBudget.unlimited].
+  Duration? slowFrameThresholdFor(String shaderId) =>
+      switch (_activeFrameBudgets[shaderId]) {
+        null => slowFrameThreshold,
+        ShaderFrameBudgetLimit(:final threshold) => threshold,
+        ShaderFrameBudgetUnlimited() => null,
+      };
 
   /// Returns the current consecutive slow-frame streak for [shaderId].
   int consecutiveSlowFramesFor(String shaderId) =>
@@ -220,7 +346,8 @@ final class GpuFrameWatchdog {
   }
 
   /// Updates the set of custom shader IDs actively executing on this pane for
-  /// [source] (defaulting to `'cli'`).
+  /// [source] (defaulting to `'cli'`), along with optional per-shader
+  /// [frameBudgets] overriding [slowFrameThreshold] for shaders in that source.
   ///
   /// Distinct sources (for example `'cli'` for `CliShaderRegistry` and `'host'`
   /// for `TerminalShaderHost`) are tracked independently and merged into
@@ -230,11 +357,14 @@ final class GpuFrameWatchdog {
   void setActiveCustomShaders(
     Iterable<String> customShaderIds, {
     String source = 'cli',
+    Map<String, ShaderFrameBudget> frameBudgets =
+        const <String, ShaderFrameBudget>{},
   }) {
     final normalizedSource = source.trim();
     if (normalizedSource.isEmpty) {
       throw ArgumentError.value(source, 'source', 'Must not be blank.');
     }
+    _validateFrameBudgets(frameBudgets);
     if (_disposed) return;
     final nextForSource = <String>{
       for (final id in customShaderIds)
@@ -242,15 +372,51 @@ final class GpuFrameWatchdog {
     };
     if (nextForSource.isEmpty) {
       _activeCustomShadersBySource.remove(normalizedSource);
+      _frameBudgetsBySource.remove(normalizedSource);
     } else {
       _activeCustomShadersBySource[normalizedSource] = nextForSource;
+      _updateSourceFrameBudgets(normalizedSource, nextForSource, frameBudgets);
     }
     _recomputeActiveCustomShaders();
+  }
+
+  static void _validateFrameBudgets(
+    Map<String, ShaderFrameBudget> frameBudgets,
+  ) {
+    for (final MapEntry(:key, :value) in frameBudgets.entries) {
+      if (value case ShaderFrameBudgetLimit(:final threshold)
+          when threshold <= Duration.zero) {
+        throw RangeError.value(
+          threshold.inMicroseconds,
+          'frameBudgets[$key]',
+          'Frame budget threshold must be positive.',
+        );
+      }
+    }
+  }
+
+  void _updateSourceFrameBudgets(
+    String normalizedSource,
+    Set<String> activeIds,
+    Map<String, ShaderFrameBudget> frameBudgets,
+  ) {
+    final scoped = <String, ShaderFrameBudget>{
+      for (final MapEntry(:key, :value) in frameBudgets.entries)
+        if (activeIds.contains(key)) key: value,
+    };
+    if (scoped.isEmpty) {
+      _frameBudgetsBySource.remove(normalizedSource);
+    } else {
+      _frameBudgetsBySource[normalizedSource] = scoped;
+    }
   }
 
   void _recomputeActiveCustomShaders() {
     final union = <String>{
       for (final ids in _activeCustomShadersBySource.values) ...ids,
+    };
+    final mergedBudgets = <String, ShaderFrameBudget>{
+      for (final scoped in _frameBudgetsBySource.values) ...scoped,
     };
     if (warmupFrameCount > 0) {
       for (final id in union) {
@@ -262,6 +428,9 @@ final class GpuFrameWatchdog {
     _activeCustomShaderIds
       ..clear()
       ..addAll(union);
+    _activeFrameBudgets
+      ..clear()
+      ..addAll(mergedBudgets);
     _consecutiveSlowFrames.removeWhere((id, _) => !union.contains(id));
     _warmupFramesRemaining.removeWhere((id, _) => !union.contains(id));
   }
@@ -351,7 +520,8 @@ final class GpuFrameWatchdog {
       _consecutiveSlowFrames[shaderId] = 0;
       return;
     }
-    if (duration <= slowFrameThreshold) {
+    final threshold = slowFrameThresholdFor(shaderId);
+    if (threshold == null || duration <= threshold) {
       _consecutiveSlowFrames[shaderId] = 0;
       return;
     }
@@ -361,7 +531,7 @@ final class GpuFrameWatchdog {
       quarantineShader(
         shaderId,
         'Sustained GPU frame time exceeded '
-        '${slowFrameThreshold.inMilliseconds}ms '
+        '${threshold.inMilliseconds}ms '
         '(${duration.inMilliseconds}ms for $streak consecutive frames).',
       );
     }
@@ -446,8 +616,13 @@ final class GpuFrameWatchdog {
       return;
     }
     if (gpuDuration != null) {
-      final effective = _resolveEffectiveCommandDuration(gpuDuration);
-      recordFrameTiming(effective, customShaderIds: pending.shaderIds);
+      for (final id in pending.shaderIds) {
+        final threshold = slowFrameThresholdFor(id);
+        final effective = threshold == null
+            ? gpuDuration
+            : _resolveEffectiveCommandDuration(gpuDuration, threshold);
+        recordShaderFrameDuration(id, effective);
+      }
     }
   }
 
@@ -494,7 +669,9 @@ final class GpuFrameWatchdog {
   void reset() {
     _cancelPendingSubmissions();
     _activeCustomShadersBySource.clear();
+    _frameBudgetsBySource.clear();
     _activeCustomShaderIds.clear();
+    _activeFrameBudgets.clear();
     _quarantinedShaderIds.clear();
     _consecutiveSlowFrames.clear();
     _warmupFramesRemaining.clear();
@@ -514,7 +691,9 @@ final class GpuFrameWatchdog {
     detachFrameTimingsCallback();
     _cancelPendingSubmissions();
     _activeCustomShadersBySource.clear();
+    _frameBudgetsBySource.clear();
     _activeCustomShaderIds.clear();
+    _activeFrameBudgets.clear();
     _consecutiveSlowFrames.clear();
     _warmupFramesRemaining.clear();
     _lastFrameDurations.clear();
@@ -526,20 +705,23 @@ final class GpuFrameWatchdog {
     _presetsThrottled = false;
   }
 
-  Duration _resolveEffectiveCommandDuration(Duration measured) {
-    if (measured <= slowFrameThreshold || !_isRecentRasterFast()) {
+  Duration _resolveEffectiveCommandDuration(
+    Duration measured,
+    Duration threshold,
+  ) {
+    if (measured <= threshold || !_isRecentRasterFast(threshold)) {
       return measured;
     }
     return _lastRasterDuration!;
   }
 
-  bool _isRecentRasterFast() {
+  bool _isRecentRasterFast(Duration threshold) {
     if (!_timingsAttached) return false;
     final raster = _lastRasterDuration;
     final at = _lastRasterAt;
     if (raster == null || at == null) return false;
     if (clock.now().difference(at) > _recentRasterTelemetryWindow) return false;
-    return raster <= slowFrameThreshold;
+    return raster <= threshold;
   }
 
   void _ensureSweepTimer() {

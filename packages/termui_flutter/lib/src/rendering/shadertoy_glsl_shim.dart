@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'gpu_frame_watchdog.dart';
 import 'shader_backend.dart';
 import 'shader_spec.dart';
 
@@ -32,6 +33,13 @@ final class ShadertoyGlslAnalysis {
   /// analysis.
   final ShaderStageHint stageHint;
 
+  /// Optional per-shader slow-frame watchdog override parsed from an inline
+  /// `// @fterm-frame-budget: <N>ms | off | unlimited` comment directive.
+  ///
+  /// Only honored for host passes that explicitly opt in
+  /// (`ShaderPassSpec.honorSourceFrameBudget == true`).
+  final ShaderFrameBudget? frameBudget;
+
   /// UTF-8 byte size of the validated input source.
   final int sourceByteLength;
 
@@ -45,6 +53,7 @@ final class ShadertoyGlslAnalysis {
     this.usesCursorUniforms = false,
     this.usesMouse = false,
     this.stageHint = ShaderStageHint.any,
+    this.frameBudget,
   });
 }
 
@@ -166,6 +175,11 @@ void main() {
   );
   static final RegExp _stageDirectivePattern = RegExp(
     r'^\s*//\s*@(?:fterm-)?stage\s*:\s*(background|bg|foreground|fg|both|any)\b',
+    multiLine: true,
+    caseSensitive: false,
+  );
+  static final RegExp _frameBudgetDirectivePattern = RegExp(
+    r'^\s*//\s*@(?:fterm-)?frame-budget\s*:\s*([^\r\n]*)',
     multiLine: true,
     caseSensitive: false,
   );
@@ -392,6 +406,7 @@ void main() {
       usesCursorUniforms: usesCursorUniforms,
       usesMouse: _mousePattern.hasMatch(stripped),
       stageHint: stageHint,
+      frameBudget: _resolveFrameBudget(source),
       sourceByteLength: byteLength,
     );
   }
@@ -410,6 +425,7 @@ void main() {
     _lintDiscardUsage(source, masked, lineStarts, diagnostics);
     _lintDivisionByZero(source, masked, lineStarts, diagnostics);
     _lintMissingStageDirective(source, masked, diagnostics);
+    _lintFrameBudgetDirective(source, lineStarts, diagnostics);
     diagnostics.sort(_compareDiagnostics);
     return List<ShaderDiagnostic>.unmodifiable(diagnostics);
   }
@@ -693,6 +709,42 @@ void main() {
     }
     final length = clampedEnd > safeStart ? clampedEnd - safeStart : 1;
     return (line: line, column: safeStart - lineStart + 1, length: length);
+  }
+
+  static ShaderFrameBudget? _resolveFrameBudget(String source) {
+    final match = _frameBudgetDirectivePattern.firstMatch(source);
+    if (match == null) return null;
+    return ShaderFrameBudget.tryParseWireValue(match.group(1));
+  }
+
+  static void _lintFrameBudgetDirective(
+    String source,
+    List<int> lineStarts,
+    List<ShaderDiagnostic> out,
+  ) {
+    for (final match in _frameBudgetDirectivePattern.allMatches(source)) {
+      final rawValue = (match.group(1) ?? '').trim();
+      if (ShaderFrameBudget.tryParseWireValue(rawValue) != null) continue;
+      final loc = _spanFromOffsetRange(
+        source,
+        match.start,
+        match.end,
+        lineStarts: lineStarts,
+      );
+      out.add(
+        ShaderDiagnostic(
+          severity: ShaderDiagnosticSeverity.warning,
+          origin: ShaderDiagnosticOrigin.linter,
+          message:
+              'Invalid // @fterm-frame-budget: value "$rawValue" '
+              '(expected 1ms..2000ms or off).',
+          line: loc.line,
+          column: loc.column,
+          length: loc.length,
+          hint: '// @fterm-frame-budget: 100ms',
+        ),
+      );
+    }
   }
 
   static ShaderStageHint _resolveStageHint({
