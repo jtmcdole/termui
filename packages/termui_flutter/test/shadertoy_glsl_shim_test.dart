@@ -1635,6 +1635,53 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         ),
       );
     });
+
+    test('ignores directives inside block comments or line continuations and keeps single-line spans', () {
+      const blockCommented = '''
+/*
+// @fterm-frame-budget: unlimited
+*/
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      expect(ShadertoyGlslShim.analyze(blockCommented).frameBudget, isNull);
+      expect(
+        ShadertoyGlslShim.lint(
+          blockCommented,
+          stage: .background,
+        ).where((d) => d.message.contains('@fterm-frame-budget')),
+        isEmpty,
+      );
+
+      const continuedComment = '''
+// explanatory comment \\
+// @fterm-frame-budget: unlimited
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      expect(ShadertoyGlslShim.analyze(continuedComment).frameBudget, isNull);
+
+      const blankLineAndEmpty = '''
+// @fterm-stage: bg
+
+  // @fterm-frame-budget:
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      final diags = ShadertoyGlslShim.lint(
+        blankLineAndEmpty,
+        stage: .background,
+      );
+      final budgetDiag = diags.firstWhere(
+        (d) => d.message.contains('@fterm-frame-budget'),
+      );
+      expect(budgetDiag.line, 3);
+      expect(budgetDiag.column, 3);
+      expect(budgetDiag.message, contains('""'));
+    });
   });
 }
 

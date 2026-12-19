@@ -79,7 +79,11 @@ final class ShaderFrameBudgetLimit extends ShaderFrameBudget {
   /// Per-frame duration above which frames count toward slow-frame quarantine.
   final Duration threshold;
 
-  /// Creates a custom slow-frame [threshold] override (must be positive).
+  /// Creates a custom slow-frame [threshold] override.
+  ///
+  /// [GpuFrameWatchdog.setActiveCustomShaders] enforces
+  /// [ShaderFrameBudget.minLimit] (`1ms`) through
+  /// [ShaderFrameBudget.maxLimit] (`2000ms`).
   const ShaderFrameBudgetLimit(this.threshold);
 
   @override
@@ -385,11 +389,14 @@ final class GpuFrameWatchdog {
   ) {
     for (final MapEntry(:key, :value) in frameBudgets.entries) {
       if (value case ShaderFrameBudgetLimit(:final threshold)
-          when threshold <= Duration.zero) {
-        throw RangeError.value(
+          when threshold < ShaderFrameBudget.minLimit ||
+              threshold > ShaderFrameBudget.maxLimit) {
+        throw RangeError.range(
           threshold.inMicroseconds,
+          ShaderFrameBudget.minLimit.inMicroseconds,
+          ShaderFrameBudget.maxLimit.inMicroseconds,
           'frameBudgets[$key]',
-          'Frame budget threshold must be positive.',
+          'Frame budget threshold must be within 1ms..2000ms.',
         );
       }
     }
@@ -416,13 +423,18 @@ final class GpuFrameWatchdog {
       for (final ids in _activeCustomShadersBySource.values) ...ids,
     };
     final mergedBudgets = <String, ShaderFrameBudget>{
-      for (final scoped in _frameBudgetsBySource.values) ...scoped,
+      for (final id in union) id: ?_mergeBudgetForShader(id),
     };
     if (warmupFrameCount > 0) {
       for (final id in union) {
         if (!_activeCustomShaderIds.contains(id)) {
           _warmupFramesRemaining[id] = warmupFrameCount;
         }
+      }
+    }
+    for (final id in union) {
+      if (_activeFrameBudgets[id] != mergedBudgets[id]) {
+        _consecutiveSlowFrames.remove(id);
       }
     }
     _activeCustomShaderIds
@@ -434,6 +446,38 @@ final class GpuFrameWatchdog {
     _consecutiveSlowFrames.removeWhere((id, _) => !union.contains(id));
     _warmupFramesRemaining.removeWhere((id, _) => !union.contains(id));
   }
+
+  ShaderFrameBudget? _mergeBudgetForShader(String shaderId) {
+    var sawSource = false;
+    ShaderFrameBudget? strictest;
+    for (final MapEntry(key: source, value: ids)
+        in _activeCustomShadersBySource.entries) {
+      if (!ids.contains(shaderId)) continue;
+      final candidate = _frameBudgetsBySource[source]?[shaderId];
+      strictest = sawSource ? _stricterBudget(strictest, candidate) : candidate;
+      sawSource = true;
+    }
+    return strictest;
+  }
+
+  ShaderFrameBudget? _stricterBudget(
+    ShaderFrameBudget? a,
+    ShaderFrameBudget? b,
+  ) {
+    final limitA = _thresholdForBudget(a);
+    final limitB = _thresholdForBudget(b);
+    if (limitA == null) return b;
+    if (limitB == null) return a;
+    if (limitB < limitA) return b;
+    if (limitA < limitB) return a;
+    return a == null || b == null ? null : a;
+  }
+
+  Duration? _thresholdForBudget(ShaderFrameBudget? budget) => switch (budget) {
+    null => slowFrameThreshold,
+    ShaderFrameBudgetLimit(:final threshold) => threshold,
+    ShaderFrameBudgetUnlimited() => null,
+  };
 
   /// Attaches [handleFrameTimings] to [SchedulerBinding.instance] so Desktop
   /// Flutter raster timings feed this watchdog automatically.

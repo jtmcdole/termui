@@ -469,8 +469,9 @@ final class _ShadersCustomParamsPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final showCustom = !isWeb && filter.showItem('shaders-custom-path');
+    final showBudgets = filter.showItem('shaders-frame-budget');
     final showParams = filter.showItem('shaders-params');
-    final customBudgets = showParams
+    final customBudgets = showBudgets
         ? _activeCustomShaderBudgets(workspace)
         : const <({String entry, ShaderFrameBudget? directive})>[];
     return BlenderSettingsPanel(

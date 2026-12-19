@@ -179,7 +179,7 @@ void main() {
     caseSensitive: false,
   );
   static final RegExp _frameBudgetDirectivePattern = RegExp(
-    r'^\s*//\s*@(?:fterm-)?frame-budget\s*:\s*([^\r\n]*)',
+    r'^[ \t]*//[ \t]*@(?:fterm-)?frame-budget[ \t]*:[ \t]*([^\r\n]*)',
     multiLine: true,
     caseSensitive: false,
   );
@@ -712,7 +712,8 @@ void main() {
   }
 
   static ShaderFrameBudget? _resolveFrameBudget(String source) {
-    final match = _frameBudgetDirectivePattern.firstMatch(source);
+    final scannable = _maskNonDirectiveComments(source);
+    final match = _frameBudgetDirectivePattern.firstMatch(scannable);
     if (match == null) return null;
     return ShaderFrameBudget.tryParseWireValue(match.group(1));
   }
@@ -722,12 +723,15 @@ void main() {
     List<int> lineStarts,
     List<ShaderDiagnostic> out,
   ) {
-    for (final match in _frameBudgetDirectivePattern.allMatches(source)) {
+    final scannable = _maskNonDirectiveComments(source);
+    for (final match in _frameBudgetDirectivePattern.allMatches(scannable)) {
       final rawValue = (match.group(1) ?? '').trim();
       if (ShaderFrameBudget.tryParseWireValue(rawValue) != null) continue;
+      final commentOffset = scannable.indexOf('//', match.start);
+      final spanStart = commentOffset >= 0 ? commentOffset : match.start;
       final loc = _spanFromOffsetRange(
         source,
-        match.start,
+        spanStart,
         match.end,
         lineStarts: lineStarts,
       );
@@ -996,6 +1000,77 @@ void main() {
       i++;
     }
     return source.length;
+  }
+
+  /// Masks `/* ... */` block comments and `\`-continued `//` comment lines with
+  /// `*` while preserving `\r`/`\n` and exact 1-to-1 UTF-16 offsets, so
+  /// single-line `// @fterm-frame-budget:` directives inside block comments or
+  /// comment continuations are ignored.
+  static String _maskNonDirectiveComments(String source) {
+    final buffer = StringBuffer();
+    final len = source.length;
+    var i = 0;
+    while (i < len) {
+      final ch = source.codeUnitAt(i);
+      final next = i + 1 < len ? source.codeUnitAt(i + 1) : 0;
+      if (ch == 0x2F && next == 0x2A) {
+        i = _maskBlockCommentWithAsterisks(source, i, buffer);
+        continue;
+      }
+      if (ch == 0x2F && next == 0x2F) {
+        i = _copyLineCommentMaskingContinuations(source, i, buffer);
+        continue;
+      }
+      buffer.writeCharCode(ch);
+      i++;
+    }
+    return buffer.toString();
+  }
+
+  static int _maskBlockCommentWithAsterisks(
+    String source,
+    int start,
+    StringBuffer out,
+  ) {
+    out.write('**');
+    var i = start + 2;
+    while (i < source.length) {
+      final ch = source.codeUnitAt(i);
+      if (ch == 0x2A &&
+          i + 1 < source.length &&
+          source.codeUnitAt(i + 1) == 0x2F) {
+        out.write('**');
+        return i + 2;
+      }
+      out.writeCharCode(ch == 0x0A || ch == 0x0D ? ch : 0x2A);
+      i++;
+    }
+    return i;
+  }
+
+  static int _copyLineCommentMaskingContinuations(
+    String source,
+    int start,
+    StringBuffer out,
+  ) {
+    var i = start;
+    var inContinuation = false;
+    while (i < source.length) {
+      final ch = source.codeUnitAt(i);
+      if (ch == 0x5C) {
+        final contLen = _lineContinuationLength(source, i);
+        if (contLen > 0) {
+          out.write(contLen == 2 ? '*\n' : '*\r\n');
+          i += contLen;
+          inContinuation = true;
+          continue;
+        }
+      }
+      if (ch == 0x0A || ch == 0x0D) return i;
+      out.writeCharCode(inContinuation ? 0x2A : ch);
+      i++;
+    }
+    return i;
   }
 
   /// Replaces comment characters with spaces while preserving `\r`/`\n` and

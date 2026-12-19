@@ -5,6 +5,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
+import 'package:fterm/src/commands/fterm_descriptor_models.dart';
+import 'package:fterm/src/commands/settings_descriptors.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_editor/shader_editor_controller.dart';
@@ -623,6 +625,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       await pumpSection(tester, env.workspace);
 
       expect(find.text('150ms (custom)'), findsOneWidget);
+    });
+
+    test('settings search discovers Watchdog Frame Budget descriptor', () {
+      final descriptor = settingDescriptorById('shaders-frame-budget');
+      expect(
+        descriptor,
+        isA<FtermCustomSettingDescriptor>()
+            .having((d) => d.panelId, 'panelId', 'shaders-custom-params')
+            .having((d) => d.keywords, 'keywords', contains('watchdog'))
+            .having((d) => d.keywords, 'keywords', contains('budget')),
+      );
     });
   });
 }
