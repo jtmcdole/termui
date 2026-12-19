@@ -351,6 +351,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final Future<bool> Function(List<String> args) _onRelaunchApp;
   final GpuDriverPreference _initialGpuDriverPreference;
   LinuxWindowDecorationMode _initialLinuxWindowDecorationMode;
+  WindowsWindowDecorationMode _activeWindowsWindowDecorationMode;
   String? _activeGpuAdapterName;
   int? _activeGpuVramMb;
 
@@ -547,6 +548,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
        _initialGpuDriverPreference = initialPreferences.gpuDriverPreference,
        _initialLinuxWindowDecorationMode =
            initialPreferences.linuxWindowDecorationMode,
+       _activeWindowsWindowDecorationMode =
+           initialPreferences.windowsWindowDecorationMode,
        _ownsDiagnosticLog = diagnosticLog == null,
        diagnosticLog =
            diagnosticLog ?? FtermDiagnosticLog(clock: clock ?? const Clock()),
@@ -1238,6 +1241,24 @@ final class FtermWorkspaceController extends ChangeNotifier {
   bool get linuxWindowDecorationRestartRequired =>
       _preferences.linuxWindowDecorationMode !=
       _initialLinuxWindowDecorationMode;
+
+  /// Persisted Windows window decoration style stored in `settings.json`.
+  WindowsWindowDecorationMode get windowsWindowDecorationMode =>
+      _preferences.windowsWindowDecorationMode;
+
+  /// Active Windows window decoration style (may differ from persisted
+  /// [windowsWindowDecorationMode] when launched with
+  /// `FTERM_WINDOWS_DECORATIONS`).
+  WindowsWindowDecorationMode get activeWindowsWindowDecorationMode =>
+      _activeWindowsWindowDecorationMode;
+
+  /// Syncs the active startup decoration mode reported by the Windows runner
+  /// without mutating persisted preferences on disk.
+  void syncNativeWindowsWindowDecorationMode(WindowsWindowDecorationMode mode) {
+    if (_disposed || _activeWindowsWindowDecorationMode == mode) return;
+    _activeWindowsWindowDecorationMode = mode;
+    _notifyChromeChanged();
+  }
 
   /// Optional maximum ambient shader FPS (`null` = uncapped display vsync).
   int? get maxShaderFps => _preferences.maxShaderFps;
@@ -4481,6 +4502,23 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _notifyChromeChanged();
   }
 
+  /// Updates the active Windows desktop window decoration style and persists it
+  /// when it differs from the saved preference.
+  void setWindowsWindowDecorationMode(WindowsWindowDecorationMode mode) {
+    if (_disposed) return;
+    final prefChanged = _preferences.windowsWindowDecorationMode != mode;
+    final activeChanged = _activeWindowsWindowDecorationMode != mode;
+    if (!prefChanged && !activeChanged) return;
+    _activeWindowsWindowDecorationMode = mode;
+    if (prefChanged) {
+      updatePreferences(
+        _preferences.copyWith(windowsWindowDecorationMode: mode),
+      );
+    } else {
+      _notifyChromeChanged();
+    }
+  }
+
   /// Updates and persists the maximum ambient shader FPS (`null` = uncapped).
   void setMaxShaderFps(int? maxFps) {
     final normalized = (maxFps == null || maxFps <= 0)
@@ -5398,6 +5436,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (next.scrollbackLines != _preferences.scrollbackLines) {
       _sessionScrollbackOverride = null;
     }
+    if (next.windowsWindowDecorationMode !=
+        _preferences.windowsWindowDecorationMode) {
+      _activeWindowsWindowDecorationMode = next.windowsWindowDecorationMode;
+    }
     _preferences = next;
     audioController
       ..setMuted(next.audioMuted)
@@ -5720,9 +5762,15 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       defaultDockPosition: _workspaceSettings.dockPosition,
     );
     final previousScrollback = _preferences.scrollbackLines;
+    final previousWindowsDecorations = _preferences.windowsWindowDecorationMode;
     _preferences = loadStoredPreferences(_storage);
     if (_preferences.scrollbackLines != previousScrollback) {
       _sessionScrollbackOverride = null;
+    }
+    if (_preferences.windowsWindowDecorationMode !=
+        previousWindowsDecorations) {
+      _activeWindowsWindowDecorationMode =
+          _preferences.windowsWindowDecorationMode;
     }
     _lastRestoredWindowGeometry = _preferences.lastWindowGeometry?.copyWith(
       maximized: false,
@@ -5746,6 +5794,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       lastReleaseTagEtag: _preferences.lastReleaseTagEtag,
       cachedReleaseTags: _preferences.cachedReleaseTags,
     );
+    _activeWindowsWindowDecorationMode =
+        _preferences.windowsWindowDecorationMode;
     _lastRestoredWindowGeometry = null;
     _sessionScrollbackOverride = null;
     _settingsSaver.save(_workspaceSettings);

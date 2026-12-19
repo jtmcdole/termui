@@ -117,6 +117,11 @@ fterm::StartupSettings LoadStartupSettings() {
       env_pref.has_value()) {
     settings.gpu_preference = *env_pref;
   }
+  if (const auto env_decorations = fterm::ParseWindowDecorationModeValue(
+          ReadEnvString("FTERM_WINDOWS_DECORATIONS"));
+      env_decorations.has_value()) {
+    settings.window_decoration_mode = *env_decorations;
+  }
   return settings;
 }
 
@@ -229,7 +234,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     initial_maximized = geom.maximized;
   }
 
-  FlutterWindow window(project, initial_maximized);
+  const Win32Window::WindowFrameMode initial_frame_mode =
+      startup_settings.window_decoration_mode ==
+              fterm::StartupWindowDecorationMode::kSystem
+          ? Win32Window::WindowFrameMode::kSystem
+          : Win32Window::WindowFrameMode::kIntegrated;
+
+  FlutterWindow window(project, initial_maximized, initial_frame_mode);
   if (!window.Create(window_title, origin, size, clamp_to_work_area,
                      initial_maximized, probe_dpr)) {
     return EXIT_FAILURE;

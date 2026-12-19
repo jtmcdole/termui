@@ -7,6 +7,7 @@
 #include <flutter_windows.h>
 #include <shlobj.h>
 #include <wincodec.h>
+#include <windowsx.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -38,6 +39,54 @@ namespace {
 
 constexpr UINT_PTR kStartupRevealFallbackTimerId = 1;
 constexpr UINT kStartupRevealFallbackMs = 2000;
+constexpr UINT kWmBeginCaptionDrag = WM_APP + 0x20;
+constexpr UINT kWmShowSystemMenu = WM_APP + 0x21;
+
+bool ProbeIsWindows11OrGreater() {
+  using RtlGetVersionFn = LONG(WINAPI*)(PRTL_OSVERSIONINFOW);
+  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  if (ntdll == nullptr) {
+    return false;
+  }
+  auto fn = reinterpret_cast<RtlGetVersionFn>(
+      GetProcAddress(ntdll, "RtlGetVersion"));
+  if (fn == nullptr) {
+    return false;
+  }
+  RTL_OSVERSIONINFOW info{};
+  info.dwOSVersionInfoSize = sizeof(info);
+  if (fn(&info) != 0) {
+    return false;
+  }
+  return info.dwMajorVersion > 10 ||
+         (info.dwMajorVersion == 10 && info.dwBuildNumber >= 22000);
+}
+
+std::optional<Win32Window::WindowFrameMode> ParseFrameModeArg(
+    const flutter::EncodableValue* arguments) {
+  if (arguments == nullptr) {
+    return std::nullopt;
+  }
+  const auto* map = std::get_if<flutter::EncodableMap>(arguments);
+  if (map == nullptr) {
+    return std::nullopt;
+  }
+  const auto it = map->find(flutter::EncodableValue("mode"));
+  if (it == map->end()) {
+    return std::nullopt;
+  }
+  const auto* mode = std::get_if<std::string>(&it->second);
+  if (mode == nullptr) {
+    return std::nullopt;
+  }
+  if (*mode == "integrated") {
+    return Win32Window::WindowFrameMode::kIntegrated;
+  }
+  if (*mode == "system") {
+    return Win32Window::WindowFrameMode::kSystem;
+  }
+  return std::nullopt;
+}
 
 struct DwmFrameDeltas {
   LONG left;
@@ -821,10 +870,285 @@ std::optional<flutter::EncodableList> QuerySystemFonts(
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project,
-                             bool initial_maximized)
-    : project_(project), startup_maximized_(initial_maximized) {}
+                             bool initial_maximized,
+                             Win32Window::WindowFrameMode initial_frame_mode)
+    : project_(project),
+      startup_maximized_(initial_maximized),
+      native_top_border_(ProbeIsWindows11OrGreater()) {
+  SetFrameMode(initial_frame_mode);
+}
 
 FlutterWindow::~FlutterWindow() {}
+
+flutter::EncodableMap FlutterWindow::QueryWindowChromeState() {
+  HWND hwnd = GetHandle();
+  const bool integrated = frame_mode() == WindowFrameMode::kIntegrated;
+  const bool maximized = hwnd != nullptr && IsZoomed(hwnd) != FALSE;
+  const bool focused = hwnd != nullptr && GetForegroundWindow() == hwnd;
+  is_maximized_ = maximized;
+  is_focused_ = focused;
+
+  flutter::EncodableMap state;
+  state[flutter::EncodableValue("integratedChrome")] =
+      flutter::EncodableValue(integrated);
+  state[flutter::EncodableValue("nativeResizeBorders")] =
+      flutter::EncodableValue(true);
+  state[flutter::EncodableValue("nativeTopBorder")] =
+      flutter::EncodableValue(native_top_border_);
+  state[flutter::EncodableValue("maximized")] =
+      flutter::EncodableValue(maximized);
+  state[flutter::EncodableValue("fullscreen")] =
+      flutter::EncodableValue(false);
+  state[flutter::EncodableValue("focused")] = flutter::EncodableValue(focused);
+  state[flutter::EncodableValue("decorationMode")] =
+      flutter::EncodableValue(integrated ? "integrated" : "system");
+  return state;
+}
+
+void FlutterWindow::EmitWindowStateChanged() {
+  if (!window_channel_) {
+    return;
+  }
+  flutter::EncodableMap payload;
+  payload[flutter::EncodableValue("maximized")] =
+      flutter::EncodableValue(is_maximized_);
+  payload[flutter::EncodableValue("fullscreen")] =
+      flutter::EncodableValue(false);
+  payload[flutter::EncodableValue("focused")] =
+      flutter::EncodableValue(is_focused_);
+  window_channel_->InvokeMethod(
+      "windowStateChanged",
+      std::make_unique<flutter::EncodableValue>(std::move(payload)));
+}
+
+void FlutterWindow::UpdateChromeState(bool maximized, bool focused) {
+  if (maximized == is_maximized_ && focused == is_focused_) {
+    return;
+  }
+  is_maximized_ = maximized;
+  is_focused_ = focused;
+  EmitWindowStateChanged();
+}
+
+void FlutterWindow::BeginCaptionDrag() {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  const int vk = GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON;
+  if ((GetAsyncKeyState(vk) & 0x8000) == 0) {
+    return;
+  }
+  POINT screen{};
+  if (!GetCursorPos(&screen)) {
+    return;
+  }
+  if (HWND child = GetChildContent()) {
+    POINT child_pt = screen;
+    ScreenToClient(child, &child_pt);
+    // Reset Flutter's pointer button/capture state before entering the modal
+    // Win32 move loop, since flutter_windows does not handle WM_CAPTURECHANGED.
+    SendMessage(child, WM_LBUTTONUP, 0, MAKELPARAM(child_pt.x, child_pt.y));
+  }
+  ReleaseCapture();
+  POINT client = screen;
+  ScreenToClient(hwnd, &client);
+  PostMessage(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(client.x, client.y));
+  SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION,
+              MAKELPARAM(screen.x, screen.y));
+}
+
+void FlutterWindow::ShowSystemMenuAt(int screen_x, int screen_y) {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  HMENU menu = GetSystemMenu(hwnd, FALSE);
+  if (menu == nullptr) {
+    return;
+  }
+  const bool zoomed = IsZoomed(hwnd) != FALSE;
+  auto set_item = [&](UINT id, bool enabled) {
+    EnableMenuItem(menu, id, MF_BYCOMMAND | (enabled ? MF_ENABLED : MF_GRAYED));
+  };
+  set_item(SC_RESTORE, zoomed);
+  set_item(SC_MOVE, !zoomed);
+  set_item(SC_SIZE, !zoomed);
+  set_item(SC_MAXIMIZE, !zoomed);
+  set_item(SC_MINIMIZE, true);
+  set_item(SC_CLOSE, true);
+  SetMenuDefaultItem(menu, SC_CLOSE, FALSE);
+
+  const UINT align = GetSystemMetrics(SM_MENUDROPALIGNMENT) != 0
+                         ? TPM_RIGHTALIGN
+                         : TPM_LEFTALIGN;
+  SetForegroundWindow(hwnd);
+  const UINT cmd = static_cast<UINT>(TrackPopupMenu(
+      menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | align, screen_x, screen_y, 0,
+      hwnd, nullptr));
+  if (cmd != 0) {
+    PostMessage(hwnd, WM_SYSCOMMAND, static_cast<WPARAM>(cmd), 0);
+  }
+}
+
+POINT ResolveShowWindowMenuPoint(HWND hwnd,
+                                   const flutter::EncodableValue* arguments) {
+  if (hwnd != nullptr && arguments != nullptr) {
+    if (const auto* map = std::get_if<flutter::EncodableMap>(arguments)) {
+      const auto x = TryGetDouble(*map, "x");
+      const auto y = TryGetDouble(*map, "y");
+      if (x.has_value() && y.has_value()) {
+        const double dpr = static_cast<double>(QueryWindowDpi(hwnd)) / 96.0;
+        POINT screen{static_cast<LONG>(std::llround(*x * dpr)),
+                     static_cast<LONG>(std::llround(*y * dpr))};
+        ClientToScreen(hwnd, &screen);
+        return screen;
+      }
+    }
+  }
+  POINT screen{};
+  GetCursorPos(&screen);
+  return screen;
+}
+
+bool FlutterWindow::HandleChromeMethodCall(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>& result) {
+  const std::string& method = call.method_name();
+  if (method == "getWindowChromeState") {
+    result->Success(flutter::EncodableValue(QueryWindowChromeState()));
+    return true;
+  }
+  if (method == "setWindowDecorationMode") {
+    const auto mode = ParseFrameModeArg(call.arguments());
+    if (!mode.has_value()) {
+      result->Error(
+          "INVALID_ARGUMENTS",
+          "setWindowDecorationMode expects {mode: 'integrated'|'system'}.");
+      return true;
+    }
+    ApplyFrameModeLive(*mode);
+    auto state = QueryWindowChromeState();
+    EmitWindowStateChanged();
+    result->Success(flutter::EncodableValue(std::move(state)));
+    return true;
+  }
+  if (method == "startDrag") {
+    result->Success();
+    if (HWND hwnd = GetHandle()) {
+      PostMessage(hwnd, kWmBeginCaptionDrag, 0, 0);
+    }
+    return true;
+  }
+  if (method == "zoomWindow") {
+    if (HWND hwnd = GetHandle()) {
+      PostMessage(hwnd, WM_SYSCOMMAND,
+                  IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+    }
+    result->Success();
+    return true;
+  }
+  if (method == "minimizeWindow") {
+    if (HWND hwnd = GetHandle()) {
+      PostMessage(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+    }
+    result->Success();
+    return true;
+  }
+  if (method == "closeWindow") {
+    if (HWND hwnd = GetHandle()) {
+      PostMessage(hwnd, WM_SYSCOMMAND, SC_CLOSE, 0);
+    }
+    result->Success();
+    return true;
+  }
+  if (method == "showWindowMenu") {
+    HWND hwnd = GetHandle();
+    const POINT screen = ResolveShowWindowMenuPoint(hwnd, call.arguments());
+    result->Success();
+    if (hwnd != nullptr) {
+      PostMessage(hwnd, kWmShowSystemMenu, 0, MAKELPARAM(screen.x, screen.y));
+    }
+    return true;
+  }
+  return false;
+}
+
+void FlutterWindow::HandleWindowMethodCall(
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  if (HandleChromeMethodCall(call, result)) {
+    return;
+  }
+  const std::string& method = call.method_name();
+  if (method == "getGraphicsAdapterInfo") {
+    auto* engine =
+        flutter_controller_ ? flutter_controller_->engine() : nullptr;
+    result->Success(flutter::EncodableValue(
+        QueryGraphicsAdapterInfo(engine, project_.gpu_preference())));
+    return;
+  }
+  if (method == "getBounds") {
+    result->Success(flutter::EncodableValue(QueryWindowBounds(GetHandle())));
+    return;
+  }
+  if (method == "setBounds") {
+    const auto* args = call.arguments() != nullptr
+                           ? std::get_if<flutter::EncodableMap>(
+                                 call.arguments())
+                           : nullptr;
+    if (args == nullptr) {
+      result->Error("INVALID_ARGUMENTS",
+                    "setBounds expects a map of window bounds options.");
+      return;
+    }
+    result->Success(flutter::EncodableValue(ApplyWindowBounds(
+        GetHandle(), *args, /*defer_reveal=*/!startup_revealed_, IsCloaked(),
+        &startup_maximized_)));
+    return;
+  }
+  if (method == "revealWindow") {
+    ArmStartupReveal();
+    result->Success(flutter::EncodableValue(true));
+    return;
+  }
+  if (method == "revealFile") {
+    const auto* args = call.arguments() != nullptr
+                           ? std::get_if<flutter::EncodableMap>(
+                                 call.arguments())
+                           : nullptr;
+    if (args == nullptr) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    result->Success(flutter::EncodableValue(RevealFileInExplorer(*args)));
+    return;
+  }
+  if (method == "copyPngToClipboard") {
+    const auto* args = call.arguments() != nullptr
+                           ? std::get_if<flutter::EncodableMap>(
+                                 call.arguments())
+                           : nullptr;
+    if (args == nullptr) {
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    result->Success(
+        flutter::EncodableValue(CopyPngToClipboard(GetHandle(), *args)));
+    return;
+  }
+  if (method == "listSystemFonts") {
+    std::string error_message;
+    auto fonts = QuerySystemFonts(&error_message);
+    if (!fonts.has_value()) {
+      result->Error("FONT_QUERY_FAILED", error_message);
+      return;
+    }
+    result->Success(flutter::EncodableValue(std::move(*fonts)));
+    return;
+  }
+  result->NotImplemented();
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -850,74 +1174,7 @@ bool FlutterWindow::OnCreate() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
-        if (call.method_name() == "getGraphicsAdapterInfo") {
-          auto* engine =
-              flutter_controller_ ? flutter_controller_->engine() : nullptr;
-          result->Success(flutter::EncodableValue(
-              QueryGraphicsAdapterInfo(engine, project_.gpu_preference())));
-          return;
-        }
-        if (call.method_name() == "getBounds") {
-          result->Success(
-              flutter::EncodableValue(QueryWindowBounds(GetHandle())));
-          return;
-        }
-        if (call.method_name() == "setBounds") {
-          const auto* args = call.arguments() != nullptr
-                                 ? std::get_if<flutter::EncodableMap>(
-                                       call.arguments())
-                                 : nullptr;
-          if (args == nullptr) {
-            result->Error("INVALID_ARGUMENTS",
-                          "setBounds expects a map of window bounds options.");
-            return;
-          }
-          result->Success(flutter::EncodableValue(ApplyWindowBounds(
-              GetHandle(), *args, /*defer_reveal=*/!startup_revealed_,
-              IsCloaked(), &startup_maximized_)));
-          return;
-        }
-        if (call.method_name() == "revealWindow") {
-          ArmStartupReveal();
-          result->Success(flutter::EncodableValue(true));
-          return;
-        }
-        if (call.method_name() == "revealFile") {
-          const auto* args = call.arguments() != nullptr
-                                 ? std::get_if<flutter::EncodableMap>(
-                                       call.arguments())
-                                 : nullptr;
-          if (args == nullptr) {
-            result->Success(flutter::EncodableValue(false));
-            return;
-          }
-          result->Success(flutter::EncodableValue(RevealFileInExplorer(*args)));
-          return;
-        }
-        if (call.method_name() == "copyPngToClipboard") {
-          const auto* args = call.arguments() != nullptr
-                                 ? std::get_if<flutter::EncodableMap>(
-                                       call.arguments())
-                                 : nullptr;
-          if (args == nullptr) {
-            result->Success(flutter::EncodableValue(false));
-            return;
-          }
-          result->Success(
-              flutter::EncodableValue(CopyPngToClipboard(GetHandle(), *args)));
-          return;
-        }
-        if (call.method_name() == "listSystemFonts") {
-          std::string error_message;
-          auto fonts = QuerySystemFonts(&error_message);
-          if (!fonts.has_value()) {
-            result->Error("FONT_QUERY_FAILED", error_message);
-            return;
-          }
-          result->Success(flutter::EncodableValue(std::move(*fonts)));
-          return;
-        }
-        result->NotImplemented();
+        HandleWindowMethodCall(call, std::move(result));
       });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
@@ -978,6 +1235,7 @@ void FlutterWindow::OnDestroy() {
     KillTimer(hwnd, kStartupRevealFallbackTimerId);
   }
   window_channel_ = nullptr;
+  DetachChildContentHooks();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -1000,6 +1258,20 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case kWmBeginCaptionDrag:
+      BeginCaptionDrag();
+      return 0;
+    case kWmShowSystemMenu:
+      ShowSystemMenuAt(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+      return 0;
+    case WM_SIZE:
+      if (wparam != SIZE_MINIMIZED) {
+        UpdateChromeState(IsZoomed(hwnd) != FALSE, is_focused_);
+      }
+      break;
+    case WM_ACTIVATE:
+      UpdateChromeState(is_maximized_, LOWORD(wparam) != WA_INACTIVE);
+      break;
     case WM_TIMER:
       if (wparam == kStartupRevealFallbackTimerId) {
         RevealStartupWindow();

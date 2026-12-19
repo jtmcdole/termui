@@ -183,6 +183,7 @@ void logPlatformConnectError(
 const Set<String> _strippedRelaunchEnvKeys = {
   'FTERM_GPU_PREFERENCE',
   'FTERM_LINUX_DECORATIONS',
+  'FTERM_WINDOWS_DECORATIONS',
   'FTERM_AUTOMATION_TOKEN',
 };
 

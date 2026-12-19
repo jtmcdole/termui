@@ -158,6 +158,57 @@ void TestStrictJsonTokenDelimitersNullAndInvalidFields() {
   }
 }
 
+void TestWindowsWindowDecorationModeParsing() {
+  using fterm::ParseStartupSettingsJson;
+  using fterm::ParseWindowDecorationModeValue;
+  using fterm::StartupWindowDecorationMode;
+
+  Expect(ParseStartupSettingsJson("{}").window_decoration_mode ==
+             StartupWindowDecorationMode::kIntegrated,
+         "absent windowsWindowDecorationMode defaults to integrated");
+
+  const std::string escaped_system =
+      "{\"fterm.preferences.v1\": "
+      "\"{\\\"windowsWindowDecorationMode\\\":\\\"  SYSTEM \\\"}\"}";
+  Expect(ParseStartupSettingsJson(escaped_system).window_decoration_mode ==
+             StartupWindowDecorationMode::kSystem,
+         "escaped preferences string parses trimmed uppercase SYSTEM");
+
+  const std::string inline_integrated =
+      "{\"fterm.preferences.v1\": "
+      "{\"windowsWindowDecorationMode\": \"integrated\"}}";
+  Expect(ParseStartupSettingsJson(inline_integrated).window_decoration_mode ==
+             StartupWindowDecorationMode::kIntegrated,
+         "inline preferences object parses integrated");
+
+  const std::string junk =
+      "{\"fterm.preferences.v1\": "
+      "{\"windowsWindowDecorationMode\": \"native\"}}";
+  Expect(ParseStartupSettingsJson(junk).window_decoration_mode ==
+             StartupWindowDecorationMode::kIntegrated,
+         "unknown windowsWindowDecorationMode falls back to integrated");
+
+  const std::string outside_prefs =
+      "{\"windowsWindowDecorationMode\": \"system\", "
+      "\"fterm.preferences.v1\": \"{}\"}";
+  Expect(ParseStartupSettingsJson(outside_prefs).window_decoration_mode ==
+             StartupWindowDecorationMode::kIntegrated,
+         "windowsWindowDecorationMode outside fterm.preferences.v1 is ignored");
+
+  Expect(ParseWindowDecorationModeValue("integrated") ==
+             StartupWindowDecorationMode::kIntegrated,
+         "ParseWindowDecorationModeValue accepts integrated");
+  Expect(ParseWindowDecorationModeValue("  SYSTEM\t") ==
+             StartupWindowDecorationMode::kSystem,
+         "ParseWindowDecorationModeValue accepts trimmed SYSTEM");
+  Expect(!ParseWindowDecorationModeValue("native").has_value(),
+         "ParseWindowDecorationModeValue rejects alias native");
+  Expect(!ParseWindowDecorationModeValue("custom").has_value(),
+         "ParseWindowDecorationModeValue rejects alias custom");
+  Expect(!ParseWindowDecorationModeValue("").has_value(),
+         "ParseWindowDecorationModeValue rejects empty string");
+}
+
 }  // namespace
 
 int main() {
@@ -167,6 +218,7 @@ int main() {
   TestRejectsBelowMinimumSizeAndMalformedJson();
   TestInlineObjectFormatAndNestedStringKeysDoNotCollide();
   TestStrictJsonTokenDelimitersNullAndInvalidFields();
+  TestWindowsWindowDecorationModeParsing();
 
   if (g_failures == 0) {
     std::cout << "ALL startup_settings tests passed.\n";

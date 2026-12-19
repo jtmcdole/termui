@@ -528,7 +528,7 @@ void main() {
       addTearDown(workspace.dispose);
 
       for (final descriptor in allSettingDescriptors) {
-        final ctx = descriptor.id == 'system-gpu-driver'
+        final ctx = descriptor.visibility == .windowsDesktop
             ? windowsDesktop
             : linuxDesktop;
         final widget = buildSettingDescriptorWidget(
