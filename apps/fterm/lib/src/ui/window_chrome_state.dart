@@ -15,6 +15,9 @@ final class WindowChromeState {
   /// Whether the native window manager or OS owns outer resize hit-testing.
   final bool nativeResizeBorders;
 
+  /// Whether the OS DWM draws the top perimeter border natively (Windows 11).
+  final bool nativeTopBorder;
+
   /// Whether the window is currently maximized.
   final bool maximized;
 
@@ -24,6 +27,10 @@ final class WindowChromeState {
   /// Whether the window currently has OS input focus.
   final bool focused;
 
+  /// Active native decoration mode wire token (`'integrated'` / `'system'`),
+  /// if reported by the platform runner.
+  final String? decorationMode;
+
   /// Parsed GTK `gtk-decoration-layout` button ordering on Linux.
   final LinuxDecorationLayout decorationLayout;
 
@@ -31,9 +38,11 @@ final class WindowChromeState {
   const WindowChromeState({
     this.integratedChrome = false,
     this.nativeResizeBorders = false,
+    this.nativeTopBorder = true,
     this.maximized = false,
     this.fullscreen = false,
     this.focused = true,
+    this.decorationMode,
     this.decorationLayout = LinuxDecorationLayout.defaultLayout,
   });
 
@@ -43,12 +52,19 @@ final class WindowChromeState {
     final rawLayout = payload['decorationLayout'] is String
         ? payload['decorationLayout']! as String
         : null;
+    final rawMode = payload['decorationMode'] is String
+        ? payload['decorationMode']! as String
+        : null;
     return WindowChromeState(
       integratedChrome: payload['integratedChrome'] == true,
       nativeResizeBorders: payload['nativeResizeBorders'] == true,
+      nativeTopBorder: payload['nativeTopBorder'] is bool
+          ? payload['nativeTopBorder']! as bool
+          : true,
       maximized: payload['maximized'] == true,
       fullscreen: payload['fullscreen'] == true,
       focused: payload['focused'] is bool ? payload['focused']! as bool : true,
+      decorationMode: rawMode,
       decorationLayout: LinuxDecorationLayout.parse(rawLayout),
     );
   }
@@ -73,9 +89,11 @@ final class WindowChromeState {
     return WindowChromeState(
       integratedChrome: integratedChrome,
       nativeResizeBorders: nativeResizeBorders,
+      nativeTopBorder: nativeTopBorder,
       maximized: nextMaximized,
       fullscreen: nextFullscreen,
       focused: nextFocused,
+      decorationMode: decorationMode,
       decorationLayout: decorationLayout,
     );
   }
@@ -86,18 +104,22 @@ final class WindowChromeState {
       other is WindowChromeState &&
           other.integratedChrome == integratedChrome &&
           other.nativeResizeBorders == nativeResizeBorders &&
+          other.nativeTopBorder == nativeTopBorder &&
           other.maximized == maximized &&
           other.fullscreen == fullscreen &&
           other.focused == focused &&
+          other.decorationMode == decorationMode &&
           other.decorationLayout == decorationLayout;
 
   @override
   int get hashCode => Object.hash(
     integratedChrome,
     nativeResizeBorders,
+    nativeTopBorder,
     maximized,
     fullscreen,
     focused,
+    decorationMode,
     decorationLayout,
   );
 }

@@ -1,12 +1,16 @@
 #include "win32_window.h"
 
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <flutter_windows.h>
+#include <shellapi.h>
+#include <windowsx.h>
 
 #include <algorithm>
 #include <cmath>
 
 #include "resource.h"
+#include "window_frame_math.h"
 
 namespace {
 
@@ -25,6 +29,41 @@ namespace {
 #endif
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+constexpr UINT_PTR kChildHitTestSubclassId = 0x4654524Du;
+constexpr int kAutoHideTaskbarInsetPx = 2;
+
+void ApplyAutoHideTaskbarInsets(const RECT& monitor_rect, RECT* client_rect) {
+  APPBARDATA state_data{};
+  state_data.cbSize = sizeof(state_data);
+  if ((SHAppBarMessage(ABM_GETSTATE, &state_data) & ABS_AUTOHIDE) == 0) {
+    return;
+  }
+  auto has_autohide_bar = [&](UINT edge) -> bool {
+    APPBARDATA query{};
+    query.cbSize = sizeof(query);
+    query.uEdge = edge;
+    query.rc = monitor_rect;
+    return SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &query) != 0;
+  };
+  const fterm::frame::EdgeSet edges{
+      has_autohide_bar(ABE_LEFT),
+      has_autohide_bar(ABE_TOP),
+      has_autohide_bar(ABE_RIGHT),
+      has_autohide_bar(ABE_BOTTOM),
+  };
+  const fterm::frame::IntRect inset = fterm::frame::ApplyEdgeInsets(
+      fterm::frame::IntRect{
+          static_cast<int>(client_rect->left),
+          static_cast<int>(client_rect->top),
+          static_cast<int>(client_rect->right),
+          static_cast<int>(client_rect->bottom),
+      },
+      edges, kAutoHideTaskbarInsetPx);
+  client_rect->left = static_cast<LONG>(inset.left);
+  client_rect->top = static_cast<LONG>(inset.top);
+  client_rect->right = static_cast<LONG>(inset.right);
+  client_rect->bottom = static_cast<LONG>(inset.bottom);
+}
 
 /// Registry key for app theme preference.
 ///
@@ -206,6 +245,12 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
+  if (frame_mode_ == WindowFrameMode::kIntegrated) {
+    SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  }
+
   UpdateTheme(window);
   SetCloaked(true);
   if (initial_maximized && is_cloaked_) {
@@ -213,6 +258,102 @@ bool Win32Window::Create(const std::wstring& title,
   }
 
   return OnCreate();
+}
+
+void Win32Window::SetFrameMode(WindowFrameMode mode) {
+  frame_mode_ = mode;
+}
+
+bool Win32Window::ApplyFrameModeLive(WindowFrameMode mode) {
+  if (mode == frame_mode_) {
+    return false;
+  }
+  frame_mode_ = mode;
+  if (window_handle_ != nullptr) {
+    SetWindowPos(window_handle_, nullptr, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    if (child_content_ != nullptr) {
+      const RECT rect = GetClientArea();
+      MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
+                 rect.bottom - rect.top, TRUE);
+    }
+    UpdateTheme(window_handle_);
+    RedrawWindow(window_handle_, nullptr, nullptr,
+                 RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+  }
+  return true;
+}
+
+void Win32Window::DetachChildContentHooks() {
+  if (child_subclass_installed_ && child_content_ != nullptr) {
+    RemoveWindowSubclass(child_content_, &Win32Window::ChildHitTestSubclassProc,
+                         kChildHitTestSubclassId);
+    child_subclass_installed_ = false;
+  }
+}
+
+LRESULT Win32Window::HitTestTopBand(POINT screen_pt) const {
+  if (window_handle_ == nullptr ||
+      frame_mode_ != WindowFrameMode::kIntegrated || IsZoomed(window_handle_)) {
+    return HTCLIENT;
+  }
+  UINT dpi = GetDpiForWindow(window_handle_);
+  if (dpi == 0) {
+    dpi = FlutterDesktopGetDpiForHWND(window_handle_);
+  }
+  const int band = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi);
+  const int corner = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) +
+                     GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+  POINT client_pt = screen_pt;
+  if (!ScreenToClient(window_handle_, &client_pt)) {
+    return HTCLIENT;
+  }
+  RECT client_rect{};
+  if (!GetClientRect(window_handle_, &client_rect)) {
+    return HTCLIENT;
+  }
+  const int client_width =
+      static_cast<int>(client_rect.right - client_rect.left);
+  switch (fterm::frame::ClassifyTopBand(static_cast<int>(client_pt.x),
+                                        static_cast<int>(client_pt.y),
+                                        client_width, band, corner)) {
+    case fterm::frame::TopBandHit::kTopLeft:
+      return HTTOPLEFT;
+    case fterm::frame::TopBandHit::kTop:
+      return HTTOP;
+    case fterm::frame::TopBandHit::kTopRight:
+      return HTTOPRIGHT;
+    case fterm::frame::TopBandHit::kNone:
+      return HTCLIENT;
+  }
+  return HTCLIENT;
+}
+
+// static
+LRESULT CALLBACK Win32Window::ChildHitTestSubclassProc(
+    HWND hwnd,
+    UINT message,
+    WPARAM wparam,
+    LPARAM lparam,
+    UINT_PTR subclass_id,
+    DWORD_PTR ref_data) noexcept {
+  auto* owner = reinterpret_cast<Win32Window*>(ref_data);
+  if (message == WM_NCHITTEST) {
+    if (owner != nullptr && GetCapture() != hwnd) {
+      const POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+      if (owner->HitTestTopBand(pt) != HTCLIENT) {
+        return HTTRANSPARENT;
+      }
+    }
+  } else if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, &Win32Window::ChildHitTestSubclassProc,
+                         subclass_id);
+    if (owner != nullptr && owner->child_content_ == hwnd) {
+      owner->child_subclass_installed_ = false;
+    }
+  }
+  return DefSubclassProc(hwnd, message, wparam, lparam);
 }
 
 bool Win32Window::SetCloaked(bool cloaked) {
@@ -298,6 +439,43 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_NCCALCSIZE: {
+      if (frame_mode_ != WindowFrameMode::kIntegrated) {
+        break;
+      }
+      RECT* rect = wparam != FALSE
+                       ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
+                       : reinterpret_cast<RECT*>(lparam);
+      if (IsZoomed(hwnd)) {
+        HMONITOR mon = MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (mon != nullptr && GetMonitorInfo(mon, &mi)) {
+          *rect = mi.rcWork;
+          ApplyAutoHideTaskbarInsets(mi.rcMonitor, rect);
+          return 0;
+        }
+      }
+      const LONG original_top = rect->top;
+      const LRESULT result = DefWindowProc(hwnd, message, wparam, lparam);
+      if (result != 0) {
+        return result;
+      }
+      rect->top = original_top;
+      return 0;
+    }
+
+    case WM_NCHITTEST: {
+      if (frame_mode_ != WindowFrameMode::kIntegrated) {
+        break;
+      }
+      const LRESULT base_hit = DefWindowProc(hwnd, message, wparam, lparam);
+      if (base_hit != HTCLIENT) {
+        return base_hit;
+      }
+      return HitTestTopBand(POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+    }
+
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();
@@ -342,6 +520,8 @@ Win32Window::MessageHandler(HWND hwnd,
 
 void Win32Window::Destroy() {
   OnDestroy();
+  DetachChildContentHooks();
+  child_content_ = nullptr;
 
   is_cloaked_ = false;
   if (window_handle_) {
@@ -359,6 +539,7 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 }
 
 void Win32Window::SetChildContent(HWND content) {
+  DetachChildContentHooks();
   child_content_ = content;
   SetParent(content, window_handle_);
   RECT frame = GetClientArea();
@@ -367,6 +548,13 @@ void Win32Window::SetChildContent(HWND content) {
              frame.bottom - frame.top, true);
 
   SetFocus(child_content_);
+  if (child_content_ != nullptr) {
+    child_subclass_installed_ =
+        SetWindowSubclass(child_content_,
+                          &Win32Window::ChildHitTestSubclassProc,
+                          kChildHitTestSubclassId,
+                          reinterpret_cast<DWORD_PTR>(this)) != FALSE;
+  }
 }
 
 RECT Win32Window::GetClientArea() {

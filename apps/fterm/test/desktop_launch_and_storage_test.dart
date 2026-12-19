@@ -301,6 +301,8 @@ void _defineDesktopLaunchConfigTests() {
           'FTERM_GPU_PREFERENCE': 'highPerformance',
           'fterm_gpu_preference': 'low',
           'FTERM_LINUX_DECORATIONS': 'system',
+          'FTERM_WINDOWS_DECORATIONS': 'system',
+          'fterm_windows_decorations': 'integrated',
           'fterm_automation_token': 'ephemeral-secret',
         },
         processStarter:

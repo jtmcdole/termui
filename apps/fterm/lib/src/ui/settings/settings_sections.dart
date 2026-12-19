@@ -385,6 +385,9 @@ final class _InterfaceWindowPanelState extends State<_InterfaceWindowPanel> {
     final showLinuxDecorations =
         widget.capabilities.isLinuxDesktop &&
         filter.showItem('interface-linux-window-decorations');
+    final showWindowsDecorations =
+        widget.capabilities.isWindowsDesktop &&
+        filter.showItem('interface-windows-window-decorations');
 
     return BlenderSettingsPanel(
       id: 'interface-window',
@@ -398,6 +401,13 @@ final class _InterfaceWindowPanelState extends State<_InterfaceWindowPanel> {
         children: [
           if (showLinuxDecorations)
             _LinuxWindowDecorationRow(
+              workspace: ws,
+              palette: palette,
+              capabilities: widget.capabilities,
+            ),
+          if (showWindowsDecorations)
+            _renderSettingRow(
+              'interface-windows-window-decorations',
               workspace: ws,
               palette: palette,
               capabilities: widget.capabilities,
