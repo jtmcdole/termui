@@ -742,7 +742,12 @@ void main() {
         ws.workspaceSettings.themeSettings.darkThemeId,
         equals('catppuccin_mocha'),
       );
-      expect(ws.activeTerminalTheme.id, equals('catppuccin_mocha'));
+      expect(ws.activeTerminalTheme.id, equals('iterm2:catppuccin_mocha'));
+      final afterDark = buildPaletteCommands(ctx);
+      expect(
+        _byId(afterDark, 'theme.preset.catppuccin_mocha').activeBadge,
+        equals('Active'),
+      );
 
       // Appearance mode & font size commands.
       await _byId(afterLight, 'appearance.mode.system').onExecute!();

@@ -8,6 +8,7 @@ import '../../commands/fterm_capability_context.dart';
 import '../../commands/settings_descriptors.dart';
 import '../../file_drop_bridge.dart';
 import '../../settings_storage.dart';
+import '../../themes/theme_catalog_models.dart' show canonicalizeThemeId;
 import '../../update/update_service.dart';
 import '../../update/update_view_model.dart';
 import '../../workspace/fterm_workspace_controller.dart';
@@ -787,9 +788,13 @@ final class _ThemesAppearancePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final activeTheme = workspace.activeTerminalTheme;
     final presets = tui.TerminalColorTheme.presets;
-    final selectedPresetId = presets.any((p) => p.id == activeTheme.id)
-        ? activeTheme.id
-        : null;
+    String? selectedPresetId;
+    for (final preset in presets) {
+      if (canonicalizeThemeId(preset.id) == activeTheme.id) {
+        selectedPresetId = preset.id;
+        break;
+      }
+    }
 
     return BlenderSettingsPanel(
       id: 'themes-appearance',

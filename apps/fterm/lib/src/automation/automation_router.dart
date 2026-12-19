@@ -16,6 +16,7 @@ import '../fonts/google_font_service.dart';
 import '../fonts/system_font_models.dart';
 import '../shader_editor/shader_editor_controller.dart';
 import '../shader_editor/shader_editor_pane.dart';
+import '../themes/theme_catalog_models.dart' show canonicalizeThemeId;
 import '../workspace/fterm_pane_controller.dart';
 import '../workspace/fterm_workspace_controller.dart';
 import '../workspace/local_host_driver.dart';
@@ -373,6 +374,7 @@ final class AutomationRouter {
     if (query.isEmpty) return null;
     for (final preset in tui.TerminalColorTheme.presets) {
       if (preset.id.toLowerCase() == query ||
+          canonicalizeThemeId(preset.id).toLowerCase() == query ||
           preset.name.toLowerCase() == query) {
         return preset;
       }

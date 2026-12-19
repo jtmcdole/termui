@@ -19,6 +19,8 @@ import 'fonts/google_font_service.dart';
 import 'fonts/system_font_service.dart';
 import 'launch_config.dart';
 import 'settings_storage.dart';
+import 'themes/theme_catalog_controller.dart';
+import 'themes/theme_user_store.dart';
 import 'ui/fterm_overlays.dart';
 import 'ui/fterm_shell_scaffold.dart';
 import 'update/update_service.dart';
@@ -113,6 +115,12 @@ final class FtermApp extends StatefulWidget {
   /// Optional Google Fonts discovery and download service seam for tests.
   final GoogleFontService? googleFontService;
 
+  /// Optional custom user theme store seam for tests.
+  final ThemeUserStore? themeUserStore;
+
+  /// Optional curated theme catalog asset loader seam for tests.
+  final ThemeCatalogBundleLoader? themeCatalogLoader;
+
   /// Creates the root `fterm` Flutter application.
   const FtermApp({
     super.key,
@@ -143,6 +151,8 @@ final class FtermApp extends StatefulWidget {
     this.deferStartupForWindowBoundsOverride,
     this.systemFontService,
     this.googleFontService,
+    this.themeUserStore,
+    this.themeCatalogLoader,
   });
 
   @override
@@ -288,6 +298,8 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
       automationFrameSettle: widget.automationFrameSettle,
       systemFontService: widget.systemFontService,
       googleFontService: widget.googleFontService,
+      themeUserStore: widget.themeUserStore,
+      themeCatalogLoader: widget.themeCatalogLoader,
     );
     _appThemeMode = _resolveMaterialThemeMode();
     _workspace.chromeNotifier.addListener(_onWorkspaceThemeChanged);

@@ -9,6 +9,8 @@ import 'package:fterm/src/automation/automation_models.dart';
 import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
+import 'package:fterm/src/ui/fterm_shell_scaffold.dart'
+    show resolveShellChromeBackground;
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
 import 'package:fterm/src/workspace/split_tree_model.dart';
@@ -197,9 +199,26 @@ void main() {
           },
         );
         expect(switchDark.statusCode, equals(200));
-        expect(_resultMap(switchDark)['theme'], equals('catppuccin_mocha'));
+        expect(
+          _resultMap(switchDark)['theme'],
+          equals('iterm2:catppuccin_mocha'),
+        );
         expect(_resultMap(switchDark)['appearanceMode'], equals('dark'));
         expect(ws.activeOverlay, equals(FtermOverlay.none));
+
+        final canonicalRoundTrip = await _httpRequest(
+          tester,
+          method: 'POST',
+          port: port,
+          path: '/v1/ui',
+          token: token,
+          body: const <String, Object?>{'theme': 'iterm2:catppuccin_mocha'},
+        );
+        expect(canonicalRoundTrip.statusCode, equals(200));
+        expect(
+          _resultMap(canonicalRoundTrip)['theme'],
+          equals('iterm2:catppuccin_mocha'),
+        );
 
         // 4. GET & POST /v1/shader preserving explicit backgroundOpacity.
         final postShader = await _httpRequest(
@@ -819,6 +838,41 @@ void main() {
           const ValueKey('fterm-automation-indicator-dot'),
         );
         expect(ptyDotColor, equals(Color(theme.resolveAnsi256(3).argb)));
+
+        // Mid-luminance theme: tab-bar indicator dot clamps against the chrome
+        // bar background itself (`>= 3.0:1`), not a nonexistent pill background.
+        final midTheme = tui.TerminalColorTheme(
+          id: 'mid_luma_test',
+          name: 'Mid Luma Test',
+          brightness: .dark,
+          foreground: const tui.Color(0xEE, 0xEE, 0xEE),
+          background: const tui.Color(0x5E, 0x5E, 0x5E),
+          cursorColor: const tui.Color(0xEE, 0xEE, 0xEE),
+          cursorTextColor: const tui.Color(0x5E, 0x5E, 0x5E),
+          selectionBackground: const tui.Color(0x70, 0x70, 0x70),
+          ansi: <tui.Color>[
+            for (var i = 0; i < 16; i++)
+              i == 3
+                  ? const tui.Color(0xDC, 0xC8, 0x32)
+                  : const tui.Color(0xDC, 0xDC, 0xDC),
+          ],
+        );
+        ws.previewTheme(midTheme);
+        await _settleApp(tester);
+        final midDotColor = _readContainerColor(
+          tester,
+          const ValueKey('fterm-automation-indicator-dot'),
+        )!;
+        final midChromeBg = resolveShellChromeBackground(midTheme);
+        expect(
+          tui.TerminalContrast.contrastRatio(
+            tui.Color.argb(midDotColor.toARGB32()),
+            tui.Color.argb(midChromeBg.toARGB32()),
+          ),
+          greaterThanOrEqualTo(3.0),
+        );
+        ws.rollbackThemePreview();
+        await _settleApp(tester);
 
         // Clicking indicator opens Settings directly on the Automation tab.
         await tester.tap(

@@ -59,6 +59,9 @@ import '../settings_storage.dart';
 import '../shader_editor/shader_editor_controller.dart';
 import '../shader_editor/shader_editor_pane.dart';
 import '../shader_profile_store.dart';
+import '../themes/theme_catalog_controller.dart';
+import '../themes/theme_catalog_models.dart';
+import '../themes/theme_user_store.dart';
 import '../update/update_service.dart';
 import '../update/update_view_model.dart';
 import 'cli_shader_state.dart';
@@ -338,6 +341,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// Catalog controller managing bundled, system, and Google Fonts.
   late final FontCatalogController fontCatalog;
+
+  /// Catalog controller managing built-in, curated, and user color themes.
+  final ThemeCatalogController themeCatalog;
+  bool _hasThemePreview = false;
+  tui.TerminalBrightness? _previewBaseBrightness;
   int _fontSelectionSeq = 0;
   final AutomationWindowBridge _windowBridge;
   WindowGeometry? _lastRestoredWindowGeometry;
@@ -450,6 +458,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
     Future<String?> Function()? clipboardReader,
     SystemFontService? systemFontService,
     GoogleFontService? googleFontService,
+    ThemeUserStore? themeUserStore,
+    ThemeCatalogBundleLoader? themeCatalogLoader,
     Set<String> enabledFeatures = const <String>{},
   }) => FtermWorkspaceController._(
     launchConfig: launchConfig,
@@ -492,6 +502,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
     clipboardReader: clipboardReader,
     systemFontService: systemFontService,
     googleFontService: googleFontService,
+    themeCatalog: ThemeCatalogController(
+      userStore: themeUserStore,
+      bundleAssetLoader: themeCatalogLoader,
+    ),
   );
 
   FtermWorkspaceController._({
@@ -530,6 +544,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     required Future<String?> Function()? clipboardReader,
     required SystemFontService? systemFontService,
     required GoogleFontService? googleFontService,
+    required this.themeCatalog,
   }) : enabledFeatures = enabledFeatures.isEmpty
            ? const <String>{}
            : Set<String>.unmodifiable(enabledFeatures),
@@ -578,6 +593,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
        _colorResolver = _buildColorResolver(
          initialSettings.themeSettings,
          initialBrightness,
+         preferences: initialPreferences,
+         catalog: themeCatalog,
        ) {
     _lifecycle = WorkspaceLifecycleMachine(onDispose: _disposeStateMachines);
     _overlayMachine = WorkspaceOverlayMachine(
@@ -646,6 +663,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
       systemFontService: systemFontService ?? createDefaultSystemFontService(),
       googleFontService: googleFontService ?? createDefaultGoogleFontService(),
     )..syncFromPreferences(_preferences);
+    themeCatalog.addListener(_onThemeCatalogChanged);
+    _syncCachedThemeSnapshots(persist: false);
+    _scheduleThemeCatalogLoadIfNeeded();
     _automationPointerDispatcher = automationPointerDispatcher;
     _automationRouter = AutomationRouter(
       workspace: this,
@@ -677,11 +697,41 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   static TerminalColorResolver _buildColorResolver(
     TerminalThemeSettings settings,
-    tui.TerminalBrightness brightness,
-  ) => TerminalColorResolver(
-    theme: settings.resolveActiveTheme(brightness),
+    tui.TerminalBrightness brightness, {
+    required FtermPreferences preferences,
+    required ThemeCatalogController catalog,
+  }) => TerminalColorResolver(
+    theme: settings.resolveActiveTheme(
+      brightness,
+      themeLookup: (id) =>
+          _resolveThemeById(id, preferences: preferences, catalog: catalog),
+    ),
     settings: settings,
   );
+
+  static tui.TerminalColorTheme? _resolveThemeById(
+    String rawId, {
+    required FtermPreferences preferences,
+    required ThemeCatalogController catalog,
+  }) {
+    final canonicalId = canonicalizeThemeId(rawId);
+    if (catalog.byId(canonicalId) case final entry?) {
+      return entry.theme;
+    }
+    if (catalog.isSourceLoadedFor(canonicalId)) return null;
+    if (preferences.cachedDarkTheme case final cached?
+        when cached.id == canonicalId) {
+      return cached;
+    }
+    if (preferences.cachedLightTheme case final cached?
+        when cached.id == canonicalId) {
+      return cached;
+    }
+    if (!legacyThemeIdAliases.containsKey(rawId)) return null;
+    final legacy = tui.TerminalColorTheme.byId(rawId);
+    if (legacy == null) return null;
+    return legacy.copyWith(id: canonicalId);
+  }
 
   void _hydrateSavedRelaySettings() {
     if (!localHostDriver.isSupported) {
@@ -1090,6 +1140,20 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// Resolved color theme matching current appearance & system polarity.
   tui.TerminalColorTheme get activeTerminalTheme => _colorResolver.theme;
+
+  /// Current operating system / host brightness polarity (`dark` or `light`).
+  tui.TerminalBrightness get platformBrightness => _platformBrightness;
+
+  /// Whether persisted theme [id] cannot be resolved once its backing source
+  /// in [themeCatalog] has loaded cleanly.
+  ///
+  /// Returns `false` while that source is unloaded or degraded so valid themes
+  /// are never flagged as missing prematurely.
+  bool isPersistedThemeMissing(String id) {
+    final canonicalId = canonicalizeThemeId(id);
+    if (!themeCatalog.isSourceLoadedFor(canonicalId)) return false;
+    return themeCatalog.byId(canonicalId) == null;
+  }
 
   /// Active `copyOnSelect` preference.
   bool get copyOnSelect => _workspaceSettings.copyOnSelect;
@@ -4251,6 +4315,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _onCommitCommandPalettePreview() {
     _commandPalettePreviewSnapshot = null;
+    _hasThemePreview = false;
+    _previewBaseBrightness = null;
     _clearAllPaneSearchHighlights();
   }
 
@@ -4260,10 +4326,55 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
   }
 
+  /// Temporarily previews [theme] across all panes, shader editors, and chrome
+  /// without persisting settings or emitting DEC `2031` host color-scheme
+  /// notifications.
+  void previewTheme(tui.TerminalColorTheme theme) {
+    if (_disposed) return;
+    if (!_hasThemePreview) {
+      _previewBaseBrightness = _colorResolver.theme.brightness;
+    }
+    _hasThemePreview = true;
+    final settings = _workspaceSettings.themeSettings;
+    final previewResolver = TerminalColorResolver(
+      theme: theme.withOverrides(settings.customOverrides),
+      settings: settings,
+    );
+    _applyColorResolverInstance(previewResolver, notifyHostColorScheme: false);
+    _notifyChromeChanged();
+  }
+
+  /// Restores the persisted theme if a transient preview from [previewTheme]
+  /// is currently active.
+  ///
+  /// Suppresses DEC `2031` host color-scheme notifications unless the persisted
+  /// theme's brightness changed while previewing (for example via an OS
+  /// brightness flip in `system` mode).
+  void rollbackThemePreview() {
+    if (_disposed || !_hasThemePreview) return;
+    _hasThemePreview = false;
+    final baseBrightness = _previewBaseBrightness;
+    _previewBaseBrightness = null;
+    final persistedResolver = _buildColorResolver(
+      _workspaceSettings.themeSettings,
+      _platformBrightness,
+      preferences: _preferences,
+      catalog: themeCatalog,
+    );
+    _applyColorResolverInstance(
+      persistedResolver,
+      notifyHostColorScheme:
+          baseBrightness != null &&
+          persistedResolver.theme.brightness != baseBrightness,
+    );
+    _notifyChromeChanged();
+  }
+
   void _rollbackCommandPalettePreview() {
     final snapshot = _commandPalettePreviewSnapshot;
     _commandPalettePreviewSnapshot = null;
     _clearAllPaneSearchHighlights();
+    rollbackThemePreview();
     if (snapshot == null) return;
     if (snapshot.paneId case final paneId?) {
       if (snapshot.scrollOffsetLines case final offset?) {
@@ -4396,6 +4507,64 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         _workspaceSettings.copyWith(themeSettings: nextThemeSettings),
       );
 
+  /// Updates and persists the preferred Settings theme picker sort mode.
+  void setThemeSortMode(ThemeSortMode mode) {
+    if (_disposed || _preferences.themeSortMode == mode) return;
+    updatePreferences(_preferences.copyWith(themeSortMode: mode));
+  }
+
+  /// Selects [themeId] (and optional un-overridden base [theme], e.g.
+  /// `ThemeCatalogEntry.theme`) for brightness [slot], optionally updating
+  /// [appearanceMode] and synchronizing the cached startup snapshot in
+  /// [FtermPreferences].
+  void selectThemeForSlot({
+    required tui.TerminalBrightness slot,
+    required String themeId,
+    tui.TerminalColorTheme? theme,
+    ThemeAppearanceMode? appearanceMode,
+  }) {
+    if (_disposed) return;
+    _hasThemePreview = false;
+    _previewBaseBrightness = null;
+    final canonicalId = canonicalizeThemeId(themeId);
+    final current = _workspaceSettings.themeSettings;
+    final nextThemeSettings = current.copyWith(
+      appearanceMode: appearanceMode ?? current.appearanceMode,
+      darkThemeId: slot == tui.TerminalBrightness.dark ? canonicalId : null,
+      lightThemeId: slot == tui.TerminalBrightness.light ? canonicalId : null,
+    );
+    final cacheableTheme =
+        theme != null &&
+            theme.id == canonicalId &&
+            !ThemeCatalogController.isCoreBuiltInId(canonicalId)
+        ? theme
+        : null;
+    final prevPreferences = _preferences;
+    if (cacheableTheme != null) {
+      _preferences = slot == tui.TerminalBrightness.dark
+          ? _preferences.copyWith(cachedDarkTheme: cacheableTheme)
+          : _preferences.copyWith(cachedLightTheme: cacheableTheme);
+    }
+    final nextSettings = _workspaceSettings.copyWith(
+      themeSettings: nextThemeSettings,
+    );
+    if (nextSettings == _workspaceSettings) {
+      final synced = _syncCachedThemeSnapshots(persist: true);
+      if (!synced && _preferences != prevPreferences) {
+        _settingsSaver.savePreferences(_preferences);
+      }
+      _applyColorResolver();
+      _scheduleThemeCatalogLoadIfNeeded();
+      _notifyChromeChanged();
+      return;
+    }
+    final preUpdatePrefs = _preferences;
+    updateWorkspaceSettings(nextSettings);
+    if (_preferences == preUpdatePrefs && _preferences != prevPreferences) {
+      _settingsSaver.savePreferences(_preferences);
+    }
+  }
+
   /// Updates [CastWorkspaceSettings], propagates colors, and saves throttled.
   void updateWorkspaceSettings(CastWorkspaceSettings next) {
     if (_disposed || _workspaceSettings == next) return;
@@ -4409,7 +4578,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           next.themeSettings.foregroundShaderChain,
         );
     _workspaceSettings = next;
+    _hasThemePreview = false;
+    _previewBaseBrightness = null;
+    _syncCachedThemeSnapshots(persist: true);
     _applyColorResolver();
+    _scheduleThemeCatalogLoadIfNeeded();
     _rebuildActiveShaderConfig();
     if (shaderChainsChanged) {
       _syncAllCliShaderPoliciesIfNeeded();
@@ -5363,25 +5536,36 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     final fontChanged =
         _preferences.fontFamily != next.fontFamily ||
         _preferences.fontSource != next.fontSource;
+    final cachedThemeChanged =
+        _preferences.cachedDarkTheme != next.cachedDarkTheme ||
+        _preferences.cachedLightTheme != next.cachedLightTheme;
     if (next.scrollbackLines != _preferences.scrollbackLines) {
       _sessionScrollbackOverride = null;
     }
     _preferences = next;
+    final reconciledCache = _syncCachedThemeSnapshots(persist: false);
+    if ((cachedThemeChanged || reconciledCache) && !_hasThemePreview) {
+      _applyColorResolver();
+    }
+    if (cachedThemeChanged || reconciledCache) {
+      _scheduleThemeCatalogLoadIfNeeded();
+    }
     audioController
-      ..setMuted(next.audioMuted)
-      ..setVolume(next.audioVolume);
+      ..setMuted(_preferences.audioMuted)
+      ..setVolume(_preferences.audioVolume);
     _syncClipboardPolicies();
     _syncKittyLocalMediaPolicies();
     _syncKittyGpuCacheLimits();
     _syncScrollbackLimits();
     if (fontChanged &&
         (fontCatalog.resolvedTerminalFont.displayFamily !=
-                next.effectiveFontFamily ||
-            fontCatalog.resolvedTerminalFont.source != next.fontSource)) {
+                _preferences.effectiveFontFamily ||
+            fontCatalog.resolvedTerminalFont.source !=
+                _preferences.fontSource)) {
       _fontSelectionSeq++;
-      fontCatalog.syncFromPreferences(next);
+      fontCatalog.syncFromPreferences(_preferences);
     }
-    _settingsSaver.savePreferences(next);
+    _settingsSaver.savePreferences(_preferences);
     updateViewModel.onPreferencesChanged();
     _notifyChromeChanged();
   }
@@ -5725,10 +5909,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   void _applyCurrentSettingsToRuntime() {
     _lastShaderAssetError = null;
     _lastWallpaperError = null;
+    _hasThemePreview = false;
+    _previewBaseBrightness = null;
     audioController
       ..setMuted(_preferences.audioMuted)
       ..setVolume(_preferences.audioVolume);
+    _syncCachedThemeSnapshots(persist: false);
     _applyColorResolver();
+    _scheduleThemeCatalogLoadIfNeeded();
     _shaderParamsByPass = _decodeShaderParamsMap(
       _preferences.customShaderProfileJson,
     );
@@ -5766,7 +5954,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   void setPlatformBrightness(tui.TerminalBrightness brightness) {
     if (_disposed || _platformBrightness == brightness) return;
     _platformBrightness = brightness;
-    _applyColorResolver();
+    _syncCachedThemeSnapshots(persist: true);
+    if (!_hasThemePreview) {
+      _applyColorResolver();
+    }
     _notifyChromeChanged();
   }
 
@@ -6690,16 +6881,108 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
   }
 
-  void _applyColorResolver() {
-    _colorResolver = _buildColorResolver(
-      _workspaceSettings.themeSettings,
-      _platformBrightness,
+  void _onThemeCatalogChanged() {
+    if (_disposed) return;
+    _syncCachedThemeSnapshots(persist: true);
+    if (!_hasThemePreview) {
+      _applyColorResolver();
+    }
+    _notifyChromeChanged();
+  }
+
+  void _scheduleThemeCatalogLoadIfNeeded() {
+    if (_disposed || themeCatalog.isLoaded || themeCatalog.isLoading) return;
+    final settings = _workspaceSettings.themeSettings;
+    if (_slotNeedsCatalogLoad(
+          settings.darkThemeId,
+          _preferences.cachedDarkTheme,
+        ) ||
+        _slotNeedsCatalogLoad(
+          settings.lightThemeId,
+          _preferences.cachedLightTheme,
+        )) {
+      unawaited(themeCatalog.ensureLoaded());
+    }
+  }
+
+  static bool _slotNeedsCatalogLoad(
+    String rawId,
+    tui.TerminalColorTheme? cached,
+  ) {
+    final canonicalId = canonicalizeThemeId(rawId);
+    if (ThemeCatalogController.isCoreBuiltInId(canonicalId)) return false;
+    if (canonicalId.startsWith('user:')) return true;
+    return cached == null || cached.id != canonicalId;
+  }
+
+  bool _syncCachedThemeSnapshots({required bool persist}) {
+    final settings = _workspaceSettings.themeSettings;
+    final nextDark = _reconcileCachedSlot(
+      settings.darkThemeId,
+      _preferences.cachedDarkTheme,
     );
+    final nextLight = _reconcileCachedSlot(
+      settings.lightThemeId,
+      _preferences.cachedLightTheme,
+    );
+    if (nextDark == _preferences.cachedDarkTheme &&
+        nextLight == _preferences.cachedLightTheme) {
+      return false;
+    }
+    _preferences = _preferences.copyWith(
+      cachedDarkTheme: nextDark,
+      clearCachedDarkTheme: nextDark == null,
+      cachedLightTheme: nextLight,
+      clearCachedLightTheme: nextLight == null,
+    );
+    if (persist) {
+      _settingsSaver.savePreferences(_preferences);
+    }
+    return true;
+  }
+
+  tui.TerminalColorTheme? _reconcileCachedSlot(
+    String rawId,
+    tui.TerminalColorTheme? currentCached,
+  ) {
+    final canonicalId = canonicalizeThemeId(rawId);
+    if (ThemeCatalogController.isCoreBuiltInId(canonicalId)) return null;
+    if (themeCatalog.byId(canonicalId) case final entry?) {
+      return entry.theme;
+    }
+    if (!themeCatalog.isSourceLoadedFor(canonicalId)) {
+      return currentCached != null && currentCached.id == canonicalId
+          ? currentCached
+          : null;
+    }
+    return null;
+  }
+
+  void _applyColorResolver() {
+    _applyColorResolverInstance(
+      _buildColorResolver(
+        _workspaceSettings.themeSettings,
+        _platformBrightness,
+        preferences: _preferences,
+        catalog: themeCatalog,
+      ),
+      notifyHostColorScheme: true,
+    );
+  }
+
+  void _applyColorResolverInstance(
+    TerminalColorResolver nextResolver, {
+    required bool notifyHostColorScheme,
+  }) {
+    _colorResolver = nextResolver;
     for (final pane in _panes.values) {
-      pane.setColorResolver(_colorResolver);
+      pane.setColorResolver(
+        nextResolver,
+        notifyHostColorScheme: notifyHostColorScheme,
+      );
     }
     for (final editor in _editorPanes.values) {
-      editor.setTheme(_colorResolver.theme);
+      editor.setTheme(nextResolver.theme);
     }
   }
 
@@ -6760,6 +7043,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     updateViewModel.dispose();
     aboutViewModel.dispose();
     fontCatalog.dispose();
+    themeCatalog.removeListener(_onThemeCatalogChanged);
+    themeCatalog.dispose();
     _automationPointerDispatcher = null;
     _automationDriver.removeListener(_onAutomationDriverChanged);
     await _automationDriver.setEnabled(false);
