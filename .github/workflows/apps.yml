@@ -151,15 +151,16 @@ jobs:
           fi
           flutter test --no-pub "${extra_args[@]}"
 
-      - name: Test fterm Windows startup settings parser
+      - name: Test fterm Windows runner helpers
         if: runner.os == 'Windows' && matrix.suite == 'fterm'
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          $out = Join-Path $env:RUNNER_TEMP "startup_settings_test.exe"
-          $objDir = Join-Path $env:RUNNER_TEMP "startup_settings_obj"
+          $objDir = Join-Path $env:RUNNER_TEMP "windows_runner_test_obj"
           New-Item -ItemType Directory -Force -Path $objDir | Out-Null
-          cmd /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -no_logo && cl /nologo /std:c++17 /EHsc /W4 /WX /D_HAS_EXCEPTIONS=0 /Fo:`"$objDir/`" /Fe:`"$out`" apps\fterm\windows\runner\startup_settings.cpp apps\fterm\windows\test\startup_settings_test.cpp && `"$out`""
+          $startupOut = Join-Path $env:RUNNER_TEMP "startup_settings_test.exe"
+          $readerOut = Join-Path $env:RUNNER_TEMP "settings_file_reader_test.exe"
+          cmd /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -no_logo && cl /nologo /std:c++17 /EHsc /W4 /WX /D_HAS_EXCEPTIONS=0 /Fo:`"$objDir/`" /Fe:`"$startupOut`" apps\fterm\windows\runner\startup_settings.cpp apps\fterm\windows\test\startup_settings_test.cpp && `"$startupOut`" && cl /nologo /std:c++17 /EHsc /W4 /WX /D_HAS_EXCEPTIONS=0 /Fo:`"$objDir/`" /Fe:`"$readerOut`" apps\fterm\windows\runner\settings_file_reader.cpp apps\fterm\windows\test\settings_file_reader_test.cpp && `"$readerOut`""
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Golden Failures
