@@ -2516,7 +2516,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         }
       case _CopyShaderSourceTabAction():
         if (editorPane != null) {
-          widget.workspace.copyShaderEditorSource(editorPane.paneId);
+          unawaited(widget.workspace.copyShaderEditorSource(editorPane.paneId));
         }
       case _PreviewSoloTabAction():
         if (editorPane != null) {

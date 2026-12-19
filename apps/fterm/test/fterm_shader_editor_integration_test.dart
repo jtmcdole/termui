@@ -1642,7 +1642,7 @@ void main() {
         }),
         equals(HostShortcutResult.unhandled),
       );
-      expect(ws.copyShaderEditorSource('missing'), isFalse);
+      expect(await ws.copyShaderEditorSource('missing'), isFalse);
       expect(await ws.pasteClipboardToFocusedEditor(), isFalse);
 
       // Open shader editor tab -> works on Web too.
@@ -1775,7 +1775,9 @@ void main() {
       expect(promptEditor.source, equals('vec4 c;'));
 
       // Cmd+Shift+V (macOS), Ctrl+Shift+V, and Shift+Insert route through
-      // FtermShortcutDispatcher._isEditorPasteShortcut.
+      // FtermShortcutDispatcher._isEditorPasteShortcut and paste into editor.source.
+      editor.controller.textController.text = '';
+      clipRead = 'mac_shift_paste';
       expect(
         macWeb.handleHostShortcut(down(LogicalKeyboardKey.keyV), const {
           ev.Modifier.meta,
@@ -1783,6 +1785,11 @@ void main() {
         }),
         equals(HostShortcutResult.handled),
       );
+      await Future<void>.delayed(Duration.zero);
+      expect(editor.source, equals('mac_shift_paste'));
+
+      editor.controller.textController.text = '';
+      clipRead = 'ctrl_shift_paste';
       expect(
         winWeb.handleHostShortcut(down(LogicalKeyboardKey.keyV), const {
           ev.Modifier.control,
@@ -1790,6 +1797,11 @@ void main() {
         }),
         equals(HostShortcutResult.handled),
       );
+      await Future<void>.delayed(Duration.zero);
+      expect(editor.source, equals('ctrl_shift_paste'));
+
+      editor.controller.textController.text = '';
+      clipRead = 'shift_insert_paste';
       expect(
         winWeb.handleHostShortcut(down(LogicalKeyboardKey.insert), const {
           ev.Modifier.shift,
@@ -1797,10 +1809,18 @@ void main() {
         equals(HostShortcutResult.handled),
       );
       await Future<void>.delayed(Duration.zero);
+      expect(editor.source, equals('shift_insert_paste'));
 
-      // Sync clipboard writer throw returns false and skips status banner.
+      // Both sync throw and async rejection from clipboardWriter return false
+      // and skip the copied status banner.
+      var asyncRejectWrite = false;
       final envSyncThrow = _createEnv(
-        clipboardWriter: (_) => throw StateError('sync write failed'),
+        clipboardWriter: (_) {
+          if (asyncRejectWrite) {
+            return Future<void>.error(StateError('async write failed'));
+          }
+          throw StateError('sync write failed');
+        },
       );
       final wsSyncThrow = envSyncThrow.workspace;
       addTearDown(() async {
@@ -1810,7 +1830,16 @@ void main() {
       await wsSyncThrow.openShaderEditorTab();
       final throwEditor = wsSyncThrow.focusedEditorPane!;
       throwEditor.controller.textController.text = 'shader';
-      expect(wsSyncThrow.copyShaderEditorSource(throwEditor.paneId), isFalse);
+      expect(
+        await wsSyncThrow.copyShaderEditorSource(throwEditor.paneId),
+        isFalse,
+      );
+      expect(wsSyncThrow.statusBanner, isNull);
+      asyncRejectWrite = true;
+      expect(
+        await wsSyncThrow.copyShaderEditorSource(throwEditor.paneId),
+        isFalse,
+      );
       expect(wsSyncThrow.statusBanner, isNull);
 
       // Clipboard read failure returns false without throwing.
@@ -1841,7 +1870,7 @@ void main() {
       editor.controller.cancelSaveAs();
 
       // copyShaderEditorSource updates status banner.
-      expect(ws.copyShaderEditorSource(editor.paneId), isTrue);
+      expect(await ws.copyShaderEditorSource(editor.paneId), isTrue);
       expect(ws.statusBanner, contains('Copied ${editor.shaderName}'));
 
       // Overlay active: editor shortcuts yield so overlay TextFields keep them.
