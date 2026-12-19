@@ -724,9 +724,11 @@ void main() {
       expect(controller.promptingSaveAs, isTrue);
       expect(controller.saveAsDraftName, equals('shader_1.glsl'));
       expect(pane.readCursorVisible(), isFalse);
+      final saveAsBuf = pane.readDisplayBuffer();
+      expect(_rowText(saveAsBuf, 0), contains('Save As: shader_1.glsl'));
       expect(
-        _rowText(pane.readDisplayBuffer(), 0),
-        contains('Save As:  shader_1.glsl█'),
+        saveAsBuf.getBackground(' Save As: shader_1.glsl'.length, 0),
+        equals(tui.TerminalColorTheme.termuiDark.cursorColor.argb),
       );
 
       // Ctrl+U clears draft, typing invalid path triggers validation error.
@@ -1711,16 +1713,20 @@ void main() {
       expect(pane.pasteText('float t = iTime;'), isTrue);
       expect(ctrl.source, equals('float t = iTime;'));
 
-      // Inline Save As prompt blocks buffer copy/cut/selectAll/undo/redo
-      // while pasteText still appends to the Save As draft filename.
+      // Inline Save As prompt routes selectAll/copy/cut/undo/redo/paste to the
+      // Save As TextField while leaving the GLSL source buffer untouched.
       ctrl.beginSaveAs();
-      expect(pane.selectAll(), isFalse);
-      expect(pane.copySelection(), isFalse);
-      expect(pane.cutSelection(), isFalse);
-      expect(pane.undo(), isFalse);
-      expect(pane.redo(), isFalse);
-      expect(pane.pasteText('_v2'), isTrue);
-      expect(ctrl.saveAsDraftName, endsWith('_v2'));
+      expect(pane.selectAll(), isTrue);
+      expect(pane.copySelection(), isTrue);
+      expect(pane.cutSelection(), isTrue);
+      expect(ctrl.saveAsDraftName, isEmpty);
+      expect(pane.undo(), isTrue);
+      expect(ctrl.saveAsDraftName, equals('clip.glsl'));
+      expect(pane.redo(), isTrue);
+      expect(ctrl.saveAsDraftName, isEmpty);
+      expect(pane.pasteText('draft_v2'), isTrue);
+      expect(ctrl.saveAsDraftName, equals('draft_v2'));
+      expect(ctrl.source, equals('float t = iTime;'));
       ctrl.cancelSaveAs();
 
       // Confirming close also blocks editing actions including pasteText.
@@ -1878,6 +1884,103 @@ void main() {
         ),
       );
       expect(ctrl.source, isEmpty);
+    });
+
+    test('Issue #674: Save As filename supports Left/Right/Home/End/Delete/word nav, selection, clipboard, undo/redo, and mouse click without mutating GLSL body', () async {
+      const bodySource =
+          'void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0); }';
+      final copied = <String>[];
+      final saved = <String>[];
+      final ctrl = ShaderEditorController(
+        shaderName: 'my_shader.glsl',
+        initialSource: bodySource,
+        onSave: (name, _, _) async {
+          saved.add(name);
+          return true;
+        },
+      );
+      final pane = ShaderEditorPane(
+        paneId: 'save-as-nav',
+        controller: ctrl,
+        onCopyText: copied.add,
+      );
+      addTearDown(pane.dispose);
+      pane.updateViewportSize(100, 12, 8.0, 16.0);
+      pane.setFocused(true);
+
+      ctrl.beginSaveAs();
+      expect(ctrl.saveAsDraftName, equals('my_shader.glsl'));
+
+      // Move left 5 chars (before '.glsl') and insert '_v2'.
+      for (var i = 0; i < 5; i++) {
+        pane.handleInputEvent(const ev.KeyEvent('left', ev.KeyType.left));
+      }
+      pane.handleCommittedText('_v2');
+      expect(ctrl.saveAsDraftName, equals('my_shader_v2.glsl'));
+
+      // Move Home, delete 3 chars ('my_') with forward Delete, insert 'cool_'.
+      pane.handleInputEvent(const ev.KeyEvent('home', ev.KeyType.home));
+      for (var i = 0; i < 3; i++) {
+        pane.handleInputEvent(const ev.KeyEvent('delete', ev.KeyType.delete));
+      }
+      pane.handleCommittedText('cool_');
+      expect(ctrl.saveAsDraftName, equals('cool_shader_v2.glsl'));
+
+      // Shift+Left selects 'cool_'? Move to start, Shift+Right x5 selects 'cool_'.
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'left',
+          ev.KeyType.left,
+          modifiers: {ev.Modifier.meta},
+        ),
+      );
+      for (var i = 0; i < 5; i++) {
+        pane.handleInputEvent(
+          const ev.KeyEvent(
+            'right',
+            ev.KeyType.right,
+            modifiers: {ev.Modifier.shift},
+          ),
+        );
+      }
+      expect(pane.copySelection(), isTrue);
+      expect(copied.last, equals('cool_'));
+
+      // Cut 'cool_', undo restores it, paste replaces selection.
+      expect(pane.cutSelection(), isTrue);
+      expect(ctrl.saveAsDraftName, equals('shader_v2.glsl'));
+      expect(pane.undo(), isTrue);
+      expect(ctrl.saveAsDraftName, equals('cool_shader_v2.glsl'));
+      expect(pane.selectAll(), isTrue);
+      expect(pane.pasteText('neon_glow.glsl'), isTrue);
+      expect(ctrl.saveAsDraftName, equals('neon_glow.glsl'));
+
+      // Mouse click inside Save As TextField (after 10-col ' Save As: ' prefix,
+      // column index 4 => 1-based x = 15) places cursor between 'neon' and '_glow.glsl'.
+      pane.handleInputEvent(
+        const ev.MouseEvent(
+          x: 15,
+          y: 1,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.press,
+        ),
+      );
+      pane.handleInputEvent(
+        const ev.MouseEvent(
+          x: 15,
+          y: 1,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.release,
+        ),
+      );
+      pane.handleCommittedText('2');
+      expect(ctrl.saveAsDraftName, equals('neon2_glow.glsl'));
+
+      // Confirm saves edited name and leaves GLSL body completely untouched.
+      pane.handleInputEvent(const ev.KeyEvent('', ev.KeyType.enter));
+      await Future<void>.delayed(Duration.zero);
+      expect(saved, equals(<String>['neon2_glow.glsl']));
+      expect(ctrl.source, equals(bodySource));
     });
   });
 }

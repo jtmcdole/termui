@@ -118,10 +118,15 @@ final class ShaderEditorController extends ChangeNotifier {
   /// Backing `termui` multiline text controller (owns text, selection, scroll).
   final tui.TextEditingController textController;
 
+  /// Backing `termui` single-line text controller for the inline Save As
+  /// filename prompt.
+  final tui.TextEditingController saveAsTextController;
+
   String _shaderName;
   String? _sourcePath;
   String _savedSource;
   String _lastObservedText;
+  String _lastObservedSaveAsText = '';
   ShaderEditorPreviewMode _previewMode;
   ShaderEditorChainComposition _chainComposition;
   ShaderEditorBackgroundPreset _previewBackgroundPreset;
@@ -137,7 +142,6 @@ final class ShaderEditorController extends ChangeNotifier {
   bool _isCompiling = false;
   bool _confirmingClose = false;
   bool _promptingSaveAs = false;
-  String _saveAsDraftName = '';
   String? _saveAsError;
   int _selectedDiagnosticIndex = -1;
   int _compileGeneration = 0;
@@ -169,6 +173,9 @@ final class ShaderEditorController extends ChangeNotifier {
        textController = tui.TextEditingController(
          text: initialSource,
          undoCoalesceWindow: const Duration(milliseconds: 500),
+       ),
+       saveAsTextController = tui.TextEditingController(
+         undoCoalesceWindow: const Duration(milliseconds: 500),
        ) {
     _onCompile = onCompile;
     _onSave = onSave;
@@ -177,6 +184,7 @@ final class ShaderEditorController extends ChangeNotifier {
       selection: const tui.TextSelection.collapsed(offset: 0),
     );
     textController.addListener(_handleTextControllerChanged);
+    saveAsTextController.addListener(_handleSaveAsTextChanged);
     _refreshStaticDiagnostics();
   }
 
@@ -255,7 +263,7 @@ final class ShaderEditorController extends ChangeNotifier {
   bool get promptingSaveAs => _promptingSaveAs;
 
   /// Current draft filename typed into the inline Save As prompt.
-  String get saveAsDraftName => _saveAsDraftName;
+  String get saveAsDraftName => saveAsTextController.text;
 
   /// Validation error for the current Save As draft filename, if any.
   String? get saveAsError => _saveAsError;
@@ -594,8 +602,10 @@ final class ShaderEditorController extends ChangeNotifier {
     if (_disposed) return;
     _confirmingClose = false;
     _promptingSaveAs = true;
-    _saveAsDraftName = _shaderName;
     _saveAsError = null;
+    _lastObservedSaveAsText = _shaderName;
+    saveAsTextController.text = _shaderName;
+    saveAsTextController.clearHistory();
     notifyListeners();
   }
 
@@ -607,37 +617,37 @@ final class ShaderEditorController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Appends printable characters from [text] into [saveAsDraftName].
+  /// Inserts printable characters from [text] at the current cursor position
+  /// inside [saveAsTextController], stripping line breaks.
   void appendSaveAsText(String text) {
     if (_disposed || !_promptingSaveAs || text.isEmpty) return;
     final sanitized = text.replaceAll('\r', '').replaceAll('\n', '');
     if (sanitized.isEmpty) return;
-    _saveAsDraftName = '$_saveAsDraftName$sanitized';
-    _saveAsError = null;
-    notifyListeners();
+    saveAsTextController.insertText(sanitized, multiline: false);
   }
 
-  /// Removes the final grapheme cluster from [saveAsDraftName].
-  void backspaceSaveAsChar() {
-    if (_disposed || !_promptingSaveAs || _saveAsDraftName.isEmpty) return;
-    final chars = _saveAsDraftName.characters;
-    _saveAsDraftName = chars.take(chars.length - 1).string;
-    _saveAsError = null;
-    notifyListeners();
-  }
-
-  /// Clears [saveAsDraftName] so the user can type a fresh filename.
+  /// Clears [saveAsTextController] so the user can type a fresh filename.
   void clearSaveAsDraft() {
-    if (_disposed || !_promptingSaveAs || _saveAsDraftName.isEmpty) return;
-    _saveAsDraftName = '';
-    _saveAsError = null;
-    notifyListeners();
+    if (_disposed || !_promptingSaveAs || saveAsTextController.text.isEmpty) {
+      return;
+    }
+    saveAsTextController.clear();
   }
 
   /// Validates and persists the active Save As draft filename.
   Future<bool> confirmSaveAs() {
     if (_disposed || !_promptingSaveAs) return Future<bool>.value(false);
-    return saveAs(_saveAsDraftName);
+    return saveAs(saveAsTextController.text);
+  }
+
+  void _handleSaveAsTextChanged() {
+    if (_disposed || !_promptingSaveAs) return;
+    final current = saveAsTextController.text;
+    if (current != _lastObservedSaveAsText) {
+      _lastObservedSaveAsText = current;
+      _saveAsError = null;
+    }
+    notifyListeners();
   }
 
   /// Persists the current buffer under [targetName] via the configured save
@@ -1062,6 +1072,7 @@ final class ShaderEditorController extends ChangeNotifier {
     _staticCheckTimer?.cancel();
     _staticCheckTimer = null;
     textController.removeListener(_handleTextControllerChanged);
+    saveAsTextController.removeListener(_handleSaveAsTextChanged);
     _previewNotifier.dispose();
     super.dispose();
   }
