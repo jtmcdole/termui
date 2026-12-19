@@ -66,6 +66,7 @@ final class ShaderEditorPane {
   late final ValueListenable<tui.Buffer> _bufferListenable;
   late final SyntaxTextHighlighter _highlighter;
   late final tui.BuildOwner _buildOwner;
+  late final FutureOr<void> Function(String text)? _onCopyText;
   late final VoidCallback? _onCloseConfirmed;
 
   late tui.TerminalColorTheme _theme;
@@ -90,6 +91,7 @@ final class ShaderEditorPane {
     int initialCols = 80,
     int initialRows = 24,
     GpuFrameWatchdog? gpuFrameWatchdog,
+    FutureOr<void> Function(String text)? onCopyText,
     VoidCallback? onCloseConfirmed,
   }) : _cols = math.max(1, initialCols),
        _rows = math.max(1, initialRows),
@@ -100,6 +102,7 @@ final class ShaderEditorPane {
          math.max(1, initialRows),
        ) {
     _theme = theme;
+    _onCopyText = onCopyText;
     _onCloseConfirmed = onCloseConfirmed;
     _highlighter = SyntaxTextHighlighter(
       language: kGlslLanguageId,
@@ -295,6 +298,97 @@ final class ShaderEditorPane {
     _render(notify: true);
   }
 
+  /// Whether the editor is currently blocked by an inline modal prompt.
+  bool get _isPromptActive =>
+      controller.confirmingClose || controller.promptingSaveAs;
+
+  /// Copies the current non-empty selection to the host clipboard.
+  ///
+  /// Returns `true` when selected text was dispatched to the clipboard writer,
+  /// and `false` when the selection is collapsed or an inline prompt is active.
+  bool copySelection() {
+    if (_disposed || _isPromptActive) return false;
+    final selected = controller.textController.selectedText;
+    if (selected.isEmpty) return false;
+    _emitCopyText(selected);
+    return true;
+  }
+
+  /// Copies the current non-empty selection to the host clipboard and removes
+  /// it from the buffer as one undoable edit.
+  bool cutSelection() {
+    if (_disposed || _isPromptActive) return false;
+    final selected = controller.textController.selectedText;
+    if (selected.isEmpty) return false;
+    _emitCopyText(selected);
+    _runDeferredEdit(() => controller.textController.deleteSelection());
+    return true;
+  }
+
+  /// Copies the entire shader source buffer to the host clipboard.
+  bool copyAllSource() {
+    if (_disposed) return false;
+    final text = controller.source;
+    if (text.isEmpty) return false;
+    _emitCopyText(text);
+    return true;
+  }
+
+  /// Selects the entire shader source buffer.
+  bool selectAll() {
+    if (_disposed || _isPromptActive) return false;
+    return handleInputEvent(
+      const ev.KeyEvent(
+        'a',
+        ev.KeyType.character,
+        modifiers: {ev.Modifier.control},
+      ),
+    );
+  }
+
+  /// Undoes the most recent buffer edit.
+  bool undo() {
+    if (_disposed || _isPromptActive) return false;
+    _runDeferredEdit(controller.textController.undo);
+    return true;
+  }
+
+  /// Redoes the most recently undone buffer edit.
+  bool redo() {
+    if (_disposed || _isPromptActive) return false;
+    _runDeferredEdit(controller.textController.redo);
+    return true;
+  }
+
+  /// Inserts clipboard [text] into the active editor or Save As prompt.
+  bool pasteText(String text) {
+    if (_disposed || text.isEmpty) return false;
+    return handleInputEvent(ev.PasteEvent(text));
+  }
+
+  void _emitCopyText(String text) {
+    final writer = _onCopyText;
+    if (writer == null) return;
+    final result = writer(text);
+    if (result is Future<void>) {
+      unawaited(result.catchError((_) {}));
+    }
+  }
+
+  void _runDeferredEdit(void Function() edit) {
+    _deferRender = true;
+    _renderPending = false;
+    try {
+      edit();
+    } finally {
+      _deferRender = false;
+    }
+    if (_renderPending) {
+      _renderPending = false;
+      _render(notify: true);
+    }
+  }
+
   /// Routes a high-level `termui` [event] to the editor chrome or `TextField`.
   bool handleInputEvent(ev.InputEvent event) {
     if (_disposed) return false;
@@ -459,6 +553,7 @@ final class ShaderEditorPane {
       controller.jumpToNextDiagnostic();
       return true;
     }
+    if (_handleClipboardKey(event)) return true;
     if (event.type != ev.KeyType.character || event.key.toLowerCase() != 's') {
       return false;
     }
@@ -477,6 +572,43 @@ final class ShaderEditorPane {
       return true;
     }
     return false;
+  }
+
+  bool _handleClipboardKey(ev.KeyEvent event) {
+    final mods = event.modifiers;
+    if (_isCopyKey(event, mods)) {
+      copySelection();
+      return true;
+    }
+    if (_isCutKey(event, mods)) {
+      cutSelection();
+      return true;
+    }
+    return false;
+  }
+
+  static bool _modsEqual(Set<ev.Modifier> actual, Set<ev.Modifier> expected) =>
+      actual.length == expected.length && actual.containsAll(expected);
+
+  static bool _isCopyKey(ev.KeyEvent event, Set<ev.Modifier> mods) {
+    if (event.type == ev.KeyType.insert) {
+      return _modsEqual(mods, const {ev.Modifier.control});
+    }
+    if (event.type != ev.KeyType.character || event.key.toLowerCase() != 'c') {
+      return false;
+    }
+    return _modsEqual(mods, const {ev.Modifier.control}) ||
+        _modsEqual(mods, const {ev.Modifier.control, ev.Modifier.shift}) ||
+        _modsEqual(mods, const {ev.Modifier.meta});
+  }
+
+  static bool _isCutKey(ev.KeyEvent event, Set<ev.Modifier> mods) {
+    if (event.type != ev.KeyType.character || event.key.toLowerCase() != 'x') {
+      return false;
+    }
+    return _modsEqual(mods, const {ev.Modifier.control}) ||
+        _modsEqual(mods, const {ev.Modifier.control, ev.Modifier.shift}) ||
+        _modsEqual(mods, const {ev.Modifier.meta});
   }
 
   bool _handleConfirmCloseKey(ev.KeyEvent event) {

@@ -290,6 +290,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final DesktopIapProviderBuilder _iapProviderBuilder;
   final String? Function() _gcloudPathProber;
   final Future<String?> Function() _clipboardReader;
+  final Future<void> Function(String text) _clipboardWriter;
   final Map<String, IapTokenProvider?> _iapProviderCache =
       <String, IapTokenProvider?>{};
 
@@ -449,6 +450,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     AutomationPointerDispatcher? automationPointerDispatcher,
     Future<void> Function()? automationFrameSettle,
     Future<String?> Function()? clipboardReader,
+    Future<void> Function(String text)? clipboardWriter,
     SystemFontService? systemFontService,
     GoogleFontService? googleFontService,
     Set<String> enabledFeatures = const <String>{},
@@ -491,6 +493,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     automationPointerDispatcher: automationPointerDispatcher,
     automationFrameSettle: automationFrameSettle,
     clipboardReader: clipboardReader,
+    clipboardWriter: clipboardWriter,
     systemFontService: systemFontService,
     googleFontService: googleFontService,
   );
@@ -529,6 +532,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     required AutomationPointerDispatcher? automationPointerDispatcher,
     required Future<void> Function()? automationFrameSettle,
     required Future<String?> Function()? clipboardReader,
+    required Future<void> Function(String text)? clipboardWriter,
     required SystemFontService? systemFontService,
     required GoogleFontService? googleFontService,
   }) : enabledFeatures = enabledFeatures.isEmpty
@@ -541,6 +545,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
        _iapProviderBuilder = iapProviderBuilder ?? buildDesktopIapTokenProvider,
        _gcloudPathProber = gcloudPathProber ?? probeDesktopGcloudExecutable,
        _clipboardReader = clipboardReader ?? _defaultReadHostClipboard,
+       _clipboardWriter = clipboardWriter ?? _defaultWriteHostClipboard,
        _ownsTraceRecorder = traceRecorder == null,
        _onRequestExit = onRequestExit ?? _defaultRequestExit,
        _onRelaunchApp = onRelaunchApp ?? _defaultRelaunchApp,
@@ -2247,6 +2252,33 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     return editor.controller.save();
   }
 
+  /// Copies the full source of shader editor pane [paneId] to the host
+  /// clipboard and reports a status banner confirmation.
+  bool copyShaderEditorSource(String paneId) {
+    if (_disposed) return false;
+    final editor = _editorPanes[paneId];
+    if (editor == null || !editor.copyAllSource()) return false;
+    _setStatusBanner('Copied ${editor.shaderName} to clipboard.');
+    return true;
+  }
+
+  /// Reads plain text from the host clipboard and pastes it into the currently
+  /// focused shader editor pane, if any.
+  Future<bool> pasteClipboardToFocusedEditor() async {
+    if (_disposed) return false;
+    final editor = focusedEditorPane;
+    if (editor == null) return false;
+    final String? text;
+    try {
+      text = await _clipboardReader();
+    } on Object {
+      return false;
+    }
+    if (_disposed || text == null || text.isEmpty) return false;
+    if (_editorPanes[editor.paneId] != editor) return false;
+    return editor.pasteText(text);
+  }
+
   static String? _canonicalShaderKey(String? raw, String? shadersDir) {
     final trimmed = raw?.trim();
     if (trimmed == null || trimmed.isEmpty) return null;
@@ -2366,6 +2398,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       controller: controller,
       theme: _colorResolver.theme,
       gpuFrameWatchdog: watchdog,
+      onCopyText: _writeHostClipboard,
       onCloseConfirmed: () =>
           unawaited(_closePaneInternal(paneId, force: true)),
     );
@@ -6193,6 +6226,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     } on Object {
       return null;
     }
+  }
+
+  static Future<void> _defaultWriteHostClipboard(String text) =>
+      Clipboard.setData(ClipboardData(text: text));
+
+  void _writeHostClipboard(String text) {
+    if (_disposed || text.isEmpty) return;
+    unawaited(_clipboardWriter(text).catchError((_) {}));
   }
 
   bool _canPaneReadClipboard(String paneId) {
