@@ -328,14 +328,6 @@ final class ShaderEditorPane {
     return true;
   }
 
-  /// Copies the entire shader source buffer to the host clipboard.
-  bool copyAllSource() {
-    if (_disposed) return false;
-    final text = controller.source;
-    if (text.isEmpty) return false;
-    return _emitCopyText(text);
-  }
-
   /// Selects the entire shader source buffer.
   bool selectAll() {
     if (_disposed || _isPromptActive) return false;
