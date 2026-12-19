@@ -1544,6 +1544,27 @@ void main() {
         ctrl.dispose();
       });
 
+      // Empty undo/redo history returns false; unwired pane returns false on copy/cut.
+      expect(pane.undo(), isFalse);
+      expect(pane.redo(), isFalse);
+      final unwiredCtrl = ShaderEditorController(
+        shaderName: 'unwired.glsl',
+        initialSource: 'float x = 1.0;',
+      );
+      final unwiredPane = ShaderEditorPane(
+        paneId: 'unwired',
+        controller: unwiredCtrl,
+      );
+      addTearDown(() {
+        unwiredPane.dispose();
+        unwiredCtrl.dispose();
+      });
+      expect(unwiredPane.selectAll(), isTrue);
+      expect(unwiredPane.copySelection(), isFalse);
+      expect(unwiredPane.cutSelection(), isFalse);
+      expect(unwiredPane.copyAllSource(), isFalse);
+      expect(unwiredCtrl.source, equals('float x = 1.0;'));
+
       // Collapsed selection: copy and cut are no-ops.
       expect(pane.copySelection(), isFalse);
       expect(pane.cutSelection(), isFalse);
@@ -1595,11 +1616,30 @@ void main() {
       );
       expect(copied, hasLength(5));
 
-      // Async clipboard failure is swallowed cleanly.
+      // Async clipboard failure is swallowed cleanly; sync throw returns false
+      // and preserves the buffer on cutSelection.
       shouldThrow = true;
       expect(pane.copySelection(), isTrue);
       await Future<void>.delayed(Duration.zero);
       shouldThrow = false;
+
+      final syncThrowCtrl = ShaderEditorController(
+        shaderName: 'sync_throw.glsl',
+        initialSource: 'float y = 2.0;',
+      );
+      final syncThrowPane = ShaderEditorPane(
+        paneId: 'sync-throw',
+        controller: syncThrowCtrl,
+        onCopyText: (_) => throw StateError('sync clipboard failure'),
+      );
+      addTearDown(() {
+        syncThrowPane.dispose();
+        syncThrowCtrl.dispose();
+      });
+      expect(syncThrowPane.selectAll(), isTrue);
+      expect(syncThrowPane.copySelection(), isFalse);
+      expect(syncThrowPane.cutSelection(), isFalse);
+      expect(syncThrowCtrl.source, equals('float y = 2.0;'));
 
       // Cut via direct Meta+X removes selection as one undoable step.
       final original = ctrl.source;
@@ -1640,7 +1680,7 @@ void main() {
       expect(ctrl.saveAsDraftName, endsWith('_v2'));
       ctrl.cancelSaveAs();
 
-      // Confirming close also blocks editing actions.
+      // Confirming close also blocks editing actions including pasteText.
       expect(ctrl.requestClose(), isFalse);
       expect(ctrl.confirmingClose, isTrue);
       expect(pane.selectAll(), isFalse);
@@ -1648,6 +1688,8 @@ void main() {
       expect(pane.cutSelection(), isFalse);
       expect(pane.undo(), isFalse);
       expect(pane.redo(), isFalse);
+      expect(pane.pasteText('blocked'), isFalse);
+      expect(ctrl.source, equals('float t = iTime;'));
     });
 
     test('supports Alt/Option word navigation, word selection, forward word delete, and Meta/Cmd line navigation & delete', () {

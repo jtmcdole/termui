@@ -305,22 +305,25 @@ final class ShaderEditorPane {
   /// Copies the current non-empty selection to the host clipboard.
   ///
   /// Returns `true` when selected text was dispatched to the clipboard writer,
-  /// and `false` when the selection is collapsed or an inline prompt is active.
+  /// and `false` when the selection is collapsed, no writer is attached, the
+  /// writer throws synchronously, or an inline prompt is active.
   bool copySelection() {
     if (_disposed || _isPromptActive) return false;
     final selected = controller.textController.selectedText;
     if (selected.isEmpty) return false;
-    _emitCopyText(selected);
-    return true;
+    return _emitCopyText(selected);
   }
 
   /// Copies the current non-empty selection to the host clipboard and removes
   /// it from the buffer as one undoable edit.
+  ///
+  /// Leaves the buffer untouched and returns `false` if the selection is
+  /// collapsed, an inline prompt is active, or dispatching to the clipboard
+  /// writer fails synchronously.
   bool cutSelection() {
     if (_disposed || _isPromptActive) return false;
     final selected = controller.textController.selectedText;
-    if (selected.isEmpty) return false;
-    _emitCopyText(selected);
+    if (selected.isEmpty || !_emitCopyText(selected)) return false;
     _runDeferredEdit(() => controller.textController.deleteSelection());
     return true;
   }
@@ -330,8 +333,7 @@ final class ShaderEditorPane {
     if (_disposed) return false;
     final text = controller.source;
     if (text.isEmpty) return false;
-    _emitCopyText(text);
-    return true;
+    return _emitCopyText(text);
   }
 
   /// Selects the entire shader source buffer.
@@ -346,32 +348,42 @@ final class ShaderEditorPane {
     );
   }
 
-  /// Undoes the most recent buffer edit.
+  /// Undoes the most recent buffer edit, returning `true` when the buffer
+  /// changed.
   bool undo() {
     if (_disposed || _isPromptActive) return false;
+    final before = controller.textController.value;
     _runDeferredEdit(controller.textController.undo);
-    return true;
+    return controller.textController.value != before;
   }
 
-  /// Redoes the most recently undone buffer edit.
+  /// Redoes the most recently undone buffer edit, returning `true` when the
+  /// buffer changed.
   bool redo() {
     if (_disposed || _isPromptActive) return false;
+    final before = controller.textController.value;
     _runDeferredEdit(controller.textController.redo);
-    return true;
+    return controller.textController.value != before;
   }
 
-  /// Inserts clipboard [text] into the active editor or Save As prompt.
+  /// Inserts clipboard [text] into the active editor or Save As prompt,
+  /// returning `false` when disposed, empty, or blocked by close confirmation.
   bool pasteText(String text) {
-    if (_disposed || text.isEmpty) return false;
+    if (_disposed || controller.confirmingClose || text.isEmpty) return false;
     return handleInputEvent(ev.PasteEvent(text));
   }
 
-  void _emitCopyText(String text) {
+  bool _emitCopyText(String text) {
     final writer = _onCopyText;
-    if (writer == null) return;
-    final result = writer(text);
-    if (result is Future<void>) {
-      unawaited(result.catchError((_) {}));
+    if (writer == null) return false;
+    try {
+      final result = writer(text);
+      if (result is Future<void>) {
+        unawaited(result.catchError((_) {}));
+      }
+      return true;
+    } on Object catch (_) {
+      return false;
     }
   }
 
