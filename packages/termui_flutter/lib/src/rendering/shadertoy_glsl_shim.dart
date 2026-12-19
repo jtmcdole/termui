@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'gpu_frame_watchdog.dart';
 import 'shader_backend.dart';
 import 'shader_spec.dart';
 
@@ -32,6 +33,13 @@ final class ShadertoyGlslAnalysis {
   /// analysis.
   final ShaderStageHint stageHint;
 
+  /// Optional per-shader slow-frame watchdog override parsed from an inline
+  /// `// @fterm-frame-budget: <N>ms | off | unlimited` comment directive.
+  ///
+  /// Only honored for host passes that explicitly opt in
+  /// (`ShaderPassSpec.honorSourceFrameBudget == true`).
+  final ShaderFrameBudget? frameBudget;
+
   /// UTF-8 byte size of the validated input source.
   final int sourceByteLength;
 
@@ -45,6 +53,7 @@ final class ShadertoyGlslAnalysis {
     this.usesCursorUniforms = false,
     this.usesMouse = false,
     this.stageHint = ShaderStageHint.any,
+    this.frameBudget,
   });
 }
 
@@ -166,6 +175,11 @@ void main() {
   );
   static final RegExp _stageDirectivePattern = RegExp(
     r'^\s*//\s*@(?:fterm-)?stage\s*:\s*(background|bg|foreground|fg|both|any)\b',
+    multiLine: true,
+    caseSensitive: false,
+  );
+  static final RegExp _frameBudgetDirectivePattern = RegExp(
+    r'^[ \t]*//[ \t]*@(?:fterm-)?frame-budget[ \t]*:[ \t]*([^\r\n]*)',
     multiLine: true,
     caseSensitive: false,
   );
@@ -392,6 +406,7 @@ void main() {
       usesCursorUniforms: usesCursorUniforms,
       usesMouse: _mousePattern.hasMatch(stripped),
       stageHint: stageHint,
+      frameBudget: _resolveFrameBudget(source),
       sourceByteLength: byteLength,
     );
   }
@@ -410,6 +425,7 @@ void main() {
     _lintDiscardUsage(source, masked, lineStarts, diagnostics);
     _lintDivisionByZero(source, masked, lineStarts, diagnostics);
     _lintMissingStageDirective(source, masked, diagnostics);
+    _lintFrameBudgetDirective(source, lineStarts, diagnostics);
     diagnostics.sort(_compareDiagnostics);
     return List<ShaderDiagnostic>.unmodifiable(diagnostics);
   }
@@ -695,6 +711,57 @@ void main() {
     return (line: line, column: safeStart - lineStart + 1, length: length);
   }
 
+  static ShaderFrameBudget? _resolveFrameBudget(String source) {
+    if (!_frameBudgetDirectivePattern.hasMatch(source)) return null;
+    final scannable = _maskComments(source, preserveDirectiveLines: true);
+    for (final match in _frameBudgetDirectivePattern.allMatches(scannable)) {
+      final parsed = ShaderFrameBudget.tryParseWireValue(match.group(1));
+      if (parsed != null) return parsed;
+    }
+    return null;
+  }
+
+  static void _lintFrameBudgetDirective(
+    String source,
+    List<int> lineStarts,
+    List<ShaderDiagnostic> out,
+  ) {
+    if (!_frameBudgetDirectivePattern.hasMatch(source)) return;
+    final scannable = _maskComments(source, preserveDirectiveLines: true);
+    var sawValid = false;
+    for (final match in _frameBudgetDirectivePattern.allMatches(scannable)) {
+      final rawValue = (match.group(1) ?? '').trim();
+      final isValid = ShaderFrameBudget.tryParseWireValue(rawValue) != null;
+      if (isValid && !sawValid) {
+        sawValid = true;
+        continue;
+      }
+      final commentOffset = scannable.indexOf('//', match.start);
+      final spanStart = commentOffset >= 0 ? commentOffset : match.start;
+      final loc = _spanFromOffsetRange(
+        source,
+        spanStart,
+        match.end,
+        lineStarts: lineStarts,
+      );
+      out.add(
+        ShaderDiagnostic(
+          severity: ShaderDiagnosticSeverity.warning,
+          origin: ShaderDiagnosticOrigin.linter,
+          message: isValid
+              ? 'Duplicate // @fterm-frame-budget: directive is ignored; the '
+                    'first valid directive takes precedence.'
+              : 'Invalid // @fterm-frame-budget: value "$rawValue" '
+                    '(expected 1ms..2000ms or off).',
+          line: loc.line,
+          column: loc.column,
+          length: loc.length,
+          hint: isValid ? null : '// @fterm-frame-budget: 100ms',
+        ),
+      );
+    }
+  }
+
   static ShaderStageHint _resolveStageHint({
     required String source,
     required bool samplesChannel0,
@@ -946,9 +1013,16 @@ void main() {
     return source.length;
   }
 
-  /// Replaces comment characters with spaces while preserving `\r`/`\n` and
-  /// exact 1-to-1 UTF-16 code-unit offsets with [source].
-  static String _maskComments(String source) {
+  /// Replaces comment characters with spaces (or `*` when
+  /// [preserveDirectiveLines] is `true`, keeping the first physical line of
+  /// each `//` comment intact while masking block comments and `\`-continued
+  /// comment lines) while preserving `\r`/`\n` and exact 1-to-1 UTF-16
+  /// code-unit offsets with [source].
+  static String _maskComments(
+    String source, {
+    bool preserveDirectiveLines = false,
+  }) {
+    final fill = preserveDirectiveLines ? 0x2A : 0x20;
     final buffer = StringBuffer();
     final len = source.length;
     var i = 0;
@@ -956,11 +1030,17 @@ void main() {
       final ch = source.codeUnitAt(i);
       final next = i + 1 < len ? source.codeUnitAt(i + 1) : 0;
       if (ch == 0x2F && next == 0x2F) {
-        i = _maskLineComment(source, i, buffer);
+        i = _maskLineComment(
+          source,
+          i,
+          buffer,
+          fill: fill,
+          preserveFirstLine: preserveDirectiveLines,
+        );
         continue;
       }
       if (ch == 0x2F && next == 0x2A) {
-        i = _maskBlockComment(source, i, buffer);
+        i = _maskBlockComment(source, i, buffer, fill: fill);
         continue;
       }
       buffer.writeCharCode(ch);
@@ -969,25 +1049,27 @@ void main() {
     return buffer.toString();
   }
 
-  static int _maskLineComment(String source, int start, StringBuffer out) {
+  static int _maskLineComment(
+    String source,
+    int start,
+    StringBuffer out, {
+    int fill = 0x20,
+    bool preserveFirstLine = false,
+  }) {
     var i = start;
+    var preserve = preserveFirstLine;
     while (i < source.length) {
       final ch = source.codeUnitAt(i);
-      if (ch == 0x5C) {
-        final contLen = _lineContinuationLength(source, i);
-        if (contLen == 2) {
-          out.write(' \n');
-          i += 2;
-          continue;
-        }
-        if (contLen == 3) {
-          out.write(' \r\n');
-          i += 3;
-          continue;
-        }
-      }
       if (ch == 0x0A || ch == 0x0D) return i;
-      out.writeCharCode(0x20);
+      final contLen = ch == 0x5C ? _lineContinuationLength(source, i) : 0;
+      if (contLen > 0) {
+        out.writeCharCode(fill);
+        out.write(contLen == 2 ? '\n' : '\r\n');
+        i += contLen;
+        preserve = false;
+        continue;
+      }
+      out.writeCharCode(preserve ? ch : fill);
       i++;
     }
     return i;
@@ -1005,18 +1087,27 @@ void main() {
     return 0;
   }
 
-  static int _maskBlockComment(String source, int start, StringBuffer out) {
-    out.write('  ');
+  static int _maskBlockComment(
+    String source,
+    int start,
+    StringBuffer out, {
+    int fill = 0x20,
+  }) {
+    out
+      ..writeCharCode(fill)
+      ..writeCharCode(fill);
     var i = start + 2;
     while (i < source.length) {
       final ch = source.codeUnitAt(i);
       if (ch == 0x2A &&
           i + 1 < source.length &&
           source.codeUnitAt(i + 1) == 0x2F) {
-        out.write('  ');
+        out
+          ..writeCharCode(fill)
+          ..writeCharCode(fill);
         return i + 2;
       }
-      out.writeCharCode(ch == 0x0A || ch == 0x0D ? ch : 0x20);
+      out.writeCharCode(ch == 0x0A || ch == 0x0D ? ch : fill);
       i++;
     }
     return i;

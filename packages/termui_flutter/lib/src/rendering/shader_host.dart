@@ -488,8 +488,13 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     }
     final ctrl = widget.controller!;
     final activeIds = _collectActiveCustomHostPassIds(ctrl);
-    watchdog.setActiveCustomShaders(activeIds, source: 'host');
-    final activeSet = activeIds.toSet();
+    final frameBudgets = _collectActiveCustomHostFrameBudgets(ctrl);
+    watchdog.setActiveCustomShaders(
+      activeIds,
+      source: 'host',
+      frameBudgets: frameBudgets,
+    );
+    final activeSet = {...activeIds};
     _lastWatchdogPassGenerations.removeWhere(
       (id, _) => !activeSet.contains(id),
     );
@@ -510,6 +515,51 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
         for (final spec in widget.config.foregroundPasses)
           if (_isCompiledCustomHostPass(ctrl, spec)) spec.id,
       ];
+
+  Map<String, ShaderFrameBudget> _collectActiveCustomHostFrameBudgets(
+    TerminalShaderController ctrl,
+  ) {
+    final defaultThreshold =
+        widget.watchdog?.slowFrameThreshold ??
+        GpuFrameWatchdog.defaultSlowFrameThreshold;
+    final seen = <String>{};
+    final budgets = <String, ShaderFrameBudget>{};
+    void visit(ShaderPassSpec spec) {
+      if (!_isCompiledCustomHostPass(ctrl, spec)) return;
+      final candidate = _resolveHostPassFrameBudget(ctrl, spec);
+      if (seen.add(spec.id)) {
+        if (candidate != null) budgets[spec.id] = candidate;
+        return;
+      }
+      final strictest = ShaderFrameBudget.stricter(
+        budgets[spec.id],
+        candidate,
+        defaultThreshold: defaultThreshold,
+      );
+      if (strictest == null) {
+        budgets.remove(spec.id);
+      } else {
+        budgets[spec.id] = strictest;
+      }
+    }
+
+    for (final spec in widget.config.backgroundPasses) {
+      visit(spec);
+    }
+    for (final spec in widget.config.foregroundPasses) {
+      visit(spec);
+    }
+    return budgets;
+  }
+
+  ShaderFrameBudget? _resolveHostPassFrameBudget(
+    TerminalShaderController ctrl,
+    ShaderPassSpec spec,
+  ) =>
+      spec.frameBudget ??
+      (spec.honorSourceFrameBudget
+          ? ctrl.analysisForPass(spec.id)?.frameBudget
+          : null);
 
   @override
   void initState() {

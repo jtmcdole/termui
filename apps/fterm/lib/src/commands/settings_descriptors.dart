@@ -918,6 +918,21 @@ const FtermCustomSettingDescriptor _shadersParams =
       keywords: 'uparams uniforms sliders intensity x y z',
     );
 
+const FtermCustomSettingDescriptor _shadersFrameBudget =
+    FtermCustomSettingDescriptor(
+      id: 'shaders-frame-budget',
+      section: .shaders,
+      panelId: 'shaders-custom-params',
+      panelTitle: 'Custom Shaders & Parameters',
+      title: 'Watchdog Frame Budget (Per Custom Shader)',
+      keywords:
+          'watchdog frame budget slow e-stop estop 33ms unlimited override '
+          'custom shader timeout',
+      paletteExcludedReason:
+          'Per-custom-shader watchdog frame budget dropdown configured inline '
+          'in Settings.',
+    );
+
 final FtermEnumSettingDescriptor<ShaderAnimationMode> _shadersAnimationMode =
     FtermEnumSettingDescriptor<ShaderAnimationMode>(
       id: 'shaders-animation-mode',
@@ -1708,6 +1723,7 @@ final List<FtermDescriptor> allSettingDescriptors =
       _shadersBgChain,
       _shadersFgChain,
       _shadersCustomPath,
+      _shadersFrameBudget,
       _shadersParams,
       _shadersAnimationMode,
       _shadersMaxFps,

@@ -212,8 +212,9 @@ final class ShaderEditorPane {
   /// - In [ShaderEditorChainComposition.blendWithWorkspace] mode, appends this
   ///   draft pass onto the active workspace BG/FG chains.
   TerminalShaderConfig resolvePreviewShaderConfig(
-    TerminalShaderConfig workspaceConfig,
-  ) {
+    TerminalShaderConfig workspaceConfig, {
+    ShaderFrameBudget? draftFrameBudget,
+  }) {
     if (!workspaceConfig.enabled) {
       return workspaceConfig.copyWith(
         enabled: false,
@@ -222,7 +223,10 @@ final class ShaderEditorPane {
       );
     }
 
-    final draftPass = activePreviewPassSpec;
+    final draftPass = controller.buildPreviewPassSpec(
+      previewPassId,
+      frameBudget: draftFrameBudget,
+    );
     if (draftPass == null) {
       return workspaceConfig.copyWith(
         enabled: false,

@@ -8,6 +8,7 @@ import 'package:termui_flutter/termui_flutter.dart'
         ShaderCompileException,
         ShaderDiagnostic,
         ShaderDiagnosticSeverity,
+        ShaderFrameBudget,
         ShaderPassSpec,
         ShaderStageHint,
         ShadertoyGlslShim,
@@ -468,7 +469,11 @@ final class _ShadersCustomParamsPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final showCustom = !isWeb && filter.showItem('shaders-custom-path');
+    final showBudgets = filter.showItem('shaders-frame-budget');
     final showParams = filter.showItem('shaders-params');
+    final customBudgets = showBudgets
+        ? _activeCustomShaderBudgets(workspace)
+        : const <({String entry, ShaderFrameBudget? directive})>[];
     return BlenderSettingsPanel(
       id: 'shaders-custom-params',
       title: 'Custom Shaders & Parameters',
@@ -487,13 +492,25 @@ final class _ShadersCustomParamsPanel extends StatelessWidget {
               onAddBackground: onAddBackground,
               onAddForeground: onAddForeground,
             ),
+          if (customBudgets.isNotEmpty)
+            _CustomShaderFrameBudgetsSection(
+              workspace: workspace,
+              entries: customBudgets,
+              palette: palette,
+            )
+          else if (showBudgets && !showCustom && !showParams)
+            Text(
+              'Enable a custom .glsl shader to configure per-shader watchdog '
+              'frame budgets.',
+              style: TextStyle(color: palette.muted, fontSize: 11),
+            ),
           if (showParams && primaryPass != null)
             _ShaderParamSliders(
               workspace: workspace,
               pass: primaryPass!,
               palette: palette,
             )
-          else if (showParams && !showCustom)
+          else if (showParams && !showCustom && customBudgets.isEmpty)
             Text(
               'Enable a background or foreground shader to adjust parameters.',
               style: TextStyle(color: palette.muted, fontSize: 11),
@@ -1223,6 +1240,179 @@ final class _CustomShaderAddRow extends StatelessWidget {
           child: const Text('Add FG'),
         ),
       ],
+    );
+  }
+}
+
+List<({String entry, ShaderFrameBudget? directive})> _activeCustomShaderBudgets(
+  FtermWorkspaceController workspace,
+) {
+  final rawEntries = <String>[
+    ...workspace.backgroundShaderChain,
+    ...workspace.foregroundShaderChain,
+    ..._collectTabCustomShaderEntries(workspace),
+  ];
+  final seen = <String>{};
+  final entries = <String>[
+    for (final raw in rawEntries)
+      if (raw.trim() case final trimmed
+          when trimmed.isNotEmpty &&
+              TerminalShaderPreset.fromWireName(trimmed) == .none &&
+              seen.add(trimmed))
+        trimmed,
+  ];
+  return <({String entry, ShaderFrameBudget? directive})>[
+    for (final entry in entries)
+      (entry: entry, directive: workspace.shaderFrameBudgetDirectiveFor(entry)),
+  ];
+}
+
+List<String> _collectTabCustomShaderEntries(
+  FtermWorkspaceController workspace,
+) => <String>[
+  for (final tab in workspace.tabs)
+    if (tab.pinnedShader case final pinned?) ...[
+      ...pinned.backgroundChain,
+      ...pinned.foregroundChain,
+    ],
+  for (final rule in workspace.tabAutoShaderRules.rules) ...[
+    ...rule.spec.backgroundChain,
+    ...rule.spec.foregroundChain,
+  ],
+];
+
+final class _CustomShaderFrameBudgetsSection extends StatelessWidget {
+  final FtermWorkspaceController workspace;
+  final List<({String entry, ShaderFrameBudget? directive})> entries;
+  final FtermOverlayPalette palette;
+
+  const _CustomShaderFrameBudgetsSection({
+    required this.workspace,
+    required this.entries,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final baseCounts = <String, int>{};
+    for (final item in entries) {
+      final base = p.basename(item.entry);
+      baseCounts[base] = (baseCounts[base] ?? 0) + 1;
+    }
+    return Column(
+      key: const ValueKey('settings-shader-frame-budgets'),
+      mainAxisSize: .min,
+      crossAxisAlignment: .stretch,
+      children: [
+        Text(
+          'Watchdog Frame Budget (Per Custom Shader)',
+          style: TextStyle(
+            color: palette.muted,
+            fontSize: 10.5,
+            fontWeight: .w600,
+          ),
+        ),
+        const SizedBox(height: 6),
+        SettingsSpacedColumn(
+          spacing: 4,
+          children: [
+            for (var i = 0; i < entries.length; i++)
+              _CustomShaderFrameBudgetRow(
+                key: ValueKey<String>('shader-budget-row:${entries[i].entry}'),
+                index: i,
+                item: entries[i],
+                disambiguateParent:
+                    (baseCounts[p.basename(entries[i].entry)] ?? 0) > 1,
+                workspace: workspace,
+                palette: palette,
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Overrides the 33ms slow-frame e-stop (or // @fterm-frame-budget: directive). '
+          'Hung GPU submissions (>2s) still trigger emergency stop.',
+          style: TextStyle(color: palette.muted, fontSize: 10),
+        ),
+      ],
+    );
+  }
+}
+
+final class _CustomShaderFrameBudgetRow extends StatelessWidget {
+  final int index;
+  final ({String entry, ShaderFrameBudget? directive}) item;
+  final bool disambiguateParent;
+  final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
+
+  const _CustomShaderFrameBudgetRow({
+    super.key,
+    required this.index,
+    required this.item,
+    required this.disambiguateParent,
+    required this.workspace,
+    required this.palette,
+  });
+
+  static const List<({String wire, String label})> _choices = [
+    (wire: '66ms', label: '66ms (15 FPS)'),
+    (wire: '100ms', label: '100ms (10 FPS)'),
+    (wire: '250ms', label: '250ms (4 FPS)'),
+    (wire: '500ms', label: '500ms (2 FPS)'),
+    (wire: 'unlimited', label: 'Unlimited (e-stop off)'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final override = workspace.shaderFrameBudgetFor(item.entry);
+    final currentWire = override?.wireValue ?? '';
+    final defaultLabel = switch (item.directive) {
+      final budget? => 'Shader directive (${budget.displayLabel})',
+      null => 'Default (33ms)',
+    };
+    final choices = <({String wire, String label})>[
+      if (item.directive != null) (wire: '33ms', label: '33ms (30 FPS)'),
+      ..._choices,
+    ];
+    final hasPresetMatch =
+        currentWire.isEmpty || choices.any((c) => c.wire == currentWire);
+    final base = p.basename(item.entry);
+    final parent = p.basename(p.dirname(item.entry));
+    final label = disambiguateParent && parent.isNotEmpty && parent != '.'
+        ? '$parent/$base'
+        : base;
+    final items = <DropdownMenuItem<String>>[
+      DropdownMenuItem<String>(
+        value: '',
+        child: Text(defaultLabel, overflow: .ellipsis),
+      ),
+      if (!hasPresetMatch && override != null)
+        DropdownMenuItem<String>(
+          value: currentWire,
+          child: Text('${override.displayLabel} (custom)', overflow: .ellipsis),
+        ),
+      for (final choice in choices)
+        DropdownMenuItem<String>(
+          value: choice.wire,
+          child: Text(choice.label, overflow: .ellipsis),
+        ),
+    ];
+    return BlenderPropertyRow(
+      label: label,
+      palette: palette,
+      control: BlenderDropdown<String>(
+        dropdownKey: ValueKey('settings-shader-frame-budget-$index'),
+        value: currentWire,
+        palette: palette,
+        items: items,
+        onChanged: (next) => workspace.setShaderFrameBudget(
+          item.entry,
+          next == null || next.isEmpty
+              ? null
+              : ShaderFrameBudget.tryParseWireValue(next),
+        ),
+      ),
     );
   }
 }

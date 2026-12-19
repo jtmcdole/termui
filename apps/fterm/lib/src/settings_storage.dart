@@ -9,6 +9,7 @@ import 'package:termui_flutter/termui_flutter.dart'
     show
         ShaderAnimationMode,
         ShaderBackendKind,
+        ShaderFrameBudget,
         kittyGpuCacheMaxBytes,
         kittyGpuCacheMaxImages;
 
@@ -576,6 +577,10 @@ final class FtermPreferences {
   /// Optional serialized JSON payload storing custom shader profile parameters.
   final String? customShaderProfileJson;
 
+  /// Optional per-custom-shader GPU watchdog frame budget overrides keyed by
+  /// normalized custom shader path or web shader key.
+  final Map<String, ShaderFrameBudget> shaderFrameBudgets;
+
   /// Whether the in-app FPS and frame-timing performance HUD is visible.
   final bool showPerfHud;
 
@@ -703,6 +708,7 @@ final class FtermPreferences {
     this.shaderAnimationMode = ShaderAnimationMode.focused,
     this.shaderBackendOverride,
     this.customShaderProfileJson,
+    this.shaderFrameBudgets = const <String, ShaderFrameBudget>{},
     this.showPerfHud = false,
     this.gpuDriverPreference = GpuDriverPreference.auto,
     this.maxShaderFps,
@@ -801,6 +807,7 @@ final class FtermPreferences {
     bool clearShaderBackendOverride = false,
     String? customShaderProfileJson,
     bool clearCustomShaderProfileJson = false,
+    Map<String, ShaderFrameBudget>? shaderFrameBudgets,
     bool? showPerfHud,
     GpuDriverPreference? gpuDriverPreference,
     int? maxShaderFps,
@@ -907,6 +914,9 @@ final class FtermPreferences {
         clear: clearCustomShaderProfileJson,
         next: customShaderProfileJson ?? this.customShaderProfileJson,
         normalize: _normalizeOptionalText,
+      ),
+      shaderFrameBudgets: _normalizeShaderFrameBudgets(
+        shaderFrameBudgets ?? this.shaderFrameBudgets,
       ),
       showPerfHud: showPerfHud ?? this.showPerfHud,
       gpuDriverPreference: gpuDriverPreference ?? this.gpuDriverPreference,
@@ -1044,6 +1054,9 @@ final class FtermPreferences {
       ),
       customShaderProfileJson: _parseOptionalText(
         decoded['customShaderProfileJson'],
+      ),
+      shaderFrameBudgets: _parseShaderFrameBudgets(
+        decoded['shaderFrameBudgets'],
       ),
       showPerfHud: decoded['showPerfHud'] == true,
       gpuDriverPreference: GpuDriverPreference.fromWireName(
@@ -1247,6 +1260,34 @@ final class FtermPreferences {
     return filtered.isEmpty ? const [] : List<String>.unmodifiable(filtered);
   }
 
+  static Map<String, ShaderFrameBudget> _parseShaderFrameBudgets(Object? raw) {
+    if (raw is! Map<Object?, Object?>) {
+      return const <String, ShaderFrameBudget>{};
+    }
+    final parsed = <String, ShaderFrameBudget>{
+      for (final MapEntry(:key, :value) in raw.entries)
+        if (key case final String rawKey when rawKey.trim().isNotEmpty)
+          rawKey.trim(): ?ShaderFrameBudget.tryParseWireValue(value),
+    };
+    return parsed.isEmpty
+        ? const <String, ShaderFrameBudget>{}
+        : Map<String, ShaderFrameBudget>.unmodifiable(parsed);
+  }
+
+  static Map<String, ShaderFrameBudget> _normalizeShaderFrameBudgets(
+    Map<String, ShaderFrameBudget> budgets,
+  ) {
+    if (budgets.isEmpty) return const <String, ShaderFrameBudget>{};
+    final normalized = <String, ShaderFrameBudget>{
+      for (final MapEntry(:key, :value) in budgets.entries)
+        if (key.trim() case final cleanKey when cleanKey.isNotEmpty)
+          cleanKey: value,
+    };
+    return normalized.isEmpty
+        ? const <String, ShaderFrameBudget>{}
+        : Map<String, ShaderFrameBudget>.unmodifiable(normalized);
+  }
+
   static final RegExp _sha256Pattern = RegExp(r'^[a-fA-F0-9]{64}$');
 
   static Set<String> _parseHashSet(Object? raw) => switch (raw) {
@@ -1332,6 +1373,7 @@ final class FtermPreferences {
       'shaderAnimationMode': shaderAnimationMode.wireName,
       'shaderBackendOverride': ?shaderBackendOverride?.wireName,
       'customShaderProfileJson': ?customShaderProfileJson,
+      'shaderFrameBudgets': ?_encodeShaderFrameBudgets(),
       if (showPerfHud) 'showPerfHud': true,
       if (gpuDriverPreference != GpuDriverPreference.auto)
         'gpuDriverPreference': gpuDriverPreference.wireName,
@@ -1368,6 +1410,14 @@ final class FtermPreferences {
       ..._tabColorJsonEntries(),
       ..._tabShaderJsonEntries(),
     });
+  }
+
+  Map<String, String>? _encodeShaderFrameBudgets() {
+    if (shaderFrameBudgets.isEmpty) return null;
+    return <String, String>{
+      for (final MapEntry(:key, :value) in shaderFrameBudgets.entries)
+        key: value.wireValue,
+    };
   }
 
   Map<String, Object?> _tabColorJsonEntries() => <String, Object?>{
@@ -1415,6 +1465,7 @@ final class FtermPreferences {
           other.shaderAnimationMode == shaderAnimationMode &&
           other.shaderBackendOverride == shaderBackendOverride &&
           other.customShaderProfileJson == customShaderProfileJson &&
+          mapEquals(other.shaderFrameBudgets, shaderFrameBudgets) &&
           other.showPerfHud == showPerfHud &&
           other.gpuDriverPreference == gpuDriverPreference &&
           other.maxShaderFps == maxShaderFps &&
@@ -1468,6 +1519,10 @@ final class FtermPreferences {
     shaderAnimationMode,
     shaderBackendOverride,
     customShaderProfileJson,
+    Object.hashAllUnordered(<int>[
+      for (final MapEntry(:key, :value) in shaderFrameBudgets.entries)
+        Object.hash(key, value),
+    ]),
     showPerfHud,
     gpuDriverPreference,
     maxShaderFps,

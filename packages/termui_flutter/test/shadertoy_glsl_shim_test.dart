@@ -1555,6 +1555,197 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(doomedController.passGenerationFor('bg:slow'), equals(0));
     });
   });
+
+  group('ShadertoyGlslShim @fterm-frame-budget directive (#680)', () {
+    const baseShader = '''
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+
+    test('parses millisecond limit and unlimited/off directives', () {
+      expect(ShadertoyGlslShim.analyze(baseShader).frameBudget, isNull);
+
+      final limitAnalysis = ShadertoyGlslShim.analyze(
+        '// @fterm-frame-budget: 100ms\n$baseShader',
+      );
+      expect(
+        limitAnalysis.frameBudget,
+        equals(ShaderFrameBudget.limit(const Duration(milliseconds: 100))),
+      );
+
+      final aliasAnalysis = ShadertoyGlslShim.analyze(
+        '// @frame-budget: off\n$baseShader',
+      );
+      expect(
+        aliasAnalysis.frameBudget,
+        equals(const ShaderFrameBudget.unlimited()),
+      );
+
+      final unlimitedAnalysis = ShadertoyGlslShim.analyze(
+        '// @fterm-frame-budget: unlimited\n$baseShader',
+      );
+      expect(
+        unlimitedAnalysis.frameBudget,
+        equals(const ShaderFrameBudget.unlimited()),
+      );
+    });
+
+    test('emits linter warning on malformed or out-of-range @fterm-frame-budget directive', () {
+      final badZero = ShadertoyGlslShim.lint(
+        '// @fterm-stage: bg\n// @fterm-frame-budget: 0ms\n$baseShader',
+        stage: TerminalShaderStage.background,
+      );
+      expect(
+        badZero,
+        contains(
+          isA<ShaderDiagnostic>()
+              .having(
+                (d) => d.severity,
+                'severity',
+                ShaderDiagnosticSeverity.warning,
+              )
+              .having((d) => d.line, 'line', 2)
+              .having(
+                (d) => d.message,
+                'message',
+                contains('@fterm-frame-budget'),
+              ),
+        ),
+      );
+
+      final badTooHigh = ShadertoyGlslShim.lint(
+        '// @fterm-stage: bg\n// @fterm-frame-budget: 5000ms\n$baseShader',
+        stage: TerminalShaderStage.background,
+      );
+      expect(
+        badTooHigh,
+        contains(
+          isA<ShaderDiagnostic>()
+              .having(
+                (d) => d.severity,
+                'severity',
+                ShaderDiagnosticSeverity.warning,
+              )
+              .having(
+                (d) => d.message,
+                'message',
+                contains('@fterm-frame-budget'),
+              ),
+        ),
+      );
+    });
+
+    test('ignores directives inside block comments or line continuations and keeps single-line spans', () {
+      const blockCommented = '''
+/*
+// @fterm-frame-budget: unlimited
+*/
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      expect(ShadertoyGlslShim.analyze(blockCommented).frameBudget, isNull);
+      expect(
+        ShadertoyGlslShim.lint(blockCommented, stage: .background),
+        isNot(
+          contains(
+            isA<ShaderDiagnostic>().having(
+              (d) => d.message,
+              'message',
+              contains('@fterm-frame-budget'),
+            ),
+          ),
+        ),
+      );
+
+      const continuedComment = '''
+// explanatory comment \\
+// @fterm-frame-budget: unlimited
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      expect(ShadertoyGlslShim.analyze(continuedComment).frameBudget, isNull);
+
+      const blankLineAndEmpty = '''
+// @fterm-stage: bg
+
+  // @fterm-frame-budget:
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      expect(
+        ShadertoyGlslShim.lint(blankLineAndEmpty, stage: .background),
+        contains(
+          isA<ShaderDiagnostic>()
+              .having((d) => d.line, 'line', 3)
+              .having((d) => d.column, 'column', 3)
+              .having((d) => d.message, 'message', contains('""')),
+        ),
+      );
+    });
+
+    test('skips invalid leading directives to parse a valid follow-up and warns on duplicate valid directives', () {
+      const invalidThenValid = '''
+// @fterm-stage: bg
+// @fterm-frame-budget: 5000ms
+// @fterm-frame-budget: 100ms
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      expect(
+        ShadertoyGlslShim.analyze(invalidThenValid).frameBudget,
+        equals(ShaderFrameBudget.limit(const Duration(milliseconds: 100))),
+      );
+      final invalidFirstDiags = ShadertoyGlslShim.lint(
+        invalidThenValid,
+        stage: .background,
+      );
+      expect(
+        invalidFirstDiags,
+        contains(
+          isA<ShaderDiagnostic>()
+              .having((d) => d.line, 'line', 2)
+              .having((d) => d.message, 'message', contains('5000ms')),
+        ),
+      );
+      expect(
+        invalidFirstDiags,
+        isNot(
+          contains(isA<ShaderDiagnostic>().having((d) => d.line, 'line', 3)),
+        ),
+      );
+
+      const twoValid = '''
+// @fterm-stage: bg
+// @fterm-frame-budget: 100ms
+// @fterm-frame-budget: 250ms
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(1.0);
+}
+''';
+      expect(
+        ShadertoyGlslShim.analyze(twoValid).frameBudget,
+        equals(ShaderFrameBudget.limit(const Duration(milliseconds: 100))),
+      );
+      expect(
+        ShadertoyGlslShim.lint(twoValid, stage: .background),
+        contains(
+          isA<ShaderDiagnostic>()
+              .having((d) => d.line, 'line', 3)
+              .having(
+                (d) => d.severity,
+                'severity',
+                ShaderDiagnosticSeverity.warning,
+              )
+              .having((d) => d.message, 'message', contains('Duplicate')),
+        ),
+      );
+    });
+  });
 }
 
 final class _StubHandle implements CompiledShaderHandle {
