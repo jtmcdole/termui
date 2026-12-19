@@ -202,9 +202,7 @@ final class FtermShortcutDispatcher {
       if (isDown) editor.cutSelection();
       return true;
     }
-    if (!_isMacOs &&
-        key == LogicalKeyboardKey.keyV &&
-        _modsEqual(mods, const {ev.Modifier.control})) {
+    if (_isEditorPasteShortcut(key, mods)) {
       if (isDown) unawaited(workspace.pasteClipboardToFocusedEditor());
       return true;
     }
@@ -227,6 +225,22 @@ final class FtermShortcutDispatcher {
     if (_isMacOs && _modsEqual(mods, const {ev.Modifier.meta})) return true;
     return _modsEqual(mods, const {ev.Modifier.control}) ||
         _modsEqual(mods, const {ev.Modifier.control, ev.Modifier.shift});
+  }
+
+  bool _isEditorPasteShortcut(LogicalKeyboardKey key, Set<ev.Modifier> mods) {
+    if (key == LogicalKeyboardKey.insert) {
+      return _modsEqual(mods, const {ev.Modifier.shift});
+    }
+    if (key != LogicalKeyboardKey.keyV) return false;
+    if (_isMacOs &&
+        (_modsEqual(mods, const {ev.Modifier.meta}) ||
+            _modsEqual(mods, const {ev.Modifier.meta, ev.Modifier.shift}))) {
+      return true;
+    }
+    if (_modsEqual(mods, const {ev.Modifier.control, ev.Modifier.shift})) {
+      return true;
+    }
+    return !_isMacOs && _modsEqual(mods, const {ev.Modifier.control});
   }
 
   bool _handleMacOsEditorShortcut(

@@ -379,7 +379,7 @@ final class ShaderEditorPane {
     try {
       final result = writer(text);
       if (result is Future<void>) {
-        unawaited(result.catchError((_) {}));
+        result.ignore();
       }
       return true;
     } on Object catch (_) {
@@ -388,14 +388,17 @@ final class ShaderEditorPane {
   }
 
   void _runDeferredEdit(void Function() edit) {
+    final alreadyDeferred = _deferRender;
     _deferRender = true;
-    _renderPending = false;
+    if (!alreadyDeferred) {
+      _renderPending = false;
+    }
     try {
       edit();
     } finally {
-      _deferRender = false;
+      _deferRender = alreadyDeferred;
     }
-    if (_renderPending) {
+    if (!alreadyDeferred && _renderPending) {
       _renderPending = false;
       _render(notify: true);
     }
