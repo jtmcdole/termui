@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart' show ValueKey;
 import 'package:material_ui/material_ui.dart' show Icons;
-import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
     show DockPosition, ThemeAppearanceMode;
 import 'package:termui_flutter/termui_flutter.dart'
@@ -12,10 +11,6 @@ import '../workspace/tab_color_palette.dart';
 import 'fterm_capability_context.dart';
 import 'fterm_descriptor_models.dart';
 import 'shortcut_catalog.dart';
-
-final String _themePresetKeywords = <String>[
-  for (final preset in tui.TerminalColorTheme.presets) preset.id,
-].join(' ');
 
 String _formatPercent(double value) =>
     '${(value.clamp(0.0, 1.0) * 100).round()}%';
@@ -715,7 +710,9 @@ final FtermCustomSettingDescriptor _themesPreset = FtermCustomSettingDescriptor(
   panelId: 'themes-appearance',
   panelTitle: 'Theme & Appearance',
   title: 'Theme Preset',
-  keywords: 'color scheme palette theme $_themePresetKeywords',
+  keywords:
+      'theme color scheme palette dark light appearance solarized '
+      'high contrast custom import ghostty',
 );
 
 final FtermSliderSettingDescriptor _themesBgOpacity =

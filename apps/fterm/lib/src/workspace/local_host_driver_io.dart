@@ -204,6 +204,7 @@ final class IoLocalHostDriver implements LocalHostDriver {
       cellPixelWidth: config.cellPixelWidth,
       cellPixelHeight: config.cellPixelHeight,
       colorScheme: config.colorScheme,
+      emitIndexedColors: true,
       allowLocalKittyMedia: config.allowLocalKittyMedia,
       allowLocalKittyShm: config.allowLocalKittyShm,
       allowLocalKittyFiles: config.allowLocalKittyFiles,
