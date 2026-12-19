@@ -60,6 +60,13 @@ if(BUILD_TESTING)
   )
   apply_standard_settings(startup_settings_test)
   add_test(NAME startup_settings_test COMMAND startup_settings_test)
+
+  add_executable(settings_file_reader_test
+    "test/settings_file_reader_test.cpp"
+    "runner/settings_file_reader.cpp"
+  )
+  apply_standard_settings(settings_file_reader_test)
+  add_test(NAME settings_file_reader_test COMMAND settings_file_reader_test)
 endif()
 
 

@@ -180,10 +180,15 @@ void logPlatformConnectError(
   } on IOException catch (_) {}
 }
 
+const Set<String> _strippedRelaunchEnvKeys = {
+  'FTERM_GPU_PREFERENCE',
+  'FTERM_LINUX_DECORATIONS',
+  'FTERM_AUTOMATION_TOKEN',
+};
+
 /// Launches a detached replacement `fterm` process with sanitized [args],
-/// stripping `FTERM_GPU_PREFERENCE` and `FTERM_AUTOMATION_TOKEN` so the
-/// restarted instance honors saved GPU settings and does not inherit ephemeral
-/// automation secrets.
+/// stripping ephemeral `FTERM_*` overrides case-insensitively so the restarted
+/// instance honors saved settings and does not inherit automation secrets.
 Future<bool> relaunchPlatformDesktopApp({
   List<String> args = const [],
   Map<String, String>? environment,
@@ -198,10 +203,7 @@ Future<bool> relaunchPlatformDesktopApp({
 }) async {
   final env = Map<String, String>.of(environment ?? Platform.environment);
   if (env.containsKey('FLUTTER_TEST')) return false;
-  env
-    ..remove('FTERM_GPU_PREFERENCE')
-    ..remove('FTERM_LINUX_DECORATIONS')
-    ..remove('FTERM_AUTOMATION_TOKEN');
+  env.removeWhere((k, _) => _strippedRelaunchEnvKeys.contains(k.toUpperCase()));
   final starter = processStarter ?? Process.start;
   try {
     await starter(
