@@ -7,7 +7,9 @@ import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
+import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
+import 'package:fterm/src/ui/settings/settings_primitives.dart';
 import 'package:fterm/src/ui/whats_new_catalog.dart';
 import 'package:fterm/src/update/update_service.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
@@ -17,6 +19,8 @@ import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_pty/termui_pty.dart';
+
+import 'support/blender_button_test_helpers.dart';
 
 final class _MemorySettingsStorage implements SettingsStorage {
   final Map<String, String> data = <String, String>{};
@@ -668,6 +672,100 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('whats-new-try-settings')));
         await tester.pump();
         expect(env.workspace.activeOverlay, equals(FtermOverlay.settings));
+      },
+    );
+
+    testWidgets(
+      'uses BlenderButton and BlenderIconButton throughout with no Material buttons',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final env = _WhatsNewHarness(currentVersion: FtermSemVer(0, 13, 0));
+        addTearDown(() => tester.runAsync(env.dispose));
+        await tester.runAsync(env.workspace.start);
+
+        await tester.pumpWidget(_buildScaffoldApp(env.workspace));
+        await tester.pump();
+
+        env.workspace.openWhatsNew();
+        await tester.pump();
+
+        final overlay = find.byKey(const ValueKey('fterm-overlay-whatsNew'));
+        expect(overlay, findsOneWidget);
+
+        void expectOnlyBlenderButtons() {
+          expect(
+            find.descendant(of: overlay, matching: find.byType(BlenderButton)),
+            findsWidgets,
+          );
+          expect(
+            find.descendant(
+              of: overlay,
+              matching: find.byType(BlenderIconButton),
+            ),
+            findsOneWidget,
+          );
+          expectNoMaterialButtons(overlay, context: "What's New overlay");
+        }
+
+        BlenderButton buttonFor(String key) => tester.widget<BlenderButton>(
+          find.ancestor(
+            of: find.byKey(ValueKey(key)),
+            matching: find.byType(BlenderButton),
+          ),
+        );
+
+        expectOnlyBlenderButtons();
+        expect(
+          buttonFor('whats-new-try-wave-glow').variant,
+          equals(BlenderButtonVariant.secondary),
+        );
+        expect(
+          buttonFor('whats-new-toggle-perf-hud').variant,
+          equals(BlenderButtonVariant.secondary),
+        );
+        expect(
+          buttonFor('whats-new-done').variant,
+          equals(BlenderButtonVariant.primary),
+        );
+
+        // Activate preview and Perf HUD so active toggle states and Revert show.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('whats-new-try-wave-glow')),
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('whats-new-try-wave-glow')));
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey('whats-new-toggle-perf-hud')),
+        );
+        await tester.pump();
+
+        expectOnlyBlenderButtons();
+        final palette = FtermOverlayPalette.fromTerminalTheme(
+          env.workspace.activeTerminalTheme,
+        );
+        expect(
+          buttonFor('whats-new-try-wave-glow').variant,
+          equals(BlenderButtonVariant.primary),
+        );
+        expect(
+          buttonFor('whats-new-try-retro-crt').variant,
+          equals(BlenderButtonVariant.secondary),
+        );
+        final revertBtn = buttonFor('whats-new-revert-preview');
+        expect(revertBtn.variant, equals(BlenderButtonVariant.ghost));
+        expect(revertBtn.foregroundColor, equals(palette.warning));
+        expect(
+          buttonFor('whats-new-toggle-perf-hud').variant,
+          equals(BlenderButtonVariant.primary),
+        );
+
+        // Header BlenderIconButton dismisses the overlay.
+        await tester.tap(find.byKey(const ValueKey('whats-new-close-button')));
+        await tester.pump();
+        expect(env.workspace.activeOverlay, equals(FtermOverlay.none));
       },
     );
   });

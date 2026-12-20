@@ -1519,6 +1519,7 @@ final class _WhatsNewOverlay extends StatelessWidget {
               title: "What's New in v${workspace.currentWhatsNewVersion}",
               palette: p,
               onClose: workspace.dismissOverlay,
+              closeButtonKey: const ValueKey('whats-new-close-button'),
             ),
             const SizedBox(height: 4),
             Text(
@@ -1563,23 +1564,22 @@ final class _WhatsNewOverlay extends StatelessWidget {
         .none => null,
         .openCommandPalette => Align(
           alignment: .centerLeft,
-          child: OutlinedButton.icon(
-            key: const ValueKey('whats-new-try-command-palette'),
+          child: BlenderButton(
+            buttonKey: const ValueKey('whats-new-try-command-palette'),
+            label: 'Try Command Palette',
+            icon: Icons.terminal,
+            palette: p,
             onPressed: () => workspace.openCommandPalette(initialInput: '>'),
-            icon: const Icon(Icons.terminal, size: 14),
-            label: const Text(
-              'Try Command Palette',
-              style: TextStyle(fontSize: 11),
-            ),
           ),
         ),
         .openSettings => Align(
           alignment: .centerLeft,
-          child: OutlinedButton.icon(
-            key: const ValueKey('whats-new-try-settings'),
+          child: BlenderButton(
+            buttonKey: const ValueKey('whats-new-try-settings'),
+            label: 'Open Settings',
+            icon: Icons.tune,
+            palette: p,
             onPressed: workspace.openSettingsOverlay,
-            icon: const Icon(Icons.tune, size: 14),
-            label: const Text('Open Settings', style: TextStyle(fontSize: 11)),
           ),
         ),
         .shaderTryIt => _WhatsNewTryItRow(workspace: workspace, palette: p),
@@ -1693,14 +1693,14 @@ final class _WhatsNewTryItRow extends StatelessWidget {
           ),
         ),
         if (workspace.hasWhatsNewPreviewChanges)
-          TextButton.icon(
-            key: const ValueKey('whats-new-revert-preview'),
+          BlenderButton(
+            buttonKey: const ValueKey('whats-new-revert-preview'),
+            label: 'Revert',
+            icon: Icons.undo,
+            variant: .ghost,
+            foregroundColor: palette.warning,
+            palette: palette,
             onPressed: () => unawaited(workspace.revertWhatsNewPreview()),
-            icon: Icon(Icons.undo, size: 14, color: palette.warning),
-            label: Text(
-              'Revert',
-              style: TextStyle(color: palette.warning, fontSize: 11),
-            ),
           ),
       ],
     );
@@ -1711,22 +1711,14 @@ final class _WhatsNewTryItRow extends StatelessWidget {
     required String label,
     required bool active,
     required VoidCallback onPressed,
-  }) {
-    if (active) {
-      return FilledButton.icon(
-        key: key,
-        onPressed: onPressed,
-        icon: const Icon(Icons.check, size: 14),
-        label: Text(label, style: const TextStyle(fontSize: 11)),
-      );
-    }
-    return OutlinedButton.icon(
-      key: key,
-      onPressed: onPressed,
-      icon: const Icon(Icons.play_arrow, size: 14),
-      label: Text(label, style: const TextStyle(fontSize: 11)),
-    );
-  }
+  }) => BlenderButton(
+    buttonKey: key,
+    label: label,
+    icon: active ? Icons.check : Icons.play_arrow,
+    variant: active ? .primary : .secondary,
+    palette: palette,
+    onPressed: onPressed,
+  );
 }
 
 final class _WhatsNewActionBar extends StatelessWidget {
@@ -1773,45 +1765,38 @@ final class _WhatsNewActionBar extends StatelessWidget {
               spacing: 6,
               runSpacing: 6,
               children: [
-                OutlinedButton.icon(
-                  key: const ValueKey('whats-new-toggle-perf-hud'),
+                BlenderButton(
+                  buttonKey: const ValueKey('whats-new-toggle-perf-hud'),
+                  label: hudActive ? 'Perf HUD: On' : 'Toggle Perf HUD',
+                  icon: Icons.speed,
+                  variant: hudActive ? .primary : .secondary,
+                  palette: palette,
                   onPressed: workspace.togglePerfHud,
-                  icon: Icon(
-                    Icons.speed,
-                    size: 14,
-                    color: hudActive ? palette.accent : null,
-                  ),
-                  label: Text(
-                    hudActive ? 'Perf HUD: On' : 'Toggle Perf HUD',
-                    style: const TextStyle(fontSize: 11),
-                  ),
                 ),
-                OutlinedButton.icon(
-                  key: const ValueKey('whats-new-open-settings'),
+                BlenderButton(
+                  buttonKey: const ValueKey('whats-new-open-settings'),
+                  label: 'Shader Settings',
+                  icon: Icons.tune,
+                  palette: palette,
                   onPressed: () =>
                       workspace.openSettingsOverlay(initialSection: .shaders),
-                  icon: const Icon(Icons.tune, size: 14),
-                  label: const Text(
-                    'Shader Settings',
-                    style: TextStyle(fontSize: 11),
-                  ),
                 ),
                 if (!isWeb)
-                  OutlinedButton.icon(
-                    key: const ValueKey('whats-new-open-shaders-folder'),
+                  BlenderButton(
+                    buttonKey: const ValueKey('whats-new-open-shaders-folder'),
+                    label: 'Shaders Folder',
+                    icon: Icons.folder_open,
+                    palette: palette,
                     onPressed: () => unawaited(workspace.openShadersFolder()),
-                    icon: const Icon(Icons.folder_open, size: 14),
-                    label: const Text(
-                      'Shaders Folder',
-                      style: TextStyle(fontSize: 11),
-                    ),
                   ),
               ],
             ),
-            FilledButton(
-              key: const ValueKey('whats-new-done'),
+            BlenderButton(
+              buttonKey: const ValueKey('whats-new-done'),
+              label: 'Done',
+              variant: .primary,
+              palette: palette,
               onPressed: workspace.dismissOverlay,
-              child: const Text('Done'),
             ),
           ],
         ),
