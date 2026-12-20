@@ -1,3 +1,4 @@
+import 'dart:async' show FutureOr;
 import 'dart:io'
     show
         Directory,
@@ -7,6 +8,7 @@ import 'dart:io'
         IOException,
         Platform,
         Process,
+        ProcessResult,
         ProcessStartMode,
         exit,
         stderr;
@@ -236,25 +238,269 @@ Future<bool> relaunchPlatformDesktopApp({
 bool get isPlatformFlutterTest =>
     Platform.environment.containsKey('FLUTTER_TEST');
 
-/// Opens [directoryPath] in the native desktop file manager (`explorer.exe`,
-/// `open`, or `xdg-open`), returning `false` under `FLUTTER_TEST` or on failure.
+const Duration _macOsOpenDirectoryTimeout = Duration(seconds: 5);
+
+/// Opens [directoryPath] in the native desktop file manager:
+/// - Windows: detached `%SystemRoot%\explorer.exe` (falling back to
+///   `explorer.exe` when unset or when the rooted launch fails) with normalized
+///   backslash path.
+/// - macOS: `/usr/bin/open` (5-second timeout) verifying exit code `0`.
+/// - Linux: `org.freedesktop.FileManager1.ShowFolders` via `dbus-send`
+///   (2-second reply timeout), falling back to detached `xdg-open`, when
+///   `DISPLAY` or `WAYLAND_DISPLAY` is set.
+///
+/// Returns `false` under `FLUTTER_TEST`, when [directoryPath] is invalid or
+/// does not exist as a directory, or when launching fails.
 Future<bool> openPlatformDirectory(
   String directoryPath, {
-  Map<String, String>? environment,
+  @visibleForTesting String? operatingSystem,
+  @visibleForTesting Map<String, String>? environment,
+  @visibleForTesting String? workingDirectory,
+  @visibleForTesting FutureOr<bool> Function(String path)? directoryExists,
+  @visibleForTesting
+  Future<ProcessResult> Function(String executable, List<String> arguments)?
+  processRunner,
+  @visibleForTesting
+  Future<Object> Function(
+    String executable,
+    List<String> arguments, {
+    ProcessStartMode mode,
+  })?
+  processStarter,
+  @visibleForTesting Duration? macOsTimeout,
 }) async {
+  final os = (operatingSystem ?? Platform.operatingSystem).trim().toLowerCase();
   final env = environment ?? Platform.environment;
-  if (env.containsKey('FLUTTER_TEST')) return false;
+  if (_isDirectoryOpenBlockedByTestEnv(
+    os: os,
+    explicitEnvironment: environment,
+    processRunner: processRunner,
+    processStarter: processStarter,
+  )) {
+    return false;
+  }
+
   final trimmed = directoryPath.trim();
-  if (trimmed.isEmpty || trimmed == '.') return false;
-  final executable = Platform.isWindows
-      ? 'explorer.exe'
-      : Platform.isMacOS
-      ? 'open'
-      : 'xdg-open';
+  if (trimmed.isEmpty || trimmed.contains('\x00')) return false;
+
+  final resolved = _canonicalizeDirectoryPath(
+    trimmed,
+    os,
+    environment: env,
+    workingDirectory: workingDirectory,
+  );
+  if (resolved == null) return false;
+
+  final exists = directoryExists ?? (path) => Directory(path).exists();
   try {
-    await Process.start(executable, <String>[
+    if (!await exists(resolved)) return false;
+  } on Object {
+    return false;
+  }
+
+  final runner = processRunner ?? Process.run;
+  final starter = processStarter ?? Process.start;
+  return switch (os) {
+    'windows' => _openDirectoryOnWindows(resolved, env, starter),
+    'macos' => _openDirectoryOnMacOs(
+      resolved,
+      runner,
+      timeout: macOsTimeout ?? _macOsOpenDirectoryTimeout,
+    ),
+    'linux' => _openDirectoryOnLinux(resolved, env, runner, starter),
+    _ => false,
+  };
+}
+
+bool _isDirectoryOpenBlockedByTestEnv({
+  required String os,
+  required Map<String, String>? explicitEnvironment,
+  required Object? processRunner,
+  required Object? processStarter,
+}) {
+  if (explicitEnvironment != null &&
+      explicitEnvironment.containsKey('FLUTTER_TEST')) {
+    return true;
+  }
+  final hasActiveHook = switch (os) {
+    'macos' => processRunner != null,
+    'windows' => processStarter != null,
+    'linux' => processRunner != null && processStarter != null,
+    _ => false,
+  };
+  return !hasActiveHook && Platform.environment.containsKey('FLUTTER_TEST');
+}
+
+String? _canonicalizeDirectoryPath(
+  String trimmed,
+  String os, {
+  required Map<String, String> environment,
+  String? workingDirectory,
+}) {
+  if (os == 'windows') {
+    return _canonicalizeWindowsDirectoryPath(
       trimmed,
-    ], mode: ProcessStartMode.detached);
+      workingDirectory: workingDirectory,
+    );
+  }
+  return _canonicalizePosixDirectoryPath(
+    trimmed,
+    environment: environment,
+    workingDirectory: workingDirectory,
+  );
+}
+
+String? _canonicalizeWindowsDirectoryPath(
+  String trimmed, {
+  String? workingDirectory,
+}) {
+  final normalizedInput = trimmed.replaceAll('/', r'\');
+  if (p.windows.normalize(normalizedInput) == '.') return null;
+  if (_isWindowsDriveRelative(normalizedInput)) return null;
+  if (p.windows.isAbsolute(normalizedInput) &&
+      !p.windows.isRootRelative(normalizedInput)) {
+    return p.windows.normalize(normalizedInput);
+  }
+  final rawCwd = workingDirectory ?? readPlatformCurrentDirectory();
+  if (rawCwd == null || rawCwd.trim().isEmpty) return null;
+  final cwd = rawCwd.replaceAll('/', r'\');
+  return p.windows.normalize(p.windows.join(cwd, normalizedInput));
+}
+
+String _expandPosixHomePath(String path, Map<String, String> environment) {
+  if (path != '~' && !path.startsWith('~/')) return path;
+  final home = environment['HOME']?.trim();
+  if (home == null || home.isEmpty) return path;
+  return path == '~' ? home : p.posix.join(home, path.substring(2));
+}
+
+String? _canonicalizePosixDirectoryPath(
+  String trimmed, {
+  required Map<String, String> environment,
+  String? workingDirectory,
+}) {
+  final expanded = _expandPosixHomePath(trimmed, environment);
+  if (p.posix.normalize(expanded) == '.') return null;
+  if (p.posix.isAbsolute(expanded)) {
+    return p.posix.normalize(expanded);
+  }
+  final rawCwd = workingDirectory ?? readPlatformCurrentDirectory();
+  if (rawCwd == null || rawCwd.trim().isEmpty) return null;
+  final posixCwd = rawCwd.replaceAll(r'\', '/');
+  final rootedCwd = posixCwd.startsWith('/') ? posixCwd : '/$posixCwd';
+  return p.posix.normalize(p.posix.join(rootedCwd, expanded));
+}
+
+bool _isWindowsDriveRelative(String path) {
+  if (path.length < 2 || path.codeUnitAt(1) != 0x3A) return false;
+  final first = path.codeUnitAt(0);
+  final isLetter =
+      (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A);
+  if (!isLetter) return false;
+  return path.length == 2 || path.codeUnitAt(2) != 0x5C;
+}
+
+String? _lookupEnvCaseInsensitive(
+  Map<String, String> environment,
+  String targetUpperKey,
+) {
+  for (final entry in environment.entries) {
+    if (entry.key.toUpperCase() != targetUpperKey) continue;
+    final trimmed = entry.value.trim();
+    if (trimmed.isNotEmpty) return trimmed;
+  }
+  return null;
+}
+
+String _resolveWindowsExplorerExecutable(Map<String, String> environment) {
+  final root =
+      _lookupEnvCaseInsensitive(environment, 'SYSTEMROOT') ??
+      _lookupEnvCaseInsensitive(environment, 'WINDIR');
+  if (root == null) return 'explorer.exe';
+  return p.windows.normalize(
+    p.windows.join(root.replaceAll('/', r'\'), 'explorer.exe'),
+  );
+}
+
+Future<bool> _openDirectoryOnWindows(
+  String directoryPath,
+  Map<String, String> environment,
+  Future<Object> Function(
+    String executable,
+    List<String> arguments, {
+    ProcessStartMode mode,
+  })
+  starter,
+) async {
+  final executable = _resolveWindowsExplorerExecutable(environment);
+  try {
+    await starter(executable, <String>[directoryPath], mode: .detached);
+    return true;
+  } on Object {
+    if (executable == 'explorer.exe') return false;
+  }
+  try {
+    await starter('explorer.exe', <String>[directoryPath], mode: .detached);
+    return true;
+  } on Object {
+    return false;
+  }
+}
+
+Future<bool> _openDirectoryOnMacOs(
+  String directoryPath,
+  Future<ProcessResult> Function(String executable, List<String> arguments)
+  runner, {
+  required Duration timeout,
+}) async {
+  try {
+    final result = await runner('/usr/bin/open', <String>[
+      directoryPath,
+    ]).timeout(timeout);
+    return result.exitCode == 0;
+  } on Object {
+    return false;
+  }
+}
+
+Future<bool> _openDirectoryOnLinux(
+  String directoryPath,
+  Map<String, String> environment,
+  Future<ProcessResult> Function(String executable, List<String> arguments)
+  runner,
+  Future<Object> Function(
+    String executable,
+    List<String> arguments, {
+    ProcessStartMode mode,
+  })
+  starter,
+) async {
+  final hasDisplay =
+      (environment['DISPLAY']?.trim().isNotEmpty ?? false) ||
+      (environment['WAYLAND_DISPLAY']?.trim().isNotEmpty ?? false);
+  if (!hasDisplay) return false;
+  final dirUri = '${Uri.directory(directoryPath, windows: false)}'.replaceAll(
+    ',',
+    '%2C',
+  );
+  try {
+    final dbusResult = await runner('dbus-send', <String>[
+      '--session',
+      '--print-reply',
+      '--reply-timeout=2000',
+      '--dest=org.freedesktop.FileManager1',
+      '--type=method_call',
+      '/org/freedesktop/FileManager1',
+      'org.freedesktop.FileManager1.ShowFolders',
+      'array:string:$dirUri',
+      'string:',
+    ]);
+    if (dbusResult.exitCode == 0) return true;
+  } on Object {
+    // Fall through to detached xdg-open.
+  }
+  try {
+    await starter('xdg-open', <String>[directoryPath], mode: .detached);
     return true;
   } on Object {
     return false;

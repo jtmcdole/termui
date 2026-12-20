@@ -127,6 +127,17 @@ final class IoShaderProfileStore implements ShaderProfileStore {
   String get shadersDirectoryPath => shadersDirectory.path;
 
   @override
+  Future<void> ensureDirectory() async {
+    if (_disposed) {
+      throw StateError('ShaderProfileStore has been disposed.');
+    }
+    await _ensureShadersDirectoryAsync();
+    if (_disposed) {
+      throw StateError('ShaderProfileStore has been disposed.');
+    }
+  }
+
+  @override
   Future<Uint8List> loadWallpaperBytes(String pathOrKey) async {
     final targetPath = _normalizeNonEmptyPath(pathOrKey);
     final file = await _resolveReadableFile(targetPath);
@@ -316,10 +327,13 @@ final class IoShaderProfileStore implements ShaderProfileStore {
   }
 
   Future<void> _ensureShadersDirectoryAsync() async {
+    if (_disposed) return;
+    final normalizedPath = p.normalize(shadersDirectory.path);
     final dirType = await FileSystemEntity.type(
-      shadersDirectory.path,
+      normalizedPath,
       followLinks: false,
     );
+    if (_disposed) return;
     if (dirType == FileSystemEntityType.link) {
       throw ShaderAssetException(
         'Refusing to use symlinked shaders directory.',
@@ -327,7 +341,7 @@ final class IoShaderProfileStore implements ShaderProfileStore {
       );
     }
     if (dirType == FileSystemEntityType.notFound) {
-      await shadersDirectory.create(recursive: true);
+      await Directory(normalizedPath).create(recursive: true);
     } else if (dirType != FileSystemEntityType.directory) {
       throw ShaderAssetException(
         'Shaders path exists and is not a directory.',
@@ -466,6 +480,9 @@ final class _NoopIoShaderProfileStore implements ShaderProfileStore {
 
   @override
   String? get shadersDirectoryPath => null;
+
+  @override
+  Future<void> ensureDirectory() => Future<void>.value();
 
   @override
   Future<Uint8List> loadWallpaperBytes(String pathOrKey) => Future.error(

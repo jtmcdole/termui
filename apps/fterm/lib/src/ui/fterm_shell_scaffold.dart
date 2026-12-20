@@ -1032,6 +1032,17 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               ),
               if (widget.workspace.shadersEmergencyStopped)
                 _ShaderEmergencyStopPill(workspace: widget.workspace),
+              Positioned(
+                bottom: 14,
+                right: 14,
+                child: ListenableBuilder(
+                  listenable: widget.workspace.chromeNotifier,
+                  builder: (_, _) => _FolderStatusToastHost(
+                    workspace: widget.workspace,
+                    theme: theme,
+                  ),
+                ),
+              ),
               if (!showBar && widget.workspace.automationDriver.isRunning)
                 _AutomationCornerPill(
                   driver: widget.workspace.automationDriver,
@@ -4265,6 +4276,79 @@ final class _CliFullPaneConflictBanner extends StatelessWidget {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _FolderStatusToastHost extends StatelessWidget {
+  final FtermWorkspaceController workspace;
+  final tui.TerminalColorTheme theme;
+
+  const _FolderStatusToastHost({required this.workspace, required this.theme});
+
+  @override
+  Widget build(BuildContext context) {
+    final notice = workspace.folderStatusNotice;
+    if (notice == null || workspace.activeOverlay != FtermOverlay.none) {
+      return const SizedBox.shrink();
+    }
+    final palette = FtermOverlayPalette.fromTerminalTheme(theme);
+    final isError = workspace.folderStatusNoticeIsError;
+    final accent = isError ? palette.danger : palette.accent;
+    return Padding(
+      padding: .only(bottom: workspace.shadersEmergencyStopped ? 42 : 0),
+      child: Material(
+        color: Colors.transparent,
+        elevation: 8,
+        borderRadius: .circular(8),
+        child: Container(
+          key: const ValueKey('shell-folder-status-toast'),
+          constraints: const BoxConstraints(maxWidth: 420),
+          padding: const .symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: palette.surface,
+            borderRadius: .circular(8),
+            border: Border.all(color: accent),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x66000000),
+                blurRadius: 10,
+                offset: Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: .min,
+            children: [
+              Icon(
+                isError ? Icons.error_outline : Icons.folder_open,
+                size: 14,
+                color: accent,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  notice,
+                  key: const ValueKey('shell-folder-status-notice'),
+                  maxLines: 2,
+                  overflow: .ellipsis,
+                  style: TextStyle(color: palette.foreground, fontSize: 11.5),
+                ),
+              ),
+              const SizedBox(width: 6),
+              InkWell(
+                key: const ValueKey('shell-folder-status-dismiss'),
+                borderRadius: .circular(4),
+                onTap: workspace.dismissFolderStatusNotice,
+                child: Padding(
+                  padding: const .all(2),
+                  child: Icon(Icons.close, size: 13, color: palette.muted),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

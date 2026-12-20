@@ -142,6 +142,9 @@ final class _InMemoryShaderProfileStore implements ShaderProfileStore {
   String? get shadersDirectoryPath => '/tmp/fterm/shaders';
 
   @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
+  @override
   Future<List<String>> listShaderFiles() async =>
       List<String>.unmodifiable(shaders.keys.toList()..sort());
 

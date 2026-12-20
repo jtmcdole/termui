@@ -1738,55 +1738,77 @@ final class _WhatsNewActionBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hudActive = workspace.showPerfHud;
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      alignment: WrapAlignment.spaceBetween,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    final folderNotice = workspace.folderStatusNotice;
+    return Column(
+      mainAxisSize: .min,
+      crossAxisAlignment: .stretch,
       children: [
+        if (folderNotice != null) ...[
+          Text(
+            folderNotice,
+            key: const ValueKey('whats-new-folder-status-notice'),
+            maxLines: 2,
+            overflow: .ellipsis,
+            style: TextStyle(
+              color: workspace.folderStatusNoticeIsError
+                  ? palette.danger
+                  : palette.accent,
+              fontSize: 11,
+            ),
+          ),
+          const SizedBox(height: 6),
+        ],
         Wrap(
-          spacing: 6,
-          runSpacing: 6,
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            OutlinedButton.icon(
-              key: const ValueKey('whats-new-toggle-perf-hud'),
-              onPressed: workspace.togglePerfHud,
-              icon: Icon(
-                Icons.speed,
-                size: 14,
-                color: hudActive ? palette.accent : null,
-              ),
-              label: Text(
-                hudActive ? 'Perf HUD: On' : 'Toggle Perf HUD',
-                style: const TextStyle(fontSize: 11),
-              ),
-            ),
-            OutlinedButton.icon(
-              key: const ValueKey('whats-new-open-settings'),
-              onPressed: () =>
-                  workspace.openSettingsOverlay(initialSection: .shaders),
-              icon: const Icon(Icons.tune, size: 14),
-              label: const Text(
-                'Shader Settings',
-                style: TextStyle(fontSize: 11),
-              ),
-            ),
-            if (!isWeb)
-              OutlinedButton.icon(
-                key: const ValueKey('whats-new-open-shaders-folder'),
-                onPressed: () => unawaited(workspace.openShadersFolder()),
-                icon: const Icon(Icons.folder_open, size: 14),
-                label: const Text(
-                  'Shaders Folder',
-                  style: TextStyle(fontSize: 11),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                OutlinedButton.icon(
+                  key: const ValueKey('whats-new-toggle-perf-hud'),
+                  onPressed: workspace.togglePerfHud,
+                  icon: Icon(
+                    Icons.speed,
+                    size: 14,
+                    color: hudActive ? palette.accent : null,
+                  ),
+                  label: Text(
+                    hudActive ? 'Perf HUD: On' : 'Toggle Perf HUD',
+                    style: const TextStyle(fontSize: 11),
+                  ),
                 ),
-              ),
+                OutlinedButton.icon(
+                  key: const ValueKey('whats-new-open-settings'),
+                  onPressed: () =>
+                      workspace.openSettingsOverlay(initialSection: .shaders),
+                  icon: const Icon(Icons.tune, size: 14),
+                  label: const Text(
+                    'Shader Settings',
+                    style: TextStyle(fontSize: 11),
+                  ),
+                ),
+                if (!isWeb)
+                  OutlinedButton.icon(
+                    key: const ValueKey('whats-new-open-shaders-folder'),
+                    onPressed: () => unawaited(workspace.openShadersFolder()),
+                    icon: const Icon(Icons.folder_open, size: 14),
+                    label: const Text(
+                      'Shaders Folder',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                  ),
+              ],
+            ),
+            FilledButton(
+              key: const ValueKey('whats-new-done'),
+              onPressed: workspace.dismissOverlay,
+              child: const Text('Done'),
+            ),
           ],
-        ),
-        FilledButton(
-          key: const ValueKey('whats-new-done'),
-          onPressed: workspace.dismissOverlay,
-          child: const Text('Done'),
         ),
       ],
     );

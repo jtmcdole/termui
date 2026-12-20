@@ -37,6 +37,9 @@ final class _FakeShaderProfileStore implements ShaderProfileStore {
   _FakeShaderProfileStore({this.shadersDirectoryPath = '/tmp/fterm/shaders'});
 
   @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
+  @override
   Future<List<String>> listShaderFiles() async => const <String>[];
 
   @override

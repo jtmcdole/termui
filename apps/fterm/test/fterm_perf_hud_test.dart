@@ -156,6 +156,9 @@ final class _FakeShaderStore implements ShaderProfileStore {
   String? get shadersDirectoryPath => '/tmp/fterm/shaders';
 
   @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
+  @override
   Future<Uint8List> loadWallpaperBytes(String pathOrKey) async {
     final data = wallpapers[pathOrKey];
     if (data == null) {
