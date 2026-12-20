@@ -17,6 +17,8 @@ import '../font_loader.dart';
 import '../workspace/fterm_workspace_controller.dart';
 import 'fterm_overlays.dart';
 import 'fterm_screenshot_editor.dart';
+import 'settings/settings_primitives.dart'
+    show BlenderButton, BlenderSegmentedControl, BlenderSegmentedOption;
 
 /// Guided GitHub issue & feedback modal pre-populating version and platform
 /// metadata with opt-in workspace state, sanitized logs, and annotated
@@ -461,6 +463,7 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
                         ),
                         const SizedBox(height: 10),
                         _FeedbackCategorySelector(
+                          palette: p,
                           selected: _category,
                           onSelected: (c) => setState(() => _category = c),
                         ),
@@ -537,6 +540,7 @@ final class _FtermFeedbackOverlayState extends State<FtermFeedbackOverlay> {
                 ],
                 const SizedBox(height: 10),
                 _FeedbackActionBar(
+                  palette: p,
                   canScreenshot: canScreenshot,
                   capturingScreenshot: _screenshotBusy,
                   hasCapturedScreenshot: _hasCommittedScreenshot,
@@ -665,16 +669,14 @@ final class _ScreenshotAttachmentBar extends StatelessWidget {
                     ),
             ),
             const SizedBox(width: 8),
-            TextButton.icon(
-              key: const ValueKey('feedback-copy-screenshot'),
+            BlenderButton(
+              buttonKey: const ValueKey('feedback-copy-screenshot'),
+              label: 'Copy Image',
+              icon: Icons.copy_outlined,
+              variant: .ghost,
+              foregroundColor: palette.accent,
+              palette: palette,
               onPressed: busy ? null : onCopyImage,
-              icon: const Icon(Icons.copy_outlined, size: 13),
-              label: const Text('Copy Image', style: TextStyle(fontSize: 11)),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                minimumSize: .zero,
-                tapTargetSize: .shrinkWrap,
-              ),
             ),
           ],
         ),
@@ -684,26 +686,28 @@ final class _ScreenshotAttachmentBar extends StatelessWidget {
 }
 
 final class _FeedbackCategorySelector extends StatelessWidget {
+  final FtermOverlayPalette palette;
   final FeedbackCategory selected;
   final ValueChanged<FeedbackCategory> onSelected;
 
   const _FeedbackCategorySelector({
+    required this.palette,
     required this.selected,
     required this.onSelected,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      children: [
+    return BlenderSegmentedControl<FeedbackCategory>(
+      palette: palette,
+      value: selected,
+      onChanged: onSelected,
+      options: [
         for (final category in FeedbackCategory.values)
-          ChoiceChip(
+          BlenderSegmentedOption(
+            value: category,
+            label: category.label,
             key: ValueKey('feedback-category-${category.name}'),
-            label: Text(category.label),
-            selected: selected == category,
-            onSelected: (_) => onSelected(category),
           ),
       ],
     );
@@ -790,17 +794,16 @@ final class _FeedbackPreviewSection extends StatelessWidget {
       children: [
         Align(
           alignment: .centerLeft,
-          child: TextButton.icon(
-            key: const ValueKey('feedback-toggle-preview'),
+          child: BlenderButton(
+            buttonKey: const ValueKey('feedback-toggle-preview'),
+            label: expanded ? 'Hide issue preview' : 'Preview issue body',
+            icon: expanded
+                ? Icons.keyboard_arrow_up
+                : Icons.keyboard_arrow_down,
+            variant: .ghost,
+            foregroundColor: palette.accent,
+            palette: palette,
             onPressed: onToggle,
-            icon: Icon(
-              expanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
-              size: 15,
-            ),
-            label: Text(
-              expanded ? 'Hide issue preview' : 'Preview issue body',
-              style: const TextStyle(fontSize: 11),
-            ),
           ),
         ),
         if (expanded && markdown != null) ...[
@@ -866,6 +869,7 @@ final class _FeedbackNoticeBanner extends StatelessWidget {
 }
 
 final class _FeedbackActionBar extends StatelessWidget {
+  final FtermOverlayPalette palette;
   final bool canScreenshot;
   final bool capturingScreenshot;
   final bool hasCapturedScreenshot;
@@ -874,6 +878,7 @@ final class _FeedbackActionBar extends StatelessWidget {
   final VoidCallback onOpenGitHub;
 
   const _FeedbackActionBar({
+    required this.palette,
     required this.canScreenshot,
     required this.capturingScreenshot,
     required this.hasCapturedScreenshot,
@@ -895,28 +900,29 @@ final class _FeedbackActionBar extends StatelessWidget {
       runSpacing: 8,
       children: [
         if (canScreenshot)
-          OutlinedButton.icon(
-            key: const ValueKey('feedback-save-screenshot'),
+          BlenderButton(
+            buttonKey: const ValueKey('feedback-save-screenshot'),
+            label: screenshotLabel,
+            icon: hasCapturedScreenshot
+                ? Icons.edit_outlined
+                : Icons.camera_alt_outlined,
+            palette: palette,
             onPressed: capturingScreenshot ? null : onCaptureScreenshot,
-            icon: Icon(
-              hasCapturedScreenshot
-                  ? Icons.edit_outlined
-                  : Icons.camera_alt_outlined,
-              size: 14,
-            ),
-            label: Text(screenshotLabel),
           ),
-        OutlinedButton.icon(
-          key: const ValueKey('feedback-copy-report'),
+        BlenderButton(
+          buttonKey: const ValueKey('feedback-copy-report'),
+          label: 'Copy Report',
+          icon: Icons.copy_outlined,
+          palette: palette,
           onPressed: onCopyReport,
-          icon: const Icon(Icons.copy_outlined, size: 14),
-          label: const Text('Copy Report'),
         ),
-        FilledButton.icon(
-          key: const ValueKey('feedback-open-github'),
+        BlenderButton(
+          buttonKey: const ValueKey('feedback-open-github'),
+          label: 'Open GitHub Issue',
+          icon: Icons.open_in_new,
+          variant: .primary,
+          palette: palette,
           onPressed: onOpenGitHub,
-          icon: const Icon(Icons.open_in_new, size: 14),
-          label: const Text('Open GitHub Issue'),
         ),
       ],
     );

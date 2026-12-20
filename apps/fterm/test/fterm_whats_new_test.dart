@@ -706,7 +706,7 @@ void main() {
             ),
             findsOneWidget,
           );
-          expectNoMaterialButtons(overlay, context: "What's New overlay");
+          expectNoMaterialControls(overlay, context: "What's New overlay");
         }
 
         BlenderButton buttonFor(String key) => tester.widget<BlenderButton>(

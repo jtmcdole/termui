@@ -1013,7 +1013,7 @@ void main() {
           await tester.tap(tabFinder);
           await tester.pump();
 
-          expectNoMaterialButtons(overlay, context: 'section ${section.name}');
+          expectNoMaterialControls(overlay, context: 'section ${section.name}');
         }
         expect(visitedSections, equals(FtermSettingsSection.values.length));
 
@@ -1200,7 +1200,7 @@ void main() {
 
           expect(find.text('Active Modal'), findsOneWidget);
           expect(find.byType(BlenderIconButton), findsNWidgets(2));
-          expectNoMaterialButtons(find.byType(Scaffold));
+          expectNoMaterialControls(find.byType(Scaffold));
 
           await tester.tap(_k('header-close-active'));
           await tester.pump();
@@ -1328,6 +1328,232 @@ void main() {
           );
           expect(disabledIcon.color, equals(expectedDisabled));
           expect(disabledText.style?.color, equals(expectedDisabled));
+        } finally {
+          await _disposeWs(tester, ws);
+        }
+      },
+    );
+
+    testWidgets(
+      'BlenderFilterChip, BlenderRemovableChip, and BlenderSegmentedOption.icon render, dim, and handle narrow widths',
+      (tester) async {
+        final ws = _buildWorkspace();
+        try {
+          final palette = FtermOverlayPalette.fromTerminalTheme(
+            ws.activeTerminalTheme,
+          );
+          var selected = false;
+          var deleted = false;
+          var segment = 0;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: StatefulBuilder(
+                  builder: (_, setState) => Column(
+                    mainAxisSize: .min,
+                    children: [
+                      BlenderFilterChip(
+                        key: const ValueKey('test-filter-chip'),
+                        label: const Text('CRT'),
+                        selected: selected,
+                        palette: palette,
+                        onToggle: () => setState(() => selected = !selected),
+                      ),
+                      BlenderFilterChip(
+                        key: const ValueKey('test-filter-chip-disabled'),
+                        label: const Text('Disabled'),
+                        selected: true,
+                        palette: palette,
+                        onToggle: null,
+                      ),
+                      BlenderRemovableChip(
+                        key: const ValueKey('test-removable-chip'),
+                        label: 'Ctrl+Shift+I',
+                        palette: palette,
+                        onDeleted: () => setState(() => deleted = true),
+                      ),
+                      IntrinsicWidth(
+                        child: BlenderSegmentedControl<int>(
+                          palette: palette,
+                          value: segment,
+                          expand: false,
+                          onChanged: (v) => setState(() => segment = v),
+                          options: const [
+                            BlenderSegmentedOption(value: 0, label: 'A'),
+                            BlenderSegmentedOption(value: 1, label: 'B'),
+                          ],
+                        ),
+                      ),
+                      MediaQuery(
+                        data: const MediaQueryData(
+                          textScaler: TextScaler.linear(1.5),
+                        ),
+                        child: SizedBox(
+                          width: 210,
+                          child: Wrap(
+                            children: [
+                              BlenderSegmentedControl<int>(
+                                palette: palette,
+                                value: segment,
+                                expand: false,
+                                onChanged: (v) => setState(() => segment = v),
+                                options: const [
+                                  BlenderSegmentedOption(
+                                    value: 0,
+                                    label: 'Black Out (B)',
+                                    icon: Icons.visibility_off_outlined,
+                                    key: ValueKey('test-seg-0'),
+                                  ),
+                                  BlenderSegmentedOption(
+                                    value: 1,
+                                    label: 'Highlight (H)',
+                                    icon: Icons.highlight_alt,
+                                    key: ValueKey('test-seg-1'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+
+          expect(tester.takeException(), isNull);
+          expectNoMaterialControls(
+            find.byType(Scaffold),
+            context: 'Blender primitives',
+          );
+          expect(
+            find.descendant(
+              of: _k('test-filter-chip'),
+              matching: find.byIcon(Icons.check),
+            ),
+            findsNothing,
+          );
+          await tester.tap(_k('test-filter-chip'));
+          await tester.pump();
+          expect(selected, isTrue);
+          expect(
+            find.descendant(
+              of: _k('test-filter-chip'),
+              matching: find.byIcon(Icons.check),
+            ),
+            findsOneWidget,
+          );
+
+          // Disabled BlenderFilterChip dims bg, border, and foreground and blocks taps.
+          final disabledChip = _k('test-filter-chip-disabled');
+          final disabledInkWell = tester.widget<InkWell>(
+            find.descendant(of: disabledChip, matching: find.byType(InkWell)),
+          );
+          expect(disabledInkWell.onTap, isNull);
+          final disabledMaterial = tester.widget<Material>(
+            find.descendant(of: disabledChip, matching: find.byType(Material)),
+          );
+          expect(
+            disabledMaterial.color,
+            equals(palette.accent.withValues(alpha: palette.accent.a * 0.45)),
+          );
+          final disabledShape =
+              disabledMaterial.shape! as RoundedRectangleBorder;
+          expect(
+            disabledShape.side.color,
+            equals(palette.accent.withValues(alpha: palette.accent.a * 0.45)),
+          );
+          final onAccent = settingsContrastingOnColor(palette.accent);
+          final disabledCheck = tester.widget<Icon>(
+            find.descendant(
+              of: disabledChip,
+              matching: find.byIcon(Icons.check),
+            ),
+          );
+          expect(
+            disabledCheck.color,
+            equals(onAccent.withValues(alpha: onAccent.a * 0.42)),
+          );
+
+          // BlenderRemovableChip exposes a >=24x24 delete target with tooltip and handles taps.
+          final removeIcon = find.descendant(
+            of: _k('test-removable-chip'),
+            matching: find.byIcon(Icons.close),
+          );
+          final removeInkWell = find.ancestor(
+            of: removeIcon,
+            matching: find.byType(InkWell),
+          );
+          expect(tester.getSize(removeInkWell).width, greaterThanOrEqualTo(24));
+          expect(
+            tester.getSize(removeInkWell).height,
+            greaterThanOrEqualTo(24),
+          );
+          expect(
+            find.descendant(
+              of: _k('test-removable-chip'),
+              matching: find.byWidgetPredicate(
+                (w) => w is Tooltip && w.message == 'Remove Ctrl+Shift+I',
+              ),
+            ),
+            findsOneWidget,
+          );
+          await tester.tap(removeIcon);
+          await tester.pump();
+          expect(deleted, isTrue);
+
+          expect(
+            find.descendant(
+              of: _k('test-seg-0'),
+              matching: find.byIcon(Icons.visibility_off_outlined),
+            ),
+            findsOneWidget,
+          );
+          await tester.tap(_k('test-seg-1'));
+          await tester.pump();
+          expect(segment, equals(1));
+        } finally {
+          await _disposeWs(tester, ws);
+        }
+      },
+    );
+
+    testWidgets(
+      'empty workspace and all non-settings overlays use Blender controls with no Material buttons or chips',
+      (tester) async {
+        final ws = _buildWorkspace();
+        try {
+          await _pumpSettings(tester, ws, platform: .windows);
+          final scaffold = find.byType(FtermShellScaffold);
+
+          // Empty workspace state (all terminals closed).
+          expect(ws.tabs, isEmpty);
+          expect(
+            find.descendant(of: scaffold, matching: find.byType(BlenderButton)),
+            findsWidgets,
+          );
+          expectNoMaterialControls(scaffold, context: 'empty workspace');
+
+          for (final overlay in FtermOverlay.values) {
+            if (overlay == .none || overlay == .settings) continue;
+            ws.setOverlay(overlay);
+            await tester.pump();
+            final overlayFinder = find.byKey(
+              ValueKey('fterm-overlay-${overlay.name}'),
+            );
+            expect(
+              overlayFinder,
+              findsOneWidget,
+              reason: 'overlay ${overlay.name} should mount',
+            );
+            expectNoMaterialControls(
+              overlayFinder,
+              context: 'overlay ${overlay.name}',
+            );
+          }
         } finally {
           await _disposeWs(tester, ws);
         }

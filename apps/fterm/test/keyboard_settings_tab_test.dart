@@ -216,7 +216,9 @@ void main() {
         );
 
         final ctrlShiftI = _k('settings-passthrough-chip-Ctrl+Shift+I');
-        tester.widget<InputChip>(ctrlShiftI).onDeleted!();
+        await tester.tap(
+          find.descendant(of: ctrlShiftI, matching: find.byIcon(Icons.close)),
+        );
         await tester.pump();
         expect(ctrlShiftI, findsNothing);
         expect(
@@ -396,7 +398,9 @@ void main() {
       expect(hint, findsOneWidget);
 
       final chip = _k('settings-passthrough-chip-Ctrl+Backslash');
-      tester.widget<InputChip>(chip).onDeleted!();
+      await tester.tap(
+        find.descendant(of: chip, matching: find.byIcon(Icons.close)),
+      );
       await tester.pump();
       expect(hint, findsNothing);
       await _disposeWs(tester, ws);

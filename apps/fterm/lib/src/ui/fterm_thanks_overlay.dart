@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../file_drop_bridge.dart';
 import '../workspace/fterm_workspace_controller.dart';
 import 'fterm_overlays.dart';
+import 'settings/settings_primitives.dart' show BlenderButton;
 import 'thanks_catalog.dart';
 
 /// Modal overlay recognizing contributors and helpers who shaped `fterm`.
@@ -62,19 +63,19 @@ final class FtermThanksOverlay extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              OutlinedButton.icon(
-                key: const ValueKey('thanks-back-to-about'),
+              BlenderButton(
+                buttonKey: const ValueKey('thanks-back-to-about'),
+                label: 'Back to About',
+                icon: Icons.arrow_back,
+                palette: p,
                 onPressed: () => workspace.setOverlay(FtermOverlay.about),
-                icon: const Icon(Icons.arrow_back, size: 14),
-                label: const Text(
-                  'Back to About',
-                  style: TextStyle(fontSize: 11),
-                ),
               ),
-              FilledButton(
-                key: const ValueKey('thanks-done'),
+              BlenderButton(
+                buttonKey: const ValueKey('thanks-done'),
+                label: 'Done',
+                variant: .primary,
+                palette: p,
                 onPressed: workspace.dismissOverlay,
-                child: const Text('Done'),
               ),
             ],
           ),

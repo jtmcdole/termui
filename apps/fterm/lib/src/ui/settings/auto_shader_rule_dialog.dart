@@ -856,26 +856,15 @@ final class _ShaderPickerChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hintColor = isStageMatch ? palette.accent : palette.muted;
+    final hintColor = selected
+        ? settingsContrastingOnColor(palette.accent)
+        : (isStageMatch ? palette.accent : palette.muted);
     return Tooltip(
       message: tooltip,
-      child: FilterChip(
+      child: BlenderFilterChip(
         key: chipKey,
         selected: selected,
-        visualDensity: .compact,
-        materialTapTargetSize: .shrinkWrap,
-        backgroundColor: palette.surfaceAlt,
-        selectedColor: palette.accent.withValues(alpha: 0.2),
-        checkmarkColor: palette.accent,
-        side: BorderSide(
-          color: selected ? palette.accent : palette.border,
-          width: selected ? 1.2 : 1.0,
-        ),
-        labelStyle: TextStyle(
-          color: selected ? palette.accent : palette.foreground,
-          fontSize: 11,
-          fontWeight: selected ? .w600 : .w400,
-        ),
+        palette: palette,
         label: Row(
           mainAxisSize: .min,
           children: [
@@ -902,7 +891,7 @@ final class _ShaderPickerChip extends StatelessWidget {
             ],
           ],
         ),
-        onSelected: (_) => onTap(),
+        onToggle: onTap,
       ),
     );
   }

@@ -10,6 +10,8 @@ import 'package:fterm/src/ui/fterm_screenshot_editor.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:termui/termui.dart' as tui;
 
+import 'support/blender_button_test_helpers.dart';
+
 Future<ui.Image> _createSolidImage(int width, int height, Color color) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(
@@ -488,6 +490,10 @@ void main() {
         final (:canvasRect, :readResult) = await _mountAndOpenEditor(
           tester,
           image: image!,
+        );
+        expectNoMaterialControls(
+          find.byKey(const ValueKey('fterm-screenshot-editor')),
+          context: 'screenshot editor',
         );
         await tester.dragFrom(
           canvasRect.center - const Offset(50, 30),

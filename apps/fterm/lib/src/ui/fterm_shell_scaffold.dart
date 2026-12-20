@@ -48,7 +48,10 @@ import 'fterm_shortcut_dispatcher.dart';
 import 'linux_window_chrome.dart';
 import 'settings/auto_shader_rule_dialog.dart' show showPinTabShaderDialog;
 import 'settings/settings_primitives.dart'
-    show ftermPopupMenuAnimationStyle, settingsContrastingOnColor;
+    show
+        BlenderButton,
+        ftermPopupMenuAnimationStyle,
+        settingsContrastingOnColor;
 import 'tab_color_menu_entry.dart';
 import 'tab_shader_menu_entry.dart';
 import 'window_chrome_state.dart';
@@ -1386,6 +1389,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   Widget _buildEmptyWorkspaceState(tui.TerminalColorTheme theme) {
     final fg = Color(theme.foreground.argb);
+    final palette = FtermOverlayPalette.fromTerminalTheme(theme);
     return Focus(
       focusNode: _emptyWorkspaceFocusNode,
       autofocus: widget.workspace.activeOverlay == FtermOverlay.none,
@@ -1406,17 +1410,20 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               spacing: 10,
               children: [
                 if (widget.workspace.isDesktopHost)
-                  FilledButton.icon(
+                  BlenderButton(
+                    label: 'New Local Shell',
+                    icon: Icons.terminal,
+                    variant: .primary,
+                    palette: palette,
                     onPressed: () =>
                         unawaited(widget.workspace.openLocalShellTab()),
-                    icon: const Icon(Icons.terminal, size: 16),
-                    label: const Text('New Local Shell'),
                   ),
-                OutlinedButton.icon(
+                BlenderButton(
+                  label: 'Connect Relay',
+                  icon: Icons.link,
+                  palette: palette,
                   onPressed: () =>
                       widget.workspace.setOverlay(FtermOverlay.connect),
-                  icon: const Icon(Icons.link, size: 16),
-                  label: const Text('Connect Relay'),
                 ),
               ],
             ),
@@ -3929,6 +3936,7 @@ final class _CliShaderApprovalBannerHost extends StatelessWidget {
     if (approvals.isEmpty && conflict == null && blockedRemote == null) {
       return const SizedBox.shrink();
     }
+    final palette = FtermOverlayPalette.fromTerminalTheme(theme);
     final Widget banner;
     if (approvals.isNotEmpty) {
       banner = _CliShaderTrustBanner(
@@ -3936,18 +3944,21 @@ final class _CliShaderApprovalBannerHost extends StatelessWidget {
         approval: approvals.first,
         queueLength: approvals.length,
         theme: theme,
+        palette: palette,
       );
     } else if (conflict != null) {
       banner = _CliFullPaneConflictBanner(
         workspace: workspace,
         conflict: conflict,
         theme: theme,
+        palette: palette,
       );
     } else {
       banner = _BlockedRemoteCliShadersBanner(
         workspace: workspace,
         notice: blockedRemote!,
         theme: theme,
+        palette: palette,
       );
     }
     return Positioned(
@@ -3969,11 +3980,13 @@ final class _BlockedRemoteCliShadersBanner extends StatelessWidget {
   final FtermWorkspaceController workspace;
   final PendingBlockedRemoteShadersNotice notice;
   final tui.TerminalColorTheme theme;
+  final FtermOverlayPalette palette;
 
   const _BlockedRemoteCliShadersBanner({
     required this.workspace,
     required this.notice,
     required this.theme,
+    required this.palette,
   });
 
   @override
@@ -4032,26 +4045,31 @@ final class _BlockedRemoteCliShadersBanner extends StatelessWidget {
               runSpacing: 8,
               alignment: WrapAlignment.end,
               children: [
-                TextButton(
-                  key: const ValueKey('cli-remote-blocked-dismiss'),
+                BlenderButton(
+                  buttonKey: const ValueKey('cli-remote-blocked-dismiss'),
+                  label: 'Dismiss',
+                  variant: .ghost,
+                  palette: palette,
                   onPressed: () => workspace.dismissBlockedRemoteShadersNotice(
                     notice.paneId,
                   ),
-                  child: const Text('Dismiss'),
                 ),
-                OutlinedButton(
-                  key: const ValueKey('cli-remote-enable-presets'),
+                BlenderButton(
+                  buttonKey: const ValueKey('cli-remote-enable-presets'),
+                  label: 'Enable Presets & Transforms',
+                  palette: palette,
                   onPressed: () => workspace.setRemoteCliShaderPolicy(
                     CliShaderPolicy.presetsAndTransforms,
                   ),
-                  child: const Text('Enable Presets & Transforms'),
                 ),
-                FilledButton(
-                  key: const ValueKey('cli-remote-enable-prompt-glsl'),
+                BlenderButton(
+                  buttonKey: const ValueKey('cli-remote-enable-prompt-glsl'),
+                  label: 'Allow & Prompt Custom GLSL',
+                  variant: .primary,
+                  palette: palette,
                   onPressed: () => workspace.setRemoteCliShaderPolicy(
                     CliShaderPolicy.promptCustomGlsl,
                   ),
-                  child: const Text('Allow & Prompt Custom GLSL'),
                 ),
               ],
             ),
@@ -4067,12 +4085,14 @@ final class _CliShaderTrustBanner extends StatelessWidget {
   final PendingCliShaderApproval approval;
   final int queueLength;
   final tui.TerminalColorTheme theme;
+  final FtermOverlayPalette palette;
 
   const _CliShaderTrustBanner({
     required this.workspace,
     required this.approval,
     required this.queueLength,
     required this.theme,
+    required this.palette,
   });
 
   @override
@@ -4168,32 +4188,38 @@ final class _CliShaderTrustBanner extends StatelessWidget {
               runSpacing: 8,
               alignment: WrapAlignment.end,
               children: [
-                TextButton(
-                  key: const ValueKey('cli-shader-deny-all'),
+                BlenderButton(
+                  buttonKey: const ValueKey('cli-shader-deny-all'),
+                  label: 'Deny All',
+                  variant: .ghost,
+                  palette: palette,
                   onPressed: () =>
                       workspace.denyAllPendingCliShaders(approval.paneId),
-                  child: const Text('Deny All'),
                 ),
-                OutlinedButton(
-                  key: const ValueKey('cli-shader-deny'),
+                BlenderButton(
+                  buttonKey: const ValueKey('cli-shader-deny'),
+                  label: 'Deny',
+                  palette: palette,
                   onPressed: () => workspace.denyCliShaderHash(pinnedHash),
-                  child: const Text('Deny'),
                 ),
-                OutlinedButton(
-                  key: const ValueKey('cli-shader-allow-once'),
+                BlenderButton(
+                  buttonKey: const ValueKey('cli-shader-allow-once'),
+                  label: 'Allow Once',
+                  palette: palette,
                   onPressed: () => workspace.approveCliShaderHash(
                     pinnedHash,
                     remember: false,
                   ),
-                  child: const Text('Allow Once'),
                 ),
-                FilledButton(
-                  key: const ValueKey('cli-shader-trust-hash'),
+                BlenderButton(
+                  buttonKey: const ValueKey('cli-shader-trust-hash'),
+                  label: 'Always Trust Hash',
+                  variant: .primary,
+                  palette: palette,
                   onPressed: () => workspace.approveCliShaderHash(
                     pinnedHash,
                     remember: true,
                   ),
-                  child: const Text('Always Trust Hash'),
                 ),
               ],
             ),
@@ -4208,11 +4234,13 @@ final class _CliFullPaneConflictBanner extends StatelessWidget {
   final FtermWorkspaceController workspace;
   final PendingCliFullPaneConflict conflict;
   final tui.TerminalColorTheme theme;
+  final FtermOverlayPalette palette;
 
   const _CliFullPaneConflictBanner({
     required this.workspace,
     required this.conflict,
     required this.theme,
+    required this.palette,
   });
 
   @override
@@ -4249,29 +4277,34 @@ final class _CliFullPaneConflictBanner extends StatelessWidget {
               runSpacing: 6,
               alignment: WrapAlignment.end,
               children: [
-                TextButton(
-                  key: const ValueKey('cli-conflict-keep-user'),
+                BlenderButton(
+                  buttonKey: const ValueKey('cli-conflict-keep-user'),
+                  label: 'Keep User Only',
+                  variant: .ghost,
+                  palette: palette,
                   onPressed: () => workspace.resolveCliFullPaneConflict(
                     conflict.paneId,
                     CliFullPaneConflictChoice.keepUserOnly,
                   ),
-                  child: const Text('Keep User Only'),
                 ),
-                OutlinedButton(
-                  key: const ValueKey('cli-conflict-cli-replaces'),
+                BlenderButton(
+                  buttonKey: const ValueKey('cli-conflict-cli-replaces'),
+                  label: 'CLI Replaces User',
+                  palette: palette,
                   onPressed: () => workspace.resolveCliFullPaneConflict(
                     conflict.paneId,
                     CliFullPaneConflictChoice.cliReplacesUser,
                   ),
-                  child: const Text('CLI Replaces User'),
                 ),
-                FilledButton(
-                  key: const ValueKey('cli-conflict-cli-before'),
+                BlenderButton(
+                  buttonKey: const ValueKey('cli-conflict-cli-before'),
+                  label: 'CLI Before User',
+                  variant: .primary,
+                  palette: palette,
                   onPressed: () => workspace.resolveCliFullPaneConflict(
                     conflict.paneId,
                     CliFullPaneConflictChoice.cliBeforeUser,
                   ),
-                  child: const Text('CLI Before User'),
                 ),
               ],
             ),

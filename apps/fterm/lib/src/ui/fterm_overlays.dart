@@ -471,16 +471,20 @@ final class _ConnectTlsCaRow extends StatelessWidget {
                 hint: 'Select ca.pem...',
                 suffixIcon: value.text.isEmpty
                     ? null
-                    : IconButton(
-                        key: const ValueKey('connect-tls-ca-clear'),
-                        tooltip: 'Clear CA certificate path',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 28,
-                          height: 28,
+                    : Center(
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: BlenderIconButton(
+                          buttonKey: const ValueKey('connect-tls-ca-clear'),
+                          tooltip: 'Clear CA certificate path',
+                          size: 24,
+                          iconSize: 14,
+                          icon: Icons.close,
+                          iconColor: p.muted,
+                          variant: .ghost,
+                          palette: p,
+                          onPressed: enabled ? controller.clear : null,
                         ),
-                        icon: Icon(Icons.close, size: 14, color: p.muted),
-                        onPressed: enabled ? controller.clear : null,
                       ),
               ),
               onSubmitted: (_) => onSubmit(),
@@ -488,11 +492,12 @@ final class _ConnectTlsCaRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        OutlinedButton.icon(
-          key: const ValueKey('connect-tls-ca-browse'),
+        BlenderButton(
+          buttonKey: const ValueKey('connect-tls-ca-browse'),
+          label: 'Browse',
+          icon: Icons.folder_open,
+          palette: p,
           onPressed: enabled ? onBrowse : null,
-          icon: const Icon(Icons.folder_open, size: 14),
-          label: const Text('Browse'),
         ),
       ],
     );
@@ -822,6 +827,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
             const SizedBox(height: 10),
             _ConnectActionButtons(
               workspace: ws,
+              palette: p,
               submitting: _submitting,
               disabling: _disabling,
               pickingCaFile: _pickingCaFile,
@@ -855,6 +861,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
 
 final class _ConnectActionButtons extends StatelessWidget {
   final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
   final bool submitting;
   final bool disabling;
   final bool pickingCaFile;
@@ -863,6 +870,7 @@ final class _ConnectActionButtons extends StatelessWidget {
 
   const _ConnectActionButtons({
     required this.workspace,
+    required this.palette,
     required this.submitting,
     required this.disabling,
     required this.pickingCaFile,
@@ -884,27 +892,33 @@ final class _ConnectActionButtons extends StatelessWidget {
       runSpacing: 8,
       children: [
         if (showSessionsButton)
-          OutlinedButton.icon(
-            key: const ValueKey('connect-open-sessions'),
+          BlenderButton(
+            buttonKey: const ValueKey('connect-open-sessions'),
+            label: 'Remote Sessions ($remoteCount)',
+            icon: Icons.dns_outlined,
+            palette: palette,
             onPressed: busy ? null : () => workspace.setOverlay(.sessionPicker),
-            icon: const Icon(Icons.dns_outlined, size: 14),
-            label: Text('Remote Sessions ($remoteCount)'),
           ),
         if (showDisableButton)
-          OutlinedButton.icon(
-            key: const ValueKey('connect-disable-button'),
+          BlenderButton(
+            buttonKey: const ValueKey('connect-disable-button'),
+            label: disabling ? 'Disabling...' : 'Disable Relay',
+            icon: Icons.cloud_off_outlined,
+            palette: palette,
             onPressed: disableActionBlocked ? null : onDisableRelay,
-            icon: const Icon(Icons.cloud_off_outlined, size: 14),
-            label: Text(disabling ? 'Disabling...' : 'Disable Relay'),
           ),
-        TextButton(
+        BlenderButton(
+          label: 'Cancel',
+          variant: .ghost,
+          palette: palette,
           onPressed: disabling ? null : workspace.dismissOverlay,
-          child: const Text('Cancel'),
         ),
-        FilledButton(
-          key: const ValueKey('connect-submit-button'),
+        BlenderButton(
+          buttonKey: const ValueKey('connect-submit-button'),
+          label: submitting ? 'Connecting...' : 'Connect',
+          variant: .primary,
+          palette: palette,
           onPressed: busy ? null : onSubmit,
-          child: Text(submitting ? 'Connecting...' : 'Connect'),
         ),
       ],
     );
@@ -951,27 +965,25 @@ final class _ConnectIapSection extends StatelessWidget {
       children: [
         Text('Cloud Run IAP', style: TextStyle(color: p.muted, fontSize: 11)),
         const SizedBox(height: 6),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            ChoiceChip(
-              key: const ValueKey('connect-iap-mode-none'),
-              label: const Text('None'),
-              selected: mode == _ConnectIapMode.none,
-              onSelected: (_) => onModeChanged(_ConnectIapMode.none),
+        BlenderSegmentedControl<_ConnectIapMode>(
+          palette: p,
+          value: mode,
+          onChanged: onModeChanged,
+          options: const [
+            BlenderSegmentedOption(
+              value: .none,
+              label: 'None',
+              key: ValueKey('connect-iap-mode-none'),
             ),
-            ChoiceChip(
-              key: const ValueKey('connect-iap-mode-sa'),
-              label: const Text('Service Account'),
-              selected: mode == _ConnectIapMode.serviceAccount,
-              onSelected: (_) => onModeChanged(_ConnectIapMode.serviceAccount),
+            BlenderSegmentedOption(
+              value: .serviceAccount,
+              label: 'Service Account',
+              key: ValueKey('connect-iap-mode-sa'),
             ),
-            ChoiceChip(
-              key: const ValueKey('connect-iap-mode-key'),
-              label: const Text('JSON Key File'),
-              selected: mode == _ConnectIapMode.keyFile,
-              onSelected: (_) => onModeChanged(_ConnectIapMode.keyFile),
+            BlenderSegmentedOption(
+              value: .keyFile,
+              label: 'JSON Key File',
+              key: ValueKey('connect-iap-mode-key'),
             ),
           ],
         ),
@@ -1081,7 +1093,7 @@ final class _SessionPickerOverlay extends StatelessWidget {
             onClose: workspace.dismissOverlay,
           ),
           const SizedBox(height: 12),
-          _SessionPickerActions(workspace: workspace),
+          _SessionPickerActions(workspace: workspace, palette: p),
           const SizedBox(height: 12),
           Text(
             'Remote Relay Sessions (${remoteSessions.length})',
@@ -1131,19 +1143,29 @@ final class _SessionPickerOverlay extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (session.allowSpawn)
-                IconButton(
-                  key: ValueKey('picker-spawn-${session.id.value}'),
+                BlenderIconButton(
+                  buttonKey: ValueKey('picker-spawn-${session.id.value}'),
                   tooltip: 'New Shell',
-                  icon: Icon(Icons.add_box_outlined, size: 15, color: p.accent),
+                  icon: Icons.add_box_outlined,
+                  iconSize: 15,
+                  iconColor: p.accent,
+                  variant: .ghost,
+                  size: 28,
+                  palette: p,
                   onPressed: () {
                     if (workspace.requestRemoteShellSpawn(session.id)) {
                       workspace.dismissOverlay();
                     }
                   },
                 ),
-              IconButton(
+              BlenderIconButton(
                 tooltip: 'Split right',
-                icon: Icon(Icons.vertical_split, size: 15, color: p.muted),
+                icon: Icons.vertical_split,
+                iconSize: 15,
+                iconColor: p.muted,
+                variant: .ghost,
+                size: 28,
+                palette: p,
                 onPressed: () => unawaited(
                   workspace.splitFocusedPane(
                     SplitAxis.horizontal,
@@ -1151,9 +1173,14 @@ final class _SessionPickerOverlay extends StatelessWidget {
                   ),
                 ),
               ),
-              IconButton(
+              BlenderIconButton(
                 tooltip: 'Split down',
-                icon: Icon(Icons.horizontal_split, size: 15, color: p.muted),
+                icon: Icons.horizontal_split,
+                iconSize: 15,
+                iconColor: p.muted,
+                variant: .ghost,
+                size: 28,
+                palette: p,
                 onPressed: () => unawaited(
                   workspace.splitFocusedPane(
                     SplitAxis.vertical,
@@ -1171,8 +1198,9 @@ final class _SessionPickerOverlay extends StatelessWidget {
 
 final class _SessionPickerActions extends StatelessWidget {
   final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
 
-  const _SessionPickerActions({required this.workspace});
+  const _SessionPickerActions({required this.workspace, required this.palette});
 
   @override
   Widget build(BuildContext context) {
@@ -1189,42 +1217,49 @@ final class _SessionPickerActions extends StatelessWidget {
       runSpacing: 8,
       children: [
         if (workspace.isDesktopHost)
-          FilledButton.icon(
-            key: const ValueKey('picker-new-shell'),
+          BlenderButton(
+            buttonKey: const ValueKey('picker-new-shell'),
+            label: 'New Local Shell',
+            icon: Icons.terminal,
+            variant: .primary,
+            palette: palette,
             onPressed: () => unawaited(workspace.openLocalShellTab()),
-            icon: const Icon(Icons.terminal, size: 14),
-            label: const Text('New Local Shell'),
           ),
         if (spawnableSessionId != null)
-          FilledButton.icon(
-            key: const ValueKey('picker-new-remote-shell'),
+          BlenderButton(
+            buttonKey: const ValueKey('picker-new-remote-shell'),
+            label: 'New Remote Shell',
+            icon: Icons.add_box_outlined,
+            variant: .primary,
+            palette: palette,
             onPressed: () {
               if (workspace.requestRemoteShellSpawn(spawnableSessionId)) {
                 workspace.dismissOverlay();
               }
             },
-            icon: const Icon(Icons.add_box_outlined, size: 14),
-            label: const Text('New Remote Shell'),
           ),
-        OutlinedButton.icon(
-          key: const ValueKey('picker-connect-relay'),
+        BlenderButton(
+          buttonKey: const ValueKey('picker-connect-relay'),
+          label: 'Relay Settings',
+          icon: Icons.link,
+          palette: palette,
           onPressed: () => workspace.setOverlay(.connect),
-          icon: const Icon(Icons.link, size: 14),
-          label: const Text('Relay Settings'),
         ),
         if (workspace.canDisableRelay || disabling)
-          OutlinedButton.icon(
-            key: const ValueKey('picker-disable-relay'),
+          BlenderButton(
+            buttonKey: const ValueKey('picker-disable-relay'),
+            label: disableLabel,
+            icon: Icons.cloud_off_outlined,
+            palette: palette,
             onPressed: disableOnPressed,
-            icon: const Icon(Icons.cloud_off_outlined, size: 14),
-            label: Text(disableLabel),
           )
         else if (workspace.canEnableRelay)
-          OutlinedButton.icon(
-            key: const ValueKey('picker-enable-relay'),
+          BlenderButton(
+            buttonKey: const ValueKey('picker-enable-relay'),
+            label: 'Enable Relay',
+            icon: Icons.cloud_outlined,
+            palette: palette,
             onPressed: () => unawaited(workspace.enableRelay()),
-            icon: const Icon(Icons.cloud_outlined, size: 14),
-            label: const Text('Enable Relay'),
           ),
       ],
     );
@@ -1413,15 +1448,19 @@ final class _RenameOverlayState extends State<_RenameOverlay> {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              TextButton(
+              BlenderButton(
+                label: 'Cancel',
+                variant: .ghost,
+                palette: p,
                 onPressed: widget.workspace.dismissOverlay,
-                child: const Text('Cancel'),
               ),
               const SizedBox(width: 8),
-              FilledButton(
-                key: const ValueKey('rename-submit'),
+              BlenderButton(
+                buttonKey: const ValueKey('rename-submit'),
+                label: 'Apply',
+                variant: .primary,
+                palette: p,
                 onPressed: _apply,
-                child: const Text('Apply'),
               ),
             ],
           ),
@@ -1480,11 +1519,14 @@ final class _HelpOverlay extends StatelessWidget {
           const SizedBox(height: 10),
           Align(
             alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              key: const ValueKey('help-whats-new-button'),
+            child: BlenderButton(
+              buttonKey: const ValueKey('help-whats-new-button'),
+              label: "What's New in v${workspace.currentWhatsNewVersion}",
+              icon: Icons.auto_awesome,
+              variant: .ghost,
+              foregroundColor: p.accent,
+              palette: p,
               onPressed: workspace.openWhatsNew,
-              icon: const Icon(Icons.auto_awesome, size: 14),
-              label: Text("What's New in v${workspace.currentWhatsNewVersion}"),
             ),
           ),
         ],
@@ -1841,18 +1883,22 @@ final class _FileUploadOverlay extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              TextButton(
-                key: const ValueKey('upload-cancel'),
+              BlenderButton(
+                buttonKey: const ValueKey('upload-cancel'),
+                label: 'Cancel',
+                variant: .ghost,
+                palette: p,
                 onPressed: workspace.cancelFileUpload,
-                child: const Text('Cancel'),
               ),
               const SizedBox(width: 8),
-              FilledButton(
-                key: const ValueKey('upload-submit'),
+              BlenderButton(
+                buttonKey: const ValueKey('upload-submit'),
+                label: progress != null ? 'Uploading...' : 'Upload',
+                variant: .primary,
+                palette: p,
                 onPressed: progress != null
                     ? null
                     : () => unawaited(workspace.confirmFileUpload()),
-                child: Text(progress != null ? 'Uploading...' : 'Upload'),
               ),
             ],
           ),

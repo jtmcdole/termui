@@ -21,6 +21,8 @@ import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_flutter/termui_flutter.dart';
 import 'package:termui_pty/termui_pty.dart';
 
+import 'support/blender_button_test_helpers.dart';
+
 const String _validCustomGlslA =
     'void mainImage(out vec4 fragColor, in vec2 fragCoord) { '
     'fragColor = vec4(1.0, 0.4, 0.1, 1.0); }';
@@ -998,6 +1000,10 @@ void main() {
           find.byKey(const ValueKey('cli-shader-approval-banner')),
           findsOneWidget,
         );
+        expectNoMaterialControls(
+          find.byKey(const ValueKey('cli-shader-approval-banner')),
+          context: 'CLI shader approval banner',
+        );
         expect(find.textContaining('banner_shader'), findsOneWidget);
 
         // Tap "Always Trust Hash" -> dismisses banner and persists hash.
@@ -1049,6 +1055,99 @@ void main() {
         );
         await tester.pump();
         expect(ws.trustedCliShaderHashes, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'renders CLI full-pane conflict banner with BlenderButton and resolves each choice',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 768));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final driver = _FakeLocalHostDriver();
+        final relay = _LoopbackRelayPair();
+        final storage = _MemorySettingsStorage();
+        final backend = _FakeShaderBackend();
+        final ws = _createWorkspace(
+          driver: driver,
+          relay: relay,
+          storage: storage,
+          backend: backend,
+        );
+        addTearDown(() async {
+          await ws.dispose();
+          await relay.close();
+        });
+
+        await ws.setForegroundShaderChain(['crt_lottes']);
+        ws.setCliFullPaneShaderMode(CliFullPaneShaderMode.askOnConflict);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FtermShellScaffold(
+              workspace: ws,
+              onOpenUrl: (_) {},
+              platformOverride: TargetPlatform.linux,
+              isWebOverride: false,
+            ),
+          ),
+        );
+
+        Future<void> openConflictingPane() async {
+          await ws.openLocalShellTab();
+          final port = driver.openedPorts.last;
+          port.feed(
+            '\x1b_Sa=set,stage=post,preset=scanline_overlay,p0=0.75\x1b\\',
+          );
+          await tester.pump();
+          expect(
+            find.byKey(const ValueKey('cli-full-pane-conflict-banner')),
+            findsOneWidget,
+          );
+        }
+
+        await openConflictingPane();
+        expectNoMaterialControls(
+          find.byKey(const ValueKey('cli-full-pane-conflict-banner')),
+          context: 'CLI full-pane conflict banner',
+        );
+
+        await tester.tap(find.byKey(const ValueKey('cli-conflict-keep-user')));
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('cli-full-pane-conflict-banner')),
+          findsNothing,
+        );
+        var resolved = ws.focusedPane!.resolveShaderConfig(
+          ws.activeShaderConfig,
+        );
+        expect(
+          [for (final p in resolved.foregroundPasses) p.preset],
+          [TerminalShaderPreset.crtLottes],
+        );
+
+        await openConflictingPane();
+        await tester.tap(
+          find.byKey(const ValueKey('cli-conflict-cli-replaces')),
+        );
+        await tester.pump();
+        resolved = ws.focusedPane!.resolveShaderConfig(ws.activeShaderConfig);
+        expect(
+          [for (final p in resolved.foregroundPasses) p.preset],
+          [TerminalShaderPreset.scanlineOverlay],
+        );
+
+        await openConflictingPane();
+        await tester.tap(find.byKey(const ValueKey('cli-conflict-cli-before')));
+        await tester.pump();
+        resolved = ws.focusedPane!.resolveShaderConfig(ws.activeShaderConfig);
+        expect(
+          [for (final p in resolved.foregroundPasses) p.preset],
+          [
+            TerminalShaderPreset.scanlineOverlay,
+            TerminalShaderPreset.crtLottes,
+          ],
+        );
       },
     );
 
@@ -1152,6 +1251,10 @@ void main() {
         expect(
           find.byKey(const ValueKey('cli-remote-shaders-blocked-banner')),
           findsOneWidget,
+        );
+        expectNoMaterialControls(
+          find.byKey(const ValueKey('cli-remote-shaders-blocked-banner')),
+          context: 'CLI remote blocked banner',
         );
 
         // Tapping "Allow & Prompt Custom GLSL" upgrades policy, dismisses notice,

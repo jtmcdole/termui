@@ -18,12 +18,13 @@ import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/settings_storage_io.dart';
+import 'package:fterm/src/ui/settings/settings_primitives.dart'
+    show BlenderButton;
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver_io.dart';
 import 'package:fterm/src/workspace/local_host_driver_stub.dart' as host_stub;
 import 'package:fterm/src/workspace/split_tree_model.dart';
-import 'package:material_ui/material_ui.dart'
-    show Color, FilledButton, Scaffold, TextField;
+import 'package:material_ui/material_ui.dart' show Color, Scaffold, TextField;
 import 'package:path/path.dart' as p;
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' show TerminalBrightness, TerminalColorTheme;
@@ -2503,8 +2504,11 @@ void _definePersistentIapAndGcloudTests() {
         await tester.pump();
         expect(tester.takeException(), isNull);
 
-        final submitButton = tester.widget<FilledButton>(
-          find.byKey(const ValueKey('connect-submit-button')),
+        final submitButton = tester.widget<BlenderButton>(
+          find.ancestor(
+            of: find.byKey(const ValueKey('connect-submit-button')),
+            matching: find.byType(BlenderButton),
+          ),
         );
         expect(submitButton.onPressed, isNotNull);
         expect(find.text('Connect'), findsOneWidget);

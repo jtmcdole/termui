@@ -18,6 +18,8 @@ import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
 import 'package:fterm/src/ui/settings/settings_font_picker.dart';
+import 'package:fterm/src/ui/settings/settings_primitives.dart'
+    show BlenderButton;
 import 'package:fterm/src/workspace/fterm_pane_controller.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
@@ -3359,7 +3361,14 @@ void main() {
       expect(pickerDisableFinder, findsOneWidget);
       expect(find.text('Disabling...'), findsOneWidget);
       expect(
-        tester.widget<OutlinedButton>(pickerDisableFinder).onPressed,
+        tester
+            .widget<BlenderButton>(
+              find.ancestor(
+                of: pickerDisableFinder,
+                matching: find.byType(BlenderButton),
+              ),
+            )
+            .onPressed,
         isNull,
       );
 
