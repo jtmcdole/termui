@@ -1,12 +1,12 @@
 import 'package:flutter/foundation.dart' show ValueKey;
 import 'package:material_ui/material_ui.dart' show Icons;
-import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
     show DockPosition, ThemeAppearanceMode;
 import 'package:termui_flutter/termui_flutter.dart'
     show ShaderAnimationMode, ShaderBackendKind;
 
 import '../settings_storage.dart';
+import '../themes/theme_catalog_models.dart' show coreFtermBuiltInThemes;
 import '../workspace/fterm_workspace_controller.dart';
 import '../workspace/tab_color_palette.dart';
 import 'fterm_capability_context.dart';
@@ -14,7 +14,9 @@ import 'fterm_descriptor_models.dart';
 import 'shortcut_catalog.dart';
 
 final String _themePresetKeywords = <String>[
-  for (final preset in tui.TerminalColorTheme.presets) preset.id,
+  'theme color scheme palette dark light appearance custom import ghostty',
+  for (final theme in coreFtermBuiltInThemes) '${theme.id} ${theme.name}',
+  'catppuccin gruvbox tokyonight dracula nord',
 ].join(' ');
 
 String _formatPercent(double value) =>
@@ -819,7 +821,7 @@ final FtermCustomSettingDescriptor _themesPreset = FtermCustomSettingDescriptor(
   panelId: 'themes-appearance',
   panelTitle: 'Theme & Appearance',
   title: 'Theme Preset',
-  keywords: 'color scheme palette theme $_themePresetKeywords',
+  keywords: _themePresetKeywords,
 );
 
 final FtermSliderSettingDescriptor _themesBgOpacity =

@@ -126,6 +126,17 @@ final class IoThemeUserStore implements ThemeUserStore {
   @override
   String get themesDirectoryPath => directory.path;
 
+  @override
+  Future<void> ensureDirectory() => _enqueue(() async {
+    if (_disposed) {
+      throw StateError('ThemeUserStore has been disposed.');
+    }
+    await _ensureThemesDirectoryAsync();
+    if (_disposed) {
+      throw StateError('ThemeUserStore has been disposed.');
+    }
+  });
+
   Future<T> _enqueue<T>(Future<T> Function() action) {
     final completer = Completer<T>();
     _operationQueue = _operationQueue.catchError((Object _) {}).then((_) async {

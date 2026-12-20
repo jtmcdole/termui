@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show PlatformException, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/launch_config.dart';
@@ -60,6 +61,9 @@ final class _FakeThemeUserStore implements ThemeUserStore {
 
   @override
   String? get themesDirectoryPath => '/tmp/fterm-test-themes';
+
+  @override
+  Future<void> ensureDirectory() => Future<void>.value();
 
   @override
   Future<ThemeUserLoadResult> loadUserThemes() async {
@@ -343,6 +347,7 @@ FtermWorkspaceController _createWorkspace({
   LocalHostDriver? localHostDriver,
   ThemeUserStore? themeUserStore,
   ThemeCatalogBundleLoader? themeCatalogLoader,
+  Future<void> Function(String directoryPath)? openDirectoryHandler,
   tui.TerminalBrightness initialBrightness = tui.TerminalBrightness.dark,
 }) {
   final channelController = StreamChannelController<Uint8List>();
@@ -362,6 +367,7 @@ FtermWorkspaceController _createWorkspace({
     resizeDebounce: Duration.zero,
     themeUserStore: themeUserStore ?? const NoopThemeUserStore(),
     themeCatalogLoader: themeCatalogLoader,
+    openDirectoryHandler: openDirectoryHandler,
   );
 }
 
@@ -1540,6 +1546,134 @@ void main() {
         expect(watchCalls, equals(2));
       },
     );
+
+    test('resolveThemeForSlot resolves catalog, cached snapshot, overrides, and polarity fallback', () async {
+      final storage = _MemorySettingsStorage();
+      saveStoredSettings(
+        storage,
+        const CastWorkspaceSettings(
+          themeSettings: TerminalThemeSettings(
+            appearanceMode: ThemeAppearanceMode.system,
+            darkThemeId: 'iterm2:tokyonight_storm',
+            lightThemeId: 'iterm2:missing_light',
+            customOverrides: tui.CustomPaletteOverrides(
+              cursorColor: tui.Color(0xFF, 0x00, 0xFF),
+            ),
+          ),
+        ),
+      );
+      saveStoredPreferences(
+        storage,
+        FtermPreferences(cachedDarkTheme: tokyoDark),
+      );
+      final ws = _createWorkspace(
+        storage: storage,
+        themeCatalogLoader: () async => defaultBundleJson,
+      );
+      addTearDown(ws.dispose);
+
+      final resolvedDark = ws.resolveThemeForSlot(.dark);
+      expect(resolvedDark.id, equals('iterm2:tokyonight_storm'));
+      expect(
+        resolvedDark.cursorColor,
+        equals(const tui.Color(0xFF, 0x00, 0xFF)),
+      );
+
+      // Before ensureLoaded, missing light theme falls back to polarity default.
+      final resolvedMissingLight = ws.resolveThemeForSlot(.light);
+      expect(resolvedMissingLight.id, equals('termui_light'));
+      expect(
+        resolvedMissingLight.cursorColor,
+        equals(const tui.Color(0xFF, 0x00, 0xFF)),
+      );
+
+      // Load catalog and verify resolveThemeForSlot resolves a curated entry
+      // from defaultBundleJson (with no prior cachedLightTheme in storage).
+      await ws.themeCatalog.ensureLoaded();
+      ws.updateWorkspaceSettings(
+        ws.workspaceSettings.copyWith(
+          themeSettings: ws.workspaceSettings.themeSettings.copyWith(
+            lightThemeId: 'iterm2:tokyonight_day',
+          ),
+        ),
+      );
+      final resolvedLoadedLight = ws.resolveThemeForSlot(.light);
+      expect(resolvedLoadedLight.id, equals('iterm2:tokyonight_day'));
+      expect(
+        resolvedLoadedLight.cursorColor,
+        equals(const tui.Color(0xFF, 0x00, 0xFF)),
+      );
+    });
+
+    test('openThemesFolder ensures directory exists, rejects invalid directory, and surfaces clipboard errors', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tempRoot = await Directory.systemTemp.createTemp(
+        'fterm_open_themes_folder_',
+      );
+      addTearDown(() => tempRoot.delete(recursive: true));
+
+      // 1. Creates missing directory before invoking handler.
+      final themesDir = Directory(p.join(tempRoot.path, 'themes'));
+      expect(await themesDir.exists(), isFalse);
+      final openedPaths = <String>[];
+      final ws = _createWorkspace(
+        storage: _MemorySettingsStorage(),
+        themeUserStore: IoThemeUserStore(directory: themesDir),
+        themeCatalogLoader: () async => defaultBundleJson,
+        openDirectoryHandler: (path) async => openedPaths.add(path),
+      );
+      addTearDown(ws.dispose);
+
+      expect(await ws.openThemesFolder(), isTrue);
+      expect(await themesDir.exists(), isTrue);
+      expect(openedPaths, equals(<String>[themesDir.path]));
+
+      // 2. Rejects non-directory path without invoking handler.
+      final blockingFile = File(p.join(tempRoot.path, 'not_a_dir'));
+      await blockingFile.writeAsString('file');
+      final badOpened = <String>[];
+      final badWs = _createWorkspace(
+        storage: _MemorySettingsStorage(),
+        themeUserStore: IoThemeUserStore(
+          directory: Directory(blockingFile.path),
+        ),
+        themeCatalogLoader: () async => defaultBundleJson,
+        openDirectoryHandler: (path) async => badOpened.add(path),
+      );
+      addTearDown(badWs.dispose);
+
+      expect(await badWs.openThemesFolder(), isFalse);
+      expect(badOpened, isEmpty);
+      expect(badWs.statusBanner, contains('Failed to open themes folder'));
+
+      // 3. Surfaces Clipboard.setData failure instead of falsely claiming copied.
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              throw PlatformException(
+                code: 'clipboard_error',
+                message: 'denied',
+              );
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final clipWs = _createWorkspace(
+        storage: _MemorySettingsStorage(),
+        themeUserStore: IoThemeUserStore(directory: themesDir),
+        themeCatalogLoader: () async => defaultBundleJson,
+      );
+      addTearDown(clipWs.dispose);
+
+      expect(await clipWs.openThemesFolder(), isFalse);
+      expect(
+        clipWs.statusBanner,
+        contains('Failed to copy themes folder path'),
+      );
+    });
   });
 }
 
@@ -1551,6 +1685,9 @@ final class _WatchRetryThemeUserStore implements ThemeUserStore {
 
   @override
   String? get themesDirectoryPath => null;
+
+  @override
+  Future<void> ensureDirectory() => Future<void>.value();
 
   @override
   Future<ThemeUserLoadResult> loadUserThemes() => onLoad();
@@ -1578,6 +1715,9 @@ final class _ManualQueueThemeUserStore implements ThemeUserStore {
 
   @override
   String? get themesDirectoryPath => null;
+
+  @override
+  Future<void> ensureDirectory() => Future<void>.value();
 
   @override
   Future<ThemeUserLoadResult> loadUserThemes() => _onLoad();
