@@ -106,28 +106,31 @@ bool isTerminalPasteShortcut(LogicalKeyboardKey key, Set<term.Modifier> mods) =>
       _ => false,
     };
 
-final Map<LogicalKeyboardKey, String> _usShiftedKeyChars = {
-  LogicalKeyboardKey.backquote: '~',
-  LogicalKeyboardKey.digit1: '!',
-  LogicalKeyboardKey.digit2: '@',
-  LogicalKeyboardKey.digit3: '#',
-  LogicalKeyboardKey.digit4: r'$',
-  LogicalKeyboardKey.digit5: '%',
-  LogicalKeyboardKey.digit6: '^',
-  LogicalKeyboardKey.digit7: '&',
-  LogicalKeyboardKey.digit8: '*',
-  LogicalKeyboardKey.digit9: '(',
-  LogicalKeyboardKey.digit0: ')',
-  LogicalKeyboardKey.minus: '_',
-  LogicalKeyboardKey.equal: '+',
-  LogicalKeyboardKey.bracketLeft: '{',
-  LogicalKeyboardKey.bracketRight: '}',
-  LogicalKeyboardKey.backslash: '|',
-  LogicalKeyboardKey.semicolon: ':',
-  LogicalKeyboardKey.quoteSingle: '"',
-  LogicalKeyboardKey.comma: '<',
-  LogicalKeyboardKey.period: '>',
-  LogicalKeyboardKey.slash: '?',
+// US ANSI shifted-punctuation fallback when macOS Option-as-Alt suppresses
+// NSEvent.characters (Flutter KeyEvent omits charactersIgnoringModifiers).
+String? _usShiftedKeyChar(LogicalKeyboardKey key) => switch (key) {
+  .backquote => '~',
+  .digit1 => '!',
+  .digit2 => '@',
+  .digit3 => '#',
+  .digit4 => r'$',
+  .digit5 => '%',
+  .digit6 => '^',
+  .digit7 => '&',
+  .digit8 => '*',
+  .digit9 => '(',
+  .digit0 => ')',
+  .minus => '_',
+  .equal => '+',
+  .bracketLeft => '{',
+  .bracketRight => '}',
+  .backslash => '|',
+  .semicolon => ':',
+  .quoteSingle => '"',
+  .comma => '<',
+  .period => '>',
+  .slash => '?',
+  _ => null,
 };
 
 /// Resolves a Flutter hardware [KeyEvent] and active [mods] into a `termui`
@@ -135,11 +138,13 @@ final Map<LogicalKeyboardKey, String> _usShiftedKeyChars = {
 term.KeyEvent? resolveTerminalKeyEvent(
   KeyEvent event,
   Set<term.Modifier> mods, {
-  term.KeyEventType eventType = term.KeyEventType.press,
+  term.KeyEventType eventType = .press,
+  bool macosOptionAsAlt = false,
 }) {
   final key = event.logicalKey;
   final isMacOsOptionAlt =
-      defaultTargetPlatform == TargetPlatform.macOS &&
+      macosOptionAsAlt &&
+      defaultTargetPlatform == .macOS &&
       mods.contains(term.Modifier.alt);
   final macOsOptionChar = isMacOsOptionAlt
       ? _resolveMacOsOptionChar(key, mods)
@@ -213,11 +218,10 @@ String? _resolveMacOsOptionChar(
   LogicalKeyboardKey key,
   Set<term.Modifier> mods,
 ) {
-  if (key == LogicalKeyboardKey.space) return ' ';
+  if (key == .space) return ' ';
   final isShifted = mods.contains(term.Modifier.shift);
   if (isShifted) {
-    final shifted = _usShiftedKeyChars[key];
-    if (shifted != null) return shifted;
+    if (_usShiftedKeyChar(key) case final shifted?) return shifted;
   }
   if (key.keyLabel.length != 1) return null;
   final useUpper = isShifted && !mods.contains(term.Modifier.control);
@@ -664,7 +668,8 @@ final class TerminalImeClient with TextInputClient, DeltaTextInputClient {
     final resolved = resolveTerminalKeyEvent(
       event,
       mods,
-      eventType: term.KeyEventType.release,
+      eventType: .release,
+      macosOptionAsAlt: macosOptionAsAlt,
     );
     if (resolved == null) {
       return .ignored;
@@ -696,13 +701,18 @@ final class TerminalImeClient with TextInputClient, DeltaTextInputClient {
     Set<term.Modifier> mods,
     term.KeyEventType eventType,
   ) {
-    final resolved = resolveTerminalKeyEvent(event, mods, eventType: eventType);
+    final resolved = resolveTerminalKeyEvent(
+      event,
+      mods,
+      eventType: eventType,
+      macosOptionAsAlt: macosOptionAsAlt,
+    );
     if (resolved == null) {
-      return KeyEventResult.ignored;
+      return .ignored;
     }
     _recordSuppressedClaimedKey(event, mods);
     _emitKeyEvent(resolved);
-    return KeyEventResult.handled;
+    return .handled;
   }
 
   void _recordSuppressedClaimedKey(KeyEvent event, Set<term.Modifier> mods) {

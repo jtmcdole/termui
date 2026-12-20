@@ -469,10 +469,12 @@ void main() {
         },
       ),
     );
+  });
 
+  group('macOS Option as Alt', () {
     testWidgets(
-      'macOS Option as Alt emits ESC+base-key bytes for Option-composed macOS characters',
-      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+      'macOS Option as Alt emits ESC+base-key and Kitty CSI u bytes, and respects live disable',
+      variant: TargetPlatformVariant.only(.macOS),
       (tester) => _runMountedApp(
         tester,
         id: 'macos-option-as-alt-meta',
@@ -500,7 +502,7 @@ void main() {
           );
           await _sendChord(
             tester,
-            const [.altLeft],
+            const [.altRight],
             .space,
             character: '\u00A0',
           );
@@ -511,8 +513,57 @@ void main() {
             character: '≈',
           );
 
-          final encoded = pty.writtenInputs.map(utf8.decode).join();
-          expect(encoded, equals('\x1bx\x1bX\x1b<\x1b \x1b\x18'));
+          final legacyEncoded = pty.writtenInputs.map(utf8.decode).join();
+          expect(legacyEncoded, equals('\x1bx\x1bX\x1b<\x1b \x1b\x18'));
+
+          // Kitty disambiguate + reportAlternates (\x1b[>5u): verify CSI u
+          // codepoints omit Option-composed shiftedCodepoints.
+          pty.emitRawAnsi('\x1b[>5u');
+          await settleCastApp(tester, cycles: 3);
+          pty.writtenInputs.clear();
+
+          await _sendChord(tester, const [.altLeft], .keyX, character: '≈');
+          await _sendChord(
+            tester,
+            const [.altLeft, .shiftLeft],
+            .keyX,
+            character: '˛',
+          );
+          await _sendChord(
+            tester,
+            const [.altLeft, .shiftLeft],
+            .comma,
+            character: '¯',
+          );
+          await _sendChord(
+            tester,
+            const [.controlLeft, .altLeft, .shiftLeft],
+            .keyX,
+            character: '˛',
+          );
+
+          final kittyEncoded = pty.writtenInputs.map(utf8.decode).join();
+          expect(
+            kittyEncoded,
+            equals('\x1b[120;3u\x1b[120:88;4u\x1b[60;4u\x1b[120:88;8u'),
+          );
+
+          // Live-disable macosOptionAsAlt in legacy mode: Focus ignores Option+x.
+          pty.emitRawAnsi('\x1b[<u');
+          workspace.updatePreferences(
+            workspace.preferences.copyWith(macosOptionAsAlt: false),
+          );
+          await settleCastApp(tester, cycles: 3);
+          pty.writtenInputs.clear();
+
+          final (disabledDown, _) = await _sendChord(
+            tester,
+            const [.altLeft],
+            .keyX,
+            character: '≈',
+          );
+          expect(disabledDown, isFalse);
+          expect(pty.writtenInputs, isEmpty);
         },
       ),
     );
