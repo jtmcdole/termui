@@ -17,6 +17,7 @@
 #include <optional>
 #include <string>
 
+#include "config_path.h"
 #include "flutter/generated_plugin_registrant.h"
 
 struct _MyApplication {
@@ -602,15 +603,14 @@ std::optional<LinuxDecorationMode> ParseDecorationModeToken(
 
 std::optional<LinuxDecorationMode> ReadPersistedDecorationMode() {
   constexpr gsize kMaxSettingsBytes = 2 * 1024 * 1024;
-  const gchar* home = g_getenv("HOME");
-  if (home == nullptr || home[0] == '\0') {
+  const auto config_dir = fterm::ResolveLinuxConfigDir(
+      g_getenv("XDG_CONFIG_HOME"), g_getenv("HOME"));
+  if (!config_dir.has_value()) {
     return std::nullopt;
   }
-  g_autofree gchar* config_dir =
-      g_build_filename(home, ".config", "fterm", nullptr);
   g_autofree gchar* settings_path =
-      g_build_filename(config_dir, "settings.json", nullptr);
-  if (g_file_test(config_dir, G_FILE_TEST_IS_SYMLINK)) {
+      g_build_filename(config_dir->c_str(), "settings.json", nullptr);
+  if (g_file_test(config_dir->c_str(), G_FILE_TEST_IS_SYMLINK)) {
     return std::nullopt;
   }
   GStatBuf st = {};

@@ -46,10 +46,10 @@ ThemeUserStore createPlatformThemeUserStore({
   );
 }
 
-/// Resolves `~/.config/fterm/themes` on macOS/Linux or
+/// Resolves `${XDG_CONFIG_HOME:-~/.config}/fterm/themes` on macOS/Linux or
 /// `%APPDATA%\fterm\themes` (falling back to
 /// `%USERPROFILE%\AppData\Roaming\fterm\themes`) on Windows, returning `null`
-/// when no home or app-data directory is set in [environment].
+/// when no suitable configuration root is set in [environment].
 String? resolveDesktopThemesDirectoryPath({
   Map<String, String>? environment,
   bool? isWindows,
@@ -71,7 +71,8 @@ bool isSupportedUserThemeFilename(String pathOrName) =>
 
 /// Asynchronous filesystem-backed [ThemeUserStore] for desktop platforms.
 ///
-/// Scans `~/.config/fterm/themes` (or `%APPDATA%\fterm\themes`) in sorted
+/// Scans `${XDG_CONFIG_HOME:-~/.config}/fterm/themes` (or
+/// `%APPDATA%\fterm\themes`) in sorted
 /// filename order, ignores dotfiles, subdirectories, and symlinks, enforces
 /// pre-read byte and entry count caps, and lazily watches the directory with
 /// debounced [ThemeDirectoryChange] notifications.

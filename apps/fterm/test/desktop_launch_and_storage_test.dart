@@ -587,6 +587,36 @@ void _defineFileSettingsStorageUnitTests() {
         equals('/Users/alice/.config/fterm/settings.json'),
       );
       expect(
+        resolveDesktopSettingsFilePath(
+          environment: const {
+            'XDG_CONFIG_HOME': '/xdg/config',
+            'HOME': '/Users/alice',
+          },
+          isWindows: false,
+        ),
+        equals('/xdg/config/fterm/settings.json'),
+      );
+      expect(
+        resolveLegacyDesktopSettingsFilePath(
+          environment: const {
+            'XDG_CONFIG_HOME': '/xdg/config',
+            'HOME': '/Users/alice',
+          },
+          isWindows: false,
+        ),
+        equals('/xdg/config/termui_cast/settings.json'),
+      );
+      expect(
+        resolveDesktopSettingsFilePath(
+          environment: const {
+            'XDG_CONFIG_HOME': 'relative/config',
+            'HOME': '/Users/alice',
+          },
+          isWindows: false,
+        ),
+        equals('/Users/alice/.config/fterm/settings.json'),
+      );
+      expect(
         resolveDesktopSettingsFilePath(environment: const {}, isWindows: false),
         isNull,
       );
@@ -685,6 +715,29 @@ void _defineFileSettingsStorageUnitTests() {
         loadStoredRelayCredentials(migratedDesktop).clientToken,
         equals('migrated-token'),
       );
+
+      // When XDG_CONFIG_HOME is set to an absolute path, storage uses
+      // $XDG_CONFIG_HOME/fterm/settings.json exclusively and does not fall back
+      // to $HOME/.config/fterm/settings.json.
+      if (!Platform.isWindows) {
+        final xdgRoot = Directory.systemTemp.createTempSync('fterm_xdg_');
+        addTearDown(() => xdgRoot.deleteSync(recursive: true));
+        final xdgDesktop = createPlatformSettingsStorage(
+          environment: {'XDG_CONFIG_HOME': xdgRoot.path, 'HOME': tempHome.path},
+          isWindows: false,
+        );
+        expect(xdgDesktop.getItem(castSettingsStorageKey), isNull);
+        xdgDesktop.setItem(castSettingsStorageKey, '{"copyOnSelect":true}');
+        await (xdgDesktop as BatchSettingsStorage).flush();
+        expect(
+          File(p.join(xdgRoot.path, 'fterm', 'settings.json')).existsSync(),
+          isTrue,
+        );
+        expect(
+          xdgDesktop.getItem(castSettingsStorageKey),
+          equals('{"copyOnSelect":true}'),
+        );
+      }
     });
 
     test('round-trips CastWorkspaceSettings in a temp directory, supports nested JSON maps, and heals corrupt files', () async {
