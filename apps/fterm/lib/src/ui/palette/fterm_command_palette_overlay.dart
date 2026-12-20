@@ -972,13 +972,16 @@ final class _PaletteResultTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = palette;
     final enabled = item.isEnabled;
+    final selectedAlpha = enabled ? 0.16 : 0.07;
     final bg = selected
-        ? p.accent.withValues(alpha: enabled ? 0.16 : 0.07)
+        ? p.accent.withValues(alpha: selectedAlpha)
         : Colors.transparent;
+    final activeIconColor = selected ? p.accent : p.muted;
     final iconColor = enabled
-        ? (selected ? p.accent : p.muted)
+        ? activeIconColor
         : p.muted.withValues(alpha: 0.45);
     final slider = item.slider;
+    final sliderIndent = item.icon != null ? 22.0 : 0.0;
     return InkWell(
       key: ValueKey('palette-item-${item.id}'),
       canRequestFocus: false,
@@ -997,71 +1000,13 @@ final class _PaletteResultTile extends StatelessWidget {
                   const SizedBox(width: 8),
                 ],
                 Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      _HighlightedTitleText(
-                        category: item.category,
-                        title: item.title,
-                        matchedIndices: item.matchedTitleIndices,
-                        palette: p,
-                        enabled: enabled,
-                      ),
-                      if (slider == null &&
-                          item.subtitle != null &&
-                          item.subtitle!.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 1),
-                          child: Text(
-                            item.subtitle!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: enabled
-                                  ? p.muted
-                                  : p.muted.withValues(alpha: 0.55),
-                              fontSize: 10.5,
-                            ),
-                          ),
-                        ),
-                    ],
+                  child: _PaletteTileTitle(
+                    item: item,
+                    palette: p,
+                    enabled: enabled,
                   ),
                 ),
-                if (slider != null)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Text(
-                      slider.formatValue(slider.value),
-                      key: ValueKey('palette-slider-value-${item.id}'),
-                      style: TextStyle(
-                        color: p.accent,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        fontFamily: castPrimaryFontFamily,
-                      ),
-                    ),
-                  ),
-                if (item.activeBadge case final badge? when badge.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: _PaletteBadgePill(
-                      text: badge,
-                      foreground: p.accent,
-                      background: p.accent.withValues(alpha: 0.15),
-                      borderColor: p.accent.withValues(alpha: 0.45),
-                    ),
-                  ),
-                if (item.shortcutHint case final hint? when hint.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: _PaletteBadgePill(
-                      text: hint,
-                      foreground: p.muted,
-                      background: p.surfaceAlt,
-                      borderColor: p.border,
-                    ),
-                  ),
+                _PaletteTileTrailing(item: item, palette: p),
               ],
             ),
             if (slider != null && onSliderChanged != null)
@@ -1069,12 +1014,105 @@ final class _PaletteResultTile extends StatelessWidget {
                 itemId: item.id,
                 slider: slider,
                 palette: p,
-                indent: item.icon != null ? 22.0 : 0.0,
+                indent: sliderIndent,
                 onChanged: onSliderChanged!,
               ),
           ],
         ),
       ),
+    );
+  }
+}
+
+final class _PaletteTileTitle extends StatelessWidget {
+  final PaletteItem item;
+  final FtermOverlayPalette palette;
+  final bool enabled;
+
+  const _PaletteTileTitle({
+    required this.item,
+    required this.palette,
+    required this.enabled,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = palette;
+    final subtitleColor = enabled ? p.muted : p.muted.withValues(alpha: 0.55);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _HighlightedTitleText(
+          category: item.category,
+          title: item.title,
+          matchedIndices: item.matchedTitleIndices,
+          palette: p,
+          enabled: enabled,
+        ),
+        if (item.subtitle case final subtitle?
+            when item.slider == null && subtitle.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: subtitleColor, fontSize: 10.5),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+final class _PaletteTileTrailing extends StatelessWidget {
+  final PaletteItem item;
+  final FtermOverlayPalette palette;
+
+  const _PaletteTileTrailing({required this.item, required this.palette});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = palette;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (item.slider case final slider?)
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: Text(
+              slider.formatValue(slider.value),
+              key: ValueKey('palette-slider-value-${item.id}'),
+              style: TextStyle(
+                color: p.accent,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                fontFamily: castPrimaryFontFamily,
+              ),
+            ),
+          ),
+        if (item.activeBadge case final badge? when badge.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: _PaletteBadgePill(
+              text: badge,
+              foreground: p.accent,
+              background: p.accent.withValues(alpha: 0.15),
+              borderColor: p.accent.withValues(alpha: 0.45),
+            ),
+          ),
+        if (item.shortcutHint case final hint? when hint.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: _PaletteBadgePill(
+              text: hint,
+              foreground: p.muted,
+              background: p.surfaceAlt,
+              borderColor: p.border,
+            ),
+          ),
+      ],
     );
   }
 }

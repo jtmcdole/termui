@@ -279,6 +279,86 @@ void _defineParallelShutdownTests() {
       await disposeFuture;
       await driver.dispose();
     });
+
+    test(
+      'coalesces concurrent stopShare() calls without emitting unshared early',
+      () async {
+        final driver = IoLocalHostDriver(
+          isWindows: false,
+          downloadConPty: false,
+          backendFactory: ({
+            required executable,
+            required arguments,
+            required initialCols,
+            required initialRows,
+            required pixelWidth,
+            required pixelHeight,
+            workingDirectory,
+            environment,
+          }) => _FakeRoutedPtyBackend(),
+        );
+        addTearDown(driver.dispose);
+
+        final host = await driver.openShell(const LocalShellConfig());
+        final neverClosingSink = _HungCloseStreamChannel();
+        final channelOpened = Completer<void>();
+
+        unawaited(
+          host
+              .startShare(
+                serverUri: Uri.parse('ws://127.0.0.1:9999/v1/caster'),
+                casterToken: 'tok',
+                title: 'coalesced-stop-share',
+                channelOpener: () async {
+                  if (!channelOpened.isCompleted) {
+                    channelOpened.complete();
+                  }
+                  return neverClosingSink.channel;
+                },
+              )
+              .catchError((_) => const SessionId('ignored')),
+        );
+        await channelOpened.future.timeout(const Duration(milliseconds: 250));
+        expect(host.shareSnapshot.state, isNot(LocalShareState.unshared));
+
+        final emitted = <LocalShareSnapshot>[];
+        final sub = host.shareUpdates.listen(emitted.add);
+        addTearDown(sub.cancel);
+
+        var firstDone = false;
+        var secondDone = false;
+        final firstStop = host.stopShare().then((_) => firstDone = true);
+        await neverClosingSink.closeCalled.future.timeout(
+          const Duration(milliseconds: 250),
+        );
+
+        // Second concurrent stopShare() must await the in-flight stop rather
+        // than seeing _shareService == null and emitting unshared early.
+        final secondStop = host.stopShare().then((_) => secondDone = true);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(firstDone, isFalse);
+        expect(secondDone, isFalse);
+        expect(host.shareSnapshot.state, isNot(LocalShareState.unshared));
+        expect(
+          emitted.where((s) => s.state == LocalShareState.unshared),
+          isEmpty,
+        );
+
+        final unsharedUpdate = host.shareUpdates.first;
+        neverClosingSink.releaseClose();
+        await Future.wait(<Future<void>>[firstStop, secondStop]);
+
+        expect(firstDone, isTrue);
+        expect(secondDone, isTrue);
+        expect(host.shareSnapshot, equals(LocalShareSnapshot.unshared));
+        expect(await unsharedUpdate, equals(LocalShareSnapshot.unshared));
+        expect(
+          emitted,
+          equals(<LocalShareSnapshot>[LocalShareSnapshot.unshared]),
+        );
+      },
+    );
   });
 }
 
@@ -2297,11 +2377,18 @@ final class _FakeRoutedPtyBackend implements RoutedPtyBackend {
 final class _HungCloseStreamChannel {
   final StreamController<Uint8List> _inbound = StreamController<Uint8List>();
   final Completer<void> _closeGate = Completer<void>();
+  final Completer<void> closeCalled = Completer<void>();
 
   late final StreamChannel<Uint8List> channel = StreamChannel<Uint8List>(
     _inbound.stream,
-    _HungStreamSink(_closeGate.future),
+    _HungStreamSink(_closeGate.future, onClose: _markCloseCalled),
   );
+
+  void _markCloseCalled() {
+    if (!closeCalled.isCompleted) {
+      closeCalled.complete();
+    }
+  }
 
   void releaseClose() {
     if (!_closeGate.isCompleted) {
@@ -2313,7 +2400,8 @@ final class _HungCloseStreamChannel {
 
 final class _HungStreamSink implements StreamSink<Uint8List> {
   final Future<void> _doneFuture;
-  _HungStreamSink(this._doneFuture);
+  final void Function()? onClose;
+  _HungStreamSink(this._doneFuture, {this.onClose});
 
   @override
   void add(Uint8List event) {}
@@ -2325,7 +2413,10 @@ final class _HungStreamSink implements StreamSink<Uint8List> {
   Future<void> addStream(Stream<Uint8List> stream) => stream.drain<void>();
 
   @override
-  Future<void> close() => _doneFuture;
+  Future<void> close() {
+    onClose?.call();
+    return _doneFuture;
+  }
 
   @override
   Future<void> get done => _doneFuture;
