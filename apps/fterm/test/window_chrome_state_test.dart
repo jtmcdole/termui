@@ -55,12 +55,17 @@ void main() {
     });
 
     test('mergeStateChanged updates only valid bool entries', () {
+      const customLayout = LinuxDecorationLayout(
+        leading: <LinuxWindowButton>[LinuxWindowButton.close],
+        trailing: <LinuxWindowButton>[],
+      );
       const base = WindowChromeState(
         integratedChrome: true,
         nativeResizeBorders: true,
         maximized: false,
         fullscreen: false,
         focused: true,
+        decorationLayout: customLayout,
       );
 
       final unchanged = base.mergeStateChanged(<Object?, Object?>{
@@ -70,17 +75,60 @@ void main() {
       });
       expect(identical(unchanged, base), isTrue);
 
+      final sameValues = base.mergeStateChanged(<Object?, Object?>{
+        'maximized': false,
+        'fullscreen': false,
+        'focused': true,
+      });
+      expect(identical(sameValues, base), isTrue);
+
       final updated = base.mergeStateChanged(<Object?, Object?>{
         'maximized': true,
+        'fullscreen': true,
         'focused': false,
       });
+      const expectedUpdated = WindowChromeState(
+        integratedChrome: true,
+        nativeResizeBorders: true,
+        maximized: true,
+        fullscreen: true,
+        focused: false,
+        decorationLayout: customLayout,
+      );
       expect(updated.integratedChrome, isTrue);
       expect(updated.nativeResizeBorders, isTrue);
       expect(updated.maximized, isTrue);
-      expect(updated.fullscreen, isFalse);
+      expect(updated.fullscreen, isTrue);
       expect(updated.focused, isFalse);
+      expect(updated.decorationLayout, customLayout);
       expect(updated == base, isFalse);
-      expect(updated.hashCode, isNot(base.hashCode));
+      expect(updated, expectedUpdated);
+      expect(updated.hashCode, expectedUpdated.hashCode);
+      expect(
+        base,
+        isNot(
+          const WindowChromeState(
+            integratedChrome: true,
+            nativeResizeBorders: false,
+            maximized: false,
+            fullscreen: false,
+            focused: true,
+            decorationLayout: customLayout,
+          ),
+        ),
+      );
+      expect(
+        base,
+        isNot(
+          const WindowChromeState(
+            integratedChrome: true,
+            nativeResizeBorders: true,
+            maximized: false,
+            fullscreen: false,
+            focused: true,
+          ),
+        ),
+      );
     });
   });
 }
