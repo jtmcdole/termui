@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:termui/termui.dart' show TerminalColorTheme;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart'
     show BufferFrameCodec, EnvironmentOverrides;
@@ -21,6 +22,7 @@ import 'settings_storage_stub.dart'
     if (dart.library.js_interop) 'settings_storage_web.dart'
     if (dart.library.io) 'settings_storage_io.dart'
     as impl;
+import 'themes/theme_catalog_models.dart';
 import 'workspace/split_tree_model.dart';
 import 'workspace/tab_color_palette.dart';
 import 'workspace/tab_shader_rules.dart';
@@ -671,6 +673,19 @@ final class FtermPreferences {
   /// Policy controlling when [tabAutoShaderRules] evaluate against tab titles.
   final TabAutoMatchMode tabAutoShaderMode;
 
+  /// Cached un-overridden dark [TerminalColorTheme] snapshot for synchronous
+  /// Frame 1 startup rendering when [TerminalThemeSettings.darkThemeId] is not
+  /// a core built-in preset.
+  final TerminalColorTheme? cachedDarkTheme;
+
+  /// Cached un-overridden light [TerminalColorTheme] snapshot for synchronous
+  /// Frame 1 startup rendering when [TerminalThemeSettings.lightThemeId] is not
+  /// a core built-in preset.
+  final TerminalColorTheme? cachedLightTheme;
+
+  /// Preferred sort order in the Settings theme picker.
+  final ThemeSortMode themeSortMode;
+
   /// Effective customizable tab color palette (defaults to CharmTone starters).
   TabColorPalette get tabColorPalette =>
       _tabColorPalette ?? TabColorPalette.defaults;
@@ -736,6 +751,9 @@ final class FtermPreferences {
     this.tabAutoColorMode = .live,
     this._tabAutoShaderRules,
     this.tabAutoShaderMode = .live,
+    this.cachedDarkTheme,
+    this.cachedLightTheme,
+    this.themeSortMode = .visualGroups,
   });
 
   /// Returns [fontSize] (or [fallback] when unset), clamped to
@@ -841,6 +859,11 @@ final class FtermPreferences {
     TabAutoShaderRules? tabAutoShaderRules,
     bool clearTabAutoShaderRules = false,
     TabAutoMatchMode? tabAutoShaderMode,
+    TerminalColorTheme? cachedDarkTheme,
+    bool clearCachedDarkTheme = false,
+    TerminalColorTheme? cachedLightTheme,
+    bool clearCachedLightTheme = false,
+    ThemeSortMode? themeSortMode,
   }) {
     final nextFontFamily = _resolveOptionalField<String>(
       clear: clearFontFamily,
@@ -984,6 +1007,13 @@ final class FtermPreferences {
             : (tabAutoShaderRules ?? _tabAutoShaderRules),
       ),
       tabAutoShaderMode: tabAutoShaderMode ?? this.tabAutoShaderMode,
+      cachedDarkTheme: clearCachedDarkTheme
+          ? null
+          : (cachedDarkTheme ?? this.cachedDarkTheme),
+      cachedLightTheme: clearCachedLightTheme
+          ? null
+          : (cachedLightTheme ?? this.cachedLightTheme),
+      themeSortMode: themeSortMode ?? this.themeSortMode,
     );
   }
 
@@ -1139,6 +1169,13 @@ final class FtermPreferences {
       tabAutoShaderMode: TabAutoMatchMode.fromWireName(
         decoded['tabAutoShaderMode'],
       ),
+      cachedDarkTheme: tryDecodeTerminalColorThemeJson(
+        decoded['cachedDarkTheme'],
+      ),
+      cachedLightTheme: tryDecodeTerminalColorThemeJson(
+        decoded['cachedLightTheme'],
+      ),
+      themeSortMode: ThemeSortMode.fromWireName(decoded['themeSortMode']),
     );
   }
 
@@ -1409,6 +1446,7 @@ final class FtermPreferences {
       'customWindowGeometry': ?customWindowGeometry?.toJson(),
       ..._tabColorJsonEntries(),
       ..._tabShaderJsonEntries(),
+      ..._themeJsonEntries(),
     });
   }
 
@@ -1436,6 +1474,14 @@ final class FtermPreferences {
       'tabAutoShaderRules': tabAutoShaderRules.toJsonList(),
     if (tabAutoShaderMode != TabAutoMatchMode.live)
       'tabAutoShaderMode': tabAutoShaderMode.wireName,
+  };
+
+  Map<String, Object?> _themeJsonEntries() => <String, Object?>{
+    if (cachedDarkTheme case final dark?)
+      'cachedDarkTheme': encodeTerminalColorThemeJson(dark),
+    if (cachedLightTheme case final light?)
+      'cachedLightTheme': encodeTerminalColorThemeJson(light),
+    if (themeSortMode != .visualGroups) 'themeSortMode': themeSortMode.wireName,
   };
 
   @override
@@ -1492,7 +1538,10 @@ final class FtermPreferences {
           other.tabAutoColorRules == tabAutoColorRules &&
           other.tabAutoColorMode == tabAutoColorMode &&
           other.tabAutoShaderRules == tabAutoShaderRules &&
-          other.tabAutoShaderMode == tabAutoShaderMode;
+          other.tabAutoShaderMode == tabAutoShaderMode &&
+          other.cachedDarkTheme == cachedDarkTheme &&
+          other.cachedLightTheme == cachedLightTheme &&
+          other.themeSortMode == themeSortMode;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -1550,6 +1599,9 @@ final class FtermPreferences {
     tabAutoColorMode,
     tabAutoShaderRules,
     tabAutoShaderMode,
+    cachedDarkTheme,
+    cachedLightTheme,
+    themeSortMode,
   ]);
 }
 

@@ -255,7 +255,7 @@ final class ThemeBundleDto {
 /// When [pretty] is `true`, emits 2-space indented JSON with recursively
 /// alphabetized object keys for deterministic, human-readable Git diffs.
 String encodeThemeBundleJson({
-  required List<ThemeCatalogEntry> entries,
+  required Iterable<ThemeCatalogEntry> entries,
   String? upstreamCommit,
   bool pretty = false,
 }) {

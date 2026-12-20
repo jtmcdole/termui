@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:clock/clock.dart';
+import 'package:path/path.dart' as p;
 
+import 'ghostty_theme_parser.dart';
 import 'theme_catalog_models.dart';
 import 'theme_user_store_stub.dart'
     if (dart.library.js_interop) 'theme_user_store_web.dart'
@@ -38,6 +41,13 @@ const Set<String> knownLooseThemeExtensions = <String>{
   '.ghostty',
   '.theme',
   '.conf',
+};
+
+/// Recognized user theme filename extensions (loose Ghostty files plus `v1`
+/// JSON catalog bundles).
+const Set<String> knownUserThemeExtensions = <String>{
+  ...knownLooseThemeExtensions,
+  '.json',
 };
 
 /// Matches a conventional alphanumeric file extension (such as `.txt`, `.md`,
@@ -81,6 +91,67 @@ String stripKnownThemeExtension(
     }
   }
   return baseName;
+}
+
+/// Validates and parses raw UTF-8 user theme bytes imported from [filename].
+///
+/// Enforces [isSupportedThemeFilename] across [knownUserThemeExtensions],
+/// per-format size limits ([maxThemeBundleBytes] for `.json` bundles and
+/// [maxLooseThemeBytes] for loose Ghostty themes), UTF-8 decoding, and format
+/// parsing.
+List<ThemeCatalogEntry> parseImportedUserThemeBytes(
+  String filename,
+  Uint8List bytes, {
+  required bool jsonBundleCanDelete,
+  int? maxJsonEntries,
+}) {
+  final trimmed = filename.trim();
+  if (trimmed.isEmpty) {
+    throw const FormatException('Theme filename must not be empty.');
+  }
+  final baseName = p.posix.basename(trimmed.replaceAll(r'\', '/'));
+  if (!isSupportedThemeFilename(
+    baseName,
+    allowedExtensions: knownUserThemeExtensions,
+  )) {
+    throw FormatException('Unsupported theme filename extension: "$filename".');
+  }
+  final isJson = baseName.toLowerCase().endsWith('.json');
+  final maxBytes = isJson ? maxThemeBundleBytes : maxLooseThemeBytes;
+  if (bytes.length > maxBytes) {
+    throw ThemeStoreQuotaException(
+      isJson
+          ? 'Theme bundle "$baseName" (${bytes.length} bytes) exceeds the '
+                '$maxBytes-byte limit.'
+          : 'Theme file "$baseName" (${bytes.length} bytes) exceeds the '
+                '$maxBytes-byte limit.',
+      byteLength: bytes.length,
+      maxBytes: maxBytes,
+    );
+  }
+  final content = utf8.decode(bytes);
+  if (isJson) {
+    final parsed = parseThemeBundleJson(
+      content,
+      source: .user,
+      canDelete: jsonBundleCanDelete,
+      maxEntries: maxJsonEntries,
+    );
+    if (parsed.entries.isEmpty) {
+      throw const ThemeParseException('Theme bundle contains no valid themes.');
+    }
+    return parsed.entries;
+  }
+  final stem = stripKnownThemeExtension(
+    baseName,
+    knownExtensions: knownUserThemeExtensions,
+  ).trim();
+  final displayName = stem.isEmpty ? 'Custom Theme' : stem;
+  final id = 'user:${normalizeThemeSlug(displayName)}';
+  final theme = GhosttyThemeParser.parse(content, id: id, name: displayName);
+  return <ThemeCatalogEntry>[
+    ThemeCatalogEntry.fromTheme(theme: theme, source: .user, canDelete: true),
+  ];
 }
 
 /// Debounced notification emitted when one or more custom theme files in the
@@ -129,17 +200,24 @@ final class ThemeUserLoadResult {
   /// Non-fatal warnings describing skipped, malformed, or capped files.
   final List<String> warnings;
 
+  /// Whether the backing user theme storage could not be read cleanly (for
+  /// example a browser `SecurityError`, corrupt KV payload, or invalid root
+  /// directory) and the catalog should enter `ThemeCatalogDegraded`.
+  final bool degraded;
+
   /// Creates an immutable [ThemeUserLoadResult].
   ThemeUserLoadResult({
     required List<ThemeCatalogEntry> entries,
     List<String> warnings = const <String>[],
+    this.degraded = false,
   }) : entries = List<ThemeCatalogEntry>.unmodifiable(entries),
        warnings = List<String>.unmodifiable(warnings);
 
   /// Creates an empty [ThemeUserLoadResult].
   const ThemeUserLoadResult.empty()
     : entries = const <ThemeCatalogEntry>[],
-      warnings = const <String>[];
+      warnings = const <String>[],
+      degraded = false;
 }
 
 /// Platform seam for loading, importing, deleting, and watching user-supplied

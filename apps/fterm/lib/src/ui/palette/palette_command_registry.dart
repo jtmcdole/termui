@@ -18,6 +18,7 @@ import '../../commands/settings_descriptors.dart';
 import '../../commands/shortcut_catalog.dart';
 import '../../font_loader.dart'
     show bundledSelectableFontFamilies, castPrimaryFontFamily;
+import '../../themes/theme_catalog_models.dart' show canonicalizeThemeId;
 import '../../workspace/fterm_workspace_controller.dart';
 import '../settings/settings_catalog.dart';
 import 'fuzzy_matcher.dart';
@@ -351,7 +352,9 @@ List<PaletteItem> _buildThemeCommands(PaletteContext ctx) {
         category: 'Theme',
         title: preset.id,
         subtitle: '${preset.name} (${preset.brightness.name})',
-        activeBadge: activeId == preset.id ? 'Active' : null,
+        activeBadge: activeId == canonicalizeThemeId(preset.id)
+            ? 'Active'
+            : null,
         keywords:
             'theme color scheme palette ${preset.id} ${preset.name} '
             '${preset.brightness.name}',
