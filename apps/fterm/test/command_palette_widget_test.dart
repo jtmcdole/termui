@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
@@ -10,8 +11,13 @@ import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
+import 'package:fterm/src/themes/theme_catalog_controller.dart';
+import 'package:fterm/src/themes/theme_catalog_models.dart';
+import 'package:fterm/src/themes/theme_user_store.dart';
+import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
 import 'package:fterm/src/ui/fterm_shortcut_dispatcher.dart';
+import 'package:fterm/src/ui/palette/fterm_command_palette_overlay.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,12 +31,16 @@ import 'package:termui_pty/termui_pty.dart';
 
 final class _MemStorage implements SettingsStorage {
   final Map<String, String> data = <String, String>{};
+  int writeCount = 0;
 
   @override
   String? getItem(String key) => data[key];
 
   @override
-  void setItem(String key, String value) => data[key] = value;
+  void setItem(String key, String value) {
+    writeCount++;
+    data[key] = value;
+  }
 }
 
 final class _FakeScrollbackPort implements TerminalPort {
@@ -237,8 +247,13 @@ final class _FakePromptLocalHost implements PromptIndexedPaneHost {
   @override
   Future<void> stopShare() async {}
 
+  final List<tui.TerminalBrightness> colorSchemeNotifications =
+      <tui.TerminalBrightness>[];
+
   @override
-  void setColorScheme(tui.TerminalBrightness brightness) {}
+  void setColorScheme(tui.TerminalBrightness brightness) {
+    colorSchemeNotifications.add(brightness);
+  }
 
   @override
   bool isLiveRowWrapped(int row) => false;
@@ -321,11 +336,44 @@ final class _FakeShaderProfileStore implements ShaderProfileStore {
   void dispose() {}
 }
 
+final class _FakeThemeUserStore implements ThemeUserStore {
+  List<ThemeCatalogEntry> entries;
+
+  _FakeThemeUserStore(this.entries);
+
+  @override
+  String? get themesDirectoryPath => null;
+
+  @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
+  @override
+  Future<ThemeUserLoadResult> loadUserThemes() async =>
+      ThemeUserLoadResult(entries: entries);
+
+  @override
+  Future<List<ThemeCatalogEntry>> importThemeBytes(
+    String filename,
+    Uint8List bytes,
+  ) async => const <ThemeCatalogEntry>[];
+
+  @override
+  Future<bool> deleteUserTheme(String id) async => false;
+
+  @override
+  Stream<ThemeDirectoryChange> watchChanges() =>
+      const Stream<ThemeDirectoryChange>.empty();
+
+  @override
+  void dispose() {}
+}
+
 Future<
   ({
     FtermWorkspaceController workspace,
     _FakeLocalDriver driver,
     ShaderProfileStore profileStore,
+    _MemStorage storage,
   })
 >
 _mountShell(
@@ -334,6 +382,8 @@ _mountShell(
   bool isWeb = false,
   Size surfaceSize = const Size(960, 720),
   void Function(_FakeScrollbackPort port, List<int> prompts)? onPopulatePort,
+  ThemeCatalogBundleLoader? themeCatalogLoader,
+  ThemeUserStore? themeUserStore,
 }) async {
   await tester.binding.setSurfaceSize(surfaceSize);
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -369,6 +419,8 @@ _mountShell(
     resizeDebounce: Duration.zero,
     shaderController: shaderController,
     shaderProfileStore: profileStore,
+    themeCatalogLoader: themeCatalogLoader,
+    themeUserStore: themeUserStore,
   );
 
   if (!isWeb) {
@@ -394,7 +446,45 @@ _mountShell(
   );
   await tester.pumpAndSettle();
 
-  return (workspace: workspace, driver: driver, profileStore: profileStore);
+  return (
+    workspace: workspace,
+    driver: driver,
+    profileStore: profileStore,
+    storage: storage,
+  );
+}
+
+String _buildTestCuratedBundleJson({int leadingFillerCount = 0}) {
+  final themes = <Map<String, Object?>>[
+    for (var i = 0; i < leadingFillerCount; i++)
+      ThemeCatalogEntry.fromTheme(
+        theme: tui.TerminalColorTheme.termuiDark.copyWith(
+          id: 'iterm2:filler_${i.toString().padLeft(2, '0')}',
+          name: 'Filler Theme ${i.toString().padLeft(2, '0')}',
+        ),
+        source: .bundled,
+      ).toBundleJson(),
+  ];
+  final storm = ThemeCatalogEntry.fromTheme(
+    theme: tui.TerminalColorTheme.solarizedDark.copyWith(
+      id: 'iterm2:tokyonight_storm',
+      name: 'TokyoNight Storm',
+    ),
+    source: .bundled,
+    pairedThemeId: 'iterm2:tokyonight_day',
+  );
+  final day = ThemeCatalogEntry.fromTheme(
+    theme: tui.TerminalColorTheme.solarizedLight.copyWith(
+      id: 'iterm2:tokyonight_day',
+      name: 'TokyoNight Day',
+    ),
+    source: .bundled,
+    pairedThemeId: 'iterm2:tokyonight_storm',
+  );
+  themes
+    ..add(storm.toBundleJson())
+    ..add(day.toBundleJson());
+  return jsonEncode(<String, Object?>{'schemaVersion': 1, 'themes': themes});
 }
 
 void main() {
@@ -1435,6 +1525,716 @@ void main() {
         expect(ws.recentCommandIds, contains('appearance.background_opacity'));
         expect(ws.recentCommandIds, contains('shader.param.crt_lottes.x'));
         expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('Inline theme picker & live preview', () {
+    testWidgets(
+      'activating theme.choose keeps overlay open, previews live with 0 DEC 2031 / 0 storage writes, and Esc rolls back cleanly',
+      (tester) async {
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          themeCatalogLoader: () async => _buildTestCuratedBundleJson(),
+        );
+        final ws = env.workspace;
+        final host = env.driver.hosts.first;
+        final initialThemeId = ws.activeTerminalTheme.id;
+
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('palette-item-theme.choose')),
+          findsOneWidget,
+        );
+
+        // Activating theme.choose keeps overlay open and enters inline picker.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        expect(ws.activeOverlay, FtermOverlay.commandPalette);
+        expect(ws.themeCatalog.isLoaded, isTrue);
+        expect(find.text('Themes'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('palette-item-theme.pick.termui_dark')),
+          findsOneWidget,
+        );
+        expect(find.text('Dark'), findsWidgets);
+        expect(find.text('Light'), findsWidgets);
+
+        final writesBefore = env.storage.writeCount;
+        final decBefore = host.colorSchemeNotifications.length;
+
+        // ArrowDown previews themes live without persisting or emitting DEC 2031.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        final firstPreviewId = ws.activeTerminalTheme.id;
+        expect(firstPreviewId, isNot(equals(initialThemeId)));
+        expect(env.storage.writeCount, equals(writesBefore));
+        expect(host.colorSchemeNotifications.length, equals(decBefore));
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        final secondPreviewId = ws.activeTerminalTheme.id;
+        expect(secondPreviewId, isNot(equals(firstPreviewId)));
+        expect(env.storage.writeCount, equals(writesBefore));
+        expect(host.colorSchemeNotifications.length, equals(decBefore));
+
+        // ArrowUp returns to the previous preview with 0 writes / 0 DEC 2031.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals(firstPreviewId));
+        expect(env.storage.writeCount, equals(writesBefore));
+        expect(host.colorSchemeNotifications.length, equals(decBefore));
+
+        // Esc dismisses overlay and rolls back to persisted theme cleanly.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(ws.activeOverlay, FtermOverlay.none);
+        expect(ws.activeTerminalTheme.id, equals(initialThemeId));
+        expect(env.storage.writeCount, equals(writesBefore));
+        expect(host.colorSchemeNotifications.length, equals(decBefore));
+      },
+    );
+
+    testWidgets(
+      'switching to a palette prefix exits theme picker and rolls back preview without DEC 2031 or storage writes',
+      (tester) async {
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          themeCatalogLoader: () async => _buildTestCuratedBundleJson(),
+        );
+        final ws = env.workspace;
+        final host = env.driver.hosts.first;
+        final initialThemeId = ws.activeTerminalTheme.id;
+
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        final writesBefore = env.storage.writeCount;
+        final decBefore = host.colorSchemeNotifications.length;
+
+        // Filter to a curated light theme to trigger live preview.
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Day',
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+        expect(env.storage.writeCount, equals(writesBefore));
+        expect(host.colorSchemeNotifications.length, equals(decBefore));
+
+        // Typing '>' exits theme picker sub-mode and rolls back preview.
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          '>',
+        );
+        await tester.pump();
+        expect(ws.activeOverlay, FtermOverlay.commandPalette);
+        expect(find.text('Commands'), findsOneWidget);
+        expect(ws.activeTerminalTheme.id, equals(initialThemeId));
+        expect(env.storage.writeCount, equals(writesBefore));
+        expect(host.colorSchemeNotifications.length, equals(decBefore));
+      },
+    );
+
+    testWidgets(
+      'Enter commits previewed curated theme, updates cached snapshot in FtermPreferences, and emits DEC 2031',
+      (tester) async {
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          themeCatalogLoader: () async => _buildTestCuratedBundleJson(),
+        );
+        final ws = env.workspace;
+        final host = env.driver.hosts.first;
+
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            appearanceMode: ThemeAppearanceMode.system,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 250));
+
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        final writesBefore = env.storage.writeCount;
+        final decBefore = host.colorSchemeNotifications.length;
+
+        // Filter to dark curated theme (matches dark platformBrightness -> keeps system mode).
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Storm',
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+        expect(env.storage.writeCount, equals(writesBefore));
+        expect(host.colorSchemeNotifications.length, equals(decBefore));
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(ws.activeOverlay, FtermOverlay.none);
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+        expect(
+          ws.workspaceSettings.themeSettings.appearanceMode,
+          equals(ThemeAppearanceMode.system),
+        );
+        expect(
+          ws.workspaceSettings.themeSettings.darkThemeId,
+          equals('iterm2:tokyonight_storm'),
+        );
+        expect(
+          ws.preferences.cachedDarkTheme?.id,
+          equals('iterm2:tokyonight_storm'),
+        );
+        expect(env.storage.writeCount, greaterThan(writesBefore));
+        expect(host.colorSchemeNotifications.length, greaterThan(decBefore));
+        expect(
+          host.colorSchemeNotifications.last,
+          equals(tui.TerminalBrightness.dark),
+        );
+
+        // Opposite-polarity selection while in system mode switches to light mode.
+        final decBeforeLight = host.colorSchemeNotifications.length;
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Day',
+        );
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 250));
+
+        expect(ws.activeOverlay, FtermOverlay.none);
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+        expect(
+          ws.workspaceSettings.themeSettings.appearanceMode,
+          equals(ThemeAppearanceMode.light),
+        );
+        expect(
+          ws.preferences.cachedLightTheme?.id,
+          equals('iterm2:tokyonight_day'),
+        );
+        expect(
+          host.colorSchemeNotifications.length,
+          greaterThan(decBeforeLight),
+        );
+        expect(
+          host.colorSchemeNotifications.last,
+          equals(tui.TerminalBrightness.light),
+        );
+      },
+    );
+
+    testWidgets(
+      'async catalog completion previews typed query, 0-match rolls back stale preview, and scrim tap rolls back cleanly',
+      (tester) async {
+        final gate = Completer<String>();
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          themeCatalogLoader: () => gate.future,
+        );
+        final ws = env.workspace;
+        final host = env.driver.hosts.first;
+        final storage = env.storage;
+
+        ws.openCommandPalette(initialInput: '>choose color theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        // Drain debounced MRU persistence from activating `theme.choose` while
+        // the catalog future is still pending.
+        await tester.pump(const Duration(milliseconds: 250));
+
+        // Type filter while catalog is still loading (0 curated entries yet).
+        final decBefore = host.colorSchemeNotifications.length;
+        final writesBefore = storage.writeCount;
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'tokyonight day',
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('termui_dark'));
+
+        // Catalog finishes loading -> top match previews live immediately.
+        gate.complete(_buildTestCuratedBundleJson());
+        await tester.pumpAndSettle();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+        expect(host.colorSchemeNotifications.length, equals(decBefore));
+        expect(storage.writeCount, equals(writesBefore));
+
+        // 0-match query rolls back stale preview instead of leaving TokyoNight Day active.
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'zzzz_no_match',
+        );
+        await tester.pump();
+        expect(find.text('No matching themes.'), findsOneWidget);
+        expect(ws.activeTerminalTheme.id, equals('termui_dark'));
+
+        // Re-preview TokyoNight Storm, then dismiss via scrim tap -> rolls back cleanly.
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'tokyonight storm',
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+        expect(ws.activeOverlay, equals(FtermOverlay.none));
+        expect(ws.activeTerminalTheme.id, equals('termui_dark'));
+        expect(host.colorSchemeNotifications.length, equals(decBefore));
+        expect(storage.writeCount, equals(writesBefore));
+      },
+    );
+
+    testWidgets(
+      'committing a theme in Theme Picker rolls back an abandoned scrollback jump preview',
+      (tester) async {
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          onPopulatePort: (port, prompts) {
+            for (var i = 0; i < 60; i++) {
+              port.appendScrollbackLine('history line $i');
+            }
+          },
+          themeCatalogLoader: () async => _buildTestCuratedBundleJson(),
+        );
+        final ws = env.workspace;
+        final pane = ws.focusedPane!;
+        expect(pane.scrollOffsetLines, 0);
+
+        // Preview a scrollback jump first, then switch to Choose Color Theme.
+        ws.openCommandPalette(initialInput: ':');
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          ':50%',
+        );
+        await tester.pumpAndSettle();
+        expect(pane.scrollOffsetLines, greaterThan(0));
+
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          '> Choose Color Theme',
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Storm',
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+
+        // Committing the theme must persist it while rolling back the abandoned scroll jump.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(ws.activeOverlay, equals(FtermOverlay.none));
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+        expect(pane.scrollOffsetLines, 0);
+      },
+    );
+
+    testWidgets(
+      'live user theme reload updates preview on edit, resets on delete with empty query, and rolls back on zero matches',
+      (tester) async {
+        final oceanV1 = ThemeCatalogEntry.fromTheme(
+          theme: tui.TerminalColorTheme.solarizedDark.copyWith(
+            id: 'user:custom_ocean',
+            name: 'Custom Ocean',
+          ),
+          source: FtermThemeSource.user,
+        );
+        final oceanV2 = ThemeCatalogEntry.fromTheme(
+          theme: tui.TerminalColorTheme.highContrastDark.copyWith(
+            id: 'user:custom_ocean',
+            name: 'Custom Ocean',
+          ),
+          source: FtermThemeSource.user,
+        );
+        final userStore = _FakeThemeUserStore(<ThemeCatalogEntry>[oceanV1]);
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          themeCatalogLoader: () async => _buildTestCuratedBundleJson(),
+          themeUserStore: userStore,
+        );
+        final ws = env.workspace;
+
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        // Empty query + ArrowUp wraps to the final catalog item (user:custom_ocean).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('user:custom_ocean'));
+        expect(
+          ws.activeTerminalTheme.background,
+          equals(oceanV1.theme.background),
+        );
+
+        // Editing the user theme on disk refreshes the live preview colors.
+        userStore.entries = <ThemeCatalogEntry>[oceanV2];
+        await ws.themeCatalog.reloadUserThemes();
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('user:custom_ocean'));
+        expect(
+          ws.activeTerminalTheme.background,
+          equals(oceanV2.theme.background),
+        );
+
+        // Deleting the previewed theme while query is empty resets preview to row 0.
+        userStore.entries = const <ThemeCatalogEntry>[];
+        await ws.themeCatalog.reloadUserThemes();
+        await tester.pump();
+        expect(
+          ws.activeTerminalTheme.id,
+          equals(ws.themeCatalog.entries.first.id),
+        );
+
+        // Filtered query matching only the user theme rolls back when deleted on disk.
+        userStore.entries = <ThemeCatalogEntry>[oceanV1];
+        await ws.themeCatalog.reloadUserThemes();
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'Custom Ocean',
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('user:custom_ocean'));
+
+        userStore.entries = const <ThemeCatalogEntry>[];
+        await ws.themeCatalog.reloadUserThemes();
+        await tester.pump();
+        expect(find.text('No matching themes.'), findsOneWidget);
+        expect(ws.activeTerminalTheme.id, equals('termui_dark'));
+      },
+    );
+
+    testWidgets(
+      'didUpdateWidget workspace swap detaches old themeCatalog listener and rolls back old preview',
+      (tester) async {
+        FtermWorkspaceController makeWorkspace(ThemeUserStore userStore) {
+          final repo = CastClientRepository(
+            transport: WsClientTransport(
+              serverUri: CastLaunchConfig.defaultServerUri,
+              token: '',
+            ),
+          );
+          return FtermWorkspaceController(
+            launchConfig: CastLaunchConfig(
+              serverUri: Uri.parse('ws://127.0.0.1:9999/ws'),
+              promptForConnection: false,
+            ),
+            repository: repo,
+            localHostDriver: _FakeLocalDriver(),
+            audioController: FtermAudioController(
+              initialMuted: false,
+              requireUserGesture: false,
+            ),
+            storage: _MemStorage(),
+            resizeDebounce: Duration.zero,
+            shaderController: TerminalShaderController(
+              backendFactory: (_) => const DisabledShaderBackend(),
+            ),
+            shaderProfileStore: _FakeShaderProfileStore(),
+            themeCatalogLoader: () async => _buildTestCuratedBundleJson(),
+            themeUserStore: userStore,
+          );
+        }
+
+        final store1 = _FakeThemeUserStore(const <ThemeCatalogEntry>[]);
+        final store2 = _FakeThemeUserStore(const <ThemeCatalogEntry>[]);
+        final ws1 = makeWorkspace(store1);
+        final ws2 = makeWorkspace(store2);
+        addTearDown(() async {
+          await tester.runAsync(ws1.dispose);
+          await tester.runAsync(ws2.dispose);
+          await tester.pumpWidget(const SizedBox.shrink());
+        });
+
+        ws1.openCommandPalette(initialInput: '> Choose Color Theme');
+        ws2
+          ..openCommandPalette()
+          ..consumeRequestedCommandPaletteInput();
+        final activeWs = ValueNotifier<FtermWorkspaceController>(ws1);
+        addTearDown(activeWs.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ValueListenableBuilder<FtermWorkspaceController>(
+                valueListenable: activeWs,
+                builder: (context, ws, _) => FtermCommandPaletteOverlay(
+                  workspace: ws,
+                  palette: FtermOverlayPalette.fromTerminalTheme(
+                    ws.activeTerminalTheme,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enter theme picker on ws1 and preview TokyoNight Storm.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Storm',
+        );
+        await tester.pump();
+        expect(ws1.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+
+        // Swap widget.workspace to ws2 -> ws1 rolls back and detaches its listener.
+        activeWs.value = ws2;
+        await tester.pumpAndSettle();
+        expect(ws1.activeTerminalTheme.id, equals('termui_dark'));
+
+        // Reloading ws1's catalog must no longer drive previews on ws1 or ws2.
+        await ws1.themeCatalog.reloadUserThemes();
+        await tester.pump();
+        expect(ws1.activeTerminalTheme.id, equals('termui_dark'));
+
+        // Typing into the mounted picker now previews on ws2 only.
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Day',
+        );
+        await tester.pump();
+        expect(ws2.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+        expect(ws1.activeTerminalTheme.id, equals('termui_dark'));
+      },
+    );
+
+    testWidgets(
+      'async catalog load snaps selection to active curated theme and scrolls it into view',
+      (tester) async {
+        final gate = Completer<String>();
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          themeCatalogLoader: () => gate.future,
+        );
+        final ws = env.workspace;
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'iterm2:tokyonight_storm',
+          ),
+        );
+        await tester.pump();
+
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+
+        // Pad past viewport height so snapToActive actually scrolls to
+        // iterm2:tokyonight_storm and ArrowDown moves directly to TokyoNight Day.
+        gate.complete(_buildTestCuratedBundleJson(leadingFillerCount: 18));
+        await tester.pumpAndSettle();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+        final stormFinder = find.byKey(
+          const ValueKey('palette-item-theme.pick.iterm2:tokyonight_storm'),
+        );
+        expect(stormFinder, findsOneWidget);
+        final listView = tester.widget<ListView>(
+          find.descendant(
+            of: find.byType(FtermCommandPaletteOverlay),
+            matching: find.byType(ListView),
+          ),
+        );
+        expect(listView.controller!.offset, greaterThan(0));
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+      },
+    );
+
+    testWidgets(
+      'whitespace during cold load does not desync preview and caret moves do not clobber selected preview',
+      (tester) async {
+        final gate = Completer<String>();
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          themeCatalogLoader: () => gate.future,
+        );
+        final ws = env.workspace;
+        ws.setThemeSettings(
+          ws.workspaceSettings.themeSettings.copyWith(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'iterm2:tokyonight_storm',
+          ),
+        );
+        await tester.pump();
+
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+
+        // Typing whitespace while cold leaves query empty and must not lock a
+        // stale row-0 preview once the catalog completes.
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          ' ',
+        );
+        await tester.pump();
+
+        gate.complete(_buildTestCuratedBundleJson());
+        await tester.pumpAndSettle();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+
+        // Filter to 'dark', move selection down, then move the text caret:
+        // selection-only controller notifications must not snap preview back to row 0.
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'dark',
+        );
+        await tester.pump();
+        final row0Id = ws.activeTerminalTheme.id;
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        final row1Id = ws.activeTerminalTheme.id;
+        expect(row1Id, isNot(equals(row0Id)));
+
+        final textField = tester.widget<TextField>(
+          find.byKey(const ValueKey('palette-input')),
+        );
+        textField.controller!.selection = const TextSelection.collapsed(
+          offset: 2,
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals(row1Id));
+      },
+    );
+
+    testWidgets(
+      'handles re-opening Quick Switcher with empty input, row tap commit, Enter on 0 matches, MRU launch, and :/% exits',
+      (tester) async {
+        final env = await _mountShell(
+          tester,
+          platform: TargetPlatform.linux,
+          themeCatalogLoader: () async => _buildTestCuratedBundleJson(),
+        );
+        final ws = env.workspace;
+        final initialThemeId = ws.activeTerminalTheme.id;
+
+        // 1. Open Theme Picker, preview TokyoNight Day, then re-open Quick
+        // Switcher with initialInput: '' while input is already empty -> exits
+        // Theme Picker and rolls back preview.
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+
+        ws.openCommandPalette(initialInput: '');
+        await tester.pumpAndSettle();
+        expect(ws.activeOverlay, equals(FtermOverlay.commandPalette));
+        expect(find.text('Quick Switch'), findsOneWidget);
+        expect(ws.activeTerminalTheme.id, equals(initialThemeId));
+
+        // 2. Quick Switcher MRU launch enters Theme Picker directly.
+        final mruChooseTheme = find.byKey(
+          const ValueKey('palette-item-theme.choose'),
+        );
+        expect(mruChooseTheme, findsOneWidget);
+        await tester.tap(mruChooseTheme);
+        await tester.pumpAndSettle();
+        expect(find.text('Themes'), findsOneWidget);
+
+        // 3. Enter on 0 matches leaves overlay open without throwing or committing.
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'zzzz_no_match',
+        );
+        await tester.pump();
+        expect(find.text('No matching themes.'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(ws.activeOverlay, equals(FtermOverlay.commandPalette));
+        expect(ws.activeTerminalTheme.id, equals(initialThemeId));
+
+        // 4. ':' and '%' prefixes exit Theme Picker and roll back active previews.
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Day',
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          ':',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Go to Line'), findsOneWidget);
+        expect(ws.activeTerminalTheme.id, equals(initialThemeId));
+
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Storm',
+        );
+        await tester.pump();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          '%',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Search'), findsOneWidget);
+        expect(ws.activeTerminalTheme.id, equals(initialThemeId));
+
+        // 5. Tapping a Theme Picker tile commits the theme and closes overlay.
+        ws.openCommandPalette(initialInput: '> Choose Color Theme');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Day',
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(
+            const ValueKey('palette-item-theme.pick.iterm2:tokyonight_day'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(ws.activeOverlay, equals(FtermOverlay.none));
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
       },
     );
   });

@@ -7,6 +7,7 @@ import 'package:fterm/src/automation/automation_models.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
+import 'package:fterm/src/themes/theme_catalog_models.dart';
 import 'package:fterm/src/ui/palette/fuzzy_matcher.dart';
 import 'package:fterm/src/ui/palette/palette_command_registry.dart';
 import 'package:fterm/src/ui/palette/palette_models.dart';
@@ -700,11 +701,30 @@ void main() {
       final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
 
       final initialCommands = buildPaletteCommands(ctx);
-      for (final preset in tui.TerminalColorTheme.presets) {
+      final chooseTheme = _byId(initialCommands, paletteChooseThemeCommandId);
+      expect(chooseTheme.category, equals('Appearance'));
+      expect(chooseTheme.title, equals('Theme: Choose Color Theme...'));
+      expect(
+        chooseTheme.subtitle,
+        equals('Current: ${ws.activeTerminalTheme.name}'),
+      );
+      expect(chooseTheme.subMode, equals(PaletteSubMode.themePicker));
+      expect(chooseTheme.onExecute, isNull);
+      expect(chooseTheme.keywords, contains('iterm2'));
+
+      for (final preset in coreFtermBuiltInThemes) {
         final item = _byId(initialCommands, 'theme.preset.${preset.id}');
         expect(item.category, equals('Theme'));
         expect(item.title, equals(preset.id));
       }
+      expect(
+        initialCommands.any((it) => it.id == 'theme.preset.catppuccin_mocha'),
+        isFalse,
+      );
+      expect(
+        initialCommands.any((it) => it.id == 'theme.preset.gruvbox_dark'),
+        isFalse,
+      );
       expect(
         _byId(
           initialCommands,
@@ -733,20 +753,28 @@ void main() {
       expect(_byId(afterLight, 'theme.preset.termui_dark').activeBadge, isNull);
 
       // Switch back to an opposite-brightness dark preset.
-      await _byId(afterLight, 'theme.preset.catppuccin_mocha').onExecute!();
+      await _byId(afterLight, 'theme.preset.solarized_dark').onExecute!();
       expect(
         ws.workspaceSettings.themeSettings.appearanceMode,
         equals(ThemeAppearanceMode.dark),
       );
       expect(
         ws.workspaceSettings.themeSettings.darkThemeId,
-        equals('catppuccin_mocha'),
+        equals('solarized_dark'),
       );
-      expect(ws.activeTerminalTheme.id, equals('iterm2:catppuccin_mocha'));
+      expect(ws.activeTerminalTheme.id, equals('solarized_dark'));
       final afterDark = buildPaletteCommands(ctx);
       expect(
-        _byId(afterDark, 'theme.preset.catppuccin_mocha').activeBadge,
+        _byId(afterDark, 'theme.preset.solarized_dark').activeBadge,
         equals('Active'),
+      );
+      expect(
+        _byId(afterDark, 'theme.preset.solarized_light').activeBadge,
+        isNull,
+      );
+      expect(
+        _byId(afterDark, paletteChooseThemeCommandId).subtitle,
+        equals('Current: Solarized Dark'),
       );
 
       // Appearance mode & font size commands.
@@ -763,6 +791,78 @@ void main() {
       await _byId(afterLight, 'appearance.font_increase').onExecute!();
       await _byId(afterLight, 'appearance.font_reset').onExecute!();
       expect(ws.preferences.fontSize, isNull);
+    });
+
+    test('ranks paletteChooseThemeCommandId first when recently used and matches query', () {
+      final ws = _createWorkspace();
+      addTearDown(ws.dispose);
+      final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
+
+      ws.recordRecentCommand(paletteChooseThemeCommandId);
+      final emptyResults = queryPaletteCommands(ctx, '');
+      expect(emptyResults.first.id, equals(paletteChooseThemeCommandId));
+      expect(emptyResults.first.groupLabel, equals(paletteRecentlyUsedGroup));
+
+      final filteredResults = queryPaletteCommands(ctx, 'choose color theme');
+      expect(
+        _byId(filteredResults, paletteChooseThemeCommandId).title,
+        equals('Theme: Choose Color Theme...'),
+      );
+    });
+
+    test('commitPaletteThemeEntry preserves system mode on matching brightness and switches on opposite polarity', () {
+      final ws = _createWorkspace();
+      addTearDown(ws.dispose);
+      // Default workspace starts in system mode with dark platformBrightness.
+      ws.setThemeSettings(
+        ws.workspaceSettings.themeSettings.copyWith(
+          appearanceMode: ThemeAppearanceMode.system,
+        ),
+      );
+      final darkEntry = ThemeCatalogEntry.fromTheme(
+        theme: tui.TerminalColorTheme.solarizedDark.copyWith(
+          id: 'iterm2:tokyonight_storm',
+          name: 'TokyoNight Storm',
+        ),
+        source: FtermThemeSource.bundled,
+      );
+      final lightEntry = ThemeCatalogEntry.fromTheme(
+        theme: tui.TerminalColorTheme.solarizedLight.copyWith(
+          id: 'iterm2:tokyonight_day',
+          name: 'TokyoNight Day',
+        ),
+        source: FtermThemeSource.bundled,
+      );
+
+      // Matching platformBrightness (dark) keeps system mode active.
+      commitPaletteThemeEntry(ws, darkEntry);
+      expect(
+        ws.workspaceSettings.themeSettings.appearanceMode,
+        equals(ThemeAppearanceMode.system),
+      );
+      expect(
+        ws.workspaceSettings.themeSettings.darkThemeId,
+        equals('iterm2:tokyonight_storm'),
+      );
+      expect(
+        ws.preferences.cachedDarkTheme?.id,
+        equals('iterm2:tokyonight_storm'),
+      );
+
+      // Opposite polarity (light while platform is dark) switches to light mode.
+      commitPaletteThemeEntry(ws, lightEntry);
+      expect(
+        ws.workspaceSettings.themeSettings.appearanceMode,
+        equals(ThemeAppearanceMode.light),
+      );
+      expect(
+        ws.workspaceSettings.themeSettings.lightThemeId,
+        equals('iterm2:tokyonight_day'),
+      );
+      expect(
+        ws.preferences.cachedLightTheme?.id,
+        equals('iterm2:tokyonight_day'),
+      );
     });
 
     test(
@@ -1174,47 +1274,42 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   });
 
   group('MRU pinning & fuzzy command query ranking', () {
-    test(
-      'pins Recently Used group at top on empty > query and deduplicates',
-      () {
-        final ws = _createWorkspace();
-        addTearDown(ws.dispose);
-        final ctx = PaletteContext(
-          workspace: ws,
-          isWeb: false,
-          platform: .linux,
-        );
+    test('pins Recently Used group at top on empty > query and deduplicates', () {
+      final ws = _createWorkspace();
+      addTearDown(ws.dispose);
+      final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
 
-        ws.recordRecentCommand('overlay.about');
-        ws.recordRecentCommand('theme.preset.catppuccin_mocha');
-        ws.recordRecentCommand('nonexistent.stale.command');
+      ws.recordRecentCommand('overlay.about');
+      ws.recordRecentCommand('theme.preset.solarized_dark');
+      // Stale legacy theme preset & unknown IDs in MRU must be skipped cleanly.
+      ws.recordRecentCommand('theme.preset.catppuccin_mocha');
+      ws.recordRecentCommand('nonexistent.stale.command');
 
-        final results = queryPaletteCommands(ctx, '');
-        expect(results[0].id, equals('theme.preset.catppuccin_mocha'));
-        expect(results[0].groupLabel, equals(paletteRecentlyUsedGroup));
-        expect(results[1].id, equals('overlay.about'));
-        expect(results[1].groupLabel, equals(paletteRecentlyUsedGroup));
-        expect(results[2].groupLabel, equals(paletteAllCommandsGroup));
+      final results = queryPaletteCommands(ctx, '');
+      expect(results[0].id, equals('theme.preset.solarized_dark'));
+      expect(results[0].groupLabel, equals(paletteRecentlyUsedGroup));
+      expect(results[1].id, equals('overlay.about'));
+      expect(results[1].groupLabel, equals(paletteRecentlyUsedGroup));
+      expect(results[2].groupLabel, equals(paletteAllCommandsGroup));
 
-        final seen = <String>{};
-        for (final item in results) {
-          expect(seen.add(item.id), isTrue, reason: 'Duplicate id ${item.id}');
-        }
-      },
-    );
+      final seen = <String>{};
+      for (final item in results) {
+        expect(seen.add(item.id), isTrue, reason: 'Duplicate id ${item.id}');
+      }
+    });
 
     test('filters and ranks > commands with matchedTitleIndices and clears groupLabel', () {
       final ws = _createWorkspace();
       addTearDown(ws.dispose);
       final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
 
-      final results = queryPaletteCommands(ctx, 'catppuccin');
+      final results = queryPaletteCommands(ctx, 'solarized_dark');
       expect(results, isNotEmpty);
-      expect(results.first.id, equals('theme.preset.catppuccin_mocha'));
+      expect(results.first.id, equals('theme.preset.solarized_dark'));
       expect(results.first.groupLabel, isNull);
       expect(
         results.first.matchedTitleIndices,
-        equals(<int>[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        equals(<int>[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
       );
     });
   });
@@ -1253,13 +1348,15 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         ),
       );
 
-      // Record 6 MRU commands to verify default cap of 5 in Quick Switcher.
+      // Record 6 MRU commands (plus a stale legacy theme ID) to verify default
+      // cap of 5 in Quick Switcher and legacy MRU resilience.
+      ws.recordRecentCommand('theme.preset.gruvbox_dark');
       ws.recordRecentCommand('overlay.about');
       ws.recordRecentCommand('overlay.help');
       ws.recordRecentCommand('overlay.stats');
       ws.recordRecentCommand('settings.toggle.perf_hud');
       ws.recordRecentCommand('settings.toggle.mute_audio');
-      ws.recordRecentCommand('theme.preset.gruvbox_dark');
+      ws.recordRecentCommand('theme.preset.solarized_dark');
 
       final items = queryQuickSwitchItems(ctx, '');
       final groupsInOrder = <String>[];
@@ -1313,7 +1410,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           if (item.groupLabel == quickSwitchRecentGroup) item,
       ];
       expect(recentItems, hasLength(defaultQuickSwitchRecentLimit));
-      expect(recentItems.first.id, equals('theme.preset.gruvbox_dark'));
+      expect(recentItems.first.id, equals('theme.preset.solarized_dark'));
 
       // Executing Quick Switcher items switches tab, focuses pane, opens remote.
       await tabItems[0].onExecute!();

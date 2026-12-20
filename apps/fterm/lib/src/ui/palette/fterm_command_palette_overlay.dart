@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show scheduleMicrotask, unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
@@ -6,18 +6,22 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:material_ui/material_ui.dart';
+import 'package:termui/termui.dart' as tui show TerminalColorTheme;
 import 'package:termui_flutter/termui_flutter.dart'
     show TerminalSearchHighlight;
 
 import '../../font_loader.dart';
 import '../../shader_editor/shader_editor_pane.dart';
+import '../../themes/theme_catalog_models.dart' show ThemeCatalogEntry;
 import '../../workspace/fterm_pane_controller.dart';
 import '../../workspace/fterm_workspace_controller.dart';
 import '../fterm_overlays.dart';
+import '../theme_swatch_dots.dart';
 import 'palette_command_registry.dart';
 import 'palette_models.dart';
 import 'palette_scrollback_jump.dart';
 import 'palette_text_search.dart';
+import 'palette_theme_picker.dart';
 
 /// Top-anchored VS Code-style Command Palette supporting flat commands (`>`),
 /// Quick Switcher (empty prefix), scrollback/editor line jump (`:`), and
@@ -72,6 +76,13 @@ final class _FtermCommandPaletteOverlayState
   bool _searchCaseSensitive = false;
   bool _searchUseRegex = false;
   bool _searchTruncated = false;
+  bool _inThemePicker = false;
+  bool _themeCatalogListening = false;
+  bool _themePickerUserInteracted = false;
+  bool _suppressInputChange = false;
+  String _lastInputText = '';
+  Map<String, ThemeCatalogEntry> _themeEntriesByItemId =
+      const <String, ThemeCatalogEntry>{};
 
   TargetPlatform get _effectivePlatform =>
       widget.platformOverride ?? defaultTargetPlatform;
@@ -82,6 +93,7 @@ final class _FtermCommandPaletteOverlayState
     widget.workspace.captureCommandPalettePreviewSnapshot();
     final initial =
         widget.workspace.consumeRequestedCommandPaletteInput() ?? '>';
+    _lastInputText = initial;
     _inputController = TextEditingController(text: initial)
       ..selection = TextSelection.collapsed(offset: initial.length);
     _inputFocusNode = FocusNode(
@@ -103,7 +115,44 @@ final class _FtermCommandPaletteOverlayState
   }
 
   @override
+  void didUpdateWidget(FtermCommandPaletteOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.workspace, widget.workspace)) return;
+    oldWidget.workspace.chromeNotifier.removeListener(
+      _handleWorkspaceChromeChanged,
+    );
+    widget.workspace.chromeNotifier.addListener(_handleWorkspaceChromeChanged);
+    if (_themeCatalogListening) {
+      oldWidget.workspace.themeCatalog.removeListener(
+        _handleThemeCatalogChanged,
+      );
+      widget.workspace.themeCatalog.addListener(_handleThemeCatalogChanged);
+    }
+    if (_inThemePicker) {
+      _themePickerUserInteracted = false;
+      final previousWorkspace = oldWidget.workspace;
+      scheduleMicrotask(previousWorkspace.rollbackThemePreview);
+      scheduleMicrotask(() {
+        if (!mounted || !_inThemePicker) return;
+        unawaited(widget.workspace.themeCatalog.ensureLoaded());
+      });
+      final query = _inputController.text.trim();
+      _loadThemePickerResults(query, selectActiveIfEmpty: query.isEmpty);
+    }
+  }
+
+  @override
   void dispose() {
+    if (_inThemePicker) {
+      _inThemePicker = false;
+      _themePickerUserInteracted = false;
+      _themeEntriesByItemId = const <String, ThemeCatalogEntry>{};
+      _detachThemeCatalogListener();
+      final workspace = widget.workspace;
+      scheduleMicrotask(workspace.rollbackThemePreview);
+    } else {
+      _detachThemeCatalogListener();
+    }
     widget.workspace.chromeNotifier.removeListener(
       _handleWorkspaceChromeChanged,
     );
@@ -115,10 +164,108 @@ final class _FtermCommandPaletteOverlayState
     super.dispose();
   }
 
+  void _attachThemeCatalogListener() {
+    if (_themeCatalogListening) return;
+    _themeCatalogListening = true;
+    widget.workspace.themeCatalog.addListener(_handleThemeCatalogChanged);
+  }
+
+  void _detachThemeCatalogListener() {
+    if (!_themeCatalogListening) return;
+    _themeCatalogListening = false;
+    widget.workspace.themeCatalog.removeListener(_handleThemeCatalogChanged);
+  }
+
+  String? get _currentSelectedItemId =>
+      _selectedIndex >= 0 && _selectedIndex < _items.length
+      ? _items[_selectedIndex].id
+      : null;
+
+  void _scheduleScrollSelectedIntoView() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _inThemePicker) {
+        _scrollSelectedIntoView();
+      }
+    });
+  }
+
+  void _syncThemePickerPreview() {
+    if (_items.isEmpty) {
+      widget.workspace.rollbackThemePreview();
+    } else {
+      _applySelectedPreview();
+    }
+  }
+
+  void _handleThemeCatalogChanged() {
+    if (!mounted || !_inThemePicker) return;
+    final query = _inputController.text.trim();
+    final snapToActive = !_themePickerUserInteracted && query.isEmpty;
+    final preserveId = snapToActive ? null : _currentSelectedItemId;
+    setState(() {
+      _loadThemePickerResults(
+        query,
+        selectActiveIfEmpty: snapToActive,
+        preserveItemId: preserveId,
+      );
+    });
+    if (snapToActive) {
+      widget.workspace.rollbackThemePreview();
+      if (_selectedIndex > 0) {
+        _scheduleScrollSelectedIntoView();
+      }
+      return;
+    }
+    _syncThemePickerPreview();
+  }
+
+  void _enterThemePickerMode(PaletteItem item) {
+    if (_mode == .commands || _mode == .quickSwitch) {
+      widget.workspace.recordRecentCommand(item.id);
+    }
+    _inThemePicker = true;
+    _themePickerUserInteracted = false;
+    _attachThemeCatalogListener();
+    scheduleMicrotask(() {
+      if (!mounted || !_inThemePicker) return;
+      unawaited(widget.workspace.themeCatalog.ensureLoaded());
+    });
+    if (_inputController.text.isNotEmpty) {
+      _suppressInputChange = true;
+      _inputController.value = TextEditingValue.empty;
+      _lastInputText = '';
+      _suppressInputChange = false;
+    }
+    setState(() {
+      _recomputeResults(applyPreview: false);
+    });
+    _inputFocusNode.requestFocus();
+  }
+
+  void _exitThemePickerMode({required bool rollbackPreview}) {
+    _inThemePicker = false;
+    _themePickerUserInteracted = false;
+    _themeEntriesByItemId = const <String, ThemeCatalogEntry>{};
+    _detachThemeCatalogListener();
+    if (rollbackPreview) {
+      widget.workspace.rollbackThemePreview();
+    }
+  }
+
   void _handleWorkspaceChromeChanged() {
     if (!mounted) return;
     final requested = widget.workspace.consumeRequestedCommandPaletteInput();
-    if (requested == null || requested == _inputController.text) return;
+    if (requested == null) return;
+    if (_inThemePicker) {
+      _exitThemePickerMode(rollbackPreview: true);
+      if (requested == _inputController.text) {
+        setState(() {
+          _recomputeResults(applyPreview: true);
+        });
+        return;
+      }
+    }
+    if (requested == _inputController.text) return;
     _inputController.value = TextEditingValue(
       text: requested,
       selection: TextSelection.collapsed(offset: requested.length),
@@ -126,10 +273,20 @@ final class _FtermCommandPaletteOverlayState
   }
 
   void _handleInputChanged() {
-    if (!mounted) return;
+    if (!mounted || _suppressInputChange) return;
+    final currentText = _inputController.text;
+    if (currentText == _lastInputText) return;
+    _lastInputText = currentText;
     setState(() {
       _recomputeResults(applyPreview: true);
     });
+  }
+
+  void _dismissPalette() {
+    if (_inThemePicker) {
+      _exitThemePickerMode(rollbackPreview: true);
+    }
+    widget.workspace.dismissOverlay();
   }
 
   KeyEventResult _handleInputKeyEvent(FocusNode _, KeyEvent event) {
@@ -138,7 +295,7 @@ final class _FtermCommandPaletteOverlayState
     }
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.escape) {
-      widget.workspace.dismissOverlay();
+      _dismissPalette();
       return .handled;
     }
     if (_isMoveDownEvent(key)) {
@@ -195,7 +352,7 @@ final class _FtermCommandPaletteOverlayState
   KeyEventResult _handleOuterKeyEvent(FocusNode _, KeyEvent event) {
     if (event is KeyDownEvent &&
         event.logicalKey == LogicalKeyboardKey.escape) {
-      widget.workspace.dismissOverlay();
+      _dismissPalette();
       return .handled;
     }
     return .ignored;
@@ -219,6 +376,9 @@ final class _FtermCommandPaletteOverlayState
 
   void _moveSelection(int delta) {
     if (_items.isEmpty) return;
+    if (_inThemePicker) {
+      _themePickerUserInteracted = true;
+    }
     setState(() {
       _selectedIndex = (_selectedIndex + delta) % _items.length;
       if (_selectedIndex < 0) _selectedIndex += _items.length;
@@ -280,13 +440,18 @@ final class _FtermCommandPaletteOverlayState
   }
 
   void _recomputeResults({required bool applyPreview}) {
-    final prevMode = _mode;
-    final parsed = parsePaletteInput(_inputController.text);
-    _mode = parsed.mode;
     _errorMessage = null;
     _statusHint = null;
     _activeSearchMatches = const <TerminalTextMatch>[];
     _searchTruncated = false;
+
+    if (_inThemePicker && _handleThemePickerRecompute(applyPreview)) {
+      return;
+    }
+
+    final prevMode = _mode;
+    final parsed = parsePaletteInput(_inputController.text);
+    _mode = parsed.mode;
 
     if (applyPreview && prevMode == .textSearch && _mode != .textSearch) {
       widget.workspace.focusedPane?.setSearchHighlights(
@@ -312,6 +477,51 @@ final class _FtermCommandPaletteOverlayState
     if (applyPreview) {
       _applySelectedPreview();
     }
+  }
+
+  bool _handleThemePickerRecompute(bool applyPreview) {
+    if (parsePaletteInput(_inputController.text).mode != .quickSwitch) {
+      _exitThemePickerMode(rollbackPreview: true);
+      return false;
+    }
+    final query = _inputController.text.trim();
+    if (query.isNotEmpty) {
+      _themePickerUserInteracted = true;
+    }
+    final snapWithoutPreview = query.isEmpty && !_themePickerUserInteracted;
+    _loadThemePickerResults(query, selectActiveIfEmpty: true);
+    if ((!applyPreview || snapWithoutPreview) && _selectedIndex > 0) {
+      _scheduleScrollSelectedIntoView();
+    } else if (_listScrollController.hasClients) {
+      _listScrollController.jumpTo(0);
+    }
+    if (applyPreview && !snapWithoutPreview) {
+      _syncThemePickerPreview();
+    }
+    return true;
+  }
+
+  void _loadThemePickerResults(
+    String query, {
+    bool selectActiveIfEmpty = false,
+    String? preserveItemId,
+  }) {
+    final catalog = widget.workspace.themeCatalog;
+    final result = buildPaletteThemePickerResult(
+      entries: catalog.entries,
+      query: query,
+      persistedActiveId: widget.workspace.persistedActiveThemeId,
+      catalogIsLoading: catalog.isLoading,
+      selectActiveIfEmpty: selectActiveIfEmpty,
+      preserveItemId: preserveItemId,
+      onPreviewEntry: (entry) => widget.workspace.previewTheme(entry.theme),
+      onCommitEntry: (entry) =>
+          commitPaletteThemeEntry(widget.workspace, entry),
+    );
+    _themeEntriesByItemId = result.entriesByItemId;
+    _items = result.items;
+    _statusHint = result.statusHint;
+    _selectedIndex = result.selectedIndex;
   }
 
   PaletteContext _createPaletteContext() => PaletteContext(
@@ -599,21 +809,40 @@ final class _FtermCommandPaletteOverlayState
     ]);
   }
 
-  void _executeItem(PaletteItem item) {
-    if (!item.isEnabled) return;
-    final action = item.onExecute;
-    if (action == null && item.slider == null) return;
-    final isCommandRecordable =
-        _mode == .commands ||
+  bool _isCommandRecordable(PaletteItem item, {required bool wasThemePicker}) {
+    if (wasThemePicker) return false;
+    return _mode == .commands ||
         (_mode == .quickSwitch && !item.id.startsWith('switch.'));
-    if (isCommandRecordable) {
-      widget.workspace.recordRecentCommand(item.id);
+  }
+
+  void _finalizePreviewBeforeExecute({required bool wasThemePicker}) {
+    if (wasThemePicker) {
+      _exitThemePickerMode(rollbackPreview: false);
+      return;
     }
     if (_mode == .scrollbackJump || _mode == .textSearch) {
       widget.workspace.commitCommandPalettePreview();
     } else {
       widget.workspace.rollbackCommandPalettePreview();
     }
+  }
+
+  void _executeItem(PaletteItem item) {
+    if (!item.isEnabled) return;
+    if (item.subMode case final sub?) {
+      switch (sub) {
+        case .themePicker:
+          _enterThemePickerMode(item);
+      }
+      return;
+    }
+    final action = item.onExecute;
+    if (action == null && item.slider == null) return;
+    final wasThemePicker = _inThemePicker;
+    if (_isCommandRecordable(item, wasThemePicker: wasThemePicker)) {
+      widget.workspace.recordRecentCommand(item.id);
+    }
+    _finalizePreviewBeforeExecute(wasThemePicker: wasThemePicker);
     if (action != null) {
       final result = action();
       if (result is Future<void>) {
@@ -637,6 +866,7 @@ final class _FtermCommandPaletteOverlayState
         children: <Widget>[
           _PaletteHeaderInput(
             mode: _mode,
+            inThemePicker: _inThemePicker,
             palette: p,
             controller: _inputController,
             focusNode: _inputFocusNode,
@@ -670,6 +900,7 @@ final class _FtermCommandPaletteOverlayState
           _PaletteFooterBar(
             palette: p,
             hasSelectedSlider: _selectedSlider != null,
+            inThemePicker: _inThemePicker,
           ),
         ],
       ),
@@ -683,6 +914,9 @@ final class _FtermCommandPaletteOverlayState
       item: item,
       palette: widget.palette,
       selected: index == _selectedIndex,
+      swatchTheme: _inThemePicker
+          ? _themeEntriesByItemId[item.id]?.theme
+          : null,
       onTap: item.slider != null
           ? () => _selectRow(index)
           : () => _executeItem(item),
@@ -708,6 +942,7 @@ final class _FtermCommandPaletteOverlayState
 
 final class _PaletteHeaderInput extends StatelessWidget {
   final PaletteMode mode;
+  final bool inThemePicker;
   final FtermOverlayPalette palette;
   final TextEditingController controller;
   final FocusNode focusNode;
@@ -718,6 +953,7 @@ final class _PaletteHeaderInput extends StatelessWidget {
 
   const _PaletteHeaderInput({
     required this.mode,
+    required this.inThemePicker,
     required this.palette,
     required this.controller,
     required this.focusNode,
@@ -743,7 +979,7 @@ final class _PaletteHeaderInput extends StatelessWidget {
               border: Border.all(color: p.accent.withValues(alpha: 0.45)),
             ),
             child: Text(
-              mode.label,
+              inThemePicker ? 'Themes' : mode.label,
               style: TextStyle(
                 color: p.accent,
                 fontSize: 10.5,
@@ -770,7 +1006,9 @@ final class _PaletteHeaderInput extends StatelessWidget {
                 isDense: true,
                 border: InputBorder.none,
                 contentPadding: const EdgeInsets.symmetric(vertical: 4),
-                hintText: _hintForMode(mode),
+                hintText: inThemePicker
+                    ? 'Search color themes (↑↓ preview, ↵ apply, Esc cancel)...'
+                    : _hintForMode(mode),
                 hintStyle: TextStyle(
                   color: p.muted,
                   fontFamily: castPrimaryFontFamily,
@@ -779,7 +1017,7 @@ final class _PaletteHeaderInput extends StatelessWidget {
               ),
             ),
           ),
-          if (mode == .textSearch) ...<Widget>[
+          if (!inThemePicker && mode == .textSearch) ...<Widget>[
             const SizedBox(width: 4),
             _SearchOptionChip(
               key: const ValueKey('palette-search-case-toggle'),
@@ -957,6 +1195,7 @@ final class _PaletteResultTile extends StatelessWidget {
   final PaletteItem item;
   final FtermOverlayPalette palette;
   final bool selected;
+  final tui.TerminalColorTheme? swatchTheme;
   final VoidCallback onTap;
   final ValueChanged<double>? onSliderChanged;
 
@@ -964,6 +1203,7 @@ final class _PaletteResultTile extends StatelessWidget {
     required this.item,
     required this.palette,
     required this.selected,
+    this.swatchTheme,
     required this.onTap,
     this.onSliderChanged,
   });
@@ -995,7 +1235,10 @@ final class _PaletteResultTile extends StatelessWidget {
           children: <Widget>[
             Row(
               children: <Widget>[
-                if (item.icon case final icon?) ...<Widget>[
+                if (swatchTheme case final theme?) ...<Widget>[
+                  ThemeSwatchDots(theme: theme, border: p.border),
+                  const SizedBox(width: 8),
+                ] else if (item.icon case final icon?) ...<Widget>[
                   Icon(icon, size: 14, color: iconColor),
                   const SizedBox(width: 8),
                 ],
@@ -1040,8 +1283,8 @@ final class _PaletteTileTitle extends StatelessWidget {
     final p = palette;
     final subtitleColor = enabled ? p.muted : p.muted.withValues(alpha: 0.55);
     return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: .min,
+      crossAxisAlignment: .start,
       children: <Widget>[
         _HighlightedTitleText(
           category: item.category,
@@ -1057,7 +1300,7 @@ final class _PaletteTileTitle extends StatelessWidget {
             child: Text(
               subtitle,
               maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              overflow: .ellipsis,
               style: TextStyle(color: subtitleColor, fontSize: 10.5),
             ),
           ),
@@ -1076,7 +1319,7 @@ final class _PaletteTileTrailing extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = palette;
     return Row(
-      mainAxisSize: MainAxisSize.min,
+      mainAxisSize: .min,
       children: <Widget>[
         if (item.slider case final slider?)
           Padding(
@@ -1358,10 +1601,12 @@ final class _PaletteBadgePill extends StatelessWidget {
 final class _PaletteFooterBar extends StatelessWidget {
   final FtermOverlayPalette palette;
   final bool hasSelectedSlider;
+  final bool inThemePicker;
 
   const _PaletteFooterBar({
     required this.palette,
     this.hasSelectedSlider = false,
+    this.inThemePicker = false,
   });
 
   @override
@@ -1371,7 +1616,9 @@ final class _PaletteFooterBar extends StatelessWidget {
       children: <Widget>[
         Expanded(
           child: Text(
-            '> commands   : line   % search   empty switch',
+            inThemePicker
+                ? '> commands   : line   % search'
+                : '> commands   : line   % search   empty switch',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(color: palette.muted, fontSize: 10.5),
@@ -1379,9 +1626,11 @@ final class _PaletteFooterBar extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Text(
-          hasSelectedSlider
-              ? 'Alt+←→ adjust  ↵ done  Esc close'
-              : '↑↓ nav  ↵ run  Esc close',
+          inThemePicker
+              ? '↑↓ preview  ↵ apply  Esc cancel'
+              : (hasSelectedSlider
+                    ? 'Alt+←→ adjust  ↵ done  Esc close'
+                    : '↑↓ nav  ↵ run  Esc close'),
           style: TextStyle(color: palette.muted, fontSize: 10.5),
         ),
       ],

@@ -1246,6 +1246,21 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Resolved color theme matching current appearance & system polarity.
   tui.TerminalColorTheme get activeTerminalTheme => _colorResolver.theme;
 
+  /// Canonicalized theme ID configured for the currently active brightness slot
+  /// (unaffected by transient live previews).
+  String get persistedActiveThemeId {
+    final settings = _workspaceSettings.themeSettings;
+    final rawId = switch (settings.appearanceMode) {
+      .dark => settings.darkThemeId,
+      .light => settings.lightThemeId,
+      .system =>
+        _platformBrightness == .dark
+            ? settings.darkThemeId
+            : settings.lightThemeId,
+    };
+    return canonicalizeThemeId(rawId);
+  }
+
   /// Current operating system / host brightness polarity (`dark` or `light`).
   tui.TerminalBrightness get platformBrightness => _platformBrightness;
 
