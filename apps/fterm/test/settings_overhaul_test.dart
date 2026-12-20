@@ -1034,7 +1034,7 @@ void main() {
             reason: 'section ${section.name} must not render IconButton',
           );
         }
-        expect(visitedSections, greaterThan(0));
+        expect(visitedSections, equals(FtermSettingsSection.values.length));
 
         await _disposeWs(tester, ws);
       },
