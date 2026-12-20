@@ -146,6 +146,33 @@ String _linuxWindowDecorationSummary(
   .system => 'Native desktop titlebar (KDE Breeze / GNOME) without Flutter window buttons.',
 };
 
+const List<FtermEnumOption<WindowsWindowDecorationMode>>
+_windowsWindowDecorationOptions =
+    <FtermEnumOption<WindowsWindowDecorationMode>>[
+      FtermEnumOption<WindowsWindowDecorationMode>(
+        idSuffix: 'integrated',
+        value: .integrated,
+        label: 'Integrated',
+        settingsKey: ValueKey('settings-windows-decorations-integrated'),
+        extraKeywords: 'integrated compact single tabbar caption',
+      ),
+      FtermEnumOption<WindowsWindowDecorationMode>(
+        idSuffix: 'system',
+        value: .system,
+        label: 'System',
+        settingsKey: ValueKey('settings-windows-decorations-system'),
+        extraKeywords: 'system native titlebar win32 caption',
+      ),
+    ];
+
+String _windowsWindowDecorationSummary(
+  FtermWorkspaceController ws,
+  FtermCapabilityContext _,
+) => switch (ws.activeWindowsWindowDecorationMode) {
+  .integrated => 'Compact 28px tab bar with Windows caption buttons, native shadow, snap, and resize borders.',
+  .system => 'Standard Windows title bar above the tab bar.',
+};
+
 const List<FtermEnumOption<ThemeAppearanceMode>> _appearanceModeOptions =
     <FtermEnumOption<ThemeAppearanceMode>>[
       FtermEnumOption<ThemeAppearanceMode>(
@@ -735,6 +762,31 @@ _interfaceLinuxWindowDecorations =
       optionsBuilder: (_) => _linuxWindowDecorationOptions,
       read: (ws) => ws.linuxWindowDecorationMode,
       write: (ws, mode) => ws.setLinuxWindowDecorationMode(mode),
+    );
+
+final FtermEnumSettingDescriptor<WindowsWindowDecorationMode>
+_interfaceWindowsWindowDecorations =
+    FtermEnumSettingDescriptor<WindowsWindowDecorationMode>(
+      id: 'interface-windows-window-decorations',
+      paletteIdPrefix: 'interface.windows_window_decorations',
+      section: .interface,
+      panelId: 'interface-window',
+      panelTitle: 'Window',
+      settingsLabel: 'Window Decorations',
+      searchTitle: 'Windows Window Decorations (Integrated / System Titlebar)',
+      settingsHintBuilder: _windowsWindowDecorationSummary,
+      settingsHintKey: const ValueKey('settings-windows-decorations-hint'),
+      renderStyle: .segmented,
+      paletteCategory: 'Interface',
+      paletteTitlePrefix: 'Window Decorations',
+      keywords:
+          'windows window decorations titlebar caption integrated system snap '
+          'frame border shadow',
+      icon: Icons.web_asset,
+      visibility: .windowsDesktop,
+      optionsBuilder: (_) => _windowsWindowDecorationOptions,
+      read: (ws) => ws.activeWindowsWindowDecorationMode,
+      write: (ws, mode) => ws.setWindowsWindowDecorationMode(mode),
     );
 
 // ---------------------------------------------------------------------------
@@ -1709,6 +1761,7 @@ final List<FtermDescriptor> allSettingDescriptors =
       _interfaceWindowStartupPolicy,
       _interfaceWindowCustomBounds,
       _interfaceLinuxWindowDecorations,
+      _interfaceWindowsWindowDecorations,
       // Themes
       _themesAppearanceMode,
       _themesPreset,
@@ -1831,6 +1884,7 @@ final List<FtermDescriptor> paletteSettingsEnumDescriptors =
       _interfaceTabAutoColorMode,
       _interfaceWindowStartupPolicy,
       _interfaceLinuxWindowDecorations,
+      _interfaceWindowsWindowDecorations,
       _keyboardMetaPolicy,
       _shellPreset,
       _systemGpuDriver,

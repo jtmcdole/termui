@@ -254,6 +254,33 @@ enum LinuxWindowDecorationMode {
   };
 }
 
+/// Windows desktop window decoration style read by the native Win32 runner at
+/// process startup (`apps/fterm/windows/runner/startup_settings.cpp`) and
+/// switched live via `setWindowDecorationMode`.
+///
+/// The default ([integrated]) must stay aligned with C++
+/// `StartupWindowDecorationMode::kIntegrated`.
+enum WindowsWindowDecorationMode {
+  /// Compact single 28px Flutter tab bar with Windows Fluent caption buttons,
+  /// native DWM drop shadow, Snap, and resize borders.
+  integrated('integrated'),
+
+  /// Standard Win32 system title bar above the tab bar with Flutter caption
+  /// buttons disabled.
+  system('system');
+
+  /// Canonical JSON wire identifier stored in `fterm.preferences.v1`.
+  final String wireName;
+
+  const WindowsWindowDecorationMode(this.wireName);
+
+  /// Parses [raw] from its [wireName], falling back to [integrated].
+  static WindowsWindowDecorationMode fromWireName(Object? raw) => switch (raw) {
+    final String s when s.trim().toLowerCase() == 'system' => .system,
+    _ => .integrated,
+  };
+}
+
 /// Validated logical desktop window size, optional position, and maximize state
 /// persisted inside `fterm.preferences.v1`.
 final class WindowGeometry {
@@ -652,6 +679,10 @@ final class FtermPreferences {
   /// Persisted Linux desktop window decoration style read at startup.
   final LinuxWindowDecorationMode linuxWindowDecorationMode;
 
+  /// Persisted Windows desktop window decoration style read at startup and
+  /// applied live via `fterm/window`.
+  final WindowsWindowDecorationMode windowsWindowDecorationMode;
+
   /// Last remembered desktop window bounds in logical pixels, if captured.
   final WindowGeometry? lastWindowGeometry;
 
@@ -743,6 +774,7 @@ final class FtermPreferences {
     this.localClipboardRead = false,
     this.windowStartupPolicy = .rememberLast,
     this.linuxWindowDecorationMode = .integrated,
+    this.windowsWindowDecorationMode = .integrated,
     this.lastWindowGeometry,
     this.customWindowGeometry,
     this._tabColorPalette,
@@ -846,6 +878,7 @@ final class FtermPreferences {
     bool? localClipboardRead,
     WindowStartupPolicy? windowStartupPolicy,
     LinuxWindowDecorationMode? linuxWindowDecorationMode,
+    WindowsWindowDecorationMode? windowsWindowDecorationMode,
     WindowGeometry? lastWindowGeometry,
     bool clearLastWindowGeometry = false,
     WindowGeometry? customWindowGeometry,
@@ -979,6 +1012,8 @@ final class FtermPreferences {
       windowStartupPolicy: windowStartupPolicy ?? this.windowStartupPolicy,
       linuxWindowDecorationMode:
           linuxWindowDecorationMode ?? this.linuxWindowDecorationMode,
+      windowsWindowDecorationMode:
+          windowsWindowDecorationMode ?? this.windowsWindowDecorationMode,
       lastWindowGeometry: _resolveOptionalField<WindowGeometry>(
         clear: clearLastWindowGeometry,
         next: lastWindowGeometry ?? this.lastWindowGeometry,
@@ -1150,6 +1185,9 @@ final class FtermPreferences {
       ),
       linuxWindowDecorationMode: LinuxWindowDecorationMode.fromWireName(
         decoded['linuxWindowDecorationMode'],
+      ),
+      windowsWindowDecorationMode: WindowsWindowDecorationMode.fromWireName(
+        decoded['windowsWindowDecorationMode'],
       ),
       lastWindowGeometry: WindowGeometry.tryFromJson(
         decoded['lastWindowGeometry'],
@@ -1442,6 +1480,8 @@ final class FtermPreferences {
         'windowStartupPolicy': windowStartupPolicy.wireName,
       if (linuxWindowDecorationMode != LinuxWindowDecorationMode.integrated)
         'linuxWindowDecorationMode': linuxWindowDecorationMode.wireName,
+      if (windowsWindowDecorationMode != WindowsWindowDecorationMode.integrated)
+        'windowsWindowDecorationMode': windowsWindowDecorationMode.wireName,
       'lastWindowGeometry': ?lastWindowGeometry?.toJson(),
       'customWindowGeometry': ?customWindowGeometry?.toJson(),
       ..._tabColorJsonEntries(),
@@ -1531,6 +1571,7 @@ final class FtermPreferences {
           other.localClipboardRead == localClipboardRead &&
           other.windowStartupPolicy == windowStartupPolicy &&
           other.linuxWindowDecorationMode == linuxWindowDecorationMode &&
+          other.windowsWindowDecorationMode == windowsWindowDecorationMode &&
           other.lastWindowGeometry == lastWindowGeometry &&
           other.customWindowGeometry == customWindowGeometry &&
           other.tabColorPalette == tabColorPalette &&
@@ -1591,6 +1632,7 @@ final class FtermPreferences {
     localClipboardRead,
     windowStartupPolicy,
     linuxWindowDecorationMode,
+    windowsWindowDecorationMode,
     lastWindowGeometry,
     customWindowGeometry,
     tabColorPalette,

@@ -67,6 +67,13 @@ if(BUILD_TESTING)
   )
   apply_standard_settings(settings_file_reader_test)
   add_test(NAME settings_file_reader_test COMMAND settings_file_reader_test)
+
+  add_executable(window_frame_math_test
+    "test/window_frame_math_test.cpp"
+    "runner/window_frame_math.cpp"
+  )
+  apply_standard_settings(window_frame_math_test)
+  add_test(NAME window_frame_math_test COMMAND window_frame_math_test)
 endif()
 
 
