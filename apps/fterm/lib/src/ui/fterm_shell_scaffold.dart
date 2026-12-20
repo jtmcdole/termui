@@ -49,6 +49,7 @@ import 'settings/settings_primitives.dart'
     show ftermPopupMenuAnimationStyle, settingsContrastingOnColor;
 import 'tab_color_menu_entry.dart';
 import 'tab_shader_menu_entry.dart';
+import 'window_chrome_state.dart';
 
 /// Root Flutter shell hosting the 28px tab bar, recursive binary split trees
 /// of [TerminalSurface] panes sharing one [GlyphAtlasController], and overlays.
@@ -192,13 +193,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   GlyphAtlasController? _atlasController;
   Timer? _windowBoundsDebounceTimer;
   bool _inNativeSizeMove = false;
-  bool _linuxIntegratedChrome = false;
-  bool _linuxNativeResizeBorders = false;
-  bool _windowMaximized = false;
-  bool _windowFullscreen = false;
-  bool _windowFocused = true;
-  LinuxDecorationLayout _linuxDecorationLayout =
-      LinuxDecorationLayout.defaultLayout;
+  WindowChromeState _chrome = WindowChromeState.initial;
   late FtermShortcutDispatcher _shortcutDispatcher;
   late final TerminalService _terminalService;
   late final AutomationPointerDispatcher _automationPointerDispatcher;
@@ -296,45 +291,23 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     if (!_isWeb) {
       unawaited(_queryGraphicsAdapterInfo());
       if (_platform == TargetPlatform.linux) {
-        unawaited(_queryLinuxWindowChromeState());
+        unawaited(_queryWindowChromeState());
       }
     }
   }
 
-  Future<void> _queryLinuxWindowChromeState() async {
+  Future<void> _queryWindowChromeState() async {
     try {
       final info = await _windowChannel.invokeMapMethod<String, Object?>(
         'getWindowChromeState',
       );
       if (!mounted || info == null) return;
-      final integrated = info['integratedChrome'] == true;
+      final next = WindowChromeState.fromChannelMap(info);
       widget.workspace.setInitialLinuxWindowDecorationMode(
-        integrated ? .integrated : .system,
+        next.integratedChrome ? .integrated : .system,
       );
-      final nativeResize = info['nativeResizeBorders'] == true;
-      final maximized = info['maximized'] == true;
-      final fullscreen = info['fullscreen'] == true;
-      final focused = info['focused'] is bool ? info['focused']! as bool : true;
-      final rawLayout = info['decorationLayout'] is String
-          ? info['decorationLayout']! as String
-          : null;
-      final layout = LinuxDecorationLayout.parse(rawLayout);
-      if (integrated == _linuxIntegratedChrome &&
-          nativeResize == _linuxNativeResizeBorders &&
-          maximized == _windowMaximized &&
-          fullscreen == _windowFullscreen &&
-          focused == _windowFocused &&
-          layout == _linuxDecorationLayout) {
-        return;
-      }
-      setState(() {
-        _linuxIntegratedChrome = integrated;
-        _linuxNativeResizeBorders = nativeResize;
-        _windowMaximized = maximized;
-        _windowFullscreen = fullscreen;
-        _windowFocused = focused;
-        _linuxDecorationLayout = layout;
-      });
+      if (next == _chrome) return;
+      setState(() => _chrome = next);
     } on Object {
       // Non-Linux runners and unit tests may not register this method.
     }
@@ -373,41 +346,32 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   Future<Object?> _handleWindowChannelCall(MethodCall call) async {
     if (!mounted) return null;
-    if (call.method == 'windowSizeMoveChanged') {
-      final inSizeMove = call.arguments == true;
-      _inNativeSizeMove = inSizeMove;
-      widget.workspace.shaderController.setAmbientTicksPaused(inSizeMove);
-      if (inSizeMove) {
-        _windowBoundsDebounceTimer?.cancel();
-        _windowBoundsDebounceTimer = null;
-      } else if (!_isWeb) {
-        _windowBoundsDebounceTimer?.cancel();
-        _windowBoundsDebounceTimer = null;
-        unawaited(widget.workspace.captureAndPersistWindowGeometry());
-      }
-    } else if (call.method == 'windowStateChanged') {
-      if (call.arguments case final Map<Object?, Object?> payload) {
-        final nextMaximized = payload['maximized'] is bool
-            ? payload['maximized']! as bool
-            : _windowMaximized;
-        final nextFullscreen = payload['fullscreen'] is bool
-            ? payload['fullscreen']! as bool
-            : _windowFullscreen;
-        final nextFocused = payload['focused'] is bool
-            ? payload['focused']! as bool
-            : _windowFocused;
-        if (nextMaximized != _windowMaximized ||
-            nextFullscreen != _windowFullscreen ||
-            nextFocused != _windowFocused) {
-          setState(() {
-            _windowMaximized = nextMaximized;
-            _windowFullscreen = nextFullscreen;
-            _windowFocused = nextFocused;
-          });
-        }
-      }
+    switch (call.method) {
+      case 'windowSizeMoveChanged':
+        _onNativeSizeMoveChanged(call.arguments == true);
+      case 'windowStateChanged':
+        _onNativeWindowStateChanged(call.arguments);
     }
     return null;
+  }
+
+  void _onNativeSizeMoveChanged(bool inSizeMove) {
+    _inNativeSizeMove = inSizeMove;
+    widget.workspace.shaderController.setAmbientTicksPaused(inSizeMove);
+    _windowBoundsDebounceTimer?.cancel();
+    _windowBoundsDebounceTimer = null;
+    if (!inSizeMove && !_isWeb) {
+      unawaited(widget.workspace.captureAndPersistWindowGeometry());
+    }
+  }
+
+  void _onNativeWindowStateChanged(Object? arguments) {
+    if (arguments case final Map<Object?, Object?> payload) {
+      final next = _chrome.mergeStateChanged(payload);
+      if (next != _chrome) {
+        setState(() => _chrome = next);
+      }
+    }
   }
 
   void _scheduleWindowBoundsCapture() {
@@ -827,29 +791,46 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = widget.workspace.activeTerminalTheme;
-    final bgColor = Color(theme.background.argb);
-    final showBar = widget.workspace.shouldShowTabBar;
-    final dock = widget.workspace.dockPosition;
-    final isMacOsDesktop = !_isWeb && _platform == TargetPlatform.macOS;
-    final showLinuxChrome = _linuxIntegratedChrome;
-    final hasTopChrome =
-        (showBar && dock == DockPosition.top) || showLinuxChrome;
+  double _topOverlayInset(bool hasTopChrome) => hasTopChrome ? 36.0 : 12.0;
 
-    final resolvedFontSize = _resolvedFontSize(context);
+  double _automationPillTop(bool hasTopChrome) {
+    if (widget.workspace.showPerfHud) {
+      return hasTopChrome ? 92.0 : 68.0;
+    }
+    return hasTopChrome ? 36.0 : 8.0;
+  }
+
+  Widget _buildWorkspaceLayout(
+    tui.TerminalColorTheme theme,
+    double resolvedFontSize, {
+    required bool showBar,
+    required DockPosition dock,
+  }) {
+    final bgColor = Color(theme.background.argb);
+    final isMacOsDesktop = !_isWeb && _platform == TargetPlatform.macOS;
+    final showLinuxChrome = _chrome.integratedChrome;
     final Widget mainContent = Expanded(
       child: _buildActiveTabBody(theme, resolvedFontSize),
     );
 
-    final Widget workspaceLayout = switch ((showBar, dock)) {
+    return switch ((showBar, dock)) {
       (true, DockPosition.top) => Column(
         children: [_buildTopTabBar(theme), mainContent],
       ),
       (true, DockPosition.left) when showLinuxChrome => Column(
         children: [
-          _buildLinuxTitlebarStrip(theme),
+          _buildIntegratedTitlebarStrip(
+            theme,
+            key: const ValueKey('fterm-linux-titlebar-strip'),
+            leading: _buildLinuxTitlebarButtons(
+              theme,
+              _chrome.decorationLayout.leading,
+            ),
+            trailing: _buildLinuxTitlebarButtons(
+              theme,
+              _chrome.decorationLayout.trailing,
+            ),
+          ),
           Expanded(
             child: Row(children: [_buildLeftTabRail(theme), mainContent]),
           ),
@@ -870,10 +851,62 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         ],
       ),
       _ when showLinuxChrome => Column(
-        children: [_buildLinuxTitlebarStrip(theme), mainContent],
+        children: [
+          _buildIntegratedTitlebarStrip(
+            theme,
+            key: const ValueKey('fterm-linux-titlebar-strip'),
+            leading: _buildLinuxTitlebarButtons(
+              theme,
+              _chrome.decorationLayout.leading,
+            ),
+            trailing: _buildLinuxTitlebarButtons(
+              theme,
+              _chrome.decorationLayout.trailing,
+            ),
+          ),
+          mainContent,
+        ],
       ),
       _ => _buildActiveTabBody(theme, resolvedFontSize),
     };
+  }
+
+  List<Widget> _buildWindowFrameDecorations(tui.TerminalColorTheme theme) {
+    if (!_chrome.integratedChrome || _chrome.maximized || _chrome.fullscreen) {
+      return const [];
+    }
+    return [
+      IgnorePointer(
+        child: DecoratedBox(
+          key: const ValueKey('fterm-linux-window-border'),
+          decoration: BoxDecoration(
+            border: Border.all(
+              color: Color(theme.foreground.argb)
+                  .withValues(alpha: _chrome.focused ? 0.24 : 0.12),
+            ),
+          ),
+        ),
+      ),
+      if (!_chrome.nativeResizeBorders)
+        LinuxWindowResizeBorders(onStartResize: _startWindowResize),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = widget.workspace.activeTerminalTheme;
+    final bgColor = Color(theme.background.argb);
+    final showBar = widget.workspace.shouldShowTabBar;
+    final dock = widget.workspace.dockPosition;
+    final hasTopChrome =
+        (showBar && dock == DockPosition.top) || _chrome.integratedChrome;
+    final topInset = _topOverlayInset(hasTopChrome);
+    final workspaceLayout = _buildWorkspaceLayout(
+      theme,
+      _resolvedFontSize(context),
+      showBar: showBar,
+      dock: dock,
+    );
 
     return Scaffold(
       backgroundColor: bgColor,
@@ -894,7 +927,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               if (widget.isDraggingOverFiles) _buildDragOverlay(theme),
               if (widget.workspace.showPerfHud)
                 Positioned(
-                  top: hasTopChrome ? 36 : 12,
+                  top: topInset,
                   right: 12,
                   child: FtermPerfHud(workspace: widget.workspace),
                 ),
@@ -903,7 +936,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                 builder: (_, _) => _CliShaderApprovalBannerHost(
                   workspace: widget.workspace,
                   theme: theme,
-                  topOffset: hasTopChrome ? 36 : 12,
+                  topOffset: topInset,
                 ),
               ),
               if (widget.workspace.shadersEmergencyStopped)
@@ -912,9 +945,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                 _AutomationCornerPill(
                   driver: widget.workspace.automationDriver,
                   theme: theme,
-                  topOffset: widget.workspace.showPerfHud
-                      ? (hasTopChrome ? 92.0 : 68.0)
-                      : (hasTopChrome ? 36.0 : 8.0),
+                  topOffset: _automationPillTop(hasTopChrome),
                   onTap: () => widget.workspace.openSettingsOverlay(
                     initialSection: .automation,
                   ),
@@ -930,23 +961,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                   onCaptureScreenshot: _captureFocusedPaneScreenshot,
                 ),
               ),
-              if (showLinuxChrome && !_windowMaximized && !_windowFullscreen)
-                IgnorePointer(
-                  child: DecoratedBox(
-                    key: const ValueKey('fterm-linux-window-border'),
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: Color(theme.foreground.argb)
-                            .withValues(alpha: _windowFocused ? 0.24 : 0.12),
-                      ),
-                    ),
-                  ),
-                ),
-              if (showLinuxChrome &&
-                  !_windowMaximized &&
-                  !_windowFullscreen &&
-                  !_linuxNativeResizeBorders)
-                LinuxWindowResizeBorders(onStartResize: _startWindowResize),
+              ..._buildWindowFrameDecorations(theme),
             ],
           ),
         ),
@@ -1547,7 +1562,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     List<LinuxWindowButton> buttons,
   ) => LinuxWindowControlButtons(
     buttons: buttons,
-    maximized: _windowMaximized,
+    maximized: _chrome.maximized,
     foreground: Color(theme.foreground.argb),
     closeHoverBackground: Color(theme.resolveAnsi256(1).argb),
     height: tabBarHeight,
@@ -1556,17 +1571,27 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     onClose: () => _invokeWindowMethod('closeWindow'),
   );
 
+  List<Widget> _buildLinuxTitlebarButtons(
+    tui.TerminalColorTheme theme,
+    List<LinuxWindowButton> buttons,
+  ) => [if (buttons.isNotEmpty) _buildLinuxWindowButtons(theme, buttons)];
+
   Widget _buildLinuxChromeDivider(Color border) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 4),
     child: SizedBox(width: 1, height: 14, child: ColoredBox(color: border)),
   );
 
-  Widget _buildLinuxTitlebarStrip(tui.TerminalColorTheme theme) {
+  Widget _buildIntegratedTitlebarStrip(
+    tui.TerminalColorTheme theme, {
+    required Key key,
+    required List<Widget> leading,
+    required List<Widget> trailing,
+  }) {
     final bg = _chromeBackground(theme);
     final fg = Color(theme.foreground.argb);
     final border = fg.withValues(alpha: 0.14);
     return Container(
-      key: const ValueKey('fterm-linux-titlebar-strip'),
+      key: key,
       height: tabBarHeight,
       decoration: BoxDecoration(
         color: bg,
@@ -1574,8 +1599,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ),
       child: Row(
         children: [
-          if (_linuxDecorationLayout.leading.isNotEmpty)
-            _buildLinuxWindowButtons(theme, _linuxDecorationLayout.leading),
+          ...leading,
           Expanded(
             child: _WindowDragStrip(
               key: const ValueKey('fterm-window-drag-strip'),
@@ -1584,12 +1608,87 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               windowChannel: _windowChannel,
             ),
           ),
-          if (_linuxDecorationLayout.trailing.isNotEmpty)
-            _buildLinuxWindowButtons(theme, _linuxDecorationLayout.trailing),
+          ...trailing,
         ],
       ),
     );
   }
+
+  List<Widget> _buildLeadingCaptionCluster(
+    tui.TerminalColorTheme theme,
+    Color border, {
+    required bool isMacOsDesktop,
+  }) => [
+    if (isMacOsDesktop)
+      const SizedBox(
+        key: ValueKey('fterm-macos-inset'),
+        width: macOsTrafficLightInset,
+      ),
+    if (_chrome.integratedChrome &&
+        _chrome.decorationLayout.leading.isNotEmpty) ...[
+      _buildLinuxWindowButtons(theme, _chrome.decorationLayout.leading),
+      _buildLinuxChromeDivider(border),
+    ],
+  ];
+
+  List<Widget> _buildTrailingCaptionCluster(
+    tui.TerminalColorTheme theme,
+    Color border,
+  ) => [
+    if (_chrome.integratedChrome &&
+        _chrome.decorationLayout.trailing.isNotEmpty) ...[
+      _buildLinuxChromeDivider(border),
+      _buildLinuxWindowButtons(theme, _chrome.decorationLayout.trailing),
+    ],
+  ];
+
+  Widget _buildTabStripRegion(
+    tui.TerminalColorTheme theme,
+    Map<String, FtermPaneController> panes,
+    Map<String, ShaderEditorPane> editorPanes, {
+    required bool isMacOsDesktop,
+  }) => LayoutBuilder(
+    builder: (_, constraints) {
+      final maxTabsWidth = math.max(0.0, constraints.maxWidth - 48.0);
+      return Row(
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxTabsWidth),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < widget.workspace.tabs.length; i++)
+                    _buildHorizontalTabChip(
+                      index: i,
+                      tab: widget.workspace.tabs[i],
+                      panes: panes,
+                      editorPanes: editorPanes,
+                      theme: theme,
+                    ),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: _TrailingTabDropTarget(
+              indicatorColor: Color(theme.cursorColor.argb),
+              indexOfTab: _tabIndexById,
+              tabCount: () => widget.workspace.tabs.length,
+              onReorder: widget.workspace.reorderTabs,
+              child: _WindowDragStrip(
+                key: const ValueKey('fterm-window-drag-strip'),
+                enableWindowDrag: isMacOsDesktop || _chrome.integratedChrome,
+                enableContextMenu: _chrome.integratedChrome,
+                windowChannel: _windowChannel,
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
 
   Widget _buildTopTabBar(tui.TerminalColorTheme theme) => ListenableBuilder(
     listenable: widget.workspace.chromeNotifier,
@@ -1613,83 +1712,24 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
             final compactWhatsNew = barConstraints.maxWidth < 420.0;
             return Row(
               children: [
-                if (isMacOsDesktop)
-                  const SizedBox(
-                    key: ValueKey('fterm-macos-inset'),
-                    width: macOsTrafficLightInset,
-                  ),
-                if (_linuxIntegratedChrome &&
-                    _linuxDecorationLayout.leading.isNotEmpty) ...[
-                  _buildLinuxWindowButtons(
-                    theme,
-                    _linuxDecorationLayout.leading,
-                  ),
-                  _buildLinuxChromeDivider(border),
-                ],
+                ..._buildLeadingCaptionCluster(
+                  theme,
+                  border,
+                  isMacOsDesktop: isMacOsDesktop,
+                ),
                 Expanded(
-                  child: LayoutBuilder(
-                    builder: (_, constraints) {
-                      final maxTabsWidth = math.max(
-                        0.0,
-                        constraints.maxWidth - 48.0,
-                      );
-                      return Row(
-                        children: [
-                          ConstrainedBox(
-                            constraints: BoxConstraints(maxWidth: maxTabsWidth),
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  for (
-                                    var i = 0;
-                                    i < widget.workspace.tabs.length;
-                                    i++
-                                  )
-                                    _buildHorizontalTabChip(
-                                      index: i,
-                                      tab: widget.workspace.tabs[i],
-                                      panes: panes,
-                                      editorPanes: editorPanes,
-                                      theme: theme,
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: _TrailingTabDropTarget(
-                              indicatorColor: Color(theme.cursorColor.argb),
-                              indexOfTab: _tabIndexById,
-                              tabCount: () => widget.workspace.tabs.length,
-                              onReorder: widget.workspace.reorderTabs,
-                              child: _WindowDragStrip(
-                                key: const ValueKey('fterm-window-drag-strip'),
-                                enableWindowDrag:
-                                    isMacOsDesktop || _linuxIntegratedChrome,
-                                enableContextMenu: _linuxIntegratedChrome,
-                                windowChannel: _windowChannel,
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
+                  child: _buildTabStripRegion(
+                    theme,
+                    panes,
+                    editorPanes,
+                    isMacOsDesktop: isMacOsDesktop,
                   ),
                 ),
                 ..._buildChromeActionControls(
                   theme,
                   compactWhatsNew: compactWhatsNew,
                 ),
-                if (_linuxIntegratedChrome &&
-                    _linuxDecorationLayout.trailing.isNotEmpty) ...[
-                  _buildLinuxChromeDivider(border),
-                  _buildLinuxWindowButtons(
-                    theme,
-                    _linuxDecorationLayout.trailing,
-                  ),
-                ],
+                ..._buildTrailingCaptionCluster(theme, border),
               ],
             );
           },
