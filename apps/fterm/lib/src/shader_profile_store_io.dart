@@ -127,15 +127,7 @@ final class IoShaderProfileStore implements ShaderProfileStore {
   String get shadersDirectoryPath => shadersDirectory.path;
 
   @override
-  Future<void> ensureDirectory() async {
-    if (_disposed) {
-      throw StateError('ShaderProfileStore has been disposed.');
-    }
-    await _ensureShadersDirectoryAsync();
-    if (_disposed) {
-      throw StateError('ShaderProfileStore has been disposed.');
-    }
-  }
+  Future<void> ensureDirectory() => _ensureShadersDirectoryAsync();
 
   @override
   Future<Uint8List> loadWallpaperBytes(String pathOrKey) async {
@@ -211,6 +203,7 @@ final class IoShaderProfileStore implements ShaderProfileStore {
 
   @override
   Future<void> saveShaderSource(String name, String glslSource) async {
+    _throwIfDisposed();
     validateShaderSource(glslSource, pathOrKey: name);
     final safeName = _validateChildFilename(name);
     if (!isSupportedShaderFilename(safeName)) {
@@ -222,17 +215,21 @@ final class IoShaderProfileStore implements ShaderProfileStore {
     await _ensureShadersDirectoryAsync();
     final targetPath = p.join(shadersDirectory.path, safeName);
     await _rejectSymlinkAsync(targetPath);
+    _throwIfDisposed();
     await File(targetPath).writeAsString(glslSource, flush: true);
   }
 
   @override
   Future<void> saveWallpaperBytes(String key, Uint8List bytes) async {
+    _throwIfDisposed();
     validateWallpaperBytes(bytes, pathOrKey: key);
     final trimmed = _normalizeNonEmptyPath(key);
     final String targetPath;
     if (p.isAbsolute(trimmed)) {
       await _rejectSymlinkAsync(p.dirname(trimmed));
+      _throwIfDisposed();
       await Directory(p.dirname(trimmed)).create(recursive: true);
+      _throwIfDisposed();
       targetPath = trimmed;
     } else {
       final safeName = _validateChildFilename(trimmed);
@@ -240,6 +237,7 @@ final class IoShaderProfileStore implements ShaderProfileStore {
       targetPath = p.join(shadersDirectory.path, safeName);
     }
     await _rejectSymlinkAsync(targetPath);
+    _throwIfDisposed();
     await File(targetPath).writeAsBytes(bytes, flush: true);
   }
 
@@ -326,14 +324,20 @@ final class IoShaderProfileStore implements ShaderProfileStore {
     return File(targetPath);
   }
 
+  void _throwIfDisposed() {
+    if (_disposed) {
+      throw StateError('ShaderProfileStore has been disposed.');
+    }
+  }
+
   Future<void> _ensureShadersDirectoryAsync() async {
-    if (_disposed) return;
+    _throwIfDisposed();
     final normalizedPath = p.normalize(shadersDirectory.path);
     final dirType = await FileSystemEntity.type(
       normalizedPath,
       followLinks: false,
     );
-    if (_disposed) return;
+    _throwIfDisposed();
     if (dirType == FileSystemEntityType.link) {
       throw ShaderAssetException(
         'Refusing to use symlinked shaders directory.',
@@ -342,6 +346,7 @@ final class IoShaderProfileStore implements ShaderProfileStore {
     }
     if (dirType == FileSystemEntityType.notFound) {
       await Directory(normalizedPath).create(recursive: true);
+      _throwIfDisposed();
     } else if (dirType != FileSystemEntityType.directory) {
       throw ShaderAssetException(
         'Shaders path exists and is not a directory.',
@@ -406,6 +411,7 @@ final class _DirectoryWatchSession {
           _controller.addError(error, stackTrace);
         }
       },
+      onDone: () => unawaited(close()),
     );
   }
 
@@ -465,12 +471,15 @@ final class _DirectoryWatchSession {
     _pendingPaths.clear();
     final sub = _subscription;
     _subscription = null;
-    if (sub != null) {
-      await sub.cancel();
-    }
-    onClosed();
-    if (!_controller.isClosed) {
-      await _controller.close();
+    try {
+      if (sub != null) {
+        await sub.cancel();
+      }
+    } finally {
+      onClosed();
+      if (!_controller.isClosed) {
+        await _controller.close();
+      }
     }
   }
 }

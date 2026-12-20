@@ -797,6 +797,13 @@ final class _SettingsFooterBar extends StatelessWidget {
         : effectiveFeedback != null
         ? palette.accent
         : palette.muted;
+    final feedbackText = Text(
+      effectiveFeedback ?? 'Changes save automatically',
+      key: const ValueKey('settings-status-feedback'),
+      overflow: .ellipsis,
+      maxLines: 1,
+      style: TextStyle(color: feedbackColor, fontSize: 10.5),
+    );
     return Padding(
       padding: const .symmetric(horizontal: 14, vertical: 8),
       child: Wrap(
@@ -807,13 +814,9 @@ final class _SettingsFooterBar extends StatelessWidget {
         children: [
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
-            child: Text(
-              effectiveFeedback ?? 'Changes save automatically',
-              key: const ValueKey('settings-status-feedback'),
-              overflow: .ellipsis,
-              maxLines: 1,
-              style: TextStyle(color: feedbackColor, fontSize: 10.5),
-            ),
+            child: effectiveFeedback != null
+                ? Tooltip(message: effectiveFeedback, child: feedbackText)
+                : feedbackText,
           ),
           Wrap(
             spacing: 8,

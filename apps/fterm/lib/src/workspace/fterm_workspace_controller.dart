@@ -9,7 +9,7 @@ import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart'
     show ChangeNotifier, VoidCallback, listEquals, mapEquals;
 import 'package:flutter/services.dart'
-    show Clipboard, ClipboardData, ServicesBinding;
+    show Clipboard, ClipboardData, PlatformException, ServicesBinding;
 import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart' as tui;
@@ -1095,9 +1095,13 @@ final class FtermWorkspaceController extends ChangeNotifier {
   void dismissFolderStatusNotice() {
     _folderNoticeTimer?.cancel();
     _folderNoticeTimer = null;
-    if (_folderStatusNotice == null && !_folderStatusNoticeIsError) return;
+    final previous = _folderStatusNotice;
+    if (previous == null && !_folderStatusNoticeIsError) return;
     _folderStatusNotice = null;
     _folderStatusNoticeIsError = false;
+    if (_statusBanner == previous) {
+      _statusBanner = null;
+    }
     _notifyChromeChanged();
   }
 
@@ -5727,10 +5731,18 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   Future<bool> _tryOpenDesktopDirectory(String dirPath) async {
     try {
       return await openDesktopDirectory(dirPath);
-    } on Object {
+    } on Exception {
       return false;
     }
   }
+
+  String _formatFolderErrorMessage(Object error) => switch (error) {
+    ShaderAssetException(:final message) when message.isNotEmpty => message,
+    FormatException(:final message) when message.isNotEmpty => message,
+    StateError(:final message) when message.isNotEmpty => message,
+    PlatformException(:final message?) when message.isNotEmpty => message,
+    _ => '$error',
+  };
 
   Future<bool> _runFolderStep(
     Future<void> Function() action,
@@ -5742,7 +5754,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     } on Object catch (error) {
       if (!_disposed) {
         _setFolderNotice(
-          'Failed to open $lowerLabel folder: $error',
+          'Failed to open $lowerLabel folder: ${_formatFolderErrorMessage(error)}',
           isError: true,
         );
       }
@@ -5760,7 +5772,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     } on Object catch (error) {
       if (!_disposed) {
         _setFolderNotice(
-          'Failed to copy ${label.toLowerCase()} folder path: $error',
+          'Failed to copy ${label.toLowerCase()} folder path: '
+          '${_formatFolderErrorMessage(error)}',
           isError: true,
         );
       }
@@ -5773,7 +5786,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _setFolderNotice(String message, {required bool isError}) {
     if (_disposed) return;
-    _statusBanner = message;
+    final previous = _folderStatusNotice;
+    if (isError) {
+      _statusBanner = message;
+    } else if (previous != null && _statusBanner == previous) {
+      _statusBanner = null;
+    }
     _folderStatusNotice = message;
     _folderStatusNoticeIsError = isError;
     _folderNoticeTimer?.cancel();
@@ -5782,6 +5800,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       if (_disposed || _folderStatusNotice != message) return;
       _folderStatusNotice = null;
       _folderStatusNoticeIsError = false;
+      if (_statusBanner == message) {
+        _statusBanner = null;
+      }
       _notifyChromeChanged();
     });
     _notifyChromeChanged();
@@ -5789,17 +5810,27 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _ensureShaderWatcherArmed() {
     if (_disposed || _shaderWatchSubscription != null) return;
-    _shaderWatchSubscription = _shaderProfileStore
-        .watchShaderDirectory()
-        .listen(
-          _onShaderDirectoryChanged,
-          onError: (Object _, StackTrace _) {
-            _shaderWatchSubscription = null;
-          },
-          onDone: () {
-            _shaderWatchSubscription = null;
-          },
-        );
+    StreamSubscription<ShaderDirectoryChange>? sub;
+    var ended = false;
+    sub = _shaderProfileStore.watchShaderDirectory().listen(
+      _onShaderDirectoryChanged,
+      onError: (Object _, StackTrace _) {
+        ended = true;
+        if (identical(_shaderWatchSubscription, sub)) {
+          _shaderWatchSubscription = null;
+        }
+      },
+      onDone: () {
+        ended = true;
+        if (identical(_shaderWatchSubscription, sub)) {
+          _shaderWatchSubscription = null;
+        }
+      },
+      cancelOnError: true,
+    );
+    if (!ended && !_disposed) {
+      _shaderWatchSubscription = sub;
+    }
   }
 
   void _initShaderSubsystem() {

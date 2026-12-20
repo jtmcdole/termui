@@ -1,4 +1,4 @@
-import 'dart:async' show FutureOr;
+import 'dart:async' show FutureOr, unawaited;
 import 'dart:io'
     show
         Directory,
@@ -8,7 +8,6 @@ import 'dart:io'
         IOException,
         Platform,
         Process,
-        ProcessResult,
         ProcessStartMode,
         exit,
         stderr;
@@ -239,6 +238,8 @@ bool get isPlatformFlutterTest =>
     Platform.environment.containsKey('FLUTTER_TEST');
 
 const Duration _macOsOpenDirectoryTimeout = Duration(seconds: 5);
+const Duration _linuxDbusReplyTimeout = Duration(seconds: 5);
+const Duration _linuxDbusProcessTimeout = Duration(seconds: 6);
 
 /// Opens [directoryPath] in the native desktop file manager:
 /// - Windows: detached `%SystemRoot%\explorer.exe` (falling back to
@@ -246,8 +247,8 @@ const Duration _macOsOpenDirectoryTimeout = Duration(seconds: 5);
 ///   backslash path.
 /// - macOS: `/usr/bin/open` (5-second timeout) verifying exit code `0`.
 /// - Linux: `org.freedesktop.FileManager1.ShowFolders` via `dbus-send`
-///   (2-second reply timeout), falling back to detached `xdg-open`, when
-///   `DISPLAY` or `WAYLAND_DISPLAY` is set.
+///   (5-second reply timeout, 6-second process timeout), falling back to
+///   detached `xdg-open`, when `DISPLAY` or `WAYLAND_DISPLAY` is set.
 ///
 /// Returns `false` under `FLUTTER_TEST`, when [directoryPath] is invalid or
 /// does not exist as a directory, or when launching fails.
@@ -257,9 +258,7 @@ Future<bool> openPlatformDirectory(
   @visibleForTesting Map<String, String>? environment,
   @visibleForTesting String? workingDirectory,
   @visibleForTesting FutureOr<bool> Function(String path)? directoryExists,
-  @visibleForTesting
-  Future<ProcessResult> Function(String executable, List<String> arguments)?
-  processRunner,
+  @visibleForTesting ProcessRunner? processRunner,
   @visibleForTesting
   Future<Object> Function(
     String executable,
@@ -268,6 +267,7 @@ Future<bool> openPlatformDirectory(
   })?
   processStarter,
   @visibleForTesting Duration? macOsTimeout,
+  @visibleForTesting Duration? linuxDbusTimeout,
 }) async {
   final os = (operatingSystem ?? Platform.operatingSystem).trim().toLowerCase();
   final env = environment ?? Platform.environment;
@@ -289,27 +289,58 @@ Future<bool> openPlatformDirectory(
     environment: env,
     workingDirectory: workingDirectory,
   );
-  if (resolved == null) return false;
+  if (resolved == null || resolved.contains('\x00')) return false;
 
   final exists = directoryExists ?? (path) => Directory(path).exists();
   try {
     if (!await exists(resolved)) return false;
-  } on Object {
+  } on Exception {
     return false;
   }
 
-  final runner = processRunner ?? Process.run;
   final starter = processStarter ?? Process.start;
   return switch (os) {
     'windows' => _openDirectoryOnWindows(resolved, env, starter),
     'macos' => _openDirectoryOnMacOs(
       resolved,
-      runner,
+      processRunner,
       timeout: macOsTimeout ?? _macOsOpenDirectoryTimeout,
     ),
-    'linux' => _openDirectoryOnLinux(resolved, env, runner, starter),
+    'linux' => _openDirectoryOnLinux(
+      resolved,
+      env,
+      processRunner,
+      starter,
+      dbusTimeout: linuxDbusTimeout ?? _linuxDbusProcessTimeout,
+    ),
     _ => false,
   };
+}
+
+/// Spawns [executable] with [arguments] and returns `true` iff it exits with
+/// code `0` within [timeout], killing the child process on timeout.
+@visibleForTesting
+Future<bool> runBoundedProcessExitZero(
+  String executable,
+  List<String> arguments, {
+  required Duration timeout,
+  @visibleForTesting
+  Future<Process> Function(String executable, List<String> arguments)?
+  processStart,
+}) async {
+  final start = processStart ?? Process.start;
+  Process? process;
+  try {
+    process = await start(executable, arguments);
+    unawaited(process.stdin.close().catchError((Object _) {}));
+    unawaited(process.stdout.drain<void>().catchError((Object _) {}));
+    unawaited(process.stderr.drain<void>().catchError((Object _) {}));
+    final exitCode = await process.exitCode.timeout(timeout);
+    return exitCode == 0;
+  } on Exception {
+    process?.kill();
+    return false;
+  }
 }
 
 bool _isDirectoryOpenBlockedByTestEnv({
@@ -367,11 +398,16 @@ String? _canonicalizeWindowsDirectoryPath(
   return p.windows.normalize(p.windows.join(cwd, normalizedInput));
 }
 
-String _expandPosixHomePath(String path, Map<String, String> environment) {
+String? _expandPosixHomePath(String path, Map<String, String> environment) {
   if (path != '~' && !path.startsWith('~/')) return path;
   final home = environment['HOME']?.trim();
-  if (home == null || home.isEmpty) return path;
-  return path == '~' ? home : p.posix.join(home, path.substring(2));
+  if (home == null ||
+      home.isEmpty ||
+      home.contains('\x00') ||
+      !p.posix.isAbsolute(home)) {
+    return null;
+  }
+  return path == '~' ? home : '$home/${path.substring(2)}';
 }
 
 String? _canonicalizePosixDirectoryPath(
@@ -380,7 +416,7 @@ String? _canonicalizePosixDirectoryPath(
   String? workingDirectory,
 }) {
   final expanded = _expandPosixHomePath(trimmed, environment);
-  if (p.posix.normalize(expanded) == '.') return null;
+  if (expanded == null || p.posix.normalize(expanded) == '.') return null;
   if (p.posix.isAbsolute(expanded)) {
     return p.posix.normalize(expanded);
   }
@@ -412,14 +448,30 @@ String? _lookupEnvCaseInsensitive(
   return null;
 }
 
+String? _normalizeWindowsLocalDriveRoot(String? rawRoot) {
+  if (rawRoot == null || rawRoot.contains('\x00')) return null;
+  final normalized = p.windows.normalize(rawRoot.replaceAll('/', r'\'));
+  if (normalized.length < 3 ||
+      normalized.codeUnitAt(1) != 0x3A ||
+      normalized.codeUnitAt(2) != 0x5C) {
+    return null;
+  }
+  final drive = normalized.codeUnitAt(0);
+  final isLetter =
+      (drive >= 0x41 && drive <= 0x5A) || (drive >= 0x61 && drive <= 0x7A);
+  return isLetter ? normalized : null;
+}
+
 String _resolveWindowsExplorerExecutable(Map<String, String> environment) {
   final root =
-      _lookupEnvCaseInsensitive(environment, 'SYSTEMROOT') ??
-      _lookupEnvCaseInsensitive(environment, 'WINDIR');
+      _normalizeWindowsLocalDriveRoot(
+        _lookupEnvCaseInsensitive(environment, 'SYSTEMROOT'),
+      ) ??
+      _normalizeWindowsLocalDriveRoot(
+        _lookupEnvCaseInsensitive(environment, 'WINDIR'),
+      );
   if (root == null) return 'explorer.exe';
-  return p.windows.normalize(
-    p.windows.join(root.replaceAll('/', r'\'), 'explorer.exe'),
-  );
+  return p.windows.normalize(p.windows.join(root, 'explorer.exe'));
 }
 
 Future<bool> _openDirectoryOnWindows(
@@ -432,49 +484,67 @@ Future<bool> _openDirectoryOnWindows(
   })
   starter,
 ) async {
+  // Dart's Process.start leaves space-free Windows arguments unquoted, so
+  // explorer.exe splits unquoted commas (silently opening Quick Access or
+  // parsing switches). Fail closed so callers copy the exact path instead.
+  if (directoryPath.contains(',') && !directoryPath.contains(' ')) {
+    return false;
+  }
   final executable = _resolveWindowsExplorerExecutable(environment);
   try {
     await starter(executable, <String>[directoryPath], mode: .detached);
     return true;
-  } on Object {
+  } on Exception {
     if (executable == 'explorer.exe') return false;
   }
   try {
     await starter('explorer.exe', <String>[directoryPath], mode: .detached);
     return true;
-  } on Object {
+  } on Exception {
+    return false;
+  }
+}
+
+Future<bool> _runProcessWithTimeout(
+  String executable,
+  List<String> arguments, {
+  required Duration timeout,
+  required ProcessRunner? processRunner,
+}) async {
+  if (processRunner == null) {
+    return runBoundedProcessExitZero(executable, arguments, timeout: timeout);
+  }
+  try {
+    final result = await processRunner(executable, arguments).timeout(timeout);
+    return result.exitCode == 0;
+  } on Exception {
     return false;
   }
 }
 
 Future<bool> _openDirectoryOnMacOs(
   String directoryPath,
-  Future<ProcessResult> Function(String executable, List<String> arguments)
-  runner, {
+  ProcessRunner? processRunner, {
   required Duration timeout,
-}) async {
-  try {
-    final result = await runner('/usr/bin/open', <String>[
-      directoryPath,
-    ]).timeout(timeout);
-    return result.exitCode == 0;
-  } on Object {
-    return false;
-  }
-}
+}) => _runProcessWithTimeout(
+  '/usr/bin/open',
+  <String>[directoryPath],
+  timeout: timeout,
+  processRunner: processRunner,
+);
 
 Future<bool> _openDirectoryOnLinux(
   String directoryPath,
   Map<String, String> environment,
-  Future<ProcessResult> Function(String executable, List<String> arguments)
-  runner,
+  ProcessRunner? processRunner,
   Future<Object> Function(
     String executable,
     List<String> arguments, {
     ProcessStartMode mode,
   })
-  starter,
-) async {
+  starter, {
+  required Duration dbusTimeout,
+}) async {
   final hasDisplay =
       (environment['DISPLAY']?.trim().isNotEmpty ?? false) ||
       (environment['WAYLAND_DISPLAY']?.trim().isNotEmpty ?? false);
@@ -483,26 +553,28 @@ Future<bool> _openDirectoryOnLinux(
     ',',
     '%2C',
   );
-  try {
-    final dbusResult = await runner('dbus-send', <String>[
+  if (await _runProcessWithTimeout(
+    'dbus-send',
+    <String>[
       '--session',
       '--print-reply',
-      '--reply-timeout=2000',
+      '--reply-timeout=${_linuxDbusReplyTimeout.inMilliseconds}',
       '--dest=org.freedesktop.FileManager1',
       '--type=method_call',
       '/org/freedesktop/FileManager1',
       'org.freedesktop.FileManager1.ShowFolders',
       'array:string:$dirUri',
       'string:',
-    ]);
-    if (dbusResult.exitCode == 0) return true;
-  } on Object {
-    // Fall through to detached xdg-open.
+    ],
+    timeout: dbusTimeout,
+    processRunner: processRunner,
+  )) {
+    return true;
   }
   try {
     await starter('xdg-open', <String>[directoryPath], mode: .detached);
     return true;
-  } on Object {
+  } on Exception {
     return false;
   }
 }
