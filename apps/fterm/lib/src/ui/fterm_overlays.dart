@@ -20,6 +20,7 @@ import 'fterm_feedback_overlay.dart';
 import 'fterm_thanks_overlay.dart';
 import 'palette/fterm_command_palette_overlay.dart';
 import 'settings/fterm_settings_overlay.dart';
+import 'settings/settings_primitives.dart';
 import 'whats_new_catalog.dart';
 
 /// Async file picker callback returning a selected PEM/CRT/CER CA bundle path
@@ -408,6 +409,7 @@ Widget buildFtermOverlayHeader({
   required String title,
   required FtermOverlayPalette palette,
   required VoidCallback? onClose,
+  Key? closeButtonKey,
 }) {
   return Row(
     children: [
@@ -421,12 +423,15 @@ Widget buildFtermOverlayHeader({
           ),
         ),
       ),
-      IconButton(
+      BlenderIconButton(
+        buttonKey: closeButtonKey,
         onPressed: onClose,
-        icon: Icon(Icons.close, size: 16, color: palette.muted),
+        icon: Icons.close,
+        iconSize: 16,
+        iconColor: palette.muted,
+        variant: .ghost,
+        palette: palette,
         tooltip: 'Close (Esc)',
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints.tightFor(width: 26, height: 26),
       ),
     ],
   );

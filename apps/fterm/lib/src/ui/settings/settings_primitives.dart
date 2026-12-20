@@ -695,8 +695,9 @@ _resolveBlenderButtonStyle(
   BlenderButtonVariant variant,
   FtermOverlayPalette palette, {
   required bool enabled,
+  Color? foreground,
 }) {
-  final (bg, fg, borderColor, weight) = switch (variant) {
+  final (bg, variantFg, borderColor, weight) = switch (variant) {
     .primary => (
       palette.accent,
       settingsContrastingOnColor(palette.accent),
@@ -722,6 +723,7 @@ _resolveBlenderButtonStyle(
       FontWeight.w500,
     ),
   };
+  final fg = foreground ?? variantFg;
   final effectiveBg = enabled || bg.a == 0
       ? bg
       : bg.withValues(alpha: bg.a * 0.45);
@@ -869,12 +871,17 @@ final class BlenderIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
-    final (effectiveBg, defaultFg, effectiveBorder, _) =
-        _resolveBlenderButtonStyle(variant, palette, enabled: enabled);
-    final effectiveFg = switch (iconColor) {
-      final color? => enabled ? color : color.withValues(alpha: color.a * 0.42),
-      null => defaultFg,
-    };
+    final (
+      effectiveBg,
+      effectiveFg,
+      effectiveBorder,
+      _,
+    ) = _resolveBlenderButtonStyle(
+      variant,
+      palette,
+      enabled: enabled,
+      foreground: iconColor,
+    );
 
     Widget button = Semantics(
       button: true,
