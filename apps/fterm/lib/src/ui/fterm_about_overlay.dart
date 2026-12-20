@@ -10,6 +10,7 @@ import '../file_drop_bridge.dart';
 import '../font_loader.dart';
 import '../workspace/fterm_workspace_controller.dart';
 import 'fterm_overlays.dart';
+import 'settings/settings_primitives.dart' show BlenderIconButton;
 
 /// Full-bleed Blender/GIMP-style splash hero painting `web/favicon.svg`'s
 /// vector gradients, ambient radial glows, centered `f>` emblem, and baked-in
@@ -27,11 +28,15 @@ final class FtermVersionedLogo extends StatelessWidget {
   /// Callback closing the About overlay when the floating close button is tapped.
   final VoidCallback? onClose;
 
+  /// Active overlay palette for the floating close button.
+  final FtermOverlayPalette palette;
+
   /// Creates the full-bleed version-stamped `fterm` splash hero widget.
   const FtermVersionedLogo({
     super.key,
     required this.scene,
     required this.version,
+    required this.palette,
     this.height = 298.0,
     this.onClose,
   });
@@ -97,20 +102,16 @@ final class FtermVersionedLogo extends StatelessWidget {
               Positioned(
                 top: 8,
                 right: 8,
-                child: IconButton(
-                  key: const ValueKey('about-close-button'),
+                child: BlenderIconButton(
+                  buttonKey: const ValueKey('about-close-button'),
                   onPressed: closeCallback,
-                  icon: const Icon(
-                    Icons.close,
-                    size: 16,
-                    color: Color(0xFFB8C4D4),
-                  ),
+                  icon: Icons.close,
+                  iconSize: 16,
+                  iconColor: const Color(0xFFB8C4D4),
+                  variant: .ghost,
+                  size: 28,
                   tooltip: 'Close (Esc)',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints.tightFor(
-                    width: 28,
-                    height: 28,
-                  ),
+                  palette: palette,
                 ),
               ),
           ],
@@ -310,6 +311,7 @@ final class FtermAboutOverlay extends StatelessWidget {
                 scene: vm.logoScene,
                 version: meta.version,
                 onClose: workspace.dismissOverlay,
+                palette: palette,
               ),
               Divider(height: 1, color: palette.border),
               Padding(
@@ -645,17 +647,17 @@ final class _FtermLicensesOverlayState extends State<FtermLicensesOverlay> {
             children: [
               Row(
                 children: [
-                  IconButton(
-                    key: const ValueKey('licenses-back-button'),
+                  BlenderIconButton(
+                    buttonKey: const ValueKey('licenses-back-button'),
                     onPressed: () =>
                         widget.workspace.setOverlay(FtermOverlay.about),
-                    icon: Icon(Icons.arrow_back, size: 16, color: p.foreground),
+                    icon: Icons.arrow_back,
+                    iconSize: 16,
+                    iconColor: p.foreground,
+                    variant: .ghost,
+                    size: 26,
                     tooltip: 'Back to About (Esc)',
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 26,
-                      height: 26,
-                    ),
+                    palette: p,
                   ),
                   const SizedBox(width: 6),
                   Expanded(
@@ -670,17 +672,17 @@ final class _FtermLicensesOverlayState extends State<FtermLicensesOverlay> {
                       ),
                     ),
                   ),
-                  IconButton(
-                    key: const ValueKey('licenses-close-all'),
+                  BlenderIconButton(
+                    buttonKey: const ValueKey('licenses-close-all'),
                     onPressed: () =>
                         widget.workspace.setOverlay(FtermOverlay.none),
-                    icon: Icon(Icons.close, size: 16, color: p.muted),
+                    icon: Icons.close,
+                    iconSize: 16,
+                    iconColor: p.muted,
+                    variant: .ghost,
+                    size: 26,
                     tooltip: 'Close',
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints.tightFor(
-                      width: 26,
-                      height: 26,
-                    ),
+                    palette: p,
                   ),
                 ],
               ),

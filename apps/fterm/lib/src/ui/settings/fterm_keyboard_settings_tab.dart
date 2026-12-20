@@ -546,13 +546,12 @@ final class _ActivePassthroughChords extends StatelessWidget {
           runSpacing: 6,
           children: [
             for (final chord in chords)
-              InputChip(
+              BlenderRemovableChip(
                 key: ValueKey(
                   'settings-passthrough-chip-${chord.toCanonicalString()}',
                 ),
-                label: Text(chord.toDisplayString(platform: platform)),
-                deleteIcon: const Icon(Icons.close, size: 14),
-                visualDensity: .compact,
+                label: chord.toDisplayString(platform: platform),
+                palette: palette,
                 onDeleted: () => onRemoveChord(chord),
               ),
           ],
@@ -714,13 +713,13 @@ final class _PassthroughPresetsRow extends StatelessWidget {
           runSpacing: 6,
           children: [
             for (final preset in available)
-              ActionChip(
-                key: ValueKey(
+              BlenderButton(
+                buttonKey: ValueKey(
                   'settings-passthrough-preset-${preset.toCanonicalString()}',
                 ),
-                avatar: const Icon(Icons.add, size: 14),
-                label: Text(preset.toDisplayString(platform: platform)),
-                visualDensity: .compact,
+                label: preset.toDisplayString(platform: platform),
+                icon: Icons.add,
+                palette: palette,
                 onPressed: () => onAddPreset(preset),
               ),
           ],

@@ -329,6 +329,9 @@ final class BlenderSegmentedOption<T> {
   /// Display label rendered inside the segment.
   final String label;
 
+  /// Optional leading icon rendered at 13px before [label].
+  final IconData? icon;
+
   /// Optional key attached to this segment's interactive widget.
   final Key? key;
 
@@ -336,6 +339,7 @@ final class BlenderSegmentedOption<T> {
   const BlenderSegmentedOption({
     required this.value,
     required this.label,
+    this.icon,
     this.key,
   });
 }
@@ -371,27 +375,30 @@ final class BlenderSegmentedControl<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final selectedFg = settingsContrastingOnColor(palette.accent);
-    final segments = <Widget>[
-      for (var i = 0; i < options.length; i++) ...[
-        if (i > 0) Container(width: 1, height: 26, color: palette.border),
-        _SegmentedOptionTile<T>(
-          option: options[i],
-          isSelected: options[i].value == value,
-          selectedFg: selectedFg,
-          palette: palette,
-          expand: expand,
-          onTap: onChanged == null ? null : () => onChanged!(options[i].value),
-        ),
-      ],
-    ];
-
     return Container(
       decoration: BoxDecoration(
         borderRadius: .circular(5),
         border: .all(color: palette.border),
       ),
       clipBehavior: .antiAlias,
-      child: Row(mainAxisSize: expand ? .max : .min, children: segments),
+      child: Row(
+        mainAxisSize: expand ? .max : .min,
+        children: [
+          for (var i = 0; i < options.length; i++) ...[
+            if (i > 0) Container(width: 1, height: 26, color: palette.border),
+            _SegmentedOptionTile<T>(
+              option: options[i],
+              isSelected: options[i].value == value,
+              selectedFg: selectedFg,
+              palette: palette,
+              expand: expand,
+              onTap: onChanged == null
+                  ? null
+                  : () => onChanged!(options[i].value),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -415,6 +422,19 @@ final class _SegmentedOptionTile<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fg = isSelected
+        ? selectedFg
+        : palette.foreground.withValues(alpha: 0.85);
+    final labelText = Text(
+      option.label,
+      maxLines: 1,
+      overflow: .ellipsis,
+      style: TextStyle(
+        color: fg,
+        fontSize: 11,
+        fontWeight: isSelected ? .w600 : .w400,
+      ),
+    );
     final tile = Semantics(
       button: true,
       selected: isSelected,
@@ -427,23 +447,22 @@ final class _SegmentedOptionTile<T> extends StatelessWidget {
             height: 26,
             padding: const .symmetric(horizontal: 10),
             alignment: .center,
-            child: Text(
-              option.label,
-              maxLines: 1,
-              overflow: .ellipsis,
-              style: TextStyle(
-                color: isSelected
-                    ? selectedFg
-                    : palette.foreground.withValues(alpha: 0.85),
-                fontSize: 11,
-                fontWeight: isSelected ? .w600 : .w400,
+            child: switch (option.icon) {
+              final iconData? => Row(
+                mainAxisSize: .min,
+                children: [
+                  Icon(iconData, size: 13, color: fg),
+                  const SizedBox(width: 5),
+                  Flexible(child: labelText),
+                ],
               ),
-            ),
+              null => labelText,
+            },
           ),
         ),
       ),
     );
-    return expand ? Expanded(child: tile) : tile;
+    return expand ? Expanded(child: tile) : Flexible(fit: .loose, child: tile);
   }
 }
 
@@ -690,6 +709,17 @@ enum BlenderButtonVariant {
   ghost,
 }
 
+(Color bg, Color fg, Color border) _dimBlenderColors(
+  Color bg,
+  Color fg,
+  Color border, {
+  required bool enabled,
+}) => (
+  enabled || bg.a == 0 ? bg : bg.withValues(alpha: bg.a * 0.45),
+  enabled ? fg : fg.withValues(alpha: fg.a * 0.42),
+  enabled || border.a == 0 ? border : border.withValues(alpha: border.a * 0.45),
+);
+
 (Color bg, Color fg, Color borderColor, FontWeight weight)
 _resolveBlenderButtonStyle(
   BlenderButtonVariant variant,
@@ -723,14 +753,12 @@ _resolveBlenderButtonStyle(
       FontWeight.w500,
     ),
   };
-  final fg = foreground ?? variantFg;
-  final effectiveBg = enabled || bg.a == 0
-      ? bg
-      : bg.withValues(alpha: bg.a * 0.45);
-  final effectiveFg = enabled ? fg : fg.withValues(alpha: fg.a * 0.42);
-  final effectiveBorder = enabled || borderColor.a == 0
-      ? borderColor
-      : borderColor.withValues(alpha: borderColor.a * 0.45);
+  final (effectiveBg, effectiveFg, effectiveBorder) = _dimBlenderColors(
+    bg,
+    foreground ?? variantFg,
+    borderColor,
+    enabled: enabled,
+  );
   return (effectiveBg, effectiveFg, effectiveBorder, weight);
 }
 
@@ -930,6 +958,159 @@ final class BlenderIconButton extends StatelessWidget {
       );
     }
     return button;
+  }
+}
+
+/// Compact rectangular-rounded Blender-style toggle filter chip matching
+/// [BlenderButton] (`borderRadius: 5`, crisp 1px border, accent-filled active
+/// state with leading checkmark).
+final class BlenderFilterChip extends StatelessWidget {
+  /// Content displayed inside the chip (typically a [Text] or compact [Row]).
+  final Widget label;
+
+  /// Whether this filter chip is currently active.
+  final bool selected;
+
+  /// Active overlay palette.
+  final FtermOverlayPalette palette;
+
+  /// Tap callback invoked to toggle selection (`null` disables the chip).
+  final VoidCallback? onToggle;
+
+  /// Creates a compact Blender-style toggle filter chip.
+  const BlenderFilterChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.palette,
+    required this.onToggle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onToggle != null;
+    final (effectiveBg, effectiveFg, effectiveBorder) = _dimBlenderColors(
+      selected ? palette.accent : palette.surfaceAlt,
+      selected
+          ? settingsContrastingOnColor(palette.accent)
+          : palette.foreground.withValues(alpha: 0.92),
+      selected ? palette.accent : palette.border,
+      enabled: enabled,
+    );
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      enabled: enabled,
+      child: Material(
+        color: effectiveBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: .circular(5),
+          side: BorderSide(color: effectiveBorder, width: 1.0),
+        ),
+        clipBehavior: .antiAlias,
+        child: InkWell(
+          onTap: onToggle,
+          child: Padding(
+            padding: const .symmetric(horizontal: 8, vertical: 5),
+            child: DefaultTextStyle.merge(
+              style: TextStyle(
+                color: effectiveFg,
+                fontSize: 11,
+                fontWeight: selected ? .w600 : .w400,
+                height: 1.2,
+              ),
+              child: IconTheme.merge(
+                data: IconThemeData(color: effectiveFg),
+                child: Row(
+                  mainAxisSize: .min,
+                  children: [
+                    if (selected) ...[
+                      Icon(Icons.check, size: 13, color: effectiveFg),
+                      const SizedBox(width: 5),
+                    ],
+                    Flexible(child: label),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact rectangular-rounded Blender-style removable tag chip matching
+/// [BlenderButton] (`borderRadius: 5`, crisp 1px border, inline remove action).
+final class BlenderRemovableChip extends StatelessWidget {
+  /// Tag label text.
+  final String label;
+
+  /// Active overlay palette.
+  final FtermOverlayPalette palette;
+
+  /// Callback invoked when the remove (`×`) icon is tapped.
+  final VoidCallback onDeleted;
+
+  /// Creates a compact Blender-style removable tag chip.
+  const BlenderRemovableChip({
+    super.key,
+    required this.label,
+    required this.palette,
+    required this.onDeleted,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: palette.surfaceAlt,
+      shape: RoundedRectangleBorder(
+        borderRadius: .circular(5),
+        side: BorderSide(color: palette.border, width: 1.0),
+      ),
+      clipBehavior: .antiAlias,
+      child: Padding(
+        padding: const .fromLTRB(8, 2, 2, 2),
+        child: Row(
+          mainAxisSize: .min,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: .ellipsis,
+                style: TextStyle(
+                  color: palette.foreground.withValues(alpha: 0.92),
+                  fontSize: 11,
+                  fontWeight: .w500,
+                  height: 1.2,
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            Tooltip(
+              message: 'Remove $label',
+              excludeFromSemantics: true,
+              child: Semantics(
+                button: true,
+                label: 'Remove $label',
+                child: SizedBox.square(
+                  dimension: 24,
+                  child: InkWell(
+                    borderRadius: .circular(3),
+                    onTap: onDeleted,
+                    child: Center(
+                      child: Icon(Icons.close, size: 13, color: palette.muted),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

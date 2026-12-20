@@ -858,13 +858,22 @@ final class _ShaderChainSelector extends StatelessWidget {
     return [...options, ...customMatching, ...customOther];
   }
 
-  Widget _buildChipLabel(String id, String label, bool isCustom) {
+  Widget _buildChipLabel(
+    String id,
+    String label,
+    bool isCustom, {
+    required bool selected,
+  }) {
     final samples = samplesChannel0For(id);
     final stageHint = isCustom ? stageHintFor(id) : null;
     if (samples == null && stageHint == null) {
       return Text(label);
     }
     final isStageMatch = _isRecommendedForStage(stageHint);
+    final onAccent = settingsContrastingOnColor(palette.accent);
+    final hintColor = selected
+        ? onAccent
+        : (isStageMatch ? palette.accent : palette.muted);
     return Row(
       mainAxisSize: .min,
       children: [
@@ -872,7 +881,9 @@ final class _ShaderChainSelector extends StatelessWidget {
           Icon(
             samples ? Icons.input : Icons.bolt,
             size: 12,
-            color: samples ? palette.accent : palette.warning,
+            color: selected
+                ? onAccent
+                : (samples ? palette.accent : palette.warning),
           ),
           const SizedBox(width: 4),
         ],
@@ -883,19 +894,14 @@ final class _ShaderChainSelector extends StatelessWidget {
             key: ValueKey('$keyPrefix-stage-hint-$id'),
             padding: const .symmetric(horizontal: 4, vertical: 0.5),
             decoration: BoxDecoration(
-              color: (isStageMatch ? palette.accent : palette.muted).withValues(
-                alpha: 0.14,
-              ),
+              color: hintColor.withValues(alpha: 0.14),
               borderRadius: .circular(3),
-              border: .all(
-                color: (isStageMatch ? palette.accent : palette.muted)
-                    .withValues(alpha: 0.45),
-              ),
+              border: .all(color: hintColor.withValues(alpha: 0.45)),
             ),
             child: Text(
               stageHint.shortLabel,
               style: TextStyle(
-                color: isStageMatch ? palette.accent : palette.muted,
+                color: hintColor,
                 fontSize: 9,
                 fontWeight: .w600,
               ),
@@ -910,18 +916,19 @@ final class _ShaderChainSelector extends StatelessWidget {
     final preset = isCustom
         ? TerminalShaderPreset.none
         : TerminalShaderPreset.fromWireName(id);
+    final selected = activeChain.contains(id);
     return Row(
       mainAxisSize: .min,
       children: [
         Flexible(
           child: Tooltip(
             message: _chipTooltip(id),
-            child: FilterChip(
+            child: BlenderFilterChip(
               key: ValueKey('$keyPrefix-$id'),
-              label: _buildChipLabel(id, label, isCustom),
-              selected: activeChain.contains(id),
-              visualDensity: .compact,
-              onSelected: (_) => onToggle(id),
+              label: _buildChipLabel(id, label, isCustom, selected: selected),
+              selected: selected,
+              palette: palette,
+              onToggle: () => onToggle(id),
             ),
           ),
         ),

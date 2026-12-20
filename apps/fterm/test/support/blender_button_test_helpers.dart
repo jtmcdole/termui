@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Asserts that no legacy Material button widgets exist under [scope].
-void expectNoMaterialButtons(Finder scope, {String? context}) {
+/// Asserts that no legacy Material button or chip widgets exist under [scope].
+void expectNoMaterialControls(Finder scope, {String? context}) {
   final prefix = context == null ? '' : '$context ';
   for (final (type, label) in const [
     (FilledButton, 'FilledButton'),
@@ -10,6 +10,12 @@ void expectNoMaterialButtons(Finder scope, {String? context}) {
     (TextButton, 'TextButton'),
     (ElevatedButton, 'ElevatedButton'),
     (IconButton, 'IconButton'),
+    (ChoiceChip, 'ChoiceChip'),
+    (FilterChip, 'FilterChip'),
+    (ActionChip, 'ActionChip'),
+    (InputChip, 'InputChip'),
+    (Chip, 'Chip'),
+    (RawChip, 'RawChip'),
   ]) {
     expect(
       find.descendant(of: scope, matching: find.byType(type)),
@@ -17,4 +23,12 @@ void expectNoMaterialButtons(Finder scope, {String? context}) {
       reason: '${prefix}must not render $label',
     );
   }
+  expect(
+    find.descendant(
+      of: scope,
+      matching: find.byWidgetPredicate((w) => w is SegmentedButton),
+    ),
+    findsNothing,
+    reason: '${prefix}must not render SegmentedButton',
+  );
 }

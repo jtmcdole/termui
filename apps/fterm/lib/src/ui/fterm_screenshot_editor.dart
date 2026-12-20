@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import '../feedback/screenshot_annotations.dart';
 import '../font_loader.dart';
 import 'fterm_overlays.dart';
+import 'settings/settings_primitives.dart'
+    show BlenderButton, BlenderSegmentedControl, BlenderSegmentedOption;
 
 /// Commit action chosen when closing [FtermScreenshotEditorDialog].
 enum ScreenshotEditorAction {
@@ -290,6 +292,7 @@ final class _FtermScreenshotEditorDialogState
                   ),
                   const SizedBox(height: 10),
                   _ScreenshotEditorToolbar(
+                    palette: p,
                     activeTool: _tool,
                     canUndo: _annotations.isNotEmpty,
                     canRedo: _redoStack.isNotEmpty,
@@ -368,6 +371,7 @@ final class _FtermScreenshotEditorDialogState
 }
 
 final class _ScreenshotEditorToolbar extends StatelessWidget {
+  final FtermOverlayPalette palette;
   final ScreenshotAnnotationTool activeTool;
   final bool canUndo;
   final bool canRedo;
@@ -377,6 +381,7 @@ final class _ScreenshotEditorToolbar extends StatelessWidget {
   final VoidCallback onClear;
 
   const _ScreenshotEditorToolbar({
+    required this.palette,
     required this.activeTool,
     required this.canUndo,
     required this.canRedo,
@@ -393,38 +398,47 @@ final class _ScreenshotEditorToolbar extends StatelessWidget {
       runSpacing: 8,
       crossAxisAlignment: .center,
       children: [
-        ChoiceChip(
-          key: const ValueKey('screenshot-tool-redact'),
-          avatar: const Icon(Icons.visibility_off_outlined, size: 14),
-          label: const Text('Black Out (B)'),
-          selected: activeTool == .redact,
-          onSelected: (_) => onSelectTool(.redact),
-        ),
-        ChoiceChip(
-          key: const ValueKey('screenshot-tool-highlight'),
-          avatar: const Icon(Icons.highlight_alt, size: 14),
-          label: const Text('Highlight (H)'),
-          selected: activeTool == .highlight,
-          onSelected: (_) => onSelectTool(.highlight),
+        BlenderSegmentedControl<ScreenshotAnnotationTool>(
+          palette: palette,
+          value: activeTool,
+          onChanged: onSelectTool,
+          expand: false,
+          options: const [
+            BlenderSegmentedOption(
+              value: .redact,
+              label: 'Black Out (B)',
+              icon: Icons.visibility_off_outlined,
+              key: ValueKey('screenshot-tool-redact'),
+            ),
+            BlenderSegmentedOption(
+              value: .highlight,
+              label: 'Highlight (H)',
+              icon: Icons.highlight_alt,
+              key: ValueKey('screenshot-tool-highlight'),
+            ),
+          ],
         ),
         const SizedBox(width: 8),
-        OutlinedButton.icon(
-          key: const ValueKey('screenshot-editor-undo'),
+        BlenderButton(
+          buttonKey: const ValueKey('screenshot-editor-undo'),
+          label: 'Undo',
+          icon: Icons.undo,
+          palette: palette,
           onPressed: canUndo ? onUndo : null,
-          icon: const Icon(Icons.undo, size: 14),
-          label: const Text('Undo'),
         ),
-        OutlinedButton.icon(
-          key: const ValueKey('screenshot-editor-redo'),
+        BlenderButton(
+          buttonKey: const ValueKey('screenshot-editor-redo'),
+          label: 'Redo',
+          icon: Icons.redo,
+          palette: palette,
           onPressed: canRedo ? onRedo : null,
-          icon: const Icon(Icons.redo, size: 14),
-          label: const Text('Redo'),
         ),
-        OutlinedButton.icon(
-          key: const ValueKey('screenshot-editor-clear'),
+        BlenderButton(
+          buttonKey: const ValueKey('screenshot-editor-clear'),
+          label: 'Clear',
+          icon: Icons.layers_clear_outlined,
+          palette: palette,
           onPressed: canUndo ? onClear : null,
-          icon: const Icon(Icons.layers_clear_outlined, size: 14),
-          label: const Text('Clear'),
         ),
       ],
     );
@@ -465,22 +479,27 @@ final class _ScreenshotEditorFooter extends StatelessWidget {
           spacing: 8,
           runSpacing: 8,
           children: [
-            TextButton(
-              key: const ValueKey('screenshot-editor-cancel'),
+            BlenderButton(
+              buttonKey: const ValueKey('screenshot-editor-cancel'),
+              label: 'Cancel',
+              variant: .ghost,
+              palette: palette,
               onPressed: onCancel,
-              child: const Text('Cancel'),
             ),
-            OutlinedButton.icon(
-              key: const ValueKey('screenshot-editor-copy'),
+            BlenderButton(
+              buttonKey: const ValueKey('screenshot-editor-copy'),
+              label: 'Copy Image',
+              icon: Icons.copy_outlined,
+              palette: palette,
               onPressed: onCopyImage,
-              icon: const Icon(Icons.copy_outlined, size: 14),
-              label: const Text('Copy Image'),
             ),
-            FilledButton.icon(
-              key: const ValueKey('screenshot-editor-save'),
+            BlenderButton(
+              buttonKey: const ValueKey('screenshot-editor-save'),
+              label: 'Save PNG',
+              icon: Icons.save_alt_outlined,
+              variant: .primary,
+              palette: palette,
               onPressed: onSave,
-              icon: const Icon(Icons.save_alt_outlined, size: 14),
-              label: const Text('Save PNG'),
             ),
           ],
         ),

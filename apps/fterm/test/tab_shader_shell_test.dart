@@ -10,6 +10,8 @@ import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_editor/shader_editor_controller.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
+import 'package:fterm/src/ui/settings/settings_primitives.dart'
+    show BlenderFilterChip;
 import 'package:fterm/src/ui/tab_shader_menu_entry.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
@@ -1157,7 +1159,7 @@ void main() {
         );
         expect(
           tester
-              .widget<FilterChip>(
+              .widget<BlenderFilterChip>(
                 find.byKey(const ValueKey('tab-shader-fg-crt_lottes')),
               )
               .selected,
@@ -1186,7 +1188,7 @@ void main() {
         );
         expect(
           tester
-              .widget<FilterChip>(
+              .widget<BlenderFilterChip>(
                 find.byKey(const ValueKey('tab-shader-fg-crt_lottes')),
               )
               .selected,

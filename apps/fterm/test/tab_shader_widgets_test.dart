@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/settings/auto_shader_rule_dialog.dart';
+import 'package:fterm/src/ui/settings/settings_primitives.dart'
+    show BlenderFilterChip;
 import 'package:fterm/src/ui/tab_shader_menu_entry.dart';
 import 'package:fterm/src/workspace/tab_shader_rules.dart';
 import 'package:material_ui/material_ui.dart';
@@ -336,7 +338,7 @@ void main() {
         expect(tester.widget<Checkbox>(noneCheckbox).value, isTrue);
         expect(
           tester
-              .widget<FilterChip>(
+              .widget<BlenderFilterChip>(
                 find.byKey(const ValueKey('tab-shader-bg-wallpaper_wave')),
               )
               .selected,
@@ -344,7 +346,7 @@ void main() {
         );
         expect(
           tester
-              .widget<FilterChip>(
+              .widget<BlenderFilterChip>(
                 find.byKey(const ValueKey('tab-shader-fg-crt_lottes')),
               )
               .selected,
