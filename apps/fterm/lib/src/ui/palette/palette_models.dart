@@ -47,6 +47,13 @@ ParsedPaletteInput parsePaletteInput(String rawInput) {
   };
 }
 
+/// Inline sub-picker mode opened inside the Command Palette without dismissing
+/// the overlay.
+enum PaletteSubMode {
+  /// Live-previewing terminal color theme picker.
+  themePicker,
+}
+
 /// Configuration for an inline interactive slider rendered inside a
 /// [PaletteItem] row (for example Background Opacity, Font Size, Output
 /// Volume, or active shader parameters).
@@ -133,8 +140,14 @@ final class PaletteItem {
   /// discoverability, render muted, and ignore clicks or `Enter`.
   final bool enabled;
 
-  /// Whether this item is actionable (`enabled` and has an action or slider).
-  bool get isEnabled => enabled && (onExecute != null || slider != null);
+  /// Optional inline sub-picker opened when activating this item instead of
+  /// invoking [onExecute] and dismissing the palette.
+  final PaletteSubMode? subMode;
+
+  /// Whether this item is actionable (`enabled` and has an action, slider, or
+  /// inline [subMode]).
+  bool get isEnabled =>
+      enabled && (onExecute != null || slider != null || subMode != null);
 
   /// Creates an immutable [PaletteItem].
   const PaletteItem({
@@ -152,6 +165,7 @@ final class PaletteItem {
     this.onPreview,
     this.slider,
     this.enabled = true,
+    this.subMode,
   });
 
   /// Returns a copy with updated match indices or section grouping.
@@ -174,5 +188,6 @@ final class PaletteItem {
     onPreview: onPreview,
     slider: slider,
     enabled: enabled,
+    subMode: subMode,
   );
 }

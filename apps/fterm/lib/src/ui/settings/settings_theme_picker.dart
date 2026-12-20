@@ -14,6 +14,7 @@ import '../../themes/theme_catalog_models.dart';
 import '../../themes/theme_picker_model.dart';
 import '../../workspace/fterm_workspace_controller.dart';
 import '../fterm_overlays.dart';
+import '../theme_swatch_dots.dart';
 import 'settings_primitives.dart';
 
 /// Injectable file-picker callback used by [SettingsThemePicker] for importing
@@ -1211,7 +1212,7 @@ final class _ThemePickerRow extends StatelessWidget {
       color: selected ? palette.accent.withValues(alpha: 0.16) : null,
       child: Row(
         children: [
-          _ThemeSwatchDots(theme: entry.theme, border: palette.border),
+          ThemeSwatchDots(theme: entry.theme, border: palette.border),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -1296,45 +1297,6 @@ final class _ThemeUserRowAction extends StatelessWidget {
           child: Icon(Icons.folder_open, size: 14, color: palette.muted),
         ),
       ),
-    );
-  }
-}
-
-final class _ThemeSwatchDots extends StatelessWidget {
-  final tui.TerminalColorTheme theme;
-  final Color border;
-
-  const _ThemeSwatchDots({required this.theme, required this.border});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = <Color>[
-      Color(theme.background.argb),
-      Color(theme.foreground.argb),
-      Color(theme.ansi[1].argb),
-      Color(theme.ansi[2].argb),
-      Color(theme.ansi[4].argb),
-      Color(theme.ansi[5].argb),
-    ];
-    return Row(
-      mainAxisSize: .min,
-      children: [
-        for (var i = 0; i < colors.length; i++) ...[
-          if (i > 0) const SizedBox(width: 2),
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              color: colors[i],
-              shape: .circle,
-              border: Border.all(
-                color: border.withValues(alpha: 0.6),
-                width: 0.5,
-              ),
-            ),
-          ),
-        ],
-      ],
     );
   }
 }

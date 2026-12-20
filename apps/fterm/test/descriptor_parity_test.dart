@@ -405,7 +405,9 @@ void main() {
           'interface-tab-colors': (s) =>
               s.contains('tab.color.clear') &&
               s.any((id) => id.startsWith('tab.color.')),
-          'themes-preset': (s) => s.any((id) => id.startsWith('theme.preset.')),
+          'themes-preset': (s) =>
+              s.contains('theme.choose') &&
+              s.any((id) => id.startsWith('theme.preset.')),
           'typography-font-family': (s) =>
               s.contains('appearance.font_family.choose') &&
               s.contains('appearance.font_family.reset') &&
