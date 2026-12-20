@@ -76,6 +76,33 @@ void main() {
       );
     });
 
+    test('collapses repeated trailing slashes on XDG_CONFIG_HOME', () {
+      expect(
+        resolveDesktopConfigPath(
+          environment: const <String, String>{
+            'XDG_CONFIG_HOME': '  \t/xdg/config///\n  ',
+            'HOME': '/home/alice',
+          },
+          isWindows: false,
+        ),
+        equals('/xdg/config/fterm'),
+      );
+      expect(
+        resolveDesktopConfigPath(
+          environment: const <String, String>{'XDG_CONFIG_HOME': '///'},
+          isWindows: false,
+        ),
+        equals('/fterm'),
+      );
+      expect(
+        resolveDesktopConfigPath(
+          environment: const <String, String>{'XDG_CONFIG_HOME': '//'},
+          isWindows: false,
+        ),
+        equals('/fterm'),
+      );
+    });
+
     test('ignores blank or relative XDG_CONFIG_HOME on POSIX', () {
       for (final invalid in const <String>[
         '',

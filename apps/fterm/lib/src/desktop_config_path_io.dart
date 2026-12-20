@@ -41,7 +41,9 @@ String? resolveDesktopConfigPath({
   }
   final xdgConfigHome = _nonEmptyPath(env['XDG_CONFIG_HOME']);
   if (xdgConfigHome != null && p.posix.isAbsolute(xdgConfigHome)) {
-    return p.posix.joinAll(<String>[xdgConfigHome, appFolder, ...segments]);
+    return p.posix.normalize(
+      p.posix.joinAll(<String>[xdgConfigHome, appFolder, ...segments]),
+    );
   }
   final home = _nonEmptyPath(env['HOME']);
   if (home == null) return null;
