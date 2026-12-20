@@ -747,6 +747,17 @@ void main() {
           ),
           findsNothing,
         );
+        // Only the title-to-polarity 6px spacer should exist (no dead spacer
+        // before a hidden user-row action).
+        final sixPxSpacers = tester
+            .widgetList<SizedBox>(
+              find.descendant(
+                of: _k('settings-theme-row-user:web_bundle_item'),
+                matching: find.byType(SizedBox),
+              ),
+            )
+            .where((box) => box.width == 6);
+        expect(sixPxSpacers, hasLength(1));
 
         await _disposeWs(tester, ws);
       },
@@ -880,6 +891,85 @@ void main() {
         await _disposeWs(tester, wsDelB);
         await tester.runAsync(wsDelA.dispose);
         await tester.runAsync(wsB.dispose);
+        await tester.runAsync(wsA.dispose);
+      },
+    );
+
+    testWidgets(
+      'swapping workspace mid-importThemeBytes() never corrupts the new workspace',
+      (tester) async {
+        final importStarted = Completer<void>();
+        final importCompleter = Completer<List<ThemeCatalogEntry>>();
+        final wsAImports = <String>[];
+        final wsBImports = <String>[];
+        final wsA = _buildWorkspace(
+          themeUserStore: _ConfigurableThemeUserStore(
+            onImport: (filename, _) {
+              wsAImports.add(filename);
+              if (!importStarted.isCompleted) {
+                importStarted.complete();
+              }
+              return importCompleter.future;
+            },
+          ),
+        );
+        final wsB = _buildWorkspace(
+          themeUserStore: _ConfigurableThemeUserStore(
+            onImport: (filename, _) async {
+              wsBImports.add(filename);
+              return const <ThemeCatalogEntry>[];
+            },
+          ),
+        );
+
+        await _pumpThemesSection(
+          tester,
+          wsA,
+          pickThemeImportFile: () async => (
+            filename: 'mid_flight.ghostty',
+            bytes: Uint8List.fromList(utf8.encode(_buildGhosttySample())),
+          ),
+        );
+        await tester.ensureVisible(_k('settings-theme-import-button'));
+        await tester.tap(_k('settings-theme-import-button'));
+        await tester.pump();
+        await importStarted.future.timeout(const Duration(seconds: 2));
+        expect(wsAImports, equals(<String>['mid_flight.ghostty']));
+
+        // Swap to wsB while wsA's importThemeBytes() is still pending.
+        await _pumpThemesSection(
+          tester,
+          wsB,
+          pickThemeImportFile: () async => null,
+        );
+        expect(
+          tester
+              .widget<OutlinedButton>(_k('settings-theme-import-button'))
+              .onPressed,
+          isNotNull,
+        );
+
+        // Completing wsA's import must not select the imported theme on wsB or
+        // overwrite wsB's status notice.
+        importCompleter.complete(<ThemeCatalogEntry>[
+          ThemeCatalogEntry.fromTheme(
+            theme: tui.TerminalColorTheme.termuiDark.copyWith(
+              id: 'user:mid_flight',
+              name: 'Mid Flight',
+            ),
+            source: .user,
+            canDelete: true,
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        expect(wsBImports, isEmpty);
+        expect(
+          wsB.workspaceSettings.themeSettings.darkThemeId,
+          equals('termui_dark'),
+        );
+        expect(_k('settings-theme-import-status'), findsNothing);
+
+        await _disposeWs(tester, wsB);
         await tester.runAsync(wsA.dispose);
       },
     );
