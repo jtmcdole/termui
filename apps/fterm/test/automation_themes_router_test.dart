@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/automation/automation_models.dart';
 import 'package:fterm/src/automation/automation_router.dart';
+import 'package:fterm/src/fonts/google_font_service.dart';
+import 'package:fterm/src/fonts/system_font_models.dart';
 import 'package:fterm/src/fterm_app.dart' show CastLaunchConfig;
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/themes/theme_catalog_models.dart';
@@ -14,8 +16,10 @@ import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
+import 'package:termui_cast_protocol/termui_cast_protocol.dart' show SessionId;
 import 'package:termui_flutter/termui_flutter.dart'
     show DisabledShaderBackend, TerminalShaderController;
+import 'package:termui_pty/termui_pty.dart';
 
 void main() {
   late String curatedJson;
@@ -32,6 +36,9 @@ void main() {
   createHarness({
     Future<String> Function()? themeCatalogLoader,
     List<ThemeCatalogEntry> userThemes = const <ThemeCatalogEntry>[],
+    LocalHostDriver? localHostDriver,
+    GoogleFontService? googleFontService,
+    Future<void> Function()? awaitFrameSettle,
   }) {
     final storage = _MemorySettingsStorage();
     final repo = CastClientRepository(
@@ -46,7 +53,7 @@ void main() {
         promptForConnection: false,
       ),
       repository: repo,
-      localHostDriver: _NoOpLocalHostDriver(),
+      localHostDriver: localHostDriver ?? _NoOpLocalHostDriver(),
       audioController: FtermAudioController(
         initialMuted: false,
         requireUserGesture: false,
@@ -58,13 +65,14 @@ void main() {
       ),
       themeCatalogLoader: themeCatalogLoader ?? () async => curatedJson,
       themeUserStore: _FakeThemeUserStore(userThemes),
+      googleFontService: googleFontService,
     );
     addTearDown(ws.dispose);
     final router = AutomationRouter(
       workspace: ws,
       windowBridge: const UnsupportedAutomationWindowBridge(),
       readPointerDispatcher: () => null,
-      awaitFrameSettle: () async {},
+      awaitFrameSettle: awaitFrameSettle ?? () async {},
     );
     return (workspace: ws, router: router, storage: storage);
   }
@@ -510,9 +518,7 @@ void main() {
       await h.workspace.dispose();
       gate.complete(curatedJson);
 
-      final responses = await Future.wait<AutomationHttpResponse>(
-        <Future<AutomationHttpResponse>>[listFuture, detailFuture, postFuture],
-      );
+      final responses = await [listFuture, detailFuture, postFuture].wait;
       for (final res in responses) {
         expect(res.statusCode, equals(503));
         expect(_errorCode(res), equals('server_stopped'));
@@ -543,6 +549,122 @@ void main() {
       );
       expect(afterDisposePost.statusCode, equals(503));
       expect(_errorCode(afterDisposePost), equals('server_stopped'));
+    });
+
+    test(
+      'POST /v1/ui rejects blank theme fields without loading a cold catalog',
+      () async {
+        var loadCalls = 0;
+        final h = createHarness(
+          themeCatalogLoader: () async {
+            loadCalls++;
+            return curatedJson;
+          },
+        );
+
+        for (final field in const <String>[
+          'theme',
+          'darkThemeId',
+          'lightThemeId',
+        ]) {
+          final res = await h.router.handleRequest(
+            AutomationHttpRequest(
+              method: 'POST',
+              path: '/v1/ui',
+              body: <String, Object?>{field: '   '},
+            ),
+          );
+          expect(res.statusCode, equals(400));
+          expect(_errorCode(res), equals('bad_request'));
+        }
+        expect(loadCalls, equals(0));
+      },
+    );
+
+    test('no-op single-slot POST /v1/ui emits 0 DEC 2031 notifications and rolls back active previews', () async {
+      final driver = _RecordingLocalHostDriver();
+      final h = createHarness(localHostDriver: driver);
+      await h.workspace.openLocalShellTab();
+
+      // Switch dark slot to TokyoNight Storm.
+      final firstRes = await h.router.handleRequest(
+        const AutomationHttpRequest(
+          method: 'POST',
+          path: '/v1/ui',
+          body: <String, Object?>{'darkThemeId': 'iterm2:tokyonight_storm'},
+        ),
+      );
+      expect(firstRes.statusCode, equals(200));
+      driver.hosts.single.colorSchemeUpdates.clear();
+
+      // No-op single-slot update must emit 0 DEC 2031 notifications.
+      final noOpRes = await h.router.handleRequest(
+        const AutomationHttpRequest(
+          method: 'POST',
+          path: '/v1/ui',
+          body: <String, Object?>{'darkThemeId': 'iterm2:tokyonight_storm'},
+        ),
+      );
+      expect(noOpRes.statusCode, equals(200));
+      expect(driver.hosts.single.colorSchemeUpdates, isEmpty);
+
+      // No-op single-slot update while a transient preview is active rolls back
+      // the preview without emitting spurious DEC 2031 notifications.
+      h.workspace.previewTheme(tui.TerminalColorTheme.solarizedLight);
+      expect(h.workspace.activeTerminalTheme.id, equals('solarized_light'));
+      driver.hosts.single.colorSchemeUpdates.clear();
+
+      final rollbackRes = await h.router.handleRequest(
+        const AutomationHttpRequest(
+          method: 'POST',
+          path: '/v1/ui',
+          body: <String, Object?>{'darkThemeId': 'iterm2:tokyonight_storm'},
+        ),
+      );
+      expect(rollbackRes.statusCode, equals(200));
+      expect(
+        h.workspace.activeTerminalTheme.id,
+        equals('iterm2:tokyonight_storm'),
+      );
+      expect(driver.hosts.single.colorSchemeUpdates, isEmpty);
+    });
+
+    test('POST /v1/ui returns 503 immediately without awaiting frame settle when disposed during selectFont', () async {
+      final fontLoadStarted = Completer<void>();
+      final fontLoadGate = Completer<ResolvedTerminalFont>();
+      var frameSettleCalls = 0;
+      final h = createHarness(
+        googleFontService: _GatedGoogleFontService(
+          onLoad: (_) {
+            if (!fontLoadStarted.isCompleted) fontLoadStarted.complete();
+            return fontLoadGate.future;
+          },
+        ),
+        awaitFrameSettle: () async {
+          frameSettleCalls++;
+        },
+      );
+
+      final postFuture = h.router.handleRequest(
+        const AutomationHttpRequest(
+          method: 'POST',
+          path: '/v1/ui',
+          body: <String, Object?>{
+            'fontFamily': 'JetBrains Mono',
+            'fontSource': 'google',
+            'appearanceMode': 'light',
+          },
+        ),
+      );
+
+      await fontLoadStarted.future.timeout(const Duration(seconds: 2));
+      await h.workspace.dispose();
+      fontLoadGate.complete(ResolvedTerminalFont.defaultBundled);
+
+      final res = await postFuture;
+      expect(res.statusCode, equals(503));
+      expect(_errorCode(res), equals('server_stopped'));
+      expect(frameSettleCalls, equals(0));
     });
   });
 }
@@ -609,4 +731,214 @@ final class _FakeThemeUserStore implements ThemeUserStore {
 
   @override
   void dispose() {}
+}
+
+final class _GatedGoogleFontService implements GoogleFontService {
+  final Future<ResolvedTerminalFont> Function(String family) onLoad;
+
+  _GatedGoogleFontService({required this.onLoad});
+
+  @override
+  List<FontCatalogEntry> listAvailableFonts() => const <FontCatalogEntry>[
+    FontCatalogEntry(
+      family: 'JetBrains Mono',
+      source: .google,
+      isMonospace: true,
+    ),
+  ];
+
+  @override
+  Future<ResolvedTerminalFont> loadFamily(String family) => onLoad(family);
+}
+
+final class _FakeTerminalPort implements TerminalPort {
+  @override
+  final String id;
+
+  final tui.Buffer _buffer = tui.Buffer.blank(80, 24);
+  final Completer<int> _exitCode = Completer<int>();
+
+  _FakeTerminalPort(this.id);
+
+  @override
+  String? get workingDirectory => null;
+
+  @override
+  String get windowTitle => 'zsh';
+
+  @override
+  tui.Buffer get buffer => _buffer;
+
+  @override
+  int get cols => _buffer.width;
+
+  @override
+  int get rows => _buffer.height;
+
+  @override
+  int get renderRevision => 0;
+
+  @override
+  int get fullSyncRevision => 0;
+
+  @override
+  List<DirtyCellSpan> get dirtySpans => const <DirtyCellSpan>[];
+
+  @override
+  (int cols, int rows) get activePtySize => (_buffer.width, _buffer.height);
+
+  @override
+  CursorStateData get cursor => CursorStateData.origin;
+
+  @override
+  TerminalPortModes get modes => TerminalPortModes.defaults;
+
+  @override
+  ScrollbackWindowData get scrollbackWindow =>
+      (clearSeq: 0, oldestLine: 0, totalLines: 0);
+
+  @override
+  List<ScrollbackLine> readScrollbackSlice(int startLine, int count) =>
+      const <ScrollbackLine>[];
+
+  @override
+  void setViewportSize(
+    int cols,
+    int rows, {
+    int cellPixelWidth = 0,
+    int cellPixelHeight = 0,
+  }) {}
+
+  @override
+  void sendInput(Uint8List data) {}
+
+  @override
+  void setShaderCapabilities(TerminalShaderCapabilities capabilities) {}
+
+  @override
+  void addListener(void Function() listener) {}
+
+  @override
+  void removeListener(void Function() listener) {}
+
+  @override
+  void addBellListener(void Function() listener) {}
+
+  @override
+  void removeBellListener(void Function() listener) {}
+
+  @override
+  void addTitleListener(void Function(String title) listener) {}
+
+  @override
+  void removeTitleListener(void Function(String title) listener) {}
+
+  @override
+  void addAudioListener(void Function(TerminalAudioEvent event) listener) {}
+
+  @override
+  void removeAudioListener(void Function(TerminalAudioEvent event) listener) {}
+
+  @override
+  void addClipboardListener(
+    void Function(String selection, String text) listener,
+  ) {}
+
+  @override
+  void removeClipboardListener(
+    void Function(String selection, String text) listener,
+  ) {}
+
+  @override
+  void addShaderListener(
+    void Function(TerminalShaderApcEvent event) listener,
+  ) {}
+
+  @override
+  void removeShaderListener(
+    void Function(TerminalShaderApcEvent event) listener,
+  ) {}
+
+  @override
+  Future<int> get exitCode => _exitCode.future;
+
+  @override
+  Future<void> dispose() async {
+    if (!_exitCode.isCompleted) _exitCode.complete(0);
+  }
+}
+
+final class _RecordingLocalPaneHost implements LocalPaneHost {
+  @override
+  final String id;
+
+  @override
+  final _FakeTerminalPort port;
+
+  final List<tui.TerminalBrightness> colorSchemeUpdates =
+      <tui.TerminalBrightness>[];
+  final StreamController<LocalShareSnapshot> _shareUpdates =
+      StreamController<LocalShareSnapshot>.broadcast();
+
+  _RecordingLocalPaneHost(this.id) : port = _FakeTerminalPort('port-$id');
+
+  @override
+  Future<int> get exitCode => port.exitCode;
+
+  @override
+  LocalShareSnapshot get shareSnapshot => LocalShareSnapshot.unshared;
+
+  @override
+  Stream<LocalShareSnapshot> get shareUpdates => _shareUpdates.stream;
+
+  @override
+  Future<SessionId> startShare({
+    required Uri serverUri,
+    required String casterToken,
+    required String title,
+    String? uploadDirPath,
+    IapTokenProvider? iapTokenProvider,
+    CasterTransportOpener? channelOpener,
+  }) async => SessionId('shared-$id');
+
+  @override
+  Future<void> stopShare() async {}
+
+  @override
+  void setColorScheme(tui.TerminalBrightness brightness) {
+    colorSchemeUpdates.add(brightness);
+  }
+
+  @override
+  bool isLiveRowWrapped(int row) => false;
+
+  @override
+  Future<void> dispose() async {
+    await port.dispose();
+    if (!_shareUpdates.isClosed) {
+      await _shareUpdates.close();
+    }
+  }
+}
+
+final class _RecordingLocalHostDriver implements LocalHostDriver {
+  final List<_RecordingLocalPaneHost> hosts = <_RecordingLocalPaneHost>[];
+  int _counter = 0;
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<LocalPaneHost> openShell(LocalShellConfig config) async {
+    final host = _RecordingLocalPaneHost('local-${++_counter}');
+    hosts.add(host);
+    return host;
+  }
+
+  @override
+  Future<void> dispose() async {
+    for (final host in hosts) {
+      await host.dispose();
+    }
+  }
 }

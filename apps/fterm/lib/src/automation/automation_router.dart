@@ -335,7 +335,6 @@ final class AutomationRouter {
     } on _WorkspaceDisposedException {
       return _serviceUnavailable();
     }
-    if (_workspace.isDisposed) return _serviceUnavailable();
 
     if (parsed.resetFontFamily) {
       _workspace.resetFontFamily();
@@ -356,6 +355,7 @@ final class AutomationRouter {
         };
       }
     }
+    if (_workspace.isDisposed) return _serviceUnavailable();
     if (parsed.fontSize case final size?) {
       _workspace.setFontSize(size);
     }
@@ -425,6 +425,10 @@ final class AutomationRouter {
       }
     }
 
+    _rejectBlankThemeField(rawTheme, 'theme');
+    _rejectBlankThemeField(rawDarkThemeId, 'darkThemeId');
+    _rejectBlankThemeField(rawLightThemeId, 'lightThemeId');
+
     if (rawTheme != null || rawDarkThemeId != null || rawLightThemeId != null) {
       await _workspace.themeCatalog.ensureLoaded();
       if (_workspace.isDisposed) {
@@ -444,6 +448,12 @@ final class AutomationRouter {
     );
   }
 
+  static void _rejectBlankThemeField(String? raw, String fieldName) {
+    if (raw != null && raw.trim().isEmpty) {
+      throw FormatException('Unknown $fieldName "$raw".');
+    }
+  }
+
   ThemeCatalogEntry _requireCatalogTheme(String raw, String fieldName) {
     final entry = _resolveCatalogTheme(raw);
     if (entry == null) {
@@ -453,60 +463,29 @@ final class AutomationRouter {
   }
 
   void _applyUiThemeUpdate(_UiUpdateRequest parsed) {
+    final current = _workspace.workspaceSettings.themeSettings;
+    final TerminalThemeSettings next;
     if (parsed.theme case final entry?) {
       final ThemeAppearanceMode targetMode =
           parsed.appearanceMode ??
           (entry.brightness == .light ? .light : .dark);
-      _workspace.selectThemeForSlot(
-        slot: entry.brightness,
-        themeId: entry.id,
-        theme: entry.theme,
+      next = current.copyWith(
         appearanceMode: targetMode,
+        darkThemeId: entry.brightness == .dark ? entry.id : null,
+        lightThemeId: entry.brightness == .light ? entry.id : null,
       );
-      return;
-    }
-
-    if ((parsed.darkTheme, parsed.lightTheme) case (
-      final darkEntry?,
-      final lightEntry?,
-    )) {
-      final current = _workspace.workspaceSettings.themeSettings;
-      final next = current.copyWith(
+    } else if (parsed.darkTheme != null ||
+        parsed.lightTheme != null ||
+        parsed.appearanceMode != null) {
+      next = current.copyWith(
         appearanceMode: parsed.appearanceMode ?? current.appearanceMode,
-        darkThemeId: darkEntry.id,
-        lightThemeId: lightEntry.id,
+        darkThemeId: parsed.darkTheme?.id,
+        lightThemeId: parsed.lightTheme?.id,
       );
-      _applyThemeSettingsOrRollback(current, next);
+    } else {
       return;
     }
-
-    if (parsed.darkTheme case final darkEntry?) {
-      _workspace.selectThemeForSlot(
-        slot: .dark,
-        themeId: darkEntry.id,
-        theme: darkEntry.theme,
-        appearanceMode: parsed.appearanceMode,
-      );
-      return;
-    }
-
-    if (parsed.lightTheme case final lightEntry?) {
-      _workspace.selectThemeForSlot(
-        slot: .light,
-        themeId: lightEntry.id,
-        theme: lightEntry.theme,
-        appearanceMode: parsed.appearanceMode,
-      );
-      return;
-    }
-
-    if (parsed.appearanceMode case final mode?) {
-      final current = _workspace.workspaceSettings.themeSettings;
-      _applyThemeSettingsOrRollback(
-        current,
-        current.copyWith(appearanceMode: mode),
-      );
-    }
+    _applyThemeSettingsOrRollback(current, next);
   }
 
   void _applyThemeSettingsOrRollback(
