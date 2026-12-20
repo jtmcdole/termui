@@ -1579,10 +1579,28 @@ void main() {
         equals(const tui.Color(0xFF, 0x00, 0xFF)),
       );
 
-      final resolvedLight = ws.resolveThemeForSlot(.light);
-      expect(resolvedLight.id, equals('termui_light'));
+      // Before ensureLoaded, missing light theme falls back to polarity default.
+      final resolvedMissingLight = ws.resolveThemeForSlot(.light);
+      expect(resolvedMissingLight.id, equals('termui_light'));
       expect(
-        resolvedLight.cursorColor,
+        resolvedMissingLight.cursorColor,
+        equals(const tui.Color(0xFF, 0x00, 0xFF)),
+      );
+
+      // Load catalog and verify resolveThemeForSlot resolves a curated entry
+      // from defaultBundleJson (with no prior cachedLightTheme in storage).
+      await ws.themeCatalog.ensureLoaded();
+      ws.updateWorkspaceSettings(
+        ws.workspaceSettings.copyWith(
+          themeSettings: ws.workspaceSettings.themeSettings.copyWith(
+            lightThemeId: 'iterm2:tokyonight_day',
+          ),
+        ),
+      );
+      final resolvedLoadedLight = ws.resolveThemeForSlot(.light);
+      expect(resolvedLoadedLight.id, equals('iterm2:tokyonight_day'));
+      expect(
+        resolvedLoadedLight.cursorColor,
         equals(const tui.Color(0xFF, 0x00, 0xFF)),
       );
     });

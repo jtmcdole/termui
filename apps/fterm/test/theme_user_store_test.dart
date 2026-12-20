@@ -766,6 +766,20 @@ void _defineIoThemeUserStoreTests() {
       expect(joined, contains('03_bad_json.json'));
       expect(joined, contains('04_bad_ghostty.ghostty'));
     });
+
+    test(
+      'ensureDirectory throws StateError when disposed before or mid-flight',
+      () async {
+        final midFlightFuture = store.ensureDirectory();
+        await Future<void>.delayed(Duration.zero);
+        store.dispose();
+        await expectLater(midFlightFuture, throwsStateError);
+        expect(await themesDir.exists(), isFalse);
+
+        // Already-disposed calls also reject with StateError.
+        await expectLater(store.ensureDirectory(), throwsStateError);
+      },
+    );
   });
 }
 

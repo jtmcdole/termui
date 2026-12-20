@@ -132,6 +132,9 @@ final class IoThemeUserStore implements ThemeUserStore {
       throw StateError('ThemeUserStore has been disposed.');
     }
     await _ensureThemesDirectoryAsync();
+    if (_disposed) {
+      throw StateError('ThemeUserStore has been disposed.');
+    }
   });
 
   Future<T> _enqueue<T>(Future<T> Function() action) {

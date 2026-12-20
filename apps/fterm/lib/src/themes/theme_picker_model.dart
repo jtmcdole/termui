@@ -73,7 +73,10 @@ List<ThemePickerRowItem> buildThemePickerRows({
   );
   return switch (sortMode) {
     .alphabetical => _sortAlphabetical(filtered),
-    .similar => _sortBySimilarity(filtered, referenceOklab!),
+    .similar => _sortBySimilarity(
+      filtered,
+      referenceOklab ?? (throw ArgumentError.notNull('referenceOklab')),
+    ),
     .visualGroups => _groupByVisualOrder(filtered),
   };
 }
@@ -112,11 +115,20 @@ bool _matchesFilters(
       entry.visualGroup.displayLabel.toLowerCase().contains(lowerQuery);
 }
 
+int _compareNameTieBreak(ThemeCatalogEntry a, ThemeCatalogEntry b) {
+  final sourceCmp = a.source.index.compareTo(b.source.index);
+  return sourceCmp != 0 ? sourceCmp : a.id.compareTo(b.id);
+}
+
 List<ThemePickerRowItem> _sortAlphabetical(List<ThemeCatalogEntry> entries) {
-  final keyed = <({ThemeCatalogEntry entry, String lowerName})>[
-    for (final entry in entries)
-      (entry: entry, lowerName: entry.name.toLowerCase()),
-  ]..sort((a, b) => a.lowerName.compareTo(b.lowerName));
+  final keyed =
+      <({ThemeCatalogEntry entry, String lowerName})>[
+        for (final entry in entries)
+          (entry: entry, lowerName: entry.name.toLowerCase()),
+      ]..sort((a, b) {
+        final cmp = a.lowerName.compareTo(b.lowerName);
+        return cmp != 0 ? cmp : _compareNameTieBreak(a.entry, b.entry);
+      });
   return <ThemePickerRowItem>[
     for (final item in keyed) ThemePickerEntryRow(item.entry),
   ];
@@ -134,10 +146,12 @@ List<ThemePickerRowItem> _sortBySimilarity(
       ),
   ];
   keyed.sort((a, b) {
-    final cmp = a.distance.compareTo(b.distance);
-    return cmp != 0
-        ? cmp
-        : a.entry.name.toLowerCase().compareTo(b.entry.name.toLowerCase());
+    final distanceCmp = a.distance.compareTo(b.distance);
+    if (distanceCmp != 0) return distanceCmp;
+    final nameCmp = a.entry.name.toLowerCase().compareTo(
+      b.entry.name.toLowerCase(),
+    );
+    return nameCmp != 0 ? nameCmp : _compareNameTieBreak(a.entry, b.entry);
   });
   return <ThemePickerRowItem>[
     for (final item in keyed) ThemePickerEntryRow(item.entry),
@@ -156,7 +170,10 @@ List<ThemePickerRowItem> _groupByVisualOrder(List<ThemeCatalogEntry> entries) {
   for (final group in ThemeVisualGroup.values) {
     final bucket = byGroup[group];
     if (bucket == null || bucket.isEmpty) continue;
-    bucket.sort((a, b) => a.lowerName.compareTo(b.lowerName));
+    bucket.sort((a, b) {
+      final cmp = a.lowerName.compareTo(b.lowerName);
+      return cmp != 0 ? cmp : _compareNameTieBreak(a.entry, b.entry);
+    });
     rows.add(ThemePickerGroupHeader(group, bucket.length));
     for (final item in bucket) {
       rows.add(ThemePickerEntryRow(item.entry));

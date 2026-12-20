@@ -94,10 +94,11 @@ String stripKnownThemeExtension(
 }
 
 /// Returns `true` when [filename] has a `.json` extension under POSIX filename
-/// semantics (rejecting literal dotfiles like `".json"` while handling colons
-/// and Windows fake paths consistently on Web and desktop).
+/// semantics (rejecting dotfiles like `".json"` or `".hidden.json"` while
+/// handling colons and Windows fake paths consistently on Web and desktop).
 bool isJsonThemeImportFilename(String filename) {
   final baseName = p.posix.basename(filename.trim().replaceAll(r'\', '/'));
+  if (baseName.startsWith('.')) return false;
   return p.posix.extension(baseName).toLowerCase() == '.json';
 }
 
@@ -124,7 +125,7 @@ List<ThemeCatalogEntry> parseImportedUserThemeBytes(
   )) {
     throw FormatException('Unsupported theme filename extension: "$filename".');
   }
-  final isJson = p.posix.extension(baseName).toLowerCase() == '.json';
+  final isJson = isJsonThemeImportFilename(baseName);
   final maxBytes = isJson ? maxThemeBundleBytes : maxLooseThemeBytes;
   if (bytes.length > maxBytes) {
     throw ThemeStoreQuotaException(

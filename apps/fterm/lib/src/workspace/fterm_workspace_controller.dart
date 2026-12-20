@@ -1182,7 +1182,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
         ) ??
         fallback;
     final overrides = settings.customOverrides;
-    return overrides.isEmpty ? base : base.withOverrides(overrides);
+    return base.withOverrides(overrides);
   }
 
   /// Active `copyOnSelect` preference.

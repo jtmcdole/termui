@@ -139,28 +139,152 @@ void main() {
       },
     );
 
-    test(
-      'groups entries by ThemeVisualGroup with headers and alphabetical order',
-      () {
-        final rows = buildThemePickerRows(
-          entries: entries,
-          sortMode: .visualGroups,
-        );
-        final headers = rows.whereType<ThemePickerGroupHeader>().toList();
-        expect(headers, isNotEmpty);
-        expect(
-          headers.fold<int>(0, (sum, h) => sum + h.count),
-          equals(entries.length),
-        );
-        // Group headers appear in ThemeVisualGroup enum order.
-        for (var i = 1; i < headers.length; i++) {
-          expect(
-            headers[i].group.index,
-            greaterThan(headers[i - 1].group.index),
-          );
+    test('groups entries by ThemeVisualGroup with headers and alphabetical order', () {
+      final neutralZ = _entry(
+        id: 'iterm2:neutral_z',
+        name: 'Neutral Z',
+        background: const tui.Color(0x14, 0x14, 0x14),
+      );
+      final neutralA = _entry(
+        id: 'iterm2:neutral_a',
+        name: 'Neutral A',
+        background: const tui.Color(0x18, 0x18, 0x18),
+      );
+      final blueZ = _entry(
+        id: 'iterm2:blue_z',
+        name: 'Blue Z',
+        background: const tui.Color(0x10, 0x20, 0x48),
+      );
+      final blueA = _entry(
+        id: 'iterm2:blue_a',
+        name: 'Blue A',
+        background: const tui.Color(0x14, 0x24, 0x52),
+      );
+      // Sanity check that each pair shares a visual group before testing order.
+      expect(neutralZ.visualGroup, equals(neutralA.visualGroup));
+      expect(blueZ.visualGroup, equals(blueA.visualGroup));
+      expect(neutralZ.visualGroup, isNot(equals(blueZ.visualGroup)));
+
+      final input = <ThemeCatalogEntry>[neutralZ, blueZ, neutralA, blueA];
+      final rows = buildThemePickerRows(
+        entries: input,
+        sortMode: .visualGroups,
+      );
+      final groupedIds = <ThemeVisualGroup, List<String>>{};
+      ThemeVisualGroup? currentGroup;
+      final headerOrder = <ThemeVisualGroup>[];
+      for (final row in rows) {
+        switch (row) {
+          case ThemePickerGroupHeader(:final group, :final count):
+            currentGroup = group;
+            headerOrder.add(group);
+            groupedIds[group] = <String>[];
+            expect(count, equals(2));
+          case ThemePickerEntryRow(:final entry):
+            expect(currentGroup, isNotNull);
+            expect(entry.visualGroup, equals(currentGroup));
+            groupedIds[currentGroup!]!.add(entry.id);
         }
-      },
-    );
+      }
+      expect(headerOrder.length, equals(2));
+      expect(headerOrder[1].index, greaterThan(headerOrder[0].index));
+      expect(
+        groupedIds[neutralA.visualGroup],
+        equals(<String>['iterm2:neutral_a', 'iterm2:neutral_z']),
+      );
+      expect(
+        groupedIds[blueA.visualGroup],
+        equals(<String>['iterm2:blue_a', 'iterm2:blue_z']),
+      );
+    });
+
+    test('breaks equal-name ties deterministically above 32 entries across all sort modes', () {
+      final sharedBg = alphaDark.theme.background;
+      final builtInTie = _entry(
+        id: 'termui_same',
+        name: 'Same Name',
+        source: .builtIn,
+        background: sharedBg,
+      );
+      final bundledTieA = _entry(
+        id: 'iterm2:same_a',
+        name: 'Same Name',
+        source: .bundled,
+        background: sharedBg,
+      );
+      final bundledTieB = _entry(
+        id: 'iterm2:same_b',
+        name: 'Same Name',
+        source: .bundled,
+        background: sharedBg,
+      );
+      final userTie = _entry(
+        id: 'user:same_a',
+        name: 'Same Name',
+        source: .user,
+        background: sharedBg,
+      );
+      final fillers = <ThemeCatalogEntry>[
+        for (var i = 0; i < 40; i++)
+          _entry(
+            id: 'iterm2:t_$i',
+            name: 'Theme ${i.toString().padLeft(2, '0')}',
+            background: sharedBg,
+          ),
+      ];
+      final listForward = <ThemeCatalogEntry>[
+        ...fillers.sublist(0, 15),
+        builtInTie,
+        ...fillers.sublist(15, 25),
+        bundledTieA,
+        ...fillers.sublist(25, 35),
+        bundledTieB,
+        ...fillers.sublist(35),
+        userTie,
+      ];
+      final listReversed = <ThemeCatalogEntry>[
+        userTie,
+        ...fillers.sublist(0, 10),
+        bundledTieB,
+        ...fillers.sublist(10, 20),
+        bundledTieA,
+        ...fillers.sublist(20),
+        builtInTie,
+      ];
+      const expectedOrder = <String>[
+        'termui_same',
+        'iterm2:same_a',
+        'iterm2:same_b',
+        'user:same_a',
+      ];
+      for (final mode in ThemeSortMode.values) {
+        List<String> tieIds(List<ThemeCatalogEntry> src) => <String>[
+          for (final row in buildThemePickerRows(
+            entries: src,
+            sortMode: mode,
+            referenceOklab: mode == .similar ? alphaDark.oklab : null,
+          ))
+            if (row case ThemePickerEntryRow(:final entry)
+                when entry.name == 'Same Name')
+              entry.id,
+        ];
+        expect(tieIds(listForward), equals(expectedOrder), reason: '$mode');
+        expect(tieIds(listReversed), equals(expectedOrder), reason: '$mode');
+      }
+    });
+
+    test('throws ArgumentError naming referenceOklab when sortMode is similar and omitted', () {
+      expect(
+        () => buildThemePickerRows(entries: entries, sortMode: .similar),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.name,
+            'name',
+            equals('referenceOklab'),
+          ),
+        ),
+      );
+    });
   });
 
   group('stepThemePickerSelection & jumpThemePickerBoundary', () {
@@ -235,6 +359,22 @@ void main() {
 
       expect(jumpThemePickerBoundary(rows, toEnd: false)!.rowIndex, equals(1));
       expect(jumpThemePickerBoundary(rows, toEnd: true)!.rowIndex, equals(4));
+
+      // Canonicalizes legacy theme ID aliases when locating the selected row.
+      final aliasRows = <ThemePickerRowItem>[
+        ThemePickerEntryRow(e1),
+        ThemePickerEntryRow(
+          _entry(id: 'iterm2:catppuccin_mocha', name: 'Catppuccin Mocha'),
+        ),
+        ThemePickerEntryRow(e3),
+      ];
+      final steppedFromAlias = stepThemePickerSelection(
+        aliasRows,
+        selectedThemeId: 'catppuccin_mocha',
+        delta: 1,
+      )!;
+      expect(steppedFromAlias.rowIndex, equals(2));
+      expect(steppedFromAlias.entry.id, equals('iterm2:third'));
     });
   });
 
@@ -283,6 +423,33 @@ void main() {
       )!;
       expect(lightSide.targetSlot, equals(tui.TerminalBrightness.dark));
       expect(lightSide.isPaired, isTrue);
+
+      // Canonicalizes legacy opposite-slot alias IDs when detecting pairing.
+      final catDark = _entry(
+        id: 'iterm2:catppuccin_mocha',
+        name: 'Catppuccin Mocha',
+        brightness: .dark,
+        pairedThemeId: 'iterm2:catppuccin_latte',
+      );
+      final catLight = _entry(
+        id: 'iterm2:catppuccin_latte',
+        name: 'Catppuccin Latte',
+        brightness: .light,
+        pairedThemeId: 'iterm2:catppuccin_mocha',
+      );
+      final catById = <String, ThemeCatalogEntry>{
+        catDark.id: catDark,
+        catLight.id: catLight,
+      };
+      final pairedViaAlias = resolveThemePairing(
+        selectedEntry: catLight,
+        editingSlot: .light,
+        darkThemeId: 'catppuccin_mocha',
+        lightThemeId: catLight.id,
+        lookupById: (id) => catById[id],
+      )!;
+      expect(pairedViaAlias.counterpart.id, equals('iterm2:catppuccin_mocha'));
+      expect(pairedViaAlias.isPaired, isTrue);
     });
 
     test('returns null on null entry, polarity mismatch, missing pair, or same-polarity counterpart', () {
@@ -345,6 +512,8 @@ void main() {
         isTrue,
       );
       expect(isJsonThemeImportFilename('.json'), isFalse);
+      expect(isJsonThemeImportFilename('.hidden.json'), isFalse);
+      expect(isJsonThemeImportFilename(r'C:\fakepath\.settings.json'), isFalse);
       expect(isJsonThemeImportFilename('custom.ghostty'), isFalse);
     });
 
@@ -383,22 +552,25 @@ void main() {
       );
       expect(opened, isFalse);
 
-      // Literal dotfile ".json" gets the 16 KiB loose cap, not the 2 MiB JSON cap.
-      await expectLater(
-        readBoundedThemeImportStream(
-          filename: '.json',
-          reportedLength: maxLooseThemeBytes + 10,
-          openRead: () =>
-              Stream<Uint8List>.value(Uint8List(maxLooseThemeBytes + 10)),
-        ),
-        throwsA(
-          isA<ThemeStoreQuotaException>().having(
-            (e) => e.maxBytes,
-            'maxBytes',
-            equals(maxLooseThemeBytes),
+      // Dotfiles (including multi-segment ".hidden.json") get the 16 KiB loose cap,
+      // not the 2 MiB JSON cap.
+      for (final dotfile in const <String>['.json', '.hidden.json']) {
+        await expectLater(
+          readBoundedThemeImportStream(
+            filename: dotfile,
+            reportedLength: maxLooseThemeBytes + 10,
+            openRead: () =>
+                Stream<Uint8List>.value(Uint8List(maxLooseThemeBytes + 10)),
           ),
-        ),
-      );
+          throwsA(
+            isA<ThemeStoreQuotaException>().having(
+              (e) => e.maxBytes,
+              'maxBytes',
+              equals(maxLooseThemeBytes),
+            ),
+          ),
+        );
+      }
 
       // Valid JSON bundle above 16 KiB but under 2 MiB streams cleanly.
       final validJsonPayload = Uint8List(maxLooseThemeBytes + 64);
