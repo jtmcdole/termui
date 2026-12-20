@@ -73,6 +73,82 @@ void main() {
     expect(pane.topVirtualRow, greaterThan(0));
     expect(pane.lookupLinkLine(-1), isNotNull);
   });
+
+  test('IoLocalHostDriver emits indexed ANSI colors and FtermPaneController remaps them live on theme change', () async {
+    final backend = _InMemoryRoutedPtyBackend();
+    final driver = IoLocalHostDriver(
+      backendFactory: ({
+        required executable,
+        required arguments,
+        required initialCols,
+        required initialRows,
+        required pixelWidth,
+        required pixelHeight,
+        workingDirectory,
+        environment,
+      }) => backend,
+      isWindows: false,
+    );
+    addTearDown(driver.dispose);
+
+    final host = await driver.openShell(
+      const LocalShellConfig(
+        executable: '/bin/sh',
+        initialCols: 20,
+        initialRows: 4,
+      ),
+    );
+    final pane = FtermPaneController(
+      paneId: 'local-ansi',
+      port: host.port,
+      localHost: host,
+      colorResolver: TerminalColorResolver(
+        settings: const TerminalThemeSettings(),
+        theme: tui.TerminalColorTheme.termuiDark,
+      ),
+      resizeDebounce: Duration.zero,
+    );
+    addTearDown(() => pane.dispose(disposePort: false));
+
+    backend.emitText('\x1b[31mR\x1b[32mG\x1b[34mB\x1b[0m');
+    await Future<void>.delayed(Duration.zero);
+
+    // Raw VirtualTerminal buffer must carry Color.ansi tokens (not baked VGA RGB).
+    expect(host.port.buffer.getForeground(0, 0).isAnsiIndexed, isTrue);
+    expect(host.port.buffer.getForeground(0, 0).ansiIndex, equals(1));
+    expect(host.port.buffer.getForeground(1, 0).ansiIndex, equals(2));
+    expect(host.port.buffer.getForeground(2, 0).ansiIndex, equals(4));
+
+    // Composed pane buffer resolves against termuiDark initially.
+    expect(
+      pane.displayBuffer.getForeground(0, 0),
+      equals(tui.TerminalColorTheme.termuiDark.ansi[1].argb),
+    );
+    expect(
+      pane.displayBuffer.getForeground(2, 0),
+      equals(tui.TerminalColorTheme.termuiDark.ansi[4].argb),
+    );
+
+    // Switching theme remaps all ANSI cells live without new PTY output.
+    pane.setColorResolver(
+      TerminalColorResolver(
+        settings: const TerminalThemeSettings(),
+        theme: tui.TerminalColorTheme.solarizedLight,
+      ),
+    );
+    expect(
+      pane.displayBuffer.getForeground(0, 0),
+      equals(tui.TerminalColorTheme.solarizedLight.ansi[1].argb),
+    );
+    expect(
+      pane.displayBuffer.getForeground(1, 0),
+      equals(tui.TerminalColorTheme.solarizedLight.ansi[2].argb),
+    );
+    expect(
+      pane.displayBuffer.getForeground(2, 0),
+      equals(tui.TerminalColorTheme.solarizedLight.ansi[4].argb),
+    );
+  });
 }
 
 final class _InMemoryRoutedPtyBackend implements RoutedPtyBackend {
