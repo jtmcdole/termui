@@ -10,6 +10,8 @@ import 'package:termui/ui/color.dart' as tui_color;
 import 'package:termui/ui/style.dart';
 import 'package:termui/ui/terminal_palette.dart';
 import 'package:termui_flutter/src/rendering/painter.dart';
+import 'package:termui_flutter/src/terminal_ime_client.dart'
+    show resolveTerminalKeyEvent;
 import 'package:termui_flutter/termui_flutter.dart';
 
 final class _FakeTerminalService implements TerminalService {
@@ -164,9 +166,34 @@ void main() {
       _testMacOsOptionAsAltAndNonTextCommit,
     );
     testWidgets(
+      'resolves macOS Option-as-Alt chords from base logicalKey instead of Option-composed characters',
+      variant: TargetPlatformVariant.only(.macOS),
+      _testMacOsOptionAsAltIgnoresComposedCharacter,
+    );
+    testWidgets(
+      'resolves all 21 US shifted punctuation keys under macOS Option+Shift without double-shifting non-US desktop layouts',
+      variant: TargetPlatformVariant.only(.macOS),
+      _testMacOsOptionAsAltAllShiftedPunctuation,
+    );
+    testWidgets(
+      'resolves macOS Web Option+Space (NBSP) and Option dead keys from physicalKey',
+      variant: TargetPlatformVariant.only(.macOS),
+      _testMacOsWebOptionSpaceAndDeadKeys,
+    );
+    testWidgets(
+      'preserves macOS Option-composed characters when macosOptionAsAlt is false in standard, Kitty, and non-IME modes, and resolves repeat/release when enabled',
+      variant: TargetPlatformVariant.only(.macOS),
+      _testMacOsOptionAsAltKittyModesAndRelease,
+    );
+    testWidgets(
       'handles functional keys, Ctrl+*/Meta+*, and Linux Alt+* in Focus while routing Shift-only through IME',
       variant: TargetPlatformVariant.only(TargetPlatform.linux),
       _testLinuxAltAndFunctionalKeys,
+    );
+    testWidgets(
+      'preserves AltGr composed event.character on Linux',
+      variant: TargetPlatformVariant.only(.linux),
+      _testLinuxAltGrPreservesCharacter,
     );
     testWidgets(
       'fast unmodified printable key immediately after Ctrl+E or Alt+E is not swallowed',
@@ -788,6 +815,371 @@ Future<void> _testMacOsOptionAsAltAndNonTextCommit(WidgetTester tester) async {
   ]);
   expect(imeClient.isComposing, isFalse);
   expect(committedStrings, isEmpty);
+}
+
+Future<
+  ({
+    List<term.KeyEvent> keyEvents,
+    List<String> committedStrings,
+    TerminalImeClient imeClient,
+  })
+>
+_pumpImeSurface(
+  WidgetTester tester, {
+  bool macosOptionAsAlt = false,
+  bool enableIme = true,
+  bool enableHostShortcuts = true,
+  int Function()? kittyFlags,
+}) async {
+  final committedStrings = <String>[];
+  final keyEvents = <term.KeyEvent>[];
+  final imeClient = TerminalImeClient(
+    macosOptionAsAlt: macosOptionAsAlt,
+    routePrintableThroughIme: enableIme,
+    kittyKeyboardFlags: kittyFlags,
+    onKeyEvent: keyEvents.add,
+    onTextInput: committedStrings.add,
+  );
+  addTearDown(imeClient.dispose);
+
+  await tester.runAsync<void>(() async {
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: .ltr,
+        child: SizedBox(
+          width: 320,
+          height: 200,
+          child: TerminalSurface(
+            imeClient: imeClient,
+            macosOptionAsAlt: macosOptionAsAlt,
+            enableIme: enableIme,
+            enableHostShortcuts: enableHostShortcuts,
+            kittyKeyboardFlagsProvider: kittyFlags,
+            buffer: Buffer(20, 8),
+            onInputEvent: (e) {
+              if (e is term.KeyEvent) keyEvents.add(e);
+            },
+            onTextInput: committedStrings.add,
+          ),
+        ),
+      ),
+    );
+    await _pumpUntilSurfaceReady(tester);
+  });
+  await tester.pumpAndSettle();
+  return (
+    keyEvents: keyEvents,
+    committedStrings: committedStrings,
+    imeClient: imeClient,
+  );
+}
+
+Future<void> _testMacOsOptionAsAltIgnoresComposedCharacter(
+  WidgetTester tester,
+) async {
+  final (:keyEvents, :committedStrings, imeClient: _) = await _pumpImeSurface(
+    tester,
+    macosOptionAsAlt: true,
+  );
+
+  // Option+x produces '≈' on macOS US layout; must resolve to Alt+'x' and
+  // suppress any trailing IME delta for '≈'.
+  await _sendChord(tester, const [.altLeft], .keyX, ch: '≈');
+  await _sendDeltas(tester, [
+    _deltaPayload(
+      oldText: '',
+      start: 0,
+      end: 0,
+      deltaText: '≈',
+      selectionBase: 1,
+      selectionExtent: 1,
+    ),
+  ]);
+  expect(committedStrings, isEmpty);
+
+  // Option+Shift+x ('˛'), Ctrl+Option+x ('≈'), Ctrl+Option+Shift+x ('˛').
+  await _sendChord(tester, const [.altLeft, .shiftLeft], .keyX, ch: '˛');
+  await _sendChord(tester, const [.controlLeft, .altLeft], .keyX, ch: '≈');
+  await _sendChord(
+    tester,
+    const [.controlLeft, .altLeft, .shiftLeft],
+    .keyX,
+    ch: '˛',
+  );
+
+  // Option+Space ('\u00A0' NBSP), right Option, and special-cased punctuation.
+  await _sendChord(tester, const [.altRight], .space, ch: '\u00A0');
+  await _sendChord(tester, const [.altRight], .period, ch: '≥');
+  await _sendChord(tester, const [.altLeft, .shiftLeft], .comma, ch: '¯');
+  await _sendChord(tester, const [.altLeft], .equal, ch: '≠');
+  await _sendChord(tester, const [.altLeft, .shiftLeft], .equal, ch: '±');
+  await _sendChord(tester, const [.altLeft], .minus, ch: '–');
+  await _sendChord(tester, const [.altLeft, .shiftLeft], .minus, ch: '—');
+  // Numpad digit falls back to event.character when keyLabel is multi-char.
+  await _sendChord(tester, const [.altLeft], .numpad0, ch: '0');
+  // Functional keys still resolve to their functional KeyType.
+  await _sendChord(tester, const [.altLeft], .arrowLeft);
+
+  expect(keyEvents, const [
+    term.KeyEvent('x', .character, modifiers: {.alt}),
+    term.KeyEvent('X', .character, modifiers: {.alt, .shift}),
+    term.KeyEvent('x', .character, modifiers: {.control, .alt}),
+    term.KeyEvent(
+      'x',
+      .character,
+      modifiers: {.control, .alt, .shift},
+      shiftedCodepoint: 0x58,
+    ),
+    term.KeyEvent(' ', .character, modifiers: {.alt}),
+    term.KeyEvent('.', .character, modifiers: {.alt}),
+    term.KeyEvent('<', .character, modifiers: {.alt, .shift}),
+    term.KeyEvent('=', .character, modifiers: {.alt}),
+    term.KeyEvent('+', .character, modifiers: {.alt, .shift}),
+    term.KeyEvent('-', .character, modifiers: {.alt}),
+    term.KeyEvent('_', .character, modifiers: {.alt, .shift}),
+    term.KeyEvent('0', .character, modifiers: {.alt}),
+    term.KeyEvent('left', .left, modifiers: {.alt}),
+  ]);
+}
+
+Future<void> _testMacOsOptionAsAltAllShiftedPunctuation(WidgetTester _) async {
+  const cases = <(LogicalKeyboardKey, PhysicalKeyboardKey, String)>[
+    (.backquote, .backquote, '~'),
+    (.digit1, .digit1, '!'),
+    (.digit2, .digit2, '@'),
+    (.digit3, .digit3, '#'),
+    (.digit4, .digit4, r'$'),
+    (.digit5, .digit5, '%'),
+    (.digit6, .digit6, '^'),
+    (.digit7, .digit7, '&'),
+    (.digit8, .digit8, '*'),
+    (.digit9, .digit9, '('),
+    (.digit0, .digit0, ')'),
+    (.minus, .minus, '_'),
+    (.equal, .equal, '+'),
+    (.bracketLeft, .bracketLeft, '{'),
+    (.bracketRight, .bracketRight, '}'),
+    (.backslash, .backslash, '|'),
+    (.semicolon, .semicolon, ':'),
+    (.quoteSingle, .quote, '"'),
+    (.comma, .comma, '<'),
+    (.period, .period, '>'),
+    (.slash, .slash, '?'),
+  ];
+  const mods = <term.Modifier>{.alt, .shift};
+  for (final (key, physicalKey, expected) in cases) {
+    final event = KeyDownEvent(
+      physicalKey: physicalKey,
+      logicalKey: key,
+      character: '¯',
+      timeStamp: Duration.zero,
+    );
+    expect(
+      resolveTerminalKeyEvent(event, mods, macosOptionAsAlt: true),
+      equals(term.KeyEvent(expected, .character, modifiers: mods)),
+      reason: 'key=$key physicalKey=$physicalKey expected=$expected',
+    );
+  }
+
+  // macOS desktop already applies Shift via NSEvent.charactersIgnoringModifiers
+  // for non-mandatory punctuation keys; non-US layouts must not double-shift.
+  const desktopAlreadyShifted =
+      <(LogicalKeyboardKey, PhysicalKeyboardKey, String, String)>[
+        (.semicolon, .comma, '˛', ';'), // German Option+Shift+,
+        (.period, .semicolon, '¯', '.'), // French Option+Shift+;
+        (.equal, .minus, '±', '='), // JIS Option+Shift+-
+        (.less, .comma, '¯', '<'), // US desktop Option+Shift+,
+      ];
+  for (final (key, physicalKey, ch, expected) in desktopAlreadyShifted) {
+    final event = KeyDownEvent(
+      physicalKey: physicalKey,
+      logicalKey: key,
+      character: ch,
+      timeStamp: Duration.zero,
+    );
+    expect(
+      resolveTerminalKeyEvent(event, mods, macosOptionAsAlt: true),
+      equals(term.KeyEvent(expected, .character, modifiers: mods)),
+      reason: 'key=$key physicalKey=$physicalKey expected=$expected',
+    );
+  }
+}
+
+Future<void> _testMacOsWebOptionSpaceAndDeadKeys(WidgetTester _) async {
+  // macOS Web reports Option+Space as LogicalKeyboardKey(0x00A0) (NBSP).
+  final webSpace = KeyDownEvent(
+    physicalKey: .space,
+    logicalKey: const LogicalKeyboardKey(0x000000a0),
+    character: '\u00A0',
+    timeStamp: Duration.zero,
+  );
+  expect(
+    resolveTerminalKeyEvent(webSpace, const {.alt}, macosOptionAsAlt: true),
+    equals(const term.KeyEvent(' ', .character, modifiers: {.alt})),
+  );
+
+  // macOS Web mints web-plane LogicalKeyboardKeys with empty keyLabel for
+  // Option dead keys (e, u, i, n, `).
+  const webDeadKeys = <(PhysicalKeyboardKey, String)>[
+    (.keyE, 'e'),
+    (.keyU, 'u'),
+    (.keyI, 'i'),
+    (.keyN, 'n'),
+    (.backquote, '`'),
+  ];
+  for (final (physicalKey, expected) in webDeadKeys) {
+    final minted = LogicalKeyboardKey(
+      LogicalKeyboardKey.webPlane + physicalKey.usbHidUsage,
+    );
+    expect(minted.keyLabel, isEmpty);
+    final event = KeyDownEvent(
+      physicalKey: physicalKey,
+      logicalKey: minted,
+      timeStamp: Duration.zero,
+    );
+    expect(
+      resolveTerminalKeyEvent(event, const {.alt}, macosOptionAsAlt: true),
+      equals(term.KeyEvent(expected, .character, modifiers: const {.alt})),
+      reason: 'physicalKey=$physicalKey expected=$expected',
+    );
+  }
+
+  // Shifted web dead key preserves uppercase base label.
+  final shiftedWebDeadKey = KeyDownEvent(
+    physicalKey: .keyE,
+    logicalKey: LogicalKeyboardKey(
+      LogicalKeyboardKey.webPlane + PhysicalKeyboardKey.keyE.usbHidUsage,
+    ),
+    timeStamp: Duration.zero,
+  );
+  expect(
+    resolveTerminalKeyEvent(shiftedWebDeadKey, const {
+      .alt,
+      .shift,
+    }, macosOptionAsAlt: true),
+    equals(const term.KeyEvent('E', .character, modifiers: {.alt, .shift})),
+  );
+
+  // Unmapped web-plane dead key and non-web-plane empty-label keys return null.
+  final unmappedWebKey = KeyDownEvent(
+    physicalKey: .keyZ,
+    logicalKey: LogicalKeyboardKey(
+      LogicalKeyboardKey.webPlane + PhysicalKeyboardKey.keyZ.usbHidUsage,
+    ),
+    timeStamp: Duration.zero,
+  );
+  expect(
+    resolveTerminalKeyEvent(unmappedWebKey, const {
+      .alt,
+    }, macosOptionAsAlt: true),
+    isNull,
+  );
+  final nonWebPlaneKey = KeyDownEvent(
+    physicalKey: .keyE,
+    logicalKey: LogicalKeyboardKey(
+      LogicalKeyboardKey.macosPlane + PhysicalKeyboardKey.keyE.usbHidUsage,
+    ),
+    timeStamp: Duration.zero,
+  );
+  expect(
+    resolveTerminalKeyEvent(nonWebPlaneKey, const {
+      .alt,
+    }, macosOptionAsAlt: true),
+    isNull,
+  );
+}
+
+Future<void> _testMacOsOptionAsAltKittyModesAndRelease(
+  WidgetTester tester,
+) async {
+  // 1. macosOptionAsAlt: false in standard mode (kittyFlags == 0, IME enabled)
+  // preserves Option-composed characters on Ctrl+Option chords (e.g. German
+  // Ctrl+Option+5 -> Ctrl+'[').
+  final stdDisabled = await _pumpImeSurface(tester, macosOptionAsAlt: false);
+  await _sendChord(tester, const [.controlLeft, .altLeft], .digit5, ch: '[');
+  expect(stdDisabled.keyEvents, const [
+    term.KeyEvent('[', .character, modifiers: {.control, .alt}),
+  ]);
+
+  // 2. macosOptionAsAlt: false in Kitty mode (flags 1 | 2 = 3) preserves
+  // Option-composed characters (e.g. UK Option+3 -> '#') instead of remapping.
+  final kittyDisabled = await _pumpImeSurface(
+    tester,
+    macosOptionAsAlt: false,
+    kittyFlags: () => 3,
+  );
+  await _sendChord(
+    tester,
+    const [.altLeft],
+    .digit3,
+    ch: '#',
+    includeRepeat: true,
+  );
+  expect(kittyDisabled.keyEvents, const [
+    term.KeyEvent('#', .character, modifiers: {.alt}, eventType: .press),
+    term.KeyEvent('#', .character, modifiers: {.alt}, eventType: .repeat),
+    term.KeyEvent('3', .character, modifiers: {.alt}, eventType: .release),
+  ]);
+
+  // 3. macosOptionAsAlt: false with enableIme: false also preserves composed
+  // characters on Option press.
+  final noImeDisabled = await _pumpImeSurface(
+    tester,
+    macosOptionAsAlt: false,
+    enableIme: false,
+  );
+  await _sendChord(tester, const [.altLeft], .digit3, ch: '#');
+  expect(noImeDisabled.keyEvents, const [
+    term.KeyEvent('#', .character, modifiers: {.alt}),
+  ]);
+
+  // 4. macosOptionAsAlt: true in Kitty mode (flags 3) resolves press, repeat,
+  // and release for Option+Shift+comma ('¯') to '<'.
+  final kittyEnabled = await _pumpImeSurface(
+    tester,
+    macosOptionAsAlt: true,
+    kittyFlags: () => 3,
+  );
+  await _sendChord(
+    tester,
+    const [.altLeft, .shiftLeft],
+    .comma,
+    ch: '¯',
+    includeRepeat: true,
+  );
+  expect(kittyEnabled.keyEvents, const [
+    term.KeyEvent(
+      '<',
+      .character,
+      modifiers: {.alt, .shift},
+      eventType: .press,
+    ),
+    term.KeyEvent(
+      '<',
+      .character,
+      modifiers: {.alt, .shift},
+      eventType: .repeat,
+    ),
+    term.KeyEvent(
+      '<',
+      .character,
+      modifiers: {.alt, .shift},
+      eventType: .release,
+    ),
+  ]);
+}
+
+Future<void> _testLinuxAltGrPreservesCharacter(WidgetTester tester) async {
+  final (:keyEvents, committedStrings: _, imeClient: _) = await _pumpImeSurface(
+    tester,
+    macosOptionAsAlt: true,
+    enableHostShortcuts: false,
+  );
+
+  await _sendChord(tester, const [.altRight], .keyE, ch: '€');
+  expect(keyEvents, const [
+    term.KeyEvent('€', .character, modifiers: {.alt}),
+  ]);
 }
 
 Future<void> _testLinuxAltAndFunctionalKeys(WidgetTester tester) async {
@@ -1859,11 +2251,15 @@ Future<(bool, bool)> _sendChord(
   String? ch,
   bool modsFirstUp = false,
   bool repeatAfterModsUp = false,
+  bool includeRepeat = false,
 }) async {
   for (final m in mods) {
     await tester.sendKeyDownEvent(m);
   }
   final down = await tester.sendKeyDownEvent(key, character: ch);
+  if (includeRepeat) {
+    await tester.sendKeyRepeatEvent(key, character: ch);
+  }
   if (modsFirstUp) {
     for (final m in mods.reversed) {
       await tester.sendKeyUpEvent(m);

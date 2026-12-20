@@ -106,14 +106,72 @@ bool isTerminalPasteShortcut(LogicalKeyboardKey key, Set<term.Modifier> mods) =>
       _ => false,
     };
 
+// US ANSI shifted fallback when macOS Option-as-Alt suppresses
+// NSEvent.characters. Digits stay unshifted in macOS desktop's mandatory
+// layoutMap; punctuation is gated on physicalKey so already-shifted non-US
+// desktop punctuation (via NSEvent.charactersIgnoringModifiers) is not
+// double-shifted while US Web / non-Latin layouts still resolve.
+String? _usShiftedKeyChar(
+  LogicalKeyboardKey key,
+  PhysicalKeyboardKey physicalKey,
+) => switch ((key, physicalKey)) {
+  (.digit1, _) => '!',
+  (.digit2, _) => '@',
+  (.digit3, _) => '#',
+  (.digit4, _) => r'$',
+  (.digit5, _) => '%',
+  (.digit6, _) => '^',
+  (.digit7, _) => '&',
+  (.digit8, _) => '*',
+  (.digit9, _) => '(',
+  (.digit0, _) => ')',
+  (.backquote, .backquote) => '~',
+  (.minus, .minus) => '_',
+  (.equal, .equal) => '+',
+  (.bracketLeft, .bracketLeft) => '{',
+  (.bracketRight, .bracketRight) => '}',
+  (.backslash, .backslash) => '|',
+  (.semicolon, .semicolon) => ':',
+  (.quoteSingle, .quote) => '"',
+  (.comma, .comma) => '<',
+  (.period, .period) => '>',
+  (.slash, .slash) => '?',
+  _ => null,
+};
+
+// Base key labels for macOS US Option dead keys on Flutter Web, where
+// KeyboardEvent.key == 'Dead' mints a web-plane LogicalKeyboardKey with an
+// empty keyLabel.
+String? _webDeadKeyLabel(PhysicalKeyboardKey physicalKey) =>
+    switch (physicalKey) {
+      .keyE => 'E',
+      .keyU => 'U',
+      .keyI => 'I',
+      .keyN => 'N',
+      .backquote => '`',
+      _ => null,
+    };
+
+bool _isWebPlaneKey(LogicalKeyboardKey key) =>
+    key.keyId >= LogicalKeyboardKey.webPlane &&
+    key.keyId <= LogicalKeyboardKey.webPlane + LogicalKeyboardKey.valueMask;
+
 /// Resolves a Flutter hardware [KeyEvent] and active [mods] into a `termui`
 /// [term.KeyEvent], or returns `null` for standalone modifier keys.
 term.KeyEvent? resolveTerminalKeyEvent(
   KeyEvent event,
   Set<term.Modifier> mods, {
-  term.KeyEventType eventType = term.KeyEventType.press,
+  term.KeyEventType eventType = .press,
+  bool macosOptionAsAlt = false,
 }) {
   final key = event.logicalKey;
+  final isMacOsOptionAlt =
+      macosOptionAsAlt &&
+      defaultTargetPlatform == .macOS &&
+      mods.contains(term.Modifier.alt);
+  final macOsOptionChar = isMacOsOptionAlt
+      ? _resolveMacOsOptionChar(event, mods)
+      : null;
   final (termKey, termType) = switch (key) {
     LogicalKeyboardKey.arrowUp => ('up', term.KeyType.up),
     LogicalKeyboardKey.arrowDown => ('down', term.KeyType.down),
@@ -145,10 +203,11 @@ term.KeyEvent? resolveTerminalKeyEvent(
     LogicalKeyboardKey.f10 => ('f10', term.KeyType.f10),
     LogicalKeyboardKey.f11 => ('f11', term.KeyType.f11),
     LogicalKeyboardKey.f12 => ('f12', term.KeyType.f12),
-    LogicalKeyboardKey.equal => ('=', term.KeyType.character),
     LogicalKeyboardKey.numpadAdd => ('+', term.KeyType.character),
-    LogicalKeyboardKey.minus ||
     LogicalKeyboardKey.numpadSubtract => ('-', term.KeyType.character),
+    _ when macOsOptionChar != null => (macOsOptionChar, term.KeyType.character),
+    LogicalKeyboardKey.equal => ('=', term.KeyType.character),
+    LogicalKeyboardKey.minus => ('-', term.KeyType.character),
     _ when _isCtrlLetter(key, mods, event.character) => (
       key.keyLabel.toLowerCase(),
       term.KeyType.character,
@@ -167,7 +226,7 @@ term.KeyEvent? resolveTerminalKeyEvent(
     key,
     mods,
     termKey,
-    event.character,
+    isMacOsOptionAlt ? null : event.character,
   );
   return term.KeyEvent(
     termKey,
@@ -176,6 +235,26 @@ term.KeyEvent? resolveTerminalKeyEvent(
     eventType: eventType,
     shiftedCodepoint: shiftedCodepoint,
   );
+}
+
+String? _resolveMacOsOptionChar(KeyEvent event, Set<term.Modifier> mods) {
+  if (event.physicalKey == .space) return ' ';
+  final key = event.logicalKey;
+  final isShifted = mods.contains(term.Modifier.shift);
+  if (isShifted) {
+    if (_usShiftedKeyChar(key, event.physicalKey) case final shifted?) {
+      return shifted;
+    }
+  }
+  String? label;
+  if (key.keyLabel.length == 1) {
+    label = key.keyLabel;
+  } else if (key.keyLabel.isEmpty && _isWebPlaneKey(key)) {
+    label = _webDeadKeyLabel(event.physicalKey);
+  }
+  if (label == null) return null;
+  final useUpper = isShifted && !mods.contains(term.Modifier.control);
+  return useUpper ? label : label.toLowerCase();
 }
 
 bool _isAsciiLetterKey(LogicalKeyboardKey key) =>
@@ -618,7 +697,8 @@ final class TerminalImeClient with TextInputClient, DeltaTextInputClient {
     final resolved = resolveTerminalKeyEvent(
       event,
       mods,
-      eventType: term.KeyEventType.release,
+      eventType: .release,
+      macosOptionAsAlt: macosOptionAsAlt,
     );
     if (resolved == null) {
       return .ignored;
@@ -650,13 +730,18 @@ final class TerminalImeClient with TextInputClient, DeltaTextInputClient {
     Set<term.Modifier> mods,
     term.KeyEventType eventType,
   ) {
-    final resolved = resolveTerminalKeyEvent(event, mods, eventType: eventType);
+    final resolved = resolveTerminalKeyEvent(
+      event,
+      mods,
+      eventType: eventType,
+      macosOptionAsAlt: macosOptionAsAlt,
+    );
     if (resolved == null) {
-      return KeyEventResult.ignored;
+      return .ignored;
     }
     _recordSuppressedClaimedKey(event, mods);
     _emitKeyEvent(resolved);
-    return KeyEventResult.handled;
+    return .handled;
   }
 
   void _recordSuppressedClaimedKey(KeyEvent event, Set<term.Modifier> mods) {

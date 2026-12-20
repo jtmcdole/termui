@@ -93,15 +93,16 @@ Future<(bool down, bool up)> _sendChord(
   WidgetTester tester,
   List<LogicalKeyboardKey> mods,
   LogicalKeyboardKey key, {
+  String? character,
   LogicalKeyboardKey? releaseModFirst,
   bool includeRepeat = false,
 }) async {
   for (final mod in mods) {
     await tester.sendKeyDownEvent(mod);
   }
-  final down = await tester.sendKeyDownEvent(key);
+  final down = await tester.sendKeyDownEvent(key, character: character);
   if (includeRepeat) {
-    await tester.sendKeyRepeatEvent(key);
+    await tester.sendKeyRepeatEvent(key, character: character);
   }
   if (releaseModFirst != null) {
     await tester.sendKeyUpEvent(releaseModFirst);
@@ -465,6 +466,108 @@ void main() {
               reason: 'down+repeat+up should bubble for f12=$f12Enabled',
             );
           }
+        },
+      ),
+    );
+  });
+
+  group('macOS Option as Alt', () {
+    testWidgets(
+      'macOS Option as Alt emits ESC+base-key and Kitty CSI u bytes, and respects live disable',
+      variant: TargetPlatformVariant.only(.macOS),
+      (tester) => _runMountedApp(
+        tester,
+        id: 'macos-option-as-alt-meta',
+        platform: .macOS,
+        isWeb: false,
+        body: (workspace, pty, _) async {
+          workspace.updatePreferences(
+            workspace.preferences.copyWith(macosOptionAsAlt: true),
+          );
+          await settleCastApp(tester, cycles: 2);
+          pty.writtenInputs.clear();
+
+          await _sendChord(tester, const [.altLeft], .keyX, character: '≈');
+          await _sendChord(
+            tester,
+            const [.altLeft, .shiftLeft],
+            .keyX,
+            character: '˛',
+          );
+          await _sendChord(
+            tester,
+            const [.altLeft, .shiftLeft],
+            .comma,
+            character: '¯',
+          );
+          await _sendChord(
+            tester,
+            const [.altRight],
+            .space,
+            character: '\u00A0',
+          );
+          await _sendChord(
+            tester,
+            const [.controlLeft, .altLeft],
+            .keyX,
+            character: '≈',
+          );
+
+          final legacyEncoded = [
+            for (final chunk in pty.writtenInputs) utf8.decode(chunk),
+          ].join();
+          expect(legacyEncoded, equals('\x1bx\x1bX\x1b<\x1b \x1b\x18'));
+
+          // Kitty disambiguate + reportAlternates (\x1b[>5u): verify CSI u
+          // codepoints omit Option-composed shiftedCodepoints.
+          pty.emitRawAnsi('\x1b[>5u');
+          await settleCastApp(tester, cycles: 3);
+          pty.writtenInputs.clear();
+
+          await _sendChord(tester, const [.altLeft], .keyX, character: '≈');
+          await _sendChord(
+            tester,
+            const [.altLeft, .shiftLeft],
+            .keyX,
+            character: '˛',
+          );
+          await _sendChord(
+            tester,
+            const [.altLeft, .shiftLeft],
+            .comma,
+            character: '¯',
+          );
+          await _sendChord(
+            tester,
+            const [.controlLeft, .altLeft, .shiftLeft],
+            .keyX,
+            character: '˛',
+          );
+
+          final kittyEncoded = [
+            for (final chunk in pty.writtenInputs) utf8.decode(chunk),
+          ].join();
+          expect(
+            kittyEncoded,
+            equals('\x1b[120;3u\x1b[120:88;4u\x1b[60;4u\x1b[120:88;8u'),
+          );
+
+          // Live-disable macosOptionAsAlt in legacy mode: Focus ignores Option+x.
+          pty.emitRawAnsi('\x1b[<u');
+          workspace.updatePreferences(
+            workspace.preferences.copyWith(macosOptionAsAlt: false),
+          );
+          await settleCastApp(tester, cycles: 3);
+          pty.writtenInputs.clear();
+
+          final (disabledDown, _) = await _sendChord(
+            tester,
+            const [.altLeft],
+            .keyX,
+            character: '≈',
+          );
+          expect(disabledDown, isFalse);
+          expect(pty.writtenInputs, isEmpty);
         },
       ),
     );
