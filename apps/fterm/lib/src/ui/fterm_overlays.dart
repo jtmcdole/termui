@@ -1436,13 +1436,16 @@ final class _RenameOverlayState extends State<_RenameOverlay> {
             onSubmitted: (_) => _apply(),
           ),
           const SizedBox(height: 8),
-          CheckboxListTile(
+          BlenderCheckbox(
             key: const ValueKey('rename-clear-pin'),
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Clear pin (follow live shell title)'),
             value: _clearPin,
-            onChanged: (v) => setState(() => _clearPin = v ?? false),
+            onChanged: (v) => setState(() => _clearPin = v),
+            palette: p,
+            expandLabel: true,
+            label: Text(
+              'Clear pin (follow live shell title)',
+              style: TextStyle(color: p.foreground, fontSize: 12),
+            ),
           ),
           const SizedBox(height: 8),
           Row(

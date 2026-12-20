@@ -327,7 +327,7 @@ void main() {
         await tester.pump();
 
         // Monospace only defaults to true -> proportional fonts hidden.
-        final monoCheckbox = tester.widget<Checkbox>(
+        final monoCheckbox = tester.widget<BlenderCheckbox>(
           _k('settings-font-monospace-only'),
         );
         expect(monoCheckbox.value, isTrue);

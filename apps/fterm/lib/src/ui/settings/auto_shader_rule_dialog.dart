@@ -637,7 +637,7 @@ final class _NoneToggleCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const .symmetric(horizontal: 10, vertical: 7),
+    padding: const .symmetric(horizontal: 10, vertical: 4),
     decoration: BoxDecoration(
       color: value ? palette.accent.withValues(alpha: 0.1) : palette.surfaceAlt,
       borderRadius: .circular(5),
@@ -645,45 +645,27 @@ final class _NoneToggleCard extends StatelessWidget {
         color: value ? palette.accent.withValues(alpha: 0.55) : palette.border,
       ),
     ),
-    child: InkWell(
-      borderRadius: .circular(4),
-      onTap: () => onChanged(!value),
-      child: Row(
+    child: BlenderCheckbox(
+      key: const ValueKey('tab-shader-none-toggle'),
+      value: value,
+      onChanged: onChanged,
+      palette: palette,
+      expandLabel: true,
+      label: Column(
+        mainAxisSize: .min,
+        crossAxisAlignment: .start,
         children: [
-          SizedBox(
-            width: 22,
-            height: 22,
-            child: Checkbox(
-              key: const ValueKey('tab-shader-none-toggle'),
-              value: value,
-              activeColor: palette.accent,
-              checkColor: settingsContrastingOnColor(palette.accent),
-              side: BorderSide(color: palette.border, width: 1.4),
-              visualDensity: .compact,
-              materialTapTargetSize: .shrinkWrap,
-              onChanged: (next) => onChanged(next ?? false),
+          Text(
+            'None (Disable Shaders)',
+            style: TextStyle(
+              color: palette.foreground,
+              fontSize: 11.5,
+              fontWeight: .w600,
             ),
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              mainAxisSize: .min,
-              crossAxisAlignment: .start,
-              children: [
-                Text(
-                  'None (Disable Shaders)',
-                  style: TextStyle(
-                    color: palette.foreground,
-                    fontSize: 11.5,
-                    fontWeight: .w600,
-                  ),
-                ),
-                Text(
-                  'Clears BG/FG chains and disables workspace shaders for this target.',
-                  style: TextStyle(color: palette.muted, fontSize: 10),
-                ),
-              ],
-            ),
+          Text(
+            'Clears BG/FG chains and disables workspace shaders for this target.',
+            style: TextStyle(color: palette.muted, fontSize: 10),
           ),
         ],
       ),

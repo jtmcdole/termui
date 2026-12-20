@@ -3,7 +3,7 @@ import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/settings/auto_shader_rule_dialog.dart';
 import 'package:fterm/src/ui/settings/settings_primitives.dart'
-    show BlenderFilterChip;
+    show BlenderCheckbox, BlenderFilterChip;
 import 'package:fterm/src/ui/tab_shader_menu_entry.dart';
 import 'package:fterm/src/workspace/tab_shader_rules.dart';
 import 'package:material_ui/material_ui.dart';
@@ -331,11 +331,11 @@ void main() {
         final noneCheckbox = find.byKey(
           const ValueKey('tab-shader-none-toggle'),
         );
-        expect(tester.widget<Checkbox>(noneCheckbox).value, isFalse);
+        expect(tester.widget<BlenderCheckbox>(noneCheckbox).value, isFalse);
 
         // Toggle None ON -> clears both chains.
         await _tapScrollable(tester, noneCheckbox);
-        expect(tester.widget<Checkbox>(noneCheckbox).value, isTrue);
+        expect(tester.widget<BlenderCheckbox>(noneCheckbox).value, isTrue);
         expect(
           tester
               .widget<BlenderFilterChip>(
@@ -358,7 +358,7 @@ void main() {
           tester,
           find.byKey(const ValueKey('tab-shader-fg-phosphor_glow')),
         );
-        expect(tester.widget<Checkbox>(noneCheckbox).value, isFalse);
+        expect(tester.widget<BlenderCheckbox>(noneCheckbox).value, isFalse);
 
         // Toggle None back ON and save -> TabShaderSpec.none.
         await _tapScrollable(tester, noneCheckbox);
@@ -408,7 +408,7 @@ void main() {
         expect(find.text('Update Rule'), findsOne);
         expect(
           tester
-              .widget<Checkbox>(
+              .widget<BlenderCheckbox>(
                 find.byKey(const ValueKey('tab-shader-none-toggle')),
               )
               .value,
@@ -448,7 +448,7 @@ void main() {
         final saveBtn = find.byKey(const ValueKey('auto-shader-dialog-save'));
         expect(
           tester
-              .widget<Checkbox>(
+              .widget<BlenderCheckbox>(
                 find.byKey(const ValueKey('tab-shader-none-toggle')),
               )
               .value,
@@ -544,7 +544,7 @@ void main() {
         final opacityToggle = find.byKey(
           const ValueKey('tab-shader-opacity-toggle'),
         );
-        expect(tester.widget<Checkbox>(opacityToggle).value, isTrue);
+        expect(tester.widget<BlenderCheckbox>(opacityToggle).value, isTrue);
         expect(
           tester
               .widget<Text>(
@@ -556,7 +556,7 @@ void main() {
 
         // Clear opacity override and add scanline_overlay to FG chain.
         await _tapScrollable(tester, opacityToggle);
-        expect(tester.widget<Checkbox>(opacityToggle).value, isFalse);
+        expect(tester.widget<BlenderCheckbox>(opacityToggle).value, isFalse);
         expect(
           tester
               .widget<Slider>(
@@ -647,7 +647,7 @@ void main() {
         final saveBtn = find.byKey(const ValueKey('pin-shader-dialog-save'));
         expect(
           tester
-              .widget<Checkbox>(
+              .widget<BlenderCheckbox>(
                 find.byKey(const ValueKey('tab-shader-none-toggle')),
               )
               .value,

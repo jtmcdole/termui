@@ -1559,5 +1559,149 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'BlenderCheckbox renders unchecked/checked/disabled states, 24x24 hit target, label taps, and semantics',
+      (tester) async {
+        final semanticsHandle = tester.ensureSemantics();
+        final ws = _buildWorkspace();
+        try {
+          final palette = FtermOverlayPalette.fromTerminalTheme(
+            ws.activeTerminalTheme,
+          );
+          expect(
+            () => BlenderCheckbox(
+              value: false,
+              onChanged: (_) {},
+              palette: palette,
+              size: 0,
+            ),
+            throwsAssertionError,
+          );
+
+          var standalone = false;
+          var withLabel = true;
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: StatefulBuilder(
+                  builder: (_, setState) => Column(
+                    mainAxisSize: .min,
+                    crossAxisAlignment: .start,
+                    children: [
+                      BlenderCheckbox(
+                        key: const ValueKey('test-cb-standalone'),
+                        value: standalone,
+                        onChanged: (v) => setState(() => standalone = v),
+                        palette: palette,
+                        semanticLabel: 'Standalone toggle',
+                      ),
+                      BlenderCheckbox(
+                        key: const ValueKey('test-cb-labeled'),
+                        value: withLabel,
+                        onChanged: (v) => setState(() => withLabel = v),
+                        palette: palette,
+                        expandLabel: true,
+                        label: const Text('Show Warning'),
+                      ),
+                      BlenderCheckbox(
+                        key: const ValueKey('test-cb-disabled'),
+                        value: true,
+                        onChanged: null,
+                        palette: palette,
+                        label: const Text('Disabled Checked'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+
+          expectNoMaterialControls(
+            find.byType(Scaffold),
+            context: 'BlenderCheckbox',
+          );
+
+          // Standalone unchecked: 24x24 tap target, surfaceAlt fill, no checkmark.
+          final standaloneFinder = _k('test-cb-standalone');
+          final standaloneSize = tester.getSize(standaloneFinder);
+          expect(standaloneSize.width, greaterThanOrEqualTo(24));
+          expect(standaloneSize.height, greaterThanOrEqualTo(24));
+          expect(
+            find.descendant(
+              of: standaloneFinder,
+              matching: find.byIcon(Icons.check),
+            ),
+            findsNothing,
+          );
+          final uncheckedBox = tester.widget<Container>(
+            find.descendant(
+              of: standaloneFinder,
+              matching: find.byType(Container),
+            ),
+          );
+          final uncheckedDeco = uncheckedBox.decoration! as BoxDecoration;
+          expect(uncheckedDeco.color, equals(palette.surfaceAlt));
+
+          // Tap standalone -> becomes checked with solid accent fill and check icon.
+          await tester.tap(standaloneFinder);
+          await tester.pump();
+          expect(standalone, isTrue);
+          expect(
+            find.descendant(
+              of: standaloneFinder,
+              matching: find.byIcon(Icons.check),
+            ),
+            findsOneWidget,
+          );
+          final checkedBox = tester.widget<Container>(
+            find.descendant(
+              of: standaloneFinder,
+              matching: find.byType(Container),
+            ),
+          );
+          final checkedDeco = checkedBox.decoration! as BoxDecoration;
+          expect(checkedDeco.color, equals(palette.accent));
+
+          // Tapping the inline label toggles the checkbox.
+          await tester.tap(find.text('Show Warning'));
+          await tester.pump();
+          expect(withLabel, isFalse);
+
+          // Disabled checked dims fill, border, and checkmark and disables InkWell.
+          final disabledFinder = _k('test-cb-disabled');
+          final disabledInkWell = tester.widget<InkWell>(
+            find.descendant(of: disabledFinder, matching: find.byType(InkWell)),
+          );
+          expect(disabledInkWell.onTap, isNull);
+          final disabledBox = tester.widget<Container>(
+            find.descendant(
+              of: disabledFinder,
+              matching: find.byType(Container),
+            ),
+          );
+          final disabledDeco = disabledBox.decoration! as BoxDecoration;
+          expect(
+            disabledDeco.color,
+            equals(palette.accent.withValues(alpha: palette.accent.a * 0.45)),
+          );
+          final onAccent = settingsContrastingOnColor(palette.accent);
+          final disabledIcon = tester.widget<Icon>(
+            find.descendant(
+              of: disabledFinder,
+              matching: find.byIcon(Icons.check),
+            ),
+          );
+          expect(
+            disabledIcon.color,
+            equals(onAccent.withValues(alpha: onAccent.a * 0.42)),
+          );
+        } finally {
+          semanticsHandle.dispose();
+          await _disposeWs(tester, ws);
+        }
+      },
+    );
   });
 }

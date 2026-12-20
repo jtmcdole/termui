@@ -1,7 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Asserts that no legacy Material button or chip widgets exist under [scope].
+/// Asserts that no legacy Material button, chip, or checkbox widgets exist
+/// under [scope].
 void expectNoMaterialControls(Finder scope, {String? context}) {
   final prefix = context == null ? '' : '$context ';
   for (final (type, label) in const [
@@ -16,6 +17,8 @@ void expectNoMaterialControls(Finder scope, {String? context}) {
     (InputChip, 'InputChip'),
     (Chip, 'Chip'),
     (RawChip, 'RawChip'),
+    (Checkbox, 'Checkbox'),
+    (CheckboxListTile, 'CheckboxListTile'),
   ]) {
     expect(
       find.descendant(of: scope, matching: find.byType(type)),
