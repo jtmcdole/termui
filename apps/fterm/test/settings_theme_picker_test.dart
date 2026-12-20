@@ -17,6 +17,7 @@ import 'package:fterm/src/themes/theme_user_store.dart';
 import 'package:fterm/src/themes/theme_user_store_kv.dart';
 import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
+import 'package:fterm/src/ui/settings/settings_primitives.dart';
 import 'package:fterm/src/ui/settings/settings_sections.dart';
 import 'package:fterm/src/ui/settings/settings_theme_picker.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
@@ -815,7 +816,12 @@ void main() {
         // wsB's import button must be immediately enabled, not locked by wsA.
         expect(
           tester
-              .widget<OutlinedButton>(_k('settings-theme-import-button'))
+              .widget<BlenderButton>(
+                find.ancestor(
+                  of: _k('settings-theme-import-button'),
+                  matching: find.byType(BlenderButton),
+                ),
+              )
               .onPressed,
           isNotNull,
         );
@@ -944,7 +950,12 @@ void main() {
         );
         expect(
           tester
-              .widget<OutlinedButton>(_k('settings-theme-import-button'))
+              .widget<BlenderButton>(
+                find.ancestor(
+                  of: _k('settings-theme-import-button'),
+                  matching: find.byType(BlenderButton),
+                ),
+              )
               .onPressed,
           isNotNull,
         );

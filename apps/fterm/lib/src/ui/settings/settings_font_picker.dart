@@ -287,10 +287,12 @@ final class _FontFamilyControlRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 6),
-        TextButton(
-          key: const ValueKey('settings-font-family-reset'),
+        BlenderButton(
+          buttonKey: const ValueKey('settings-font-family-reset'),
+          label: 'Reset',
+          variant: .ghost,
+          palette: palette,
           onPressed: hasOverride ? onReset : null,
-          child: const Text('Reset'),
         ),
       ],
     ),
@@ -570,22 +572,14 @@ final class _PickerSearchBar extends StatelessWidget {
       ),
       if (!isWeb) ...[
         const SizedBox(width: 6),
-        Tooltip(
-          message: 'Refresh system fonts',
-          child: SizedBox(
-            width: 28,
-            height: 28,
-            child: OutlinedButton(
-              key: const ValueKey('settings-font-refresh'),
-              onPressed: isDiscoveringSystemFonts ? null : onRefreshSystemFonts,
-              style: OutlinedButton.styleFrom(
-                padding: .zero,
-                side: BorderSide(color: palette.border),
-                shape: RoundedRectangleBorder(borderRadius: .circular(5)),
-              ),
-              child: Icon(Icons.refresh, size: 15, color: palette.foreground),
-            ),
-          ),
+        BlenderIconButton(
+          buttonKey: const ValueKey('settings-font-refresh'),
+          tooltip: 'Refresh system fonts',
+          icon: Icons.refresh,
+          size: 28,
+          iconSize: 15,
+          palette: palette,
+          onPressed: isDiscoveringSystemFonts ? null : onRefreshSystemFonts,
         ),
       ],
     ],
@@ -736,29 +730,25 @@ final class _FontErrorBanner extends StatelessWidget {
         ),
         if (error.isRetryable) ...[
           const SizedBox(width: 8),
-          OutlinedButton(
-            key: const ValueKey('settings-font-retry'),
+          BlenderButton(
+            buttonKey: const ValueKey('settings-font-retry'),
+            label: 'Retry',
+            variant: .danger,
+            palette: palette,
             onPressed: onRetry,
-            style: OutlinedButton.styleFrom(
-              padding: const .symmetric(horizontal: 8, vertical: 4),
-              minimumSize: const Size(0, 24),
-              side: BorderSide(color: palette.danger),
-            ),
-            child: Text(
-              'Retry',
-              style: TextStyle(color: palette.danger, fontSize: 11),
-            ),
           ),
         ],
         const SizedBox(width: 4),
-        IconButton(
-          key: const ValueKey('settings-font-error-dismiss'),
+        BlenderIconButton(
+          buttonKey: const ValueKey('settings-font-error-dismiss'),
           tooltip: 'Dismiss',
+          variant: .ghost,
+          size: 24,
+          iconSize: 14,
+          iconColor: palette.danger,
+          icon: Icons.close,
+          palette: palette,
           onPressed: onDismiss,
-          padding: .zero,
-          constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-          visualDensity: .compact,
-          icon: Icon(Icons.close, size: 14, color: palette.danger),
         ),
       ],
     ),
@@ -959,15 +949,11 @@ final class _CustomFontInputRow extends StatelessWidget {
         ),
       ),
       const SizedBox(width: 6),
-      OutlinedButton(
-        key: const ValueKey('settings-font-custom-apply'),
+      BlenderButton(
+        buttonKey: const ValueKey('settings-font-custom-apply'),
+        label: 'Apply',
+        palette: palette,
         onPressed: onApply,
-        style: OutlinedButton.styleFrom(
-          padding: const .symmetric(horizontal: 10, vertical: 6),
-          minimumSize: const Size(0, 28),
-          side: BorderSide(color: palette.border),
-        ),
-        child: const Text('Apply'),
       ),
     ],
   );

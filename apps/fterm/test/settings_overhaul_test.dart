@@ -13,9 +13,11 @@ import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/themes/theme_catalog_controller.dart';
 import 'package:fterm/src/themes/theme_user_store.dart';
+import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
 import 'package:fterm/src/ui/settings/fterm_settings_overlay.dart';
 import 'package:fterm/src/ui/settings/settings_catalog.dart';
+import 'package:fterm/src/ui/settings/settings_primitives.dart';
 import 'package:fterm/src/ui/settings/settings_sections.dart';
 import 'package:fterm/src/update/update_service.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
@@ -975,5 +977,134 @@ void main() {
         contains('shaders-actions'),
       );
     });
+
+    testWidgets(
+      'every settings section uses BlenderButton/BlenderIconButton with no Material buttons',
+      (tester) async {
+        final ws = _buildWorkspace(updateService: _AvailableUpdateService());
+        ws.setOverlay(.settings);
+        await _pumpSettings(tester, ws, platform: .windows);
+        final overlay = find.byType(FtermSettingsOverlay);
+        expect(overlay, findsOneWidget);
+
+        for (final section in FtermSettingsSection.values) {
+          final tabFinder = _k('settings-tab-${section.name}');
+          if (tabFinder.evaluate().isEmpty) continue;
+          await tester.ensureVisible(tabFinder);
+          await tester.tap(tabFinder);
+          await tester.pump();
+
+          expect(
+            find.descendant(of: overlay, matching: find.byType(BlenderButton)),
+            findsWidgets,
+            reason: 'section ${section.name} should render BlenderButton',
+          );
+          expect(
+            find.descendant(of: overlay, matching: find.byType(FilledButton)),
+            findsNothing,
+            reason: 'section ${section.name} must not render FilledButton',
+          );
+          expect(
+            find.descendant(of: overlay, matching: find.byType(OutlinedButton)),
+            findsNothing,
+            reason: 'section ${section.name} must not render OutlinedButton',
+          );
+          expect(
+            find.descendant(of: overlay, matching: find.byType(TextButton)),
+            findsNothing,
+            reason: 'section ${section.name} must not render TextButton',
+          );
+          expect(
+            find.descendant(of: overlay, matching: find.byType(ElevatedButton)),
+            findsNothing,
+            reason: 'section ${section.name} must not render ElevatedButton',
+          );
+          expect(
+            find.descendant(of: overlay, matching: find.byType(IconButton)),
+            findsNothing,
+            reason: 'section ${section.name} must not render IconButton',
+          );
+        }
+
+        await _disposeWs(tester, ws);
+      },
+    );
+
+    testWidgets(
+      'BlenderIconButton renders variants, disabled dimming, tooltip, and tap handling',
+      (tester) async {
+        final ws = _buildWorkspace();
+        final palette = FtermOverlayPalette.fromTerminalTheme(
+          ws.activeTerminalTheme,
+        );
+        var tapped = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Row(
+                children: [
+                  BlenderIconButton(
+                    buttonKey: const ValueKey('test-icon-secondary'),
+                    icon: Icons.refresh,
+                    tooltip: 'Refresh',
+                    palette: palette,
+                    onPressed: () => tapped++,
+                  ),
+                  BlenderIconButton(
+                    buttonKey: const ValueKey('test-icon-disabled-ghost'),
+                    icon: Icons.close,
+                    variant: .ghost,
+                    iconColor: palette.danger,
+                    palette: palette,
+                    onPressed: null,
+                  ),
+                  BlenderIconButton(
+                    buttonKey: const ValueKey('test-icon-primary'),
+                    icon: Icons.check,
+                    variant: .primary,
+                    palette: palette,
+                    onPressed: () {},
+                  ),
+                  BlenderIconButton(
+                    buttonKey: const ValueKey('test-icon-danger'),
+                    icon: Icons.delete,
+                    variant: .danger,
+                    palette: palette,
+                    onPressed: null,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(_k('test-icon-secondary'));
+        await tester.pump();
+        expect(tapped, equals(1));
+        expect(find.byType(Tooltip), findsOneWidget);
+
+        // Disabled ghost stays fully transparent (not dimmed to black).
+        final ghostMaterial = tester.widget<Material>(
+          find
+              .ancestor(
+                of: _k('test-icon-disabled-ghost'),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        expect(ghostMaterial.color, equals(Colors.transparent));
+
+        // Disabled ghost custom iconColor is dimmed.
+        final ghostIcon = tester.widget<Icon>(
+          find.descendant(
+            of: _k('test-icon-disabled-ghost'),
+            matching: find.byType(Icon),
+          ),
+        );
+        expect(ghostIcon.color!.a, closeTo(palette.danger.a * 0.42, 0.02));
+        await _disposeWs(tester, ws);
+      },
+    );
   });
 }

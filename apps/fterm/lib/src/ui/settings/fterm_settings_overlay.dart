@@ -647,16 +647,21 @@ final class _SettingsHeaderBar extends StatelessWidget {
                       height: 28,
                     ),
                     suffixIcon: searchQuery.isNotEmpty
-                        ? IconButton(
-                            key: const ValueKey('settings-search-clear'),
-                            tooltip: 'Clear search (Esc)',
-                            padding: .zero,
-                            icon: Icon(
-                              Icons.close,
-                              size: 14,
-                              color: palette.muted,
+                        ? Center(
+                            widthFactor: 1,
+                            child: BlenderIconButton(
+                              buttonKey: const ValueKey(
+                                'settings-search-clear',
+                              ),
+                              tooltip: 'Clear search (Esc)',
+                              variant: .ghost,
+                              size: 24,
+                              iconSize: 14,
+                              iconColor: palette.muted,
+                              icon: Icons.close,
+                              palette: palette,
+                              onPressed: onClearSearch,
                             ),
-                            onPressed: onClearSearch,
                           )
                         : Padding(
                             padding: const .only(right: 8),
@@ -694,13 +699,15 @@ final class _SettingsHeaderBar extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        IconButton(
-          key: const ValueKey('settings-close-button'),
+        BlenderIconButton(
+          buttonKey: const ValueKey('settings-close-button'),
           onPressed: onClose,
-          icon: Icon(Icons.close, size: 16, color: palette.muted),
+          icon: Icons.close,
+          iconSize: 16,
+          iconColor: palette.muted,
+          variant: .ghost,
+          palette: palette,
           tooltip: 'Close (Esc)',
-          padding: .zero,
-          constraints: const BoxConstraints.tightFor(width: 26, height: 26),
         ),
       ],
     ),
