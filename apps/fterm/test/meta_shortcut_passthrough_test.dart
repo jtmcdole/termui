@@ -93,15 +93,16 @@ Future<(bool down, bool up)> _sendChord(
   WidgetTester tester,
   List<LogicalKeyboardKey> mods,
   LogicalKeyboardKey key, {
+  String? character,
   LogicalKeyboardKey? releaseModFirst,
   bool includeRepeat = false,
 }) async {
   for (final mod in mods) {
     await tester.sendKeyDownEvent(mod);
   }
-  final down = await tester.sendKeyDownEvent(key);
+  final down = await tester.sendKeyDownEvent(key, character: character);
   if (includeRepeat) {
-    await tester.sendKeyRepeatEvent(key);
+    await tester.sendKeyRepeatEvent(key, character: character);
   }
   if (releaseModFirst != null) {
     await tester.sendKeyUpEvent(releaseModFirst);
@@ -465,6 +466,53 @@ void main() {
               reason: 'down+repeat+up should bubble for f12=$f12Enabled',
             );
           }
+        },
+      ),
+    );
+
+    testWidgets(
+      'macOS Option as Alt emits ESC+base-key bytes for Option-composed macOS characters',
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+      (tester) => _runMountedApp(
+        tester,
+        id: 'macos-option-as-alt-meta',
+        platform: .macOS,
+        isWeb: false,
+        body: (workspace, pty, _) async {
+          workspace.updatePreferences(
+            workspace.preferences.copyWith(macosOptionAsAlt: true),
+          );
+          await settleCastApp(tester, cycles: 2);
+          pty.writtenInputs.clear();
+
+          await _sendChord(tester, const [.altLeft], .keyX, character: '≈');
+          await _sendChord(
+            tester,
+            const [.altLeft, .shiftLeft],
+            .keyX,
+            character: '˛',
+          );
+          await _sendChord(
+            tester,
+            const [.altLeft, .shiftLeft],
+            .comma,
+            character: '¯',
+          );
+          await _sendChord(
+            tester,
+            const [.altLeft],
+            .space,
+            character: '\u00A0',
+          );
+          await _sendChord(
+            tester,
+            const [.controlLeft, .altLeft],
+            .keyX,
+            character: '≈',
+          );
+
+          final encoded = pty.writtenInputs.map(utf8.decode).join();
+          expect(encoded, equals('\x1bx\x1bX\x1b<\x1b \x1b\x18'));
         },
       ),
     );

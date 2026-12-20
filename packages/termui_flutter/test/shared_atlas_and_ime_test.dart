@@ -164,9 +164,19 @@ void main() {
       _testMacOsOptionAsAltAndNonTextCommit,
     );
     testWidgets(
+      'resolves macOS Option-as-Alt chords from base logicalKey instead of Option-composed characters',
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+      _testMacOsOptionAsAltIgnoresComposedCharacter,
+    );
+    testWidgets(
       'handles functional keys, Ctrl+*/Meta+*, and Linux Alt+* in Focus while routing Shift-only through IME',
       variant: TargetPlatformVariant.only(TargetPlatform.linux),
       _testLinuxAltAndFunctionalKeys,
+    );
+    testWidgets(
+      'preserves AltGr composed event.character on Linux',
+      variant: TargetPlatformVariant.only(TargetPlatform.linux),
+      _testLinuxAltGrPreservesCharacter,
     );
     testWidgets(
       'fast unmodified printable key immediately after Ctrl+E or Alt+E is not swallowed',
@@ -788,6 +798,295 @@ Future<void> _testMacOsOptionAsAltAndNonTextCommit(WidgetTester tester) async {
   ]);
   expect(imeClient.isComposing, isFalse);
   expect(committedStrings, isEmpty);
+}
+
+Future<void> _sendModifiedKey(
+  WidgetTester tester,
+  List<LogicalKeyboardKey> mods,
+  LogicalKeyboardKey key, {
+  String? character,
+}) async {
+  for (final mod in mods) {
+    await tester.sendKeyDownEvent(mod);
+  }
+  await tester.sendKeyDownEvent(key, character: character);
+  await tester.sendKeyUpEvent(key);
+  for (final mod in mods.reversed) {
+    await tester.sendKeyUpEvent(mod);
+  }
+  await tester.pump();
+}
+
+Future<void> _testMacOsOptionAsAltIgnoresComposedCharacter(
+  WidgetTester tester,
+) async {
+  final committedStrings = <String>[];
+  final keyEvents = <term.KeyEvent>[];
+  final imeClient = TerminalImeClient(
+    macosOptionAsAlt: true,
+    onKeyEvent: keyEvents.add,
+    onTextInput: committedStrings.add,
+  );
+  addTearDown(imeClient.dispose);
+
+  await tester.runAsync<void>(() async {
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: SizedBox(
+          width: 320,
+          height: 200,
+          child: TerminalSurface(
+            imeClient: imeClient,
+            macosOptionAsAlt: true,
+            buffer: Buffer(20, 8),
+            onInputEvent: (e) {
+              if (e is term.KeyEvent) keyEvents.add(e);
+            },
+            onTextInput: committedStrings.add,
+          ),
+        ),
+      ),
+    );
+    await _pumpUntilSurfaceReady(tester);
+  });
+  await tester.pumpAndSettle();
+
+  // Option+x produces '≈' on macOS US layout; must resolve to Alt+'x' and
+  // suppress any trailing IME delta for '≈'.
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft],
+    LogicalKeyboardKey.keyX,
+    character: '≈',
+  );
+  await _sendDeltas(tester, [
+    _deltaPayload(
+      oldText: '',
+      start: 0,
+      end: 0,
+      deltaText: '≈',
+      selectionBase: 1,
+      selectionExtent: 1,
+    ),
+  ]);
+  expect(committedStrings, isEmpty);
+
+  // Option+Shift+x ('˛'), Ctrl+Option+x ('≈'), Ctrl+Option+Shift+x ('˛').
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft, LogicalKeyboardKey.shiftLeft],
+    LogicalKeyboardKey.keyX,
+    character: '˛',
+  );
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.altLeft],
+    LogicalKeyboardKey.keyX,
+    character: '≈',
+  );
+  await _sendModifiedKey(
+    tester,
+    const [
+      LogicalKeyboardKey.controlLeft,
+      LogicalKeyboardKey.altLeft,
+      LogicalKeyboardKey.shiftLeft,
+    ],
+    LogicalKeyboardKey.keyX,
+    character: '˛',
+  );
+
+  // Option+Space ('\u00A0' NBSP) and punctuation / shifted punctuation chords.
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft],
+    LogicalKeyboardKey.space,
+    character: '\u00A0',
+  );
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft],
+    LogicalKeyboardKey.period,
+    character: '≥',
+  );
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft, LogicalKeyboardKey.shiftLeft],
+    LogicalKeyboardKey.comma,
+    character: '¯',
+  );
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft, LogicalKeyboardKey.shiftLeft],
+    LogicalKeyboardKey.period,
+    character: '˘',
+  );
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft, LogicalKeyboardKey.shiftLeft],
+    LogicalKeyboardKey.digit5,
+    character: 'ﬁ',
+  );
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft],
+    LogicalKeyboardKey.equal,
+    character: '≠',
+  );
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft, LogicalKeyboardKey.shiftLeft],
+    LogicalKeyboardKey.equal,
+    character: '±',
+  );
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft],
+    LogicalKeyboardKey.minus,
+    character: '–',
+  );
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft, LogicalKeyboardKey.shiftLeft],
+    LogicalKeyboardKey.minus,
+    character: '—',
+  );
+  // Numpad digit falls back to event.character when keyLabel is multi-char.
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altLeft],
+    LogicalKeyboardKey.numpad0,
+    character: '0',
+  );
+  // Functional keys still resolve to their functional KeyType.
+  await _sendModifiedKey(tester, const [
+    LogicalKeyboardKey.altLeft,
+  ], LogicalKeyboardKey.arrowLeft);
+
+  expect(keyEvents, [
+    const term.KeyEvent(
+      'x',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt},
+    ),
+    const term.KeyEvent(
+      'X',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt, term.Modifier.shift},
+    ),
+    const term.KeyEvent(
+      'x',
+      term.KeyType.character,
+      modifiers: {term.Modifier.control, term.Modifier.alt},
+    ),
+    const term.KeyEvent(
+      'x',
+      term.KeyType.character,
+      modifiers: {
+        term.Modifier.control,
+        term.Modifier.alt,
+        term.Modifier.shift,
+      },
+      shiftedCodepoint: 0x58,
+    ),
+    const term.KeyEvent(
+      ' ',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt},
+    ),
+    const term.KeyEvent(
+      '.',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt},
+    ),
+    const term.KeyEvent(
+      '<',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt, term.Modifier.shift},
+    ),
+    const term.KeyEvent(
+      '>',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt, term.Modifier.shift},
+    ),
+    const term.KeyEvent(
+      '%',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt, term.Modifier.shift},
+    ),
+    const term.KeyEvent(
+      '=',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt},
+    ),
+    const term.KeyEvent(
+      '+',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt, term.Modifier.shift},
+    ),
+    const term.KeyEvent(
+      '-',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt},
+    ),
+    const term.KeyEvent(
+      '_',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt, term.Modifier.shift},
+    ),
+    const term.KeyEvent(
+      '0',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt},
+    ),
+    const term.KeyEvent(
+      'left',
+      term.KeyType.left,
+      modifiers: {term.Modifier.alt},
+    ),
+  ]);
+}
+
+Future<void> _testLinuxAltGrPreservesCharacter(WidgetTester tester) async {
+  final keyEvents = <term.KeyEvent>[];
+  final imeClient = TerminalImeClient(onKeyEvent: keyEvents.add);
+  addTearDown(imeClient.dispose);
+
+  await tester.runAsync<void>(() async {
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: SizedBox(
+          width: 320,
+          height: 200,
+          child: TerminalSurface(
+            imeClient: imeClient,
+            buffer: Buffer(20, 8),
+            enableHostShortcuts: false,
+            onInputEvent: (e) {
+              if (e is term.KeyEvent) keyEvents.add(e);
+            },
+          ),
+        ),
+      ),
+    );
+    await _pumpUntilSurfaceReady(tester);
+  });
+  await tester.pumpAndSettle();
+
+  await _sendModifiedKey(
+    tester,
+    const [LogicalKeyboardKey.altRight],
+    LogicalKeyboardKey.keyE,
+    character: '€',
+  );
+  expect(keyEvents, [
+    const term.KeyEvent(
+      '€',
+      term.KeyType.character,
+      modifiers: {term.Modifier.alt},
+    ),
+  ]);
 }
 
 Future<void> _testLinuxAltAndFunctionalKeys(WidgetTester tester) async {

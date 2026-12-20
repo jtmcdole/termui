@@ -106,6 +106,30 @@ bool isTerminalPasteShortcut(LogicalKeyboardKey key, Set<term.Modifier> mods) =>
       _ => false,
     };
 
+final Map<LogicalKeyboardKey, String> _usShiftedKeyChars = {
+  LogicalKeyboardKey.backquote: '~',
+  LogicalKeyboardKey.digit1: '!',
+  LogicalKeyboardKey.digit2: '@',
+  LogicalKeyboardKey.digit3: '#',
+  LogicalKeyboardKey.digit4: r'$',
+  LogicalKeyboardKey.digit5: '%',
+  LogicalKeyboardKey.digit6: '^',
+  LogicalKeyboardKey.digit7: '&',
+  LogicalKeyboardKey.digit8: '*',
+  LogicalKeyboardKey.digit9: '(',
+  LogicalKeyboardKey.digit0: ')',
+  LogicalKeyboardKey.minus: '_',
+  LogicalKeyboardKey.equal: '+',
+  LogicalKeyboardKey.bracketLeft: '{',
+  LogicalKeyboardKey.bracketRight: '}',
+  LogicalKeyboardKey.backslash: '|',
+  LogicalKeyboardKey.semicolon: ':',
+  LogicalKeyboardKey.quoteSingle: '"',
+  LogicalKeyboardKey.comma: '<',
+  LogicalKeyboardKey.period: '>',
+  LogicalKeyboardKey.slash: '?',
+};
+
 /// Resolves a Flutter hardware [KeyEvent] and active [mods] into a `termui`
 /// [term.KeyEvent], or returns `null` for standalone modifier keys.
 term.KeyEvent? resolveTerminalKeyEvent(
@@ -114,6 +138,12 @@ term.KeyEvent? resolveTerminalKeyEvent(
   term.KeyEventType eventType = term.KeyEventType.press,
 }) {
   final key = event.logicalKey;
+  final isMacOsOptionAlt =
+      defaultTargetPlatform == TargetPlatform.macOS &&
+      mods.contains(term.Modifier.alt);
+  final macOsOptionChar = isMacOsOptionAlt
+      ? _resolveMacOsOptionChar(key, mods)
+      : null;
   final (termKey, termType) = switch (key) {
     LogicalKeyboardKey.arrowUp => ('up', term.KeyType.up),
     LogicalKeyboardKey.arrowDown => ('down', term.KeyType.down),
@@ -145,10 +175,11 @@ term.KeyEvent? resolveTerminalKeyEvent(
     LogicalKeyboardKey.f10 => ('f10', term.KeyType.f10),
     LogicalKeyboardKey.f11 => ('f11', term.KeyType.f11),
     LogicalKeyboardKey.f12 => ('f12', term.KeyType.f12),
-    LogicalKeyboardKey.equal => ('=', term.KeyType.character),
     LogicalKeyboardKey.numpadAdd => ('+', term.KeyType.character),
-    LogicalKeyboardKey.minus ||
     LogicalKeyboardKey.numpadSubtract => ('-', term.KeyType.character),
+    _ when macOsOptionChar != null => (macOsOptionChar, term.KeyType.character),
+    LogicalKeyboardKey.equal => ('=', term.KeyType.character),
+    LogicalKeyboardKey.minus => ('-', term.KeyType.character),
     _ when _isCtrlLetter(key, mods, event.character) => (
       key.keyLabel.toLowerCase(),
       term.KeyType.character,
@@ -167,7 +198,7 @@ term.KeyEvent? resolveTerminalKeyEvent(
     key,
     mods,
     termKey,
-    event.character,
+    isMacOsOptionAlt ? null : event.character,
   );
   return term.KeyEvent(
     termKey,
@@ -176,6 +207,21 @@ term.KeyEvent? resolveTerminalKeyEvent(
     eventType: eventType,
     shiftedCodepoint: shiftedCodepoint,
   );
+}
+
+String? _resolveMacOsOptionChar(
+  LogicalKeyboardKey key,
+  Set<term.Modifier> mods,
+) {
+  if (key == LogicalKeyboardKey.space) return ' ';
+  final isShifted = mods.contains(term.Modifier.shift);
+  if (isShifted) {
+    final shifted = _usShiftedKeyChars[key];
+    if (shifted != null) return shifted;
+  }
+  if (key.keyLabel.length != 1) return null;
+  final useUpper = isShifted && !mods.contains(term.Modifier.control);
+  return useUpper ? key.keyLabel : key.keyLabel.toLowerCase();
 }
 
 bool _isAsciiLetterKey(LogicalKeyboardKey key) =>
