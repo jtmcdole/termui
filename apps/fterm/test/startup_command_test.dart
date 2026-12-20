@@ -1048,6 +1048,9 @@ final class _InMemorySettingsStorage implements BatchSettingsStorage {
   }
 
   @override
+  Object? get lastError => null;
+
+  @override
   void invalidateCache() {}
 
   @override
