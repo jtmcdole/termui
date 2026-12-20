@@ -1000,6 +1000,14 @@ void main() {
             reason: 'section ${section.name} should render BlenderButton',
           );
           expect(
+            find.descendant(
+              of: overlay,
+              matching: find.byType(BlenderIconButton),
+            ),
+            findsWidgets,
+            reason: 'section ${section.name} should render BlenderIconButton',
+          );
+          expect(
             find.descendant(of: overlay, matching: find.byType(FilledButton)),
             findsNothing,
             reason: 'section ${section.name} must not render FilledButton',
@@ -1083,6 +1091,29 @@ void main() {
         await tester.pump();
         expect(tapped, equals(1));
         expect(find.byType(Tooltip), findsOneWidget);
+
+        // Primary variant uses solid accent background and contrasting foreground.
+        final primaryMaterial = tester.widget<Material>(
+          find
+              .ancestor(
+                of: _k('test-icon-primary'),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        expect(primaryMaterial.color, equals(palette.accent));
+
+        // Disabled danger variant dims background alpha by 0.45 and has null onTap.
+        final dangerMaterial = tester.widget<Material>(
+          find
+              .ancestor(
+                of: _k('test-icon-danger'),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        expect(dangerMaterial.color!.a, closeTo(palette.danger.a * 0.45, 0.02));
+        expect(tester.widget<InkWell>(_k('test-icon-danger')).onTap, isNull);
 
         // Disabled ghost stays fully transparent (not dimmed to black).
         final ghostMaterial = tester.widget<Material>(
