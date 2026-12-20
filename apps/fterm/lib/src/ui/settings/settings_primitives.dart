@@ -848,6 +848,9 @@ final class BlenderIconButton extends StatelessWidget {
   final Color? iconColor;
 
   /// Creates a compact Blender-style icon button.
+  ///
+  /// Both [size] and [iconSize] must be positive, and [iconSize] must not
+  /// exceed [size].
   const BlenderIconButton({
     super.key,
     this.buttonKey,
