@@ -61,17 +61,21 @@ PaletteItem _projectAction(
   FtermActionDescriptor descriptor,
   FtermWorkspaceController workspace,
   FtermCapabilityContext capabilities,
-) => PaletteItem(
-  id: descriptor.id,
-  category: descriptor.category,
-  title: descriptor.dynamicTitleBuilder?.call(workspace) ?? descriptor.title,
-  subtitle: descriptor.subtitleBuilder?.call(workspace),
-  shortcutHint: descriptor.shortcut?.formatPaletteHint(capabilities),
-  activeBadge: descriptor.activeBadgeBuilder?.call(workspace),
-  keywords: descriptor.keywords,
-  icon: descriptor.dynamicIconBuilder?.call(workspace) ?? descriptor.icon,
-  onExecute: () => descriptor.execute(workspace),
-);
+) {
+  final enabled = descriptor.isEnabledBuilder?.call(workspace) ?? true;
+  return PaletteItem(
+    id: descriptor.id,
+    category: descriptor.category,
+    title: descriptor.dynamicTitleBuilder?.call(workspace) ?? descriptor.title,
+    subtitle: descriptor.subtitleBuilder?.call(workspace),
+    shortcutHint: descriptor.shortcut?.formatPaletteHint(capabilities),
+    activeBadge: descriptor.activeBadgeBuilder?.call(workspace),
+    keywords: descriptor.keywords,
+    icon: descriptor.dynamicIconBuilder?.call(workspace) ?? descriptor.icon,
+    enabled: enabled,
+    onExecute: enabled ? () => descriptor.execute(workspace) : null,
+  );
+}
 
 PaletteItem _projectToggle(
   FtermToggleSettingDescriptor descriptor,

@@ -67,6 +67,10 @@ abstract interface class SettingsStorage {
 /// Optional [SettingsStorage] extension supporting multi-key coalesced writes,
 /// cache invalidation on external reload, and awaiting pending async flushes.
 abstract interface class BatchSettingsStorage implements SettingsStorage {
+  /// Last filesystem or persistence error encountered during an async write, or
+  /// `null` when the latest write succeeded.
+  Object? get lastError;
+
   /// Atomically applies all key/value [entries] in one persistence write.
   void setItems(Map<String, String> entries);
 
@@ -1680,6 +1684,10 @@ final class RelayCredentials {
   /// Saved custom PEM CA certificate path for desktop `wss://` connections.
   final String tlsCaPath;
 
+  /// Whether relay auto-connection is explicitly disabled while preserving
+  /// saved relay settings.
+  final bool disabled;
+
   /// Creates an immutable [RelayCredentials] value.
   ///
   /// Callers supplying a non-empty [gcloudEnvironment] must pass an unmodifiable
@@ -1695,18 +1703,35 @@ final class RelayCredentials {
     this.gcloudPath = '',
     this.gcloudEnvironment = const <String, String>{},
     this.tlsCaPath = '',
+    this.disabled = false,
   });
 
-  /// Whether all credential fields are empty.
-  bool get isEmpty =>
-      serverUrl.isEmpty &&
-      clientToken.isEmpty &&
-      casterToken.isEmpty &&
-      iapServiceAccount.isEmpty &&
-      iapKeyFilePath.isEmpty &&
-      gcloudPath.isEmpty &&
-      gcloudEnvironment.isEmpty &&
-      tlsCaPath.isEmpty;
+  /// Whether any saved relay URL, token, IAP, or TLS CA setting is populated.
+  bool get hasConfiguration =>
+      serverUrl.isNotEmpty ||
+      clientToken.isNotEmpty ||
+      casterToken.isNotEmpty ||
+      iapServiceAccount.isNotEmpty ||
+      iapKeyFilePath.isNotEmpty ||
+      gcloudPath.isNotEmpty ||
+      gcloudEnvironment.isNotEmpty ||
+      tlsCaPath.isNotEmpty;
+
+  /// Whether all credential fields are empty and [disabled] is `false`.
+  bool get isEmpty => !hasConfiguration && !disabled;
+
+  /// Returns a copy with [disabled] updated.
+  RelayCredentials copyWith({bool? disabled}) => RelayCredentials(
+    serverUrl: serverUrl,
+    clientToken: clientToken,
+    casterToken: casterToken,
+    iapServiceAccount: iapServiceAccount,
+    iapKeyFilePath: iapKeyFilePath,
+    gcloudPath: gcloudPath,
+    gcloudEnvironment: gcloudEnvironment,
+    tlsCaPath: tlsCaPath,
+    disabled: disabled ?? this.disabled,
+  );
 
   /// Decodes [RelayCredentials] from JSON string [raw], returning [empty] when
   /// missing or malformed.
@@ -1724,6 +1749,7 @@ final class RelayCredentials {
         gcloudPath: _readString(decoded['gcloudPath']),
         gcloudEnvironment: _readEnvironmentMap(decoded['gcloudEnvironment']),
         tlsCaPath: _readString(decoded['tlsCaPath']),
+        disabled: decoded['disabled'] == true,
       );
     } on Object {
       return empty;
@@ -1762,6 +1788,7 @@ final class RelayCredentials {
       if (gcloudPath.isNotEmpty) 'gcloudPath': gcloudPath,
       if (validEnv.isNotEmpty) 'gcloudEnvironment': validEnv,
       if (tlsCaPath.isNotEmpty) 'tlsCaPath': tlsCaPath,
+      if (disabled) 'disabled': true,
     });
   }
 
@@ -1776,7 +1803,8 @@ final class RelayCredentials {
           other.iapKeyFilePath == iapKeyFilePath &&
           other.gcloudPath == gcloudPath &&
           mapEquals(other.gcloudEnvironment, gcloudEnvironment) &&
-          other.tlsCaPath == tlsCaPath;
+          other.tlsCaPath == tlsCaPath &&
+          other.disabled == disabled;
 
   @override
   int get hashCode => Object.hash(
@@ -1791,6 +1819,7 @@ final class RelayCredentials {
         Object.hash(key, value),
     ]),
     tlsCaPath,
+    disabled,
   );
 }
 

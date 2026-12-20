@@ -1609,8 +1609,16 @@ final class _FakeLocalPaneHost implements LocalPaneHost {
       StreamController<LocalShareSnapshot>.broadcast();
   LocalShareSnapshot _snapshot = LocalShareSnapshot.unshared;
   int startShareCalls = 0;
+  Completer<void>? startShareGate;
+  Completer<void>? stopShareGate;
+  Object? stopShareError;
 
   _FakeLocalPaneHost({required this.id, required this.harness});
+
+  void setShareSnapshotForTest(LocalShareSnapshot snapshot) {
+    _snapshot = snapshot;
+    if (!_shareUpdates.isClosed) _shareUpdates.add(_snapshot);
+  }
 
   @override
   Future<int> get exitCode => _exitCode.future;
@@ -1632,9 +1640,16 @@ final class _FakeLocalPaneHost implements LocalPaneHost {
   }) async {
     startShareCalls += 1;
     final assigned = SessionId('self-$id');
+    _snapshot = LocalShareSnapshot(state: .connecting, sessionId: assigned);
+    if (!_shareUpdates.isClosed) _shareUpdates.add(_snapshot);
+    final gate = startShareGate;
+    if (gate != null) {
+      startShareGate = null;
+      await gate.future;
+    }
     await harness.startCaster(id: assigned.value, title: title);
     _snapshot = LocalShareSnapshot(
-      state: LocalShareState.live,
+      state: .live,
       sessionId: assigned,
       subscriberCount: 1,
     );
@@ -1644,6 +1659,16 @@ final class _FakeLocalPaneHost implements LocalPaneHost {
 
   @override
   Future<void> stopShare() async {
+    final gate = stopShareGate;
+    if (gate != null) {
+      stopShareGate = null;
+      await gate.future;
+    }
+    final err = stopShareError;
+    if (err != null) {
+      stopShareError = null;
+      throw err;
+    }
     _snapshot = LocalShareSnapshot.unshared;
     if (!_shareUpdates.isClosed) _shareUpdates.add(_snapshot);
   }
@@ -3849,6 +3874,456 @@ void _defineHardeningRegressionTests() {
       port.bumpIncremental(start: 0, length: 1);
 
       expect(pane.displayBuffer.selectableRegions, isEmpty);
+    });
+
+    test('disableRelay stops relay and local shares, preserves saved credentials with disabled: true, and enableRelay reconnects', () async {
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      await harness.startCaster(id: 'disc-r1', title: 'remote-box');
+
+      final desktopStorage = _InMemorySettingsStorage();
+      final desktopDriver = _FakeLocalHostDriver(harness: harness);
+      final desktopRepo = CastClientRepository(
+        transport: WsClientTransport(channelFactory: harness.openClientChannel),
+      );
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: desktopRepo,
+        localHostDriver: desktopDriver,
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: desktopStorage,
+        resizeDebounce: Duration.zero,
+        iapProviderBuilder:
+            ({
+              required serverUri,
+              serviceAccount,
+              keyFilePath,
+              gcloudPath,
+              gcloudEnvironment,
+            }) =>
+                () async => 'iap-jwt',
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      expect(ws.connectionState, equals(ClientConnectionState.unconnected));
+      expect(ws.relayState, equals(FtermRelayState.unconfigured));
+      expect(ws.canDisableRelay, isFalse);
+      expect(ws.canEnableRelay, isFalse);
+      expect(ws.hasSavedRelayConfiguration, isFalse);
+
+      final relayUri = Uri.parse('wss://relay.example.com/v1/client');
+      await ws.connectRelay(
+        serverUri: relayUri,
+        clientToken: harness.token,
+        casterToken: 'caster-secret',
+        iapServiceAccount: 'viewer@proj.iam.gserviceaccount.com',
+        gcloudPath: '/opt/gcloud',
+        gcloudEnvironment: const <String, String>{
+          'HTTPS_PROXY': 'http://127.0.0.1:8080',
+        },
+        tlsCaPath: '/certs/ca.pem',
+      );
+      await _pumpUntil(
+        () =>
+            ws.connectionState == .authenticated &&
+            ws.availableRemoteSessions.isNotEmpty,
+      );
+      expect(ws.relayState, equals(FtermRelayState.active));
+
+      // Share local pane to confirm disableRelay stops active outbound shares too.
+      final shared = await ws.togglePaneShare(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+        casterToken: 'caster-secret',
+      );
+      expect(shared, isTrue);
+      expect(ws.hasActiveLocalShares, isTrue);
+      expect(ws.ownedSharedSessionIds, isNotEmpty);
+
+      // Open Connect overlay and disable relay.
+      ws.setOverlay(.connect);
+      ws.recordRelayConnectError(StateError('transient error'));
+      await ws.disableRelay();
+
+      expect(ws.activeOverlay, equals(FtermOverlay.none));
+      expect(ws.connectionState, equals(ClientConnectionState.unconnected));
+      expect(ws.relayState, equals(FtermRelayState.disabled));
+      expect(ws.isRelayDisabled, isTrue);
+      expect(ws.hasActiveLocalShares, isFalse);
+      expect(ws.ownedSharedSessionIds, isEmpty);
+      expect(ws.canDisableRelay, isFalse);
+      expect(ws.canEnableRelay, isTrue);
+      expect(ws.availableRemoteSessions, isEmpty);
+      expect(ws.lastConnectError, isNull);
+      expect(ws.statusBanner, isNull);
+
+      // Saved credentials remain intact with disabled == true.
+      expect(ws.hasSavedRelayConfiguration, isTrue);
+      expect(ws.activeRelayUri, equals(relayUri));
+      expect(ws.activeClientToken, equals(harness.token));
+      expect(ws.activeCasterToken, equals('caster-secret'));
+      expect(
+        ws.activeIapServiceAccount,
+        equals('viewer@proj.iam.gserviceaccount.com'),
+      );
+      expect(ws.activeTlsCaPath, equals('/certs/ca.pem'));
+      final savedDisabled = loadStoredRelayCredentials(desktopStorage);
+      expect(savedDisabled.disabled, isTrue);
+      expect(savedDisabled.serverUrl, equals(relayUri.toString()));
+      expect(savedDisabled.clientToken, equals(harness.token));
+
+      // Re-enabling reconnects using preserved credentials and clears disabled: true.
+      await ws.enableRelay();
+      await _pumpUntil(() => ws.connectionState == .authenticated);
+      expect(ws.relayState, equals(FtermRelayState.active));
+      expect(ws.isRelayDisabled, isFalse);
+      expect(loadStoredRelayCredentials(desktopStorage).disabled, isFalse);
+
+      // Post-dispose disableRelay is a strict no-op leaving storage intact.
+      final beforeDispose = loadStoredRelayCredentials(desktopStorage);
+      await ws.dispose();
+      await ws.disableRelay();
+      expect(loadStoredRelayCredentials(desktopStorage), equals(beforeDispose));
+    });
+
+    test('Web disableRelay persists disabled state across reload and enableRelay resumes cleanly', () async {
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      await harness.startCaster(id: 'web-disc-r1', title: 'remote-web');
+
+      final webStorage = _RecordingSettingsStorage();
+      final webUri = Uri.parse('wss://web.example.com/term/v1/client');
+      saveStoredRelayCredentials(
+        webStorage,
+        RelayCredentials(
+          serverUrl: webUri.toString(),
+          clientToken: harness.token,
+        ),
+      );
+      final webWs = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(
+          serverUri: webUri,
+          promptForConnection: false,
+        ),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: webUri,
+            token: harness.token,
+            channelFactory: harness.openClientChannel,
+          ),
+        ),
+        localHostDriver: _StubOnlyLocalHostDriver(),
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: webStorage,
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(webWs.dispose);
+
+      await webWs.start();
+      await _pumpUntil(
+        () => webWs.connectionState == .authenticated && webWs.tabs.isNotEmpty,
+      );
+
+      await webWs.disableRelay();
+      expect(webWs.connectionState, equals(ClientConnectionState.unconnected));
+      expect(webWs.relayState, equals(FtermRelayState.disabled));
+      expect(webWs.activeRelayUri, equals(webUri));
+      expect(webWs.activeClientToken, equals(harness.token));
+      expect(loadStoredRelayCredentials(webStorage).disabled, isTrue);
+
+      // Reloading a Web workspace with disabled: true does not auto-dial or pop Connect.
+      final reloadAttempts = <Uri>[];
+      final reloadRepo = CastClientRepository(
+        transport: WsClientTransport(
+          serverUri: webUri,
+          token: harness.token,
+          channelFactory: harness.openClientChannel,
+        ),
+      );
+      clientConnectingEvent.addListener(reloadRepo.bus, reloadAttempts.add);
+      final reloadedWs = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(
+          serverUri: webUri,
+          promptForConnection: false,
+        ),
+        repository: reloadRepo,
+        localHostDriver: _StubOnlyLocalHostDriver(),
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: webStorage,
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(reloadedWs.dispose);
+
+      await reloadedWs.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(reloadAttempts, isEmpty);
+      expect(reloadedWs.relayState, equals(FtermRelayState.disabled));
+      expect(reloadedWs.activeOverlay, equals(FtermOverlay.none));
+
+      // Re-enabling clears disabled: true and connects cleanly.
+      await reloadedWs.enableRelay();
+      await _pumpUntil(
+        () =>
+            reloadedWs.connectionState == .authenticated &&
+            reloadedWs.tabs.isNotEmpty,
+      );
+      expect(reloadedWs.relayState, equals(FtermRelayState.active));
+      expect(loadStoredRelayCredentials(webStorage).disabled, isFalse);
+    });
+
+    test('connectRelay closes open remote tabs when switching to a different relay URI while preserving local tabs', () async {
+      final harnessA = AppThreeWayWsHarness();
+      addTearDown(harnessA.dispose);
+      await harnessA.startCaster(id: 'secret-relay-a-s1', title: 'relay-a-box');
+
+      final harnessB = AppThreeWayWsHarness();
+      addTearDown(harnessB.dispose);
+      await harnessB.startCaster(id: 'relay-b-s1', title: 'relay-b-box');
+
+      var useRelayB = false;
+      final driver = _FakeLocalHostDriver(harness: harnessA);
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            channelFactory: () => useRelayB
+                ? harnessB.openClientChannel()
+                : harnessA.openClientChannel(),
+          ),
+        ),
+        localHostDriver: driver,
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:8421/v1/client'),
+        clientToken: harnessA.token,
+      );
+      await _pumpUntil(
+        () =>
+            ws.connectionState == .authenticated &&
+            ws.availableRemoteSessions.isNotEmpty,
+      );
+
+      ws.openRemoteSessionTab(const SessionId('secret-relay-a-s1'));
+      expect(ws.tabs, hasLength(2));
+      expect(ws.panes.values.where((p) => !p.isLocal), hasLength(1));
+
+      await ws.disableRelay();
+      expect(ws.tabs, hasLength(2));
+
+      // Connect to Relay B: old Relay A remote tab must be closed before dialing Relay B.
+      useRelayB = true;
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:8422/v1/client'),
+        clientToken: harnessB.token,
+      );
+      await _pumpUntil(
+        () =>
+            ws.connectionState == .authenticated &&
+            ws.availableRemoteSessions.any(
+              (s) => s.id == const SessionId('relay-b-s1'),
+            ),
+      );
+
+      expect(ws.tabs, hasLength(1));
+      expect(ws.panes.values.every((p) => p.isLocal), isTrue);
+      expect(
+        ws.panes.values.where(
+          (p) => p.remoteSessionId == const SessionId('secret-relay-a-s1'),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('disableRelay cancels staged uploads, isolates stopShare failures into statusBanner, and preserves concurrent local shares', () async {
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      await harness.startCaster(id: 'upload-r1', title: 'remote-upload');
+
+      final driver = _FakeLocalHostDriver(harness: harness);
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            channelFactory: harness.openClientChannel,
+          ),
+        ),
+        localHostDriver: driver,
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      await ws.connectRelay(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+        clientToken: harness.token,
+      );
+      await _pumpUntil(
+        () =>
+            ws.connectionState == .authenticated &&
+            ws.availableRemoteSessions.isNotEmpty,
+      );
+
+      // Staged upload closes fileUpload overlay and discards files on disableRelay.
+      ws.openRemoteSessionTab(const SessionId('upload-r1'));
+      ws.stageDroppedFiles([
+        MemoryDroppedFileSource(
+          name: 'secret.txt',
+          bytes: Uint8List.fromList(utf8.encode('staged-body')),
+        ),
+      ]);
+      expect(ws.activeOverlay, equals(FtermOverlay.fileUpload));
+      await ws.disableRelay();
+      expect(ws.activeOverlay, equals(FtermOverlay.none));
+      expect(ws.pendingUploadFiles, isEmpty);
+      expect(await ws.confirmFileUpload(), isFalse);
+
+      // Stage files, switch to Session Picker, then disable: picker stays open.
+      await ws.enableRelay();
+      await _pumpUntil(() => ws.connectionState == .authenticated);
+      ws.stageDroppedFiles([
+        MemoryDroppedFileSource(
+          name: 'secret2.txt',
+          bytes: Uint8List.fromList(utf8.encode('staged-body-2')),
+        ),
+      ]);
+      ws.setOverlay(.sessionPicker);
+      await ws.disableRelay();
+      expect(ws.activeOverlay, equals(FtermOverlay.sessionPicker));
+      expect(ws.pendingUploadFiles, isEmpty);
+
+      // Concurrent share start while disableRelay awaits an earlier host stopShareGate:
+      // firstHost remains active until stopGate completes, and secondShareId stays tracked.
+      ws.dismissOverlay();
+      await ws.openLocalShellTab();
+      final firstHost = driver.hosts[0];
+      final secondHost = driver.hosts[1];
+      ws.selectTab(0);
+      expect(
+        await ws.togglePaneShare(
+          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+          casterToken: 'caster-secret',
+        ),
+        isTrue,
+      );
+      final firstShareId = firstHost.shareSnapshot.sessionId!;
+      expect(ws.ownedSharedSessionIds, contains(firstShareId));
+
+      final stopGate = Completer<void>();
+      firstHost.stopShareGate = stopGate;
+      final disableFuture = ws.disableRelay();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(ws.isDisablingRelay, isTrue);
+      expect(ws.hasActiveLocalShares, isTrue);
+
+      // While firstHost.stopShare() is draining, share the second local tab.
+      ws.selectTab(ws.tabs.length - 1);
+      expect(
+        await ws.togglePaneShare(
+          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+          casterToken: 'caster-secret',
+        ),
+        isTrue,
+      );
+      final secondShareId = secondHost.shareSnapshot.sessionId!;
+      stopGate.complete();
+      await disableFuture;
+
+      expect(ws.isDisablingRelay, isFalse);
+      expect(ws.ownedSharedSessionIds, isNot(contains(firstShareId)));
+      expect(ws.ownedSharedSessionIds, contains(secondShareId));
+
+      // Teardown errors are isolated into statusBanner rather than throwing.
+      secondHost.stopShareError = StateError('teardown failed');
+      ws.setOverlay(.connect);
+      await ws.disableRelay();
+      expect(ws.statusBanner, contains('teardown failed'));
+      expect(ws.activeOverlay, equals(FtermOverlay.connect));
+    });
+
+    test('disableRelay aborts in-flight togglePaneShare across startShare and error-recovery awaits', () async {
+      final harness = AppThreeWayWsHarness();
+      addTearDown(harness.dispose);
+      final driver = _FakeLocalHostDriver(harness: harness);
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: CastClientRepository(
+          transport: WsClientTransport(
+            channelFactory: harness.openClientChannel,
+          ),
+        ),
+        localHostDriver: driver,
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      final host = driver.hosts.single;
+
+      // Case 1: disableRelay arrives while togglePaneShare awaits startShare().
+      final startGate = Completer<void>();
+      host.startShareGate = startGate;
+      final shareFuture = ws.togglePaneShare(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+        casterToken: 'caster-secret',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(host.shareSnapshot.state, equals(LocalShareState.connecting));
+
+      await ws.disableRelay();
+      startGate.complete();
+
+      expect(await shareFuture, isFalse);
+      expect(ws.ownedSharedSessionIds, isEmpty);
+      expect(host.shareSnapshot.state, equals(LocalShareState.unshared));
+
+      // Case 2: disableRelay arrives while togglePaneShare awaits _stopShareForHost on an errored share.
+      final stopGate = Completer<void>();
+      host.setShareSnapshotForTest(
+        const LocalShareSnapshot(
+          state: .error,
+          sessionId: SessionId('err-s1'),
+          errorMessage: 'broken pipe',
+        ),
+      );
+      host.stopShareGate = stopGate;
+      final callsBefore = host.startShareCalls;
+      final retryShareFuture = ws.togglePaneShare(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+        casterToken: 'caster-secret',
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      final disableFuture = ws.disableRelay();
+      stopGate.complete();
+      await disableFuture;
+
+      expect(await retryShareFuture, isFalse);
+      expect(host.startShareCalls, equals(callsBefore));
+      expect(ws.ownedSharedSessionIds, isEmpty);
+      expect(host.shareSnapshot.state, equals(LocalShareState.unshared));
     });
   });
 }

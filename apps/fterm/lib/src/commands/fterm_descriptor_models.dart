@@ -98,6 +98,12 @@ final class FtermActionDescriptor extends FtermDescriptor {
   /// Optional computed icon override evaluated against the workspace.
   final IconData Function(FtermWorkspaceController ws)? dynamicIconBuilder;
 
+  /// Optional predicate controlling whether this action is currently enabled.
+  ///
+  /// When omitted, the action is always enabled. Returning `false` keeps the
+  /// command discoverable in the Command Palette in a muted disabled state.
+  final bool Function(FtermWorkspaceController ws)? isEnabledBuilder;
+
   /// Action invoked when the user triggers this command.
   final FutureOr<void> Function(FtermWorkspaceController ws) execute;
 
@@ -117,6 +123,7 @@ final class FtermActionDescriptor extends FtermDescriptor {
     this.activeBadgeBuilder,
     this.dynamicTitleBuilder,
     this.dynamicIconBuilder,
+    this.isEnabledBuilder,
   }) : assert(category != '', 'Action category must not be empty'),
        assert(title != '', 'Action title must not be empty');
 }

@@ -1615,5 +1615,101 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       final queryMatches = queryPaletteCommands(ctx, 'new remote');
       expect(queryMatches.first.id, equals('workspace.new_remote_shell'));
     });
+
+    test('surfaces relay.toggle_disabled as disabled when unconfigured and toggles Disable/Enable Relay across states', () async {
+      final storage = _MemStorage();
+      final ws = _createWorkspace(storage: storage);
+      addTearDown(ws.dispose);
+      final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
+
+      // Fresh unconfigured workspace still surfaces Disable Relay as disabled for discoverability.
+      final unconfiguredItem = _byId(
+        buildPaletteCommands(ctx),
+        'relay.toggle_disabled',
+      );
+      expect(unconfiguredItem.title, equals('Disable Relay'));
+      expect(unconfiguredItem.subtitle, equals('No relay configured'));
+      expect(unconfiguredItem.isEnabled, isFalse);
+      expect(unconfiguredItem.onExecute, isNull);
+      expect(
+        queryPaletteCommands(ctx, 'disconnect').map((i) => i.id),
+        contains('relay.toggle_disabled'),
+      );
+
+      // Active relay (saved credentials + reconnecting): enabled as Disable Relay.
+      saveStoredRelayCredentials(
+        storage,
+        const RelayCredentials(
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          clientToken: 'saved-tok',
+        ),
+      );
+      final connectedWs = _createWorkspace(storage: storage);
+      addTearDown(connectedWs.dispose);
+      clientConnectFailedEvent.post(connectedWs.repository.bus, true);
+      final connectedCtx = PaletteContext(
+        workspace: connectedWs,
+        isWeb: false,
+        platform: .linux,
+      );
+
+      final disableItem = _byId(
+        buildPaletteCommands(connectedCtx),
+        'relay.toggle_disabled',
+      );
+      expect(disableItem.title, equals('Disable Relay'));
+      expect(disableItem.subtitle, equals('ws://127.0.0.1:8420/v1/client'));
+      expect(disableItem.activeBadge, isNull);
+      expect(disableItem.isEnabled, isTrue);
+
+      // Executing Disable Relay stops reconnecting, preserves credentials with disabled: true,
+      // and flips the palette item to Enable Relay with a Disabled badge.
+      await disableItem.onExecute!();
+      expect(
+        connectedWs.connectionState,
+        equals(ClientConnectionState.unconnected),
+      );
+      expect(connectedWs.relayState, equals(FtermRelayState.disabled));
+      expect(connectedWs.hasSavedRelayConfiguration, isTrue);
+      expect(loadStoredRelayCredentials(storage).disabled, isTrue);
+
+      final enableItem = _byId(
+        buildPaletteCommands(connectedCtx),
+        'relay.toggle_disabled',
+      );
+      expect(enableItem.title, equals('Enable Relay'));
+      expect(enableItem.activeBadge, equals('Disabled'));
+      expect(enableItem.subtitle, equals('ws://127.0.0.1:8420/v1/client'));
+      expect(enableItem.isEnabled, isTrue);
+
+      // Executing Enable Relay clears disabled: true and resumes connection.
+      await enableItem.onExecute!();
+      expect(connectedWs.isRelayDisabled, isFalse);
+      expect(loadStoredRelayCredentials(storage).disabled, isFalse);
+    });
+
+    test('enables relay.toggle_disabled when unconnected with an active local pane share', () async {
+      final ws = _createWorkspace();
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+      final shared = await ws.togglePaneShare(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+        casterToken: 'caster-tok',
+      );
+      expect(shared, isTrue);
+      expect(ws.connectionState, equals(ClientConnectionState.unconnected));
+      expect(ws.hasActiveLocalShares, isTrue);
+      expect(ws.relayState, equals(FtermRelayState.active));
+
+      final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
+      final item = _byId(buildPaletteCommands(ctx), 'relay.toggle_disabled');
+      expect(item.title, equals('Disable Relay'));
+      expect(item.isEnabled, isTrue);
+      expect(item.subtitle, equals(ws.activeRelayUri.toString()));
+
+      await item.onExecute!();
+      expect(ws.hasActiveLocalShares, isFalse);
+      expect(ws.relayState, equals(FtermRelayState.disabled));
+    });
   });
 }

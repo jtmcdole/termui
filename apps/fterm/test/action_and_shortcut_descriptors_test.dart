@@ -566,6 +566,7 @@ void main() {
           'system.check_updates',
           'diagnostics.toggle_trace_recording',
           'overlay.connect',
+          'relay.toggle_disabled',
           'overlay.stats',
           'overlay.help',
           'overlay.whats_new',

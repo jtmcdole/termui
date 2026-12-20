@@ -246,6 +246,47 @@ final class CastClientRepository {
       );
     }
     if (_disposed) return;
+    final swapped = _swapTransport(
+      endpoint: endpoint,
+      iapTokenProvider: iapTokenProvider,
+      replaceIapTokenProvider: replaceIapTokenProvider,
+      tlsCaPath: tlsCaPath,
+      replaceTlsCaPath: replaceTlsCaPath,
+    );
+    await swapped.previous.close();
+    if (_disposed || swapped.epoch != _epoch) {
+      await swapped.next.close();
+      return;
+    }
+    await connect(retryOnFailure: retryOnFailure);
+  }
+
+  /// Disconnects the active transport, cancels any scheduled reconnect timer,
+  /// clears cached directory summaries, and resets attached ports without
+  /// initiating a new connection.
+  ///
+  /// Preserves the current [CastEndpoint] on a fresh standby transport so a
+  /// subsequent [connect] call can re-dial cleanly.
+  Future<void> disconnect() async {
+    if (_disposed) return;
+    final swapped = _swapTransport(
+      endpoint: (serverUri: _transport.serverUri, token: _transport.token),
+      iapTokenProvider: null,
+      replaceIapTokenProvider: false,
+      tlsCaPath: null,
+      replaceTlsCaPath: false,
+    );
+    await swapped.previous.close();
+  }
+
+  ({WsClientTransport previous, WsClientTransport next, int epoch})
+  _swapTransport({
+    required CastEndpoint endpoint,
+    required IapTokenProvider? iapTokenProvider,
+    required bool replaceIapTokenProvider,
+    required String? tlsCaPath,
+    required bool replaceTlsCaPath,
+  }) {
     final previous = _transport;
     final nextTransport =
         _transportFactory?.call(endpoint) ??
@@ -262,17 +303,13 @@ final class CastClientRepository {
     _detachSubscriptions();
     _priorRxBytes += previous.rxBytes;
     _priorTxBytes += previous.txBytes;
-    _resetAttachedPortsConnectionState();
+    _latestDirectorySummaries.clear();
     _transport = nextTransport;
     _reconnectAttempt = 0;
     _fatalAuthError = false;
     _protocolMismatchBackoff = false;
-    await previous.close();
-    if (_disposed || epoch != _epoch) {
-      await nextTransport.close();
-      return;
-    }
-    await connect(retryOnFailure: retryOnFailure);
+    _resetAttachedPortsConnectionState();
+    return (previous: previous, next: nextTransport, epoch: epoch);
   }
 
   void _attachSubscriptions() {
@@ -718,7 +755,9 @@ final class CastClientRepository {
     _hasReceivedDirectory = false;
     _relaySupportsShaderFrames = false;
     _relayAllowsScrollbackOverride = false;
-    for (final group in _attachedPortGroups.values) {
+    final groups = _attachedPortGroups.values.toList(growable: false);
+    for (final group in groups) {
+      if (_disposed) return;
       group.subscribedOnTransport = false;
       group.subscribedWithShaderFrames = false;
       group.slot.handleSessionEnded(exited: false);

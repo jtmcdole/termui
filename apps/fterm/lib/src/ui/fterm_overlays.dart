@@ -7,7 +7,6 @@ import 'package:flutter/foundation.dart' show TargetPlatform, listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as path;
 import 'package:termui/termui.dart' as tui;
-import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 
 import '../commands/shortcut_catalog.dart';
@@ -408,7 +407,7 @@ final class FtermOverlayPalette {
 Widget buildFtermOverlayHeader({
   required String title,
   required FtermOverlayPalette palette,
-  required VoidCallback onClose,
+  required VoidCallback? onClose,
 }) {
   return Row(
     children: [
@@ -523,6 +522,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
   String? _probedGcloudPath;
   String? _validationError;
   bool _submitting = false;
+  bool _disabling = false;
   bool _pickingCaFile = false;
 
   @override
@@ -637,7 +637,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
   }
 
   Future<void> _browseTlsCaFile() async {
-    if (_pickingCaFile || _submitting) return;
+    if (_pickingCaFile || _submitting || _disabling) return;
     setState(() {
       _pickingCaFile = true;
       _validationError = null;
@@ -666,7 +666,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
   }
 
   Future<void> _submit() async {
-    if (_submitting || _pickingCaFile) return;
+    if (_submitting || _disabling || _pickingCaFile) return;
     final Uri parsed;
     final ({
       String? serviceAccount,
@@ -712,18 +712,29 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     }
   }
 
+  Future<void> _disableRelay() async {
+    if (_disabling || _pickingCaFile) return;
+    _disabling = true;
+    setState(() => _validationError = null);
+    try {
+      await widget.workspace.disableRelay();
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() => _validationError = '$e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _disabling = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = widget.palette;
+    final ws = widget.workspace;
     final statusMsg =
-        _validationError ??
-        widget.workspace.statusBanner ??
-        widget.workspace.lastConnectError;
-    final remoteCount = widget.workspace.availableRemoteSessions.length;
-    final showSessionsButton =
-        widget.workspace.connectionState ==
-            ClientConnectionState.authenticated ||
-        remoteCount > 0;
+        _validationError ?? ws.statusBanner ?? ws.lastConnectError;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(14),
       child: FocusTraversalGroup(
@@ -734,11 +745,18 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
             buildFtermOverlayHeader(
               title: 'Connect to Relay',
               palette: p,
-              onClose: widget.workspace.dismissOverlay,
+              onClose: _disabling ? null : ws.dismissOverlay,
             ),
             if (statusMsg != null) ...[
               const SizedBox(height: 6),
               Text(statusMsg, style: TextStyle(color: p.danger, fontSize: 11)),
+            ] else if (ws.isRelayDisabled) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Relay is disabled — connect to re-enable.',
+                key: const ValueKey('connect-relay-disabled-note'),
+                style: TextStyle(color: p.muted, fontSize: 11),
+              ),
             ],
             const SizedBox(height: 10),
             TextField(
@@ -759,7 +777,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
               decoration: _inputDeco('Viewer Bearer Token', p),
               onSubmitted: (_) => unawaited(_submit()),
             ),
-            if (widget.workspace.isDesktopHost) ...[
+            if (ws.isDesktopHost) ...[
               const SizedBox(height: 8),
               TextField(
                 key: const ValueKey('connect-caster-token-field'),
@@ -775,7 +793,7 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
               _ConnectTlsCaRow(
                 palette: p,
                 controller: _tlsCaCtrl,
-                enabled: !_submitting && !_pickingCaFile,
+                enabled: !_submitting && !_disabling && !_pickingCaFile,
                 onBrowse: () => unawaited(_browseTlsCaFile()),
                 onSubmit: () => unawaited(_submit()),
               ),
@@ -797,29 +815,13 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
               ),
             ],
             const SizedBox(height: 10),
-            Wrap(
-              alignment: WrapAlignment.end,
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                if (showSessionsButton)
-                  OutlinedButton.icon(
-                    key: const ValueKey('connect-open-sessions'),
-                    onPressed: () =>
-                        widget.workspace.setOverlay(FtermOverlay.sessionPicker),
-                    icon: const Icon(Icons.dns_outlined, size: 14),
-                    label: Text('Remote Sessions ($remoteCount)'),
-                  ),
-                TextButton(
-                  onPressed: widget.workspace.dismissOverlay,
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  key: const ValueKey('connect-submit-button'),
-                  onPressed: _submitting || _pickingCaFile ? null : _submit,
-                  child: Text(_submitting ? 'Connecting...' : 'Connect'),
-                ),
-              ],
+            _ConnectActionButtons(
+              workspace: ws,
+              submitting: _submitting,
+              disabling: _disabling,
+              pickingCaFile: _pickingCaFile,
+              onDisableRelay: () => unawaited(_disableRelay()),
+              onSubmit: () => unawaited(_submit()),
             ),
           ],
         ),
@@ -844,6 +846,64 @@ final class _ConnectOverlayState extends State<_ConnectOverlay> {
     border: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
     enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
   );
+}
+
+final class _ConnectActionButtons extends StatelessWidget {
+  final FtermWorkspaceController workspace;
+  final bool submitting;
+  final bool disabling;
+  final bool pickingCaFile;
+  final VoidCallback onDisableRelay;
+  final VoidCallback onSubmit;
+
+  const _ConnectActionButtons({
+    required this.workspace,
+    required this.submitting,
+    required this.disabling,
+    required this.pickingCaFile,
+    required this.onDisableRelay,
+    required this.onSubmit,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final remoteCount = workspace.availableRemoteSessions.length;
+    final showSessionsButton =
+        workspace.connectionState == .authenticated || remoteCount > 0;
+    final showDisableButton = workspace.canDisableRelay || disabling;
+    final disableActionBlocked = disabling || pickingCaFile;
+    final busy = submitting || disableActionBlocked;
+    return Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        if (showSessionsButton)
+          OutlinedButton.icon(
+            key: const ValueKey('connect-open-sessions'),
+            onPressed: busy ? null : () => workspace.setOverlay(.sessionPicker),
+            icon: const Icon(Icons.dns_outlined, size: 14),
+            label: Text('Remote Sessions ($remoteCount)'),
+          ),
+        if (showDisableButton)
+          OutlinedButton.icon(
+            key: const ValueKey('connect-disable-button'),
+            onPressed: disableActionBlocked ? null : onDisableRelay,
+            icon: const Icon(Icons.cloud_off_outlined, size: 14),
+            label: Text(disabling ? 'Disabling...' : 'Disable Relay'),
+          ),
+        TextButton(
+          onPressed: disabling ? null : workspace.dismissOverlay,
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const ValueKey('connect-submit-button'),
+          onPressed: busy ? null : onSubmit,
+          child: Text(submitting ? 'Connecting...' : 'Connect'),
+        ),
+      ],
+    );
+  }
 }
 
 final class _ConnectIapSection extends StatelessWidget {
@@ -1004,9 +1064,6 @@ final class _SessionPickerOverlay extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = palette;
     final remoteSessions = workspace.availableRemoteSessions;
-    final spawnableSessionId = workspace.isDesktopHost
-        ? null
-        : workspace.primarySpawnableRemoteSessionId;
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -1019,36 +1076,7 @@ final class _SessionPickerOverlay extends StatelessWidget {
             onClose: workspace.dismissOverlay,
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              if (workspace.isDesktopHost)
-                FilledButton.icon(
-                  key: const ValueKey('picker-new-shell'),
-                  onPressed: () => unawaited(workspace.openLocalShellTab()),
-                  icon: const Icon(Icons.terminal, size: 14),
-                  label: const Text('New Local Shell'),
-                ),
-              if (spawnableSessionId != null)
-                FilledButton.icon(
-                  key: const ValueKey('picker-new-remote-shell'),
-                  onPressed: () {
-                    if (workspace.requestRemoteShellSpawn(spawnableSessionId)) {
-                      workspace.dismissOverlay();
-                    }
-                  },
-                  icon: const Icon(Icons.add_box_outlined, size: 14),
-                  label: const Text('New Remote Shell'),
-                ),
-              OutlinedButton.icon(
-                key: const ValueKey('picker-connect-relay'),
-                onPressed: () => workspace.setOverlay(FtermOverlay.connect),
-                icon: const Icon(Icons.link, size: 14),
-                label: const Text('Relay Settings'),
-              ),
-            ],
-          ),
+          _SessionPickerActions(workspace: workspace),
           const SizedBox(height: 12),
           Text(
             'Remote Relay Sessions (${remoteSessions.length})',
@@ -1056,29 +1084,7 @@ final class _SessionPickerOverlay extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           if (remoteSessions.isEmpty)
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: p.surfaceAlt,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(switch (workspace.connectionState) {
-                ClientConnectionState.authenticated =>
-                  'Connected to ${workspace.activeRelayUri.host} — no remote sessions active.',
-                ClientConnectionState.connecting ||
-                ClientConnectionState.reconnecting =>
-                  switch (workspace.lastConnectError) {
-                    final err? =>
-                      'Connecting to ${workspace.activeRelayUri.host}...\n$err',
-                    null => 'Connecting to ${workspace.activeRelayUri.host}...',
-                  },
-                ClientConnectionState.authFailed =>
-                  workspace.authErrorMessage ??
-                      'Relay authentication failed — open Relay Settings.',
-                ClientConnectionState.unconnected =>
-                  'Not connected to a relay — open Relay Settings to connect.',
-              }, style: TextStyle(color: p.muted)),
-            )
+            _SessionPickerEmptyState(workspace: workspace, palette: p)
           else
             Flexible(
               child: ListView.builder(
@@ -1154,6 +1160,106 @@ final class _SessionPickerOverlay extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+final class _SessionPickerActions extends StatelessWidget {
+  final FtermWorkspaceController workspace;
+
+  const _SessionPickerActions({required this.workspace});
+
+  @override
+  Widget build(BuildContext context) {
+    final spawnableSessionId = workspace.isDesktopHost
+        ? null
+        : workspace.primarySpawnableRemoteSessionId;
+    final disabling = workspace.isDisablingRelay;
+    final disableOnPressed = disabling
+        ? null
+        : () => unawaited(workspace.disableRelay());
+    final disableLabel = disabling ? 'Disabling...' : 'Disable Relay';
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        if (workspace.isDesktopHost)
+          FilledButton.icon(
+            key: const ValueKey('picker-new-shell'),
+            onPressed: () => unawaited(workspace.openLocalShellTab()),
+            icon: const Icon(Icons.terminal, size: 14),
+            label: const Text('New Local Shell'),
+          ),
+        if (spawnableSessionId != null)
+          FilledButton.icon(
+            key: const ValueKey('picker-new-remote-shell'),
+            onPressed: () {
+              if (workspace.requestRemoteShellSpawn(spawnableSessionId)) {
+                workspace.dismissOverlay();
+              }
+            },
+            icon: const Icon(Icons.add_box_outlined, size: 14),
+            label: const Text('New Remote Shell'),
+          ),
+        OutlinedButton.icon(
+          key: const ValueKey('picker-connect-relay'),
+          onPressed: () => workspace.setOverlay(.connect),
+          icon: const Icon(Icons.link, size: 14),
+          label: const Text('Relay Settings'),
+        ),
+        if (workspace.canDisableRelay || disabling)
+          OutlinedButton.icon(
+            key: const ValueKey('picker-disable-relay'),
+            onPressed: disableOnPressed,
+            icon: const Icon(Icons.cloud_off_outlined, size: 14),
+            label: Text(disableLabel),
+          )
+        else if (workspace.canEnableRelay)
+          OutlinedButton.icon(
+            key: const ValueKey('picker-enable-relay'),
+            onPressed: () => unawaited(workspace.enableRelay()),
+            icon: const Icon(Icons.cloud_outlined, size: 14),
+            label: const Text('Enable Relay'),
+          ),
+      ],
+    );
+  }
+}
+
+final class _SessionPickerEmptyState extends StatelessWidget {
+  final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
+
+  const _SessionPickerEmptyState({
+    required this.workspace,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = palette;
+    final message = switch (workspace.connectionState) {
+      .authenticated =>
+        'Connected to ${workspace.activeRelayUri.host} — no remote sessions active.',
+      .connecting || .reconnecting => switch (workspace.lastConnectError) {
+        final err? => 'Connecting to ${workspace.activeRelayUri.host}...\n$err',
+        null => 'Connecting to ${workspace.activeRelayUri.host}...',
+      },
+      .authFailed =>
+        workspace.authErrorMessage ??
+            'Relay authentication failed — open Relay Settings.',
+      .unconnected =>
+        workspace.isRelayDisabled
+            ? 'Relay is disabled — click Enable Relay or open Relay Settings.'
+            : 'Not connected to a relay — open Relay Settings to connect.',
+    };
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: p.surfaceAlt,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(message, style: TextStyle(color: p.muted)),
     );
   }
 }

@@ -137,6 +137,7 @@ final class FileSettingsStorage implements BatchSettingsStorage {
   bool get _isWindows => _isWindowsOverride ?? Platform.isWindows;
 
   /// Last filesystem or symlink rejection error encountered during an async write.
+  @override
   Object? get lastError => _lastError;
 
   @override

@@ -284,6 +284,9 @@ List<PaletteItem> _rankItemsByQuery(
 int _compareRankedItems(_RankedPaletteItem a, _RankedPaletteItem b) {
   final byScore = b.score.compareTo(a.score);
   if (byScore != 0) return byScore;
+  if (a.item.isEnabled != b.item.isEnabled) {
+    return a.item.isEnabled ? -1 : 1;
+  }
   final byMru = a.mruRank.compareTo(b.mruRank);
   if (byMru != 0) return byMru;
   return a.order.compareTo(b.order);
