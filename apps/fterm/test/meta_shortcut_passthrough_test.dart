@@ -513,7 +513,9 @@ void main() {
             character: '≈',
           );
 
-          final legacyEncoded = pty.writtenInputs.map(utf8.decode).join();
+          final legacyEncoded = [
+            for (final chunk in pty.writtenInputs) utf8.decode(chunk),
+          ].join();
           expect(legacyEncoded, equals('\x1bx\x1bX\x1b<\x1b \x1b\x18'));
 
           // Kitty disambiguate + reportAlternates (\x1b[>5u): verify CSI u
@@ -542,7 +544,9 @@ void main() {
             character: '˛',
           );
 
-          final kittyEncoded = pty.writtenInputs.map(utf8.decode).join();
+          final kittyEncoded = [
+            for (final chunk in pty.writtenInputs) utf8.decode(chunk),
+          ].join();
           expect(
             kittyEncoded,
             equals('\x1b[120;3u\x1b[120:88;4u\x1b[60;4u\x1b[120:88;8u'),

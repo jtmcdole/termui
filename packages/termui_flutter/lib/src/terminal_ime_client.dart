@@ -106,32 +106,55 @@ bool isTerminalPasteShortcut(LogicalKeyboardKey key, Set<term.Modifier> mods) =>
       _ => false,
     };
 
-// US ANSI shifted-punctuation fallback when macOS Option-as-Alt suppresses
-// NSEvent.characters (Flutter KeyEvent omits charactersIgnoringModifiers).
-String? _usShiftedKeyChar(LogicalKeyboardKey key) => switch (key) {
-  .backquote => '~',
-  .digit1 => '!',
-  .digit2 => '@',
-  .digit3 => '#',
-  .digit4 => r'$',
-  .digit5 => '%',
-  .digit6 => '^',
-  .digit7 => '&',
-  .digit8 => '*',
-  .digit9 => '(',
-  .digit0 => ')',
-  .minus => '_',
-  .equal => '+',
-  .bracketLeft => '{',
-  .bracketRight => '}',
-  .backslash => '|',
-  .semicolon => ':',
-  .quoteSingle => '"',
-  .comma => '<',
-  .period => '>',
-  .slash => '?',
+// US ANSI shifted fallback when macOS Option-as-Alt suppresses
+// NSEvent.characters. Digits stay unshifted in macOS desktop's mandatory
+// layoutMap; punctuation is gated on physicalKey so already-shifted non-US
+// desktop punctuation (via NSEvent.charactersIgnoringModifiers) is not
+// double-shifted while US Web / non-Latin layouts still resolve.
+String? _usShiftedKeyChar(
+  LogicalKeyboardKey key,
+  PhysicalKeyboardKey physicalKey,
+) => switch ((key, physicalKey)) {
+  (.digit1, _) => '!',
+  (.digit2, _) => '@',
+  (.digit3, _) => '#',
+  (.digit4, _) => r'$',
+  (.digit5, _) => '%',
+  (.digit6, _) => '^',
+  (.digit7, _) => '&',
+  (.digit8, _) => '*',
+  (.digit9, _) => '(',
+  (.digit0, _) => ')',
+  (.backquote, .backquote) => '~',
+  (.minus, .minus) => '_',
+  (.equal, .equal) => '+',
+  (.bracketLeft, .bracketLeft) => '{',
+  (.bracketRight, .bracketRight) => '}',
+  (.backslash, .backslash) => '|',
+  (.semicolon, .semicolon) => ':',
+  (.quoteSingle, .quote) => '"',
+  (.comma, .comma) => '<',
+  (.period, .period) => '>',
+  (.slash, .slash) => '?',
   _ => null,
 };
+
+// Base key labels for macOS US Option dead keys on Flutter Web, where
+// KeyboardEvent.key == 'Dead' mints a web-plane LogicalKeyboardKey with an
+// empty keyLabel.
+String? _webDeadKeyLabel(PhysicalKeyboardKey physicalKey) =>
+    switch (physicalKey) {
+      .keyE => 'E',
+      .keyU => 'U',
+      .keyI => 'I',
+      .keyN => 'N',
+      .backquote => '`',
+      _ => null,
+    };
+
+bool _isWebPlaneKey(LogicalKeyboardKey key) =>
+    key.keyId >= LogicalKeyboardKey.webPlane &&
+    key.keyId <= LogicalKeyboardKey.webPlane + LogicalKeyboardKey.valueMask;
 
 /// Resolves a Flutter hardware [KeyEvent] and active [mods] into a `termui`
 /// [term.KeyEvent], or returns `null` for standalone modifier keys.
@@ -147,7 +170,7 @@ term.KeyEvent? resolveTerminalKeyEvent(
       defaultTargetPlatform == .macOS &&
       mods.contains(term.Modifier.alt);
   final macOsOptionChar = isMacOsOptionAlt
-      ? _resolveMacOsOptionChar(key, mods)
+      ? _resolveMacOsOptionChar(event, mods)
       : null;
   final (termKey, termType) = switch (key) {
     LogicalKeyboardKey.arrowUp => ('up', term.KeyType.up),
@@ -214,18 +237,24 @@ term.KeyEvent? resolveTerminalKeyEvent(
   );
 }
 
-String? _resolveMacOsOptionChar(
-  LogicalKeyboardKey key,
-  Set<term.Modifier> mods,
-) {
-  if (key == .space) return ' ';
+String? _resolveMacOsOptionChar(KeyEvent event, Set<term.Modifier> mods) {
+  if (event.physicalKey == .space) return ' ';
+  final key = event.logicalKey;
   final isShifted = mods.contains(term.Modifier.shift);
   if (isShifted) {
-    if (_usShiftedKeyChar(key) case final shifted?) return shifted;
+    if (_usShiftedKeyChar(key, event.physicalKey) case final shifted?) {
+      return shifted;
+    }
   }
-  if (key.keyLabel.length != 1) return null;
+  String? label;
+  if (key.keyLabel.length == 1) {
+    label = key.keyLabel;
+  } else if (key.keyLabel.isEmpty && _isWebPlaneKey(key)) {
+    label = _webDeadKeyLabel(event.physicalKey);
+  }
+  if (label == null) return null;
   final useUpper = isShifted && !mods.contains(term.Modifier.control);
-  return useUpper ? key.keyLabel : key.keyLabel.toLowerCase();
+  return useUpper ? label : label.toLowerCase();
 }
 
 bool _isAsciiLetterKey(LogicalKeyboardKey key) =>

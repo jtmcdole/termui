@@ -171,9 +171,14 @@ void main() {
       _testMacOsOptionAsAltIgnoresComposedCharacter,
     );
     testWidgets(
-      'resolves all 21 US shifted punctuation keys under macOS Option+Shift',
+      'resolves all 21 US shifted punctuation keys under macOS Option+Shift without double-shifting non-US desktop layouts',
       variant: TargetPlatformVariant.only(.macOS),
       _testMacOsOptionAsAltAllShiftedPunctuation,
+    );
+    testWidgets(
+      'resolves macOS Web Option+Space (NBSP) and Option dead keys from physicalKey',
+      variant: TargetPlatformVariant.only(.macOS),
+      _testMacOsWebOptionSpaceAndDeadKeys,
     );
     testWidgets(
       'preserves macOS Option-composed characters when macosOptionAsAlt is false in standard, Kitty, and non-IME modes, and resolves repeat/release when enabled',
@@ -938,33 +943,33 @@ Future<void> _testMacOsOptionAsAltIgnoresComposedCharacter(
 }
 
 Future<void> _testMacOsOptionAsAltAllShiftedPunctuation(WidgetTester _) async {
-  const cases = <(LogicalKeyboardKey, String)>[
-    (.backquote, '~'),
-    (.digit1, '!'),
-    (.digit2, '@'),
-    (.digit3, '#'),
-    (.digit4, r'$'),
-    (.digit5, '%'),
-    (.digit6, '^'),
-    (.digit7, '&'),
-    (.digit8, '*'),
-    (.digit9, '('),
-    (.digit0, ')'),
-    (.minus, '_'),
-    (.equal, '+'),
-    (.bracketLeft, '{'),
-    (.bracketRight, '}'),
-    (.backslash, '|'),
-    (.semicolon, ':'),
-    (.quoteSingle, '"'),
-    (.comma, '<'),
-    (.period, '>'),
-    (.slash, '?'),
+  const cases = <(LogicalKeyboardKey, PhysicalKeyboardKey, String)>[
+    (.backquote, .backquote, '~'),
+    (.digit1, .digit1, '!'),
+    (.digit2, .digit2, '@'),
+    (.digit3, .digit3, '#'),
+    (.digit4, .digit4, r'$'),
+    (.digit5, .digit5, '%'),
+    (.digit6, .digit6, '^'),
+    (.digit7, .digit7, '&'),
+    (.digit8, .digit8, '*'),
+    (.digit9, .digit9, '('),
+    (.digit0, .digit0, ')'),
+    (.minus, .minus, '_'),
+    (.equal, .equal, '+'),
+    (.bracketLeft, .bracketLeft, '{'),
+    (.bracketRight, .bracketRight, '}'),
+    (.backslash, .backslash, '|'),
+    (.semicolon, .semicolon, ':'),
+    (.quoteSingle, .quote, '"'),
+    (.comma, .comma, '<'),
+    (.period, .period, '>'),
+    (.slash, .slash, '?'),
   ];
   const mods = <term.Modifier>{.alt, .shift};
-  for (final (key, expected) in cases) {
+  for (final (key, physicalKey, expected) in cases) {
     final event = KeyDownEvent(
-      physicalKey: .keyA,
+      physicalKey: physicalKey,
       logicalKey: key,
       character: '¯',
       timeStamp: Duration.zero,
@@ -972,9 +977,116 @@ Future<void> _testMacOsOptionAsAltAllShiftedPunctuation(WidgetTester _) async {
     expect(
       resolveTerminalKeyEvent(event, mods, macosOptionAsAlt: true),
       equals(term.KeyEvent(expected, .character, modifiers: mods)),
-      reason: 'key=$key expected=$expected',
+      reason: 'key=$key physicalKey=$physicalKey expected=$expected',
     );
   }
+
+  // macOS desktop already applies Shift via NSEvent.charactersIgnoringModifiers
+  // for non-mandatory punctuation keys; non-US layouts must not double-shift.
+  const desktopAlreadyShifted =
+      <(LogicalKeyboardKey, PhysicalKeyboardKey, String, String)>[
+        (.semicolon, .comma, '˛', ';'), // German Option+Shift+,
+        (.period, .semicolon, '¯', '.'), // French Option+Shift+;
+        (.equal, .minus, '±', '='), // JIS Option+Shift+-
+        (.less, .comma, '¯', '<'), // US desktop Option+Shift+,
+      ];
+  for (final (key, physicalKey, ch, expected) in desktopAlreadyShifted) {
+    final event = KeyDownEvent(
+      physicalKey: physicalKey,
+      logicalKey: key,
+      character: ch,
+      timeStamp: Duration.zero,
+    );
+    expect(
+      resolveTerminalKeyEvent(event, mods, macosOptionAsAlt: true),
+      equals(term.KeyEvent(expected, .character, modifiers: mods)),
+      reason: 'key=$key physicalKey=$physicalKey expected=$expected',
+    );
+  }
+}
+
+Future<void> _testMacOsWebOptionSpaceAndDeadKeys(WidgetTester _) async {
+  // macOS Web reports Option+Space as LogicalKeyboardKey(0x00A0) (NBSP).
+  final webSpace = KeyDownEvent(
+    physicalKey: .space,
+    logicalKey: const LogicalKeyboardKey(0x000000a0),
+    character: '\u00A0',
+    timeStamp: Duration.zero,
+  );
+  expect(
+    resolveTerminalKeyEvent(webSpace, const {.alt}, macosOptionAsAlt: true),
+    equals(const term.KeyEvent(' ', .character, modifiers: {.alt})),
+  );
+
+  // macOS Web mints web-plane LogicalKeyboardKeys with empty keyLabel for
+  // Option dead keys (e, u, i, n, `).
+  const webDeadKeys = <(PhysicalKeyboardKey, String)>[
+    (.keyE, 'e'),
+    (.keyU, 'u'),
+    (.keyI, 'i'),
+    (.keyN, 'n'),
+    (.backquote, '`'),
+  ];
+  for (final (physicalKey, expected) in webDeadKeys) {
+    final minted = LogicalKeyboardKey(
+      LogicalKeyboardKey.webPlane + physicalKey.usbHidUsage,
+    );
+    expect(minted.keyLabel, isEmpty);
+    final event = KeyDownEvent(
+      physicalKey: physicalKey,
+      logicalKey: minted,
+      timeStamp: Duration.zero,
+    );
+    expect(
+      resolveTerminalKeyEvent(event, const {.alt}, macosOptionAsAlt: true),
+      equals(term.KeyEvent(expected, .character, modifiers: const {.alt})),
+      reason: 'physicalKey=$physicalKey expected=$expected',
+    );
+  }
+
+  // Shifted web dead key preserves uppercase base label.
+  final shiftedWebDeadKey = KeyDownEvent(
+    physicalKey: .keyE,
+    logicalKey: LogicalKeyboardKey(
+      LogicalKeyboardKey.webPlane + PhysicalKeyboardKey.keyE.usbHidUsage,
+    ),
+    timeStamp: Duration.zero,
+  );
+  expect(
+    resolveTerminalKeyEvent(shiftedWebDeadKey, const {
+      .alt,
+      .shift,
+    }, macosOptionAsAlt: true),
+    equals(const term.KeyEvent('E', .character, modifiers: {.alt, .shift})),
+  );
+
+  // Unmapped web-plane dead key and non-web-plane empty-label keys return null.
+  final unmappedWebKey = KeyDownEvent(
+    physicalKey: .keyZ,
+    logicalKey: LogicalKeyboardKey(
+      LogicalKeyboardKey.webPlane + PhysicalKeyboardKey.keyZ.usbHidUsage,
+    ),
+    timeStamp: Duration.zero,
+  );
+  expect(
+    resolveTerminalKeyEvent(unmappedWebKey, const {
+      .alt,
+    }, macosOptionAsAlt: true),
+    isNull,
+  );
+  final nonWebPlaneKey = KeyDownEvent(
+    physicalKey: .keyE,
+    logicalKey: LogicalKeyboardKey(
+      LogicalKeyboardKey.macosPlane + PhysicalKeyboardKey.keyE.usbHidUsage,
+    ),
+    timeStamp: Duration.zero,
+  );
+  expect(
+    resolveTerminalKeyEvent(nonWebPlaneKey, const {
+      .alt,
+    }, macosOptionAsAlt: true),
+    isNull,
+  );
 }
 
 Future<void> _testMacOsOptionAsAltKittyModesAndRelease(
@@ -1060,6 +1172,7 @@ Future<void> _testMacOsOptionAsAltKittyModesAndRelease(
 Future<void> _testLinuxAltGrPreservesCharacter(WidgetTester tester) async {
   final (:keyEvents, committedStrings: _, imeClient: _) = await _pumpImeSurface(
     tester,
+    macosOptionAsAlt: true,
     enableHostShortcuts: false,
   );
 
