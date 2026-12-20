@@ -454,15 +454,15 @@ final class ShaderEditorPane {
       _handleConfirmCloseChar(text);
       return;
     }
+    if (text.characters.length == 1 && text != '\n' && text != '\r') {
+      _dispatchKeyToTextField(ev.KeyEvent(text, ev.KeyType.character));
+      return;
+    }
     if (controller.promptingSaveAs) {
       controller.appendSaveAsText(text);
       return;
     }
-    if (text.characters.length == 1 && text != '\n' && text != '\r') {
-      _dispatchKeyToTextField(ev.KeyEvent(text, ev.KeyType.character));
-    } else {
-      controller.textController.insertText(text, multiline: true);
-    }
+    controller.textController.insertText(text, multiline: true);
   }
 
   bool _onFocusEvent(bool focused) {
@@ -480,9 +480,32 @@ final class ShaderEditorPane {
     return true;
   }
 
+  void _sanitizeMouseCapture() {
+    final capture = _mouseCapture;
+    if (capture == null) return;
+    if (capture.consumer case final tui.Element element when !element.mounted) {
+      _mouseCapture = null;
+      return;
+    }
+    if (controller.promptingSaveAs && capture.offset.dy > 0) {
+      _mouseCapture = null;
+      capture.consumer.handleMouseEvent(
+        const ev.MouseEvent(
+          x: 1,
+          y: 1,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.release,
+        ),
+        0,
+        0,
+      );
+    }
+  }
+
   bool _handleMouse(ev.MouseEvent event) {
     final sx = event.x - 1;
     final sy = event.y - 1;
+    _sanitizeMouseCapture();
     if (event.type == ev.MouseEventType.release && _mouseCapture != null) {
       final capture = _mouseCapture!;
       _mouseCapture = null;

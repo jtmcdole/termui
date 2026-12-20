@@ -901,7 +901,7 @@ void main() {
 
       // L2: Failed saveAs sets inline error and keeps Save As prompt open.
       controller.beginSaveAs();
-      controller.clearSaveAsDraft();
+      controller.saveAsTextController.clear();
       controller.appendSaveAsText('failing_name');
       final saveResult = await controller.confirmSaveAs();
       expect(saveResult, isFalse);
@@ -1904,7 +1904,10 @@ void main() {
         controller: ctrl,
         onCopyText: copied.add,
       );
-      addTearDown(pane.dispose);
+      addTearDown(() {
+        pane.dispose();
+        ctrl.dispose();
+      });
       pane.updateViewportSize(100, 12, 8.0, 16.0);
       pane.setFocused(true);
 
@@ -1926,7 +1929,41 @@ void main() {
       pane.handleCommittedText('cool_');
       expect(ctrl.saveAsDraftName, equals('cool_shader_v2.glsl'));
 
-      // Shift+Left selects 'cool_'? Move to start, Shift+Right x5 selects 'cool_'.
+      // Jump to End, insert a space-separated suffix, and verify Alt+Left /
+      // Alt+Right stop at the interior word boundary before removing it.
+      pane.handleInputEvent(const ev.KeyEvent('end', ev.KeyType.end));
+      expect(
+        ctrl.saveAsTextController.value.selection.cursorColumn,
+        equals('cool_shader_v2.glsl'.length),
+      );
+      pane.handleCommittedText(' alt');
+      expect(ctrl.saveAsDraftName, equals('cool_shader_v2.glsl alt'));
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'left',
+          ev.KeyType.left,
+          modifiers: {ev.Modifier.alt},
+        ),
+      );
+      expect(
+        ctrl.saveAsTextController.value.selection.cursorColumn,
+        equals('cool_shader_v2.glsl '.length),
+      );
+      pane.handleInputEvent(
+        const ev.KeyEvent(
+          'right',
+          ev.KeyType.right,
+          modifiers: {ev.Modifier.alt},
+        ),
+      );
+      expect(
+        ctrl.saveAsTextController.value.selection.cursorColumn,
+        equals('cool_shader_v2.glsl alt'.length),
+      );
+      expect(pane.undo(), isTrue);
+      expect(ctrl.saveAsDraftName, equals('cool_shader_v2.glsl'));
+
+      // Move to start, Shift+Right x5 selects 'cool_'.
       pane.handleInputEvent(
         const ev.KeyEvent(
           'left',
@@ -1981,6 +2018,159 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(saved, equals(<String>['neon2_glow.glsl']));
       expect(ctrl.source, equals(bodySource));
+    });
+
+    test('PR #693 review regressions: scroll reset, single beginSaveAs notify, mouse capture safety, y>1 gating, error clearing, narrow layout, and IME undo coalescing', () async {
+      const bodySource =
+          'void mainImage(out vec4 c, in vec2 p) {\n'
+          '  c = vec4(1.0);\n'
+          '}\n';
+      final ctrl = ShaderEditorController(
+        shaderName: 'short.glsl',
+        initialSource: bodySource,
+        onSave: (_, _, _) async => true,
+      );
+      final pane = ShaderEditorPane(paneId: 'save-as-reg', controller: ctrl);
+      addTearDown(() {
+        pane.dispose();
+        ctrl.dispose();
+      });
+      pane.updateViewportSize(80, 10, 8.0, 16.0);
+      pane.setFocused(true);
+
+      // 1. Reopening Save As after a long draft resets horizontal scroll so
+      //    the pre-filled short filename is visible on row 0, and beginSaveAs()
+      //    emits a single notification with cleared undo history.
+      ctrl.beginSaveAs();
+      ctrl.appendSaveAsText(
+        '_very_long_draft_filename_that_scrolls_past_thirty_six_columns',
+      );
+      ctrl.cancelSaveAs();
+
+      var notifications = 0;
+      void countListener() => notifications++;
+      ctrl.addListener(countListener);
+      ctrl.beginSaveAs();
+      ctrl.removeListener(countListener);
+      expect(notifications, equals(1));
+      expect(pane.undo(), isFalse);
+      final row0 = _rowText(pane.bufferListenable.value, 0);
+      expect(row0, contains('Save As: short.glsl'));
+
+      // 2. Single-character IME commits coalesce within undoCoalesceWindow.
+      pane.handleCommittedText('a');
+      pane.handleCommittedText('b');
+      pane.handleCommittedText('c');
+      expect(ctrl.saveAsDraftName, equals('short.glslabc'));
+      expect(pane.undo(), isTrue);
+      expect(ctrl.saveAsDraftName, equals('short.glsl'));
+
+      // 3. saveAsError stays intact on cursor moves and clears on edit.
+      ctrl.saveAsTextController.text = 'bad/name.glsl';
+      expect(await ctrl.confirmSaveAs(), isFalse);
+      expect(ctrl.saveAsError, isNotNull);
+      pane.handleInputEvent(const ev.KeyEvent('left', ev.KeyType.left));
+      expect(ctrl.saveAsError, isNotNull);
+      pane.handleInputEvent(const ev.KeyEvent('bs', ev.KeyType.backspace));
+      expect(ctrl.saveAsError, isNull);
+
+      // 4. Mouse clicks and wheel scrolls on y >= 2 during Save As do not move
+      //    the GLSL cursor or scroll the GLSL body.
+      final glslSelectionBefore = ctrl.textController.value.selection;
+      final glslScrollBefore = ctrl.textController.scrollOffset;
+      pane.handleInputEvent(
+        const ev.MouseEvent(
+          x: 15,
+          y: 4,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.press,
+        ),
+      );
+      pane.handleInputEvent(
+        const ev.MouseEvent(
+          x: 15,
+          y: 4,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.release,
+        ),
+      );
+      pane.handleInputEvent(
+        const ev.MouseEvent(
+          x: 15,
+          y: 4,
+          button: ev.MouseButton.wheelDown,
+          type: ev.MouseEventType.press,
+        ),
+      );
+      expect(ctrl.textController.value.selection, equals(glslSelectionBefore));
+      expect(ctrl.textController.scrollOffset, equals(glslScrollBefore));
+
+      // 5. Closing Save As mid-drag drops the unmounted Save As capture safely.
+      pane.handleInputEvent(
+        const ev.MouseEvent(
+          x: 12,
+          y: 1,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.press,
+        ),
+      );
+      ctrl.cancelSaveAs();
+      expect(
+        () => pane.handleInputEvent(
+          const ev.MouseEvent(
+            x: 18,
+            y: 1,
+            button: ev.MouseButton.left,
+            type: ev.MouseEventType.drag,
+          ),
+        ),
+        returnsNormally,
+      );
+      pane.handleInputEvent(
+        const ev.MouseEvent(
+          x: 18,
+          y: 1,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.release,
+        ),
+      );
+
+      // 6. Entering Save As mid-drag on the GLSL body releases the body capture
+      //    so subsequent drags do not mutate the GLSL selection.
+      pane.handleInputEvent(
+        const ev.MouseEvent(
+          x: 10,
+          y: 4,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.press,
+        ),
+      );
+      final bodySelAtPress = ctrl.textController.value.selection;
+      ctrl.beginSaveAs();
+      pane.handleInputEvent(
+        const ev.MouseEvent(
+          x: 25,
+          y: 5,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.drag,
+        ),
+      );
+      pane.handleInputEvent(
+        const ev.MouseEvent(
+          x: 25,
+          y: 5,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.release,
+        ),
+      );
+      expect(ctrl.textController.value.selection, equals(bodySelAtPress));
+
+      // 7. Narrow Save As viewports (cols < 14) render without caution tape.
+      for (final cols in const <int>[10, 4]) {
+        pane.updateViewportSize(cols, 6, 8.0, 16.0);
+        final narrowRow0 = _rowText(pane.bufferListenable.value, 0);
+        expect(narrowRow0, isNot(contains('▜')));
+      }
     });
   });
 }

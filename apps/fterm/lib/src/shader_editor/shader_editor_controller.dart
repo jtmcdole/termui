@@ -601,11 +601,14 @@ final class ShaderEditorController extends ChangeNotifier {
   void beginSaveAs() {
     if (_disposed) return;
     _confirmingClose = false;
-    _promptingSaveAs = true;
+    _promptingSaveAs = false;
     _saveAsError = null;
     _lastObservedSaveAsText = _shaderName;
-    saveAsTextController.text = _shaderName;
-    saveAsTextController.clearHistory();
+    saveAsTextController
+      ..syncScrollFrom(tui.TextEditingController())
+      ..text = _shaderName
+      ..clearHistory();
+    _promptingSaveAs = true;
     notifyListeners();
   }
 
@@ -624,14 +627,6 @@ final class ShaderEditorController extends ChangeNotifier {
     final sanitized = text.replaceAll('\r', '').replaceAll('\n', '');
     if (sanitized.isEmpty) return;
     saveAsTextController.insertText(sanitized, multiline: false);
-  }
-
-  /// Clears [saveAsTextController] so the user can type a fresh filename.
-  void clearSaveAsDraft() {
-    if (_disposed || !_promptingSaveAs || saveAsTextController.text.isEmpty) {
-      return;
-    }
-    saveAsTextController.clear();
   }
 
   /// Validates and persists the active Save As draft filename.

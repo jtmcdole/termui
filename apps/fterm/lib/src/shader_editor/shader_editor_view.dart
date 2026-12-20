@@ -711,13 +711,17 @@ final class _EditorHeaderBar extends tui.StatelessWidget {
       4,
       viewportCols - fixedChromeWidth - reservedErrorCols,
     );
-    final inputCols = math.min(availableDraftCols, 36);
+    final prefixCols = math.min(prefix.width, math.max(0, viewportCols - 1));
+    final inputCols = math.min(
+      math.min(availableDraftCols, 36),
+      math.max(0, viewportCols - prefixCols),
+    );
 
     return tui.SizedBox(
       height: 1,
       child: tui.Row(<tui.Widget>[
         tui.SizedBox(
-          width: prefix.width,
+          width: prefixCols,
           height: 1,
           child: _ClickableStrip(
             span: tui.TextSpan(children: prefix.spans),

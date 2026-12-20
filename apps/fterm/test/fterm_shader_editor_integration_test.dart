@@ -985,7 +985,7 @@ void main() {
         expect(editorPane.controller.promptingSaveAs, isTrue);
 
         // Name the new shader and confirm -> persists and renames tab title.
-        editorPane.controller.clearSaveAsDraft();
+        editorPane.controller.saveAsTextController.clear();
         editorPane.controller.appendSaveAsText('my_new_effect');
         final saved = await editorPane.controller.confirmSaveAs();
         await tester.pump();
