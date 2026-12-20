@@ -145,7 +145,9 @@ void main() {
       await _pumpTab(tester, driver);
 
       expect(
-        tester.widget<Checkbox>(_byKey('automation-enable-switch')).value,
+        tester
+            .widget<BlenderCheckbox>(_byKey('automation-enable-switch'))
+            .value,
         isFalse,
       );
       expect(find.text('Listening on 127.0.0.1:9911'), findsNothing);
@@ -156,7 +158,9 @@ void main() {
       expect(driver.enabledCalls, equals(const [true]));
       expect(driver.isRunning, isTrue);
       expect(
-        tester.widget<Checkbox>(_byKey('automation-enable-switch')).value,
+        tester
+            .widget<BlenderCheckbox>(_byKey('automation-enable-switch'))
+            .value,
         isTrue,
       );
       expect(find.text('Listening on 127.0.0.1:9911'), findsOneWidget);
@@ -405,7 +409,7 @@ void main() {
         await _pumpTab(tester, driver);
 
         final checkboxFinder = _byKey('automation-allow-pty-checkbox');
-        expect(tester.widget<Checkbox>(checkboxFinder).value, isFalse);
+        expect(tester.widget<BlenderCheckbox>(checkboxFinder).value, isFalse);
         expect(_byKey('automation-pty-warning'), findsOneWidget);
 
         await tester.tap(checkboxFinder);
@@ -413,7 +417,7 @@ void main() {
 
         expect(driver.allowPty, isTrue);
         expect(driver.allowPtyCalls, equals(const [true]));
-        expect(tester.widget<Checkbox>(checkboxFinder).value, isTrue);
+        expect(tester.widget<BlenderCheckbox>(checkboxFinder).value, isTrue);
 
         await tester.tap(checkboxFinder);
         await tester.pump();
@@ -430,7 +434,9 @@ void main() {
       await _pumpTab(tester, driver);
 
       expect(
-        tester.widget<Checkbox>(_byKey('automation-enable-switch')).onChanged,
+        tester
+            .widget<BlenderCheckbox>(_byKey('automation-enable-switch'))
+            .onChanged,
         isNull,
       );
       expect(
@@ -450,7 +456,7 @@ void main() {
       );
       expect(
         tester
-            .widget<Checkbox>(_byKey('automation-allow-pty-checkbox'))
+            .widget<BlenderCheckbox>(_byKey('automation-allow-pty-checkbox'))
             .onChanged,
         isNull,
       );
@@ -470,7 +476,9 @@ void main() {
         await _pumpTab(tester, driver);
 
         expect(
-          tester.widget<Checkbox>(_byKey('automation-enable-switch')).value,
+          tester
+              .widget<BlenderCheckbox>(_byKey('automation-enable-switch'))
+              .value,
           isTrue,
         );
         expect(find.text('Listening on 127.0.0.1:8123'), findsOneWidget);
@@ -480,7 +488,7 @@ void main() {
         );
         expect(
           tester
-              .widget<Checkbox>(_byKey('automation-allow-pty-checkbox'))
+              .widget<BlenderCheckbox>(_byKey('automation-allow-pty-checkbox'))
               .value,
           isTrue,
         );

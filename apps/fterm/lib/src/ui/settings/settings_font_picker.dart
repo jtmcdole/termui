@@ -605,35 +605,15 @@ final class _MonospaceToggleRow extends StatelessWidget {
     runSpacing: 4,
     crossAxisAlignment: .center,
     children: [
-      InkWell(
-        borderRadius: .circular(4),
-        onTap: () => onChanged(!monospaceOnly),
-        child: Padding(
-          padding: const .symmetric(vertical: 2),
-          child: Row(
-            mainAxisSize: .min,
-            children: [
-              SizedBox(
-                width: 20,
-                height: 20,
-                child: Checkbox(
-                  key: const ValueKey('settings-font-monospace-only'),
-                  value: monospaceOnly,
-                  activeColor: palette.accent,
-                  checkColor: settingsContrastingOnColor(palette.accent),
-                  side: BorderSide(color: palette.border, width: 1.4),
-                  visualDensity: .compact,
-                  materialTapTargetSize: .shrinkWrap,
-                  onChanged: (value) => onChanged(value ?? false),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                'Monospace only',
-                style: TextStyle(color: palette.foreground, fontSize: 11),
-              ),
-            ],
-          ),
+      BlenderCheckbox(
+        key: const ValueKey('settings-font-monospace-only'),
+        value: monospaceOnly,
+        onChanged: onChanged,
+        palette: palette,
+        labelSpacing: 6,
+        label: Text(
+          'Monospace only',
+          style: TextStyle(color: palette.foreground, fontSize: 11),
         ),
       ),
       if (isDiscoveringSystemFonts)

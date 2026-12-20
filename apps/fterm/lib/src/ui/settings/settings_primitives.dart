@@ -519,8 +519,109 @@ final class BlenderDropdown<T> extends StatelessWidget {
   );
 }
 
-/// Two-column property row displaying a compact checkbox with an optional
-/// inline caption or status label.
+/// Compact rounded-square Blender-style checkbox (`16x16`, `borderRadius: 4`,
+/// solid neutral fill when unchecked, solid accent fill with contrasting
+/// checkmark when checked).
+final class BlenderCheckbox extends StatelessWidget {
+  /// Current boolean value.
+  final bool value;
+
+  /// Callback invoked when toggled (`null` disables the control).
+  final ValueChanged<bool>? onChanged;
+
+  /// Active overlay palette.
+  final FtermOverlayPalette palette;
+
+  /// Optional inline label rendered to the right of the checkbox box, sharing
+  /// the same tap and keyboard focus target.
+  final Widget? label;
+
+  /// Whether [label] expands horizontally to fill available row width.
+  final bool expandLabel;
+
+  /// Horizontal gap between the checkbox box and [label].
+  final double labelSpacing;
+
+  /// Square checkbox box dimension in logical pixels.
+  final double size;
+
+  /// Optional accessibility label used when [label] is omitted.
+  final String? semanticLabel;
+
+  /// Creates a compact Blender-style checkbox.
+  const BlenderCheckbox({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    required this.palette,
+    this.label,
+    this.expandLabel = false,
+    this.labelSpacing = 8,
+    this.size = 16,
+    this.semanticLabel,
+  }) : assert(size > 0, 'size must be positive');
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onChanged != null;
+    final (effectiveBg, effectiveFg, effectiveBorder) = _dimBlenderColors(
+      value ? palette.accent : palette.surfaceAlt,
+      settingsContrastingOnColor(palette.accent),
+      value ? palette.accent : palette.border,
+      enabled: enabled,
+    );
+
+    final box = Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: effectiveBg,
+        borderRadius: .circular(4),
+        border: .all(color: effectiveBorder, width: 1.0),
+      ),
+      alignment: .center,
+      child: value
+          ? Icon(Icons.check, size: size * 0.75, color: effectiveFg)
+          : null,
+    );
+
+    final content = switch (label) {
+      final labelWidget? => Padding(
+        padding: const .symmetric(vertical: 4, horizontal: 2),
+        child: Row(
+          mainAxisSize: expandLabel ? .max : .min,
+          crossAxisAlignment: .center,
+          children: [
+            box,
+            SizedBox(width: labelSpacing),
+            Flexible(fit: expandLabel ? .tight : .loose, child: labelWidget),
+          ],
+        ),
+      ),
+      null => SizedBox.square(
+        dimension: size > 24 ? size : 24,
+        child: Center(child: box),
+      ),
+    };
+
+    return Semantics(
+      checked: value,
+      enabled: enabled,
+      label: semanticLabel,
+      child: Material(
+        type: .transparency,
+        child: InkWell(
+          borderRadius: .circular(4),
+          onTap: enabled ? () => onChanged!(!value) : null,
+          child: content,
+        ),
+      ),
+    );
+  }
+}
+
+/// Two-column property row displaying a compact [BlenderCheckbox] with an
+/// optional inline caption or status label.
 final class BlenderCheckboxRow extends StatelessWidget {
   /// Property label in the left column.
   final String label;
@@ -531,7 +632,7 @@ final class BlenderCheckboxRow extends StatelessWidget {
   /// Callback invoked when toggled (`null` disables the control).
   final ValueChanged<bool>? onChanged;
 
-  /// Key applied directly to the interactive [Checkbox].
+  /// Key applied directly to the interactive [BlenderCheckbox].
   final Key? controlKey;
 
   /// Optional inline caption rendered to the right of the checkbox.
@@ -561,48 +662,30 @@ final class BlenderCheckboxRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final enabled = onChanged != null;
+    final checkbox = BlenderCheckbox(
+      key: controlKey,
+      value: value,
+      onChanged: onChanged,
+      palette: palette,
+      expandLabel: caption != null,
+      semanticLabel: caption == null ? label : null,
+      label: caption == null
+          ? null
+          : Text(
+              caption!,
+              key: captionKey,
+              style: TextStyle(
+                color: captionColor ?? palette.muted,
+                fontSize: 11,
+              ),
+            ),
+    );
     return BlenderPropertyRow(
       label: label,
       palette: palette,
-      control: InkWell(
-        borderRadius: .circular(4),
-        onTap: enabled ? () => onChanged!(!value) : null,
-        child: Padding(
-          padding: const .symmetric(vertical: 2),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 22,
-                height: 22,
-                child: Checkbox(
-                  key: controlKey,
-                  value: value,
-                  activeColor: palette.accent,
-                  checkColor: settingsContrastingOnColor(palette.accent),
-                  side: BorderSide(color: palette.border, width: 1.4),
-                  visualDensity: .compact,
-                  materialTapTargetSize: .shrinkWrap,
-                  onChanged: enabled ? (v) => onChanged!(v ?? false) : null,
-                ),
-              ),
-              if (caption case final text?) ...[
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    text,
-                    key: captionKey,
-                    style: TextStyle(
-                      color: captionColor ?? palette.muted,
-                      fontSize: 11,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
+      control: caption == null
+          ? Align(alignment: .centerLeft, child: checkbox)
+          : checkbox,
     );
   }
 }

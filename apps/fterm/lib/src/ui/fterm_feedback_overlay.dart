@@ -18,7 +18,11 @@ import '../workspace/fterm_workspace_controller.dart';
 import 'fterm_overlays.dart';
 import 'fterm_screenshot_editor.dart';
 import 'settings/settings_primitives.dart'
-    show BlenderButton, BlenderSegmentedControl, BlenderSegmentedOption;
+    show
+        BlenderButton,
+        BlenderCheckbox,
+        BlenderSegmentedControl,
+        BlenderSegmentedOption;
 
 /// Guided GitHub issue & feedback modal pre-populating version and platform
 /// metadata with opt-in workspace state, sanitized logs, and annotated
@@ -736,25 +740,27 @@ final class _FeedbackDiagnosticToggles extends StatelessWidget {
     final hasLogs = logCount > 0;
     return Column(
       mainAxisSize: .min,
+      crossAxisAlignment: .stretch,
       children: [
-        CheckboxListTile(
+        BlenderCheckbox(
           key: const ValueKey('feedback-include-state'),
-          dense: true,
-          contentPadding: .zero,
-          controlAffinity: .leading,
-          title: const Text(
-            'Include workspace state (tabs, layout, theme, PTY size)',
-            style: TextStyle(fontSize: 11.5),
-          ),
           value: includeWorkspaceState,
-          onChanged: (v) => onWorkspaceStateChanged(v ?? false),
+          onChanged: onWorkspaceStateChanged,
+          palette: palette,
+          expandLabel: true,
+          label: Text(
+            'Include workspace state (tabs, layout, theme, PTY size)',
+            style: TextStyle(fontSize: 11.5, color: palette.foreground),
+          ),
         ),
-        CheckboxListTile(
+        const SizedBox(height: 2),
+        BlenderCheckbox(
           key: const ValueKey('feedback-include-logs'),
-          dense: true,
-          contentPadding: .zero,
-          controlAffinity: .leading,
-          title: Text(
+          value: hasLogs && includeDiagnosticLogs,
+          onChanged: hasLogs ? onDiagnosticLogsChanged : null,
+          palette: palette,
+          expandLabel: true,
+          label: Text(
             hasLogs
                 ? 'Include recent event codes ($logCount, no text/URLs)'
                 : 'Include recent event codes (none recorded)',
@@ -763,10 +769,6 @@ final class _FeedbackDiagnosticToggles extends StatelessWidget {
               color: hasLogs ? palette.foreground : palette.muted,
             ),
           ),
-          value: hasLogs && includeDiagnosticLogs,
-          onChanged: hasLogs
-              ? (v) => onDiagnosticLogsChanged(v ?? false)
-              : null,
         ),
       ],
     );
