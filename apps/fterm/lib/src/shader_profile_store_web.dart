@@ -33,6 +33,9 @@ final class _WebShaderProfileStore implements ShaderProfileStore {
   String? get shadersDirectoryPath => null;
 
   @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
+  @override
   Future<Uint8List> loadWallpaperBytes(String pathOrKey) async {
     final normalizedKey = _normalizeKey(pathOrKey);
     final raw = _safeGetItem('$_wallpaperKeyPrefix$normalizedKey');

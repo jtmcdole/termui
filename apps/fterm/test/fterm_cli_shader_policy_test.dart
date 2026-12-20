@@ -110,6 +110,9 @@ final class _InMemoryShaderProfileStore implements ShaderProfileStore {
   String? get shadersDirectoryPath => null;
 
   @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
+  @override
   Future<List<String>> listShaderFiles() async => const <String>[];
 
   @override

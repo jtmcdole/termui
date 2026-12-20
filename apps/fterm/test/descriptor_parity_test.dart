@@ -74,6 +74,9 @@ final class _StubShaderProfileStore implements ShaderProfileStore {
   String? get shadersDirectoryPath => '/tmp/fterm/shaders';
 
   @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
+  @override
   Future<List<String>> listShaderFiles() async => const <String>[];
 
   @override

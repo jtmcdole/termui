@@ -9,7 +9,7 @@ import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart'
     show ChangeNotifier, VoidCallback, listEquals, mapEquals;
 import 'package:flutter/services.dart'
-    show Clipboard, ClipboardData, ServicesBinding;
+    show Clipboard, ClipboardData, PlatformException, ServicesBinding;
 import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart' as tui;
@@ -437,7 +437,13 @@ final class FtermWorkspaceController extends ChangeNotifier {
   int _bellEventsCount = 0;
   int _audioEventsCount = 0;
   int _titleEventsCount = 0;
+  static const Duration _folderNoticeDuration = Duration(seconds: 4);
+
   String? _statusBanner;
+  String? _folderStatusNotice;
+  bool _folderStatusNoticeIsError = false;
+  Timer? _folderNoticeTimer;
+  final Set<String> _inFlightFolderOpens = <String>{};
   String? _lastConnectError;
   Uri _activeRelayUri;
   String _activeClientToken;
@@ -1076,6 +1082,28 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// Optional transient status message shown in corner pill / modal header.
   String? get statusBanner => _statusBanner;
+
+  /// Optional transient feedback from user-folder open actions (clipboard
+  /// fallback or failure), surfaced in Settings, What's New, and the shell
+  /// toast without leaking unrelated relay status banners.
+  String? get folderStatusNotice => _folderStatusNotice;
+
+  /// Whether [folderStatusNotice] represents an error condition.
+  bool get folderStatusNoticeIsError => _folderStatusNoticeIsError;
+
+  /// Clears any active [folderStatusNotice].
+  void dismissFolderStatusNotice() {
+    _folderNoticeTimer?.cancel();
+    _folderNoticeTimer = null;
+    final previous = _folderStatusNotice;
+    if (previous == null && !_folderStatusNoticeIsError) return;
+    _folderStatusNotice = null;
+    _folderStatusNoticeIsError = false;
+    if (_statusBanner == previous) {
+      _statusBanner = null;
+    }
+    _notifyChromeChanged();
+  }
 
   /// Latest local-only transport or IAP dial failure message, cleared on
   /// authentication, fatal auth error, or explicit reconnect (never written to
@@ -5643,11 +5671,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
   }
 
-  /// Opens or reveals the desktop shaders directory, returning `true` when a
-  /// shaders folder path is available on the current platform.
+  /// Opens the user shaders directory in the OS file manager on desktop
+  /// platforms, or copies its path to the clipboard when unavailable.
   Future<bool> openShadersFolder() => _openUserFolder(
     _shaderProfileStore.shadersDirectoryPath,
     label: 'Shaders',
+    prepareDirectory: _prepareShadersDirectory,
   );
 
   /// Opens the user themes directory in the OS file manager on desktop
@@ -5658,6 +5687,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     prepareDirectory: themeCatalog.userStore.ensureDirectory,
   );
 
+  Future<void> _prepareShadersDirectory() async {
+    await _shaderProfileStore.ensureDirectory();
+    _ensureShaderWatcherArmed();
+  }
+
   Future<bool> _openUserFolder(
     String? dirPath, {
     required String label,
@@ -5666,19 +5700,49 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (_disposed) return false;
     final lowerLabel = label.toLowerCase();
     if (dirPath == null || dirPath.trim().isEmpty) {
-      _setStatusBanner('$label folder is unavailable on this platform.');
+      _setFolderNotice(
+        '$label folder is unavailable on this platform.',
+        isError: true,
+      );
       return false;
     }
-    if (prepareDirectory != null &&
-        !await _runFolderStep(prepareDirectory, lowerLabel)) {
-      return false;
+    if (!_inFlightFolderOpens.add(lowerLabel)) return false;
+    try {
+      if (prepareDirectory != null &&
+          !await _runFolderStep(prepareDirectory, lowerLabel)) {
+        return false;
+      }
+      if (_openDirectoryHandler case final handler?) {
+        final ok = await _runFolderStep(() => handler(dirPath), lowerLabel);
+        if (ok) dismissFolderStatusNotice();
+        return ok;
+      }
+      if (await _tryOpenDesktopDirectory(dirPath)) {
+        if (_disposed) return false;
+        dismissFolderStatusNotice();
+        return true;
+      }
+      return await _copyFolderPathToClipboard(dirPath, label: label);
+    } finally {
+      _inFlightFolderOpens.remove(lowerLabel);
     }
-    if (_openDirectoryHandler case final handler?) {
-      return _runFolderStep(() => handler(dirPath), lowerLabel);
-    }
-    if (await openDesktopDirectory(dirPath)) return true;
-    return _copyFolderPathToClipboard(dirPath, label: label);
   }
+
+  Future<bool> _tryOpenDesktopDirectory(String dirPath) async {
+    try {
+      return await openDesktopDirectory(dirPath);
+    } on Exception {
+      return false;
+    }
+  }
+
+  String _formatFolderErrorMessage(Object error) => switch (error) {
+    ShaderAssetException(:final message) when message.isNotEmpty => message,
+    FormatException(:final message) when message.isNotEmpty => message,
+    StateError(:final message) when message.isNotEmpty => message,
+    PlatformException(:final message?) when message.isNotEmpty => message,
+    _ => '$error',
+  };
 
   Future<bool> _runFolderStep(
     Future<void> Function() action,
@@ -5689,7 +5753,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       return !_disposed;
     } on Object catch (error) {
       if (!_disposed) {
-        _setStatusBanner('Failed to open $lowerLabel folder: $error');
+        _setFolderNotice(
+          'Failed to open $lowerLabel folder: ${_formatFolderErrorMessage(error)}',
+          isError: true,
+        );
       }
       return false;
     }
@@ -5704,15 +5771,66 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       await Clipboard.setData(ClipboardData(text: dirPath));
     } on Object catch (error) {
       if (!_disposed) {
-        _setStatusBanner(
-          'Failed to copy ${label.toLowerCase()} folder path: $error',
+        _setFolderNotice(
+          'Failed to copy ${label.toLowerCase()} folder path: '
+          '${_formatFolderErrorMessage(error)}',
+          isError: true,
         );
       }
       return false;
     }
     if (_disposed) return false;
-    _setStatusBanner('$label folder copied: $dirPath');
+    _setFolderNotice('$label folder copied: $dirPath', isError: false);
     return true;
+  }
+
+  void _setFolderNotice(String message, {required bool isError}) {
+    if (_disposed) return;
+    final previous = _folderStatusNotice;
+    if (isError) {
+      _statusBanner = message;
+    } else if (previous != null && _statusBanner == previous) {
+      _statusBanner = null;
+    }
+    _folderStatusNotice = message;
+    _folderStatusNoticeIsError = isError;
+    _folderNoticeTimer?.cancel();
+    _folderNoticeTimer = Timer(_folderNoticeDuration, () {
+      _folderNoticeTimer = null;
+      if (_disposed || _folderStatusNotice != message) return;
+      _folderStatusNotice = null;
+      _folderStatusNoticeIsError = false;
+      if (_statusBanner == message) {
+        _statusBanner = null;
+      }
+      _notifyChromeChanged();
+    });
+    _notifyChromeChanged();
+  }
+
+  void _ensureShaderWatcherArmed() {
+    if (_disposed || _shaderWatchSubscription != null) return;
+    StreamSubscription<ShaderDirectoryChange>? sub;
+    var ended = false;
+    sub = _shaderProfileStore.watchShaderDirectory().listen(
+      _onShaderDirectoryChanged,
+      onError: (Object _, StackTrace _) {
+        ended = true;
+        if (identical(_shaderWatchSubscription, sub)) {
+          _shaderWatchSubscription = null;
+        }
+      },
+      onDone: () {
+        ended = true;
+        if (identical(_shaderWatchSubscription, sub)) {
+          _shaderWatchSubscription = null;
+        }
+      },
+      cancelOnError: true,
+    );
+    if (!ended && !_disposed) {
+      _shaderWatchSubscription = sub;
+    }
   }
 
   void _initShaderSubsystem() {
@@ -5721,12 +5839,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     );
     _rebuildActiveShaderConfig();
     _shaderController.addListener(_onShaderControllerChanged);
-    _shaderWatchSubscription = _shaderProfileStore
-        .watchShaderDirectory()
-        .listen(
-          _onShaderDirectoryChanged,
-          onError: (Object _, StackTrace _) {},
-        );
+    _ensureShaderWatcherArmed();
     if (!_activeShaderConfig.isEmpty) {
       unawaited(_syncActiveShaders());
     }
@@ -7728,6 +7841,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   @override
   Future<void> dispose() async {
     if (!_lifecycle.tryDispose()) return;
+    _folderNoticeTimer?.cancel();
+    _folderNoticeTimer = null;
+    _inFlightFolderOpens.clear();
     _cancelAllPendingRemoteSpawns();
     _uploadCoordinator.cancel();
     clientConnectingEvent.removeListener(repository.bus, _onClientConnecting);

@@ -36,6 +36,9 @@ final class _FakeShaderProfileStore implements ShaderProfileStore {
   @override
   final String? shadersDirectoryPath;
 
+  @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
   final Map<String, String> shaders = <String, String>{};
   final Map<String, Uint8List> wallpapers = <String, Uint8List>{};
   final StreamController<ShaderDirectoryChange> changes =

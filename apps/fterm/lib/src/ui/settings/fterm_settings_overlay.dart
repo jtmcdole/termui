@@ -793,52 +793,68 @@ final class _SettingsFooterBar extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const .symmetric(horizontal: 14, vertical: 8),
-    child: Wrap(
-      alignment: .spaceBetween,
-      crossAxisAlignment: .center,
-      spacing: 8,
-      runSpacing: 6,
-      children: [
-        Text(
-          statusFeedback ?? 'Changes save automatically',
-          key: const ValueKey('settings-status-feedback'),
-          overflow: .ellipsis,
-          style: TextStyle(
-            color: statusFeedback != null ? palette.accent : palette.muted,
-            fontSize: 10.5,
+  Widget build(BuildContext context) {
+    final effectiveFeedback = statusFeedback ?? workspace.folderStatusNotice;
+    final isError =
+        statusFeedback == null &&
+        workspace.folderStatusNotice != null &&
+        workspace.folderStatusNoticeIsError;
+    final feedbackColor = isError
+        ? palette.danger
+        : effectiveFeedback != null
+        ? palette.accent
+        : palette.muted;
+    final feedbackText = Text(
+      effectiveFeedback ?? 'Changes save automatically',
+      key: const ValueKey('settings-status-feedback'),
+      overflow: .ellipsis,
+      maxLines: 1,
+      style: TextStyle(color: feedbackColor, fontSize: 10.5),
+    );
+    return Padding(
+      padding: const .symmetric(horizontal: 14, vertical: 8),
+      child: Wrap(
+        alignment: .spaceBetween,
+        crossAxisAlignment: .center,
+        spacing: 8,
+        runSpacing: 6,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: effectiveFeedback != null
+                ? Tooltip(message: effectiveFeedback, child: feedbackText)
+                : feedbackText,
           ),
-        ),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          crossAxisAlignment: .center,
-          children: [
-            BlenderButton(
-              buttonKey: const ValueKey('settings-open-about'),
-              onPressed: () => workspace.setOverlay(.about),
-              icon: Icons.info_outline,
-              label: 'About',
-              palette: palette,
-            ),
-            BlenderButton(
-              buttonKey: const ValueKey('settings-open-connect'),
-              onPressed: () => workspace.setOverlay(.connect),
-              icon: Icons.cloud_outlined,
-              label: 'Relay Connection…',
-              palette: palette,
-            ),
-            BlenderButton(
-              buttonKey: const ValueKey('settings-done'),
-              onPressed: workspace.dismissOverlay,
-              label: 'Done',
-              variant: .primary,
-              palette: palette,
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: .center,
+            children: [
+              BlenderButton(
+                buttonKey: const ValueKey('settings-open-about'),
+                onPressed: () => workspace.setOverlay(.about),
+                icon: Icons.info_outline,
+                label: 'About',
+                palette: palette,
+              ),
+              BlenderButton(
+                buttonKey: const ValueKey('settings-open-connect'),
+                onPressed: () => workspace.setOverlay(.connect),
+                icon: Icons.cloud_outlined,
+                label: 'Relay Connection…',
+                palette: palette,
+              ),
+              BlenderButton(
+                buttonKey: const ValueKey('settings-done'),
+                onPressed: workspace.dismissOverlay,
+                label: 'Done',
+                variant: .primary,
+                palette: palette,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }

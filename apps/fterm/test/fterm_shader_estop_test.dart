@@ -51,6 +51,9 @@ final class _FakeShaderProfileStore implements ShaderProfileStore {
   String? get shadersDirectoryPath => null;
 
   @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
+  @override
   Future<List<String>> listShaderFiles() async => shaders.keys.toList()..sort();
 
   @override

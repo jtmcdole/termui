@@ -59,6 +59,9 @@ final class _FakeShaderProfileStore implements ShaderProfileStore {
   @override
   String? get shadersDirectoryPath => '/tmp/fterm/shaders';
 
+  @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
   final Map<String, String> shaders = <String, String>{};
   final StreamController<ShaderDirectoryChange> _changes =
       StreamController<ShaderDirectoryChange>.broadcast();

@@ -18,6 +18,9 @@ final class _NoopShaderProfileStore implements ShaderProfileStore {
   String? get shadersDirectoryPath => null;
 
   @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
+  @override
   Future<Uint8List> loadWallpaperBytes(String pathOrKey) => Future.error(
     ShaderAssetException(
       'Shader profile storage is unavailable on this platform.',

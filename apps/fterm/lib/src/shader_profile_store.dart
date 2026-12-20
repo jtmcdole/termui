@@ -63,6 +63,13 @@ abstract interface class ShaderProfileStore {
   /// stores.
   String? get shadersDirectoryPath;
 
+  /// Ensures the backing shaders directory exists and passes safety validation
+  /// on desktop (rejecting a symlinked leaf shaders directory or non-directory
+  /// path while preserving parent directory symlinks such as `~/.config`).
+  ///
+  /// No-op on platforms without a local filesystem shaders folder.
+  Future<void> ensureDirectory();
+
   /// Asynchronously loads and validates wallpaper bytes (PNG, JPEG, or WebP,
   /// `<= 16 MiB`) from [pathOrKey].
   Future<Uint8List> loadWallpaperBytes(String pathOrKey);
