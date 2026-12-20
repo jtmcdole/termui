@@ -71,7 +71,11 @@ void main() {
     test('reads persisted config from desktop settings.json', () {
       final tempDir = Directory.systemTemp.createTempSync('sizzle_cfg_');
       addTearDown(() => tempDir.deleteSync(recursive: true));
-      final settingsFile = File(p.join(tempDir.path, 'fterm', 'settings.json'));
+      final settingsFile = File(
+        Platform.isWindows
+            ? p.join(tempDir.path, 'fterm', 'settings.json')
+            : p.join(tempDir.path, '.config', 'fterm', 'settings.json'),
+      );
       settingsFile.parent.createSync(recursive: true);
       settingsFile.writeAsStringSync(
         jsonEncode(<String, Object?>{
@@ -83,13 +87,60 @@ void main() {
       );
 
       final parsed = readPersistedFtermDriverConfig(
-        environment: <String, String>{'APPDATA': tempDir.path},
-        isWindows: true,
+        environment: Platform.isWindows
+            ? <String, String>{'APPDATA': tempDir.path}
+            : <String, String>{'HOME': tempDir.path},
+        isWindows: Platform.isWindows,
       );
       expect(parsed, isNotNull);
       expect(parsed!.port, 9944);
       expect(parsed.password, 'abcde-fghjk-mnpqr-stuvw');
     });
+
+    test(
+      'auto-discovers user shaders from desktop config shaders directory',
+      () {
+        final tempDir = Directory.systemTemp.createTempSync('sizzle_shaders_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+        final shadersDir = Directory(
+          Platform.isWindows
+              ? p.join(tempDir.path, 'fterm', 'shaders')
+              : p.join(tempDir.path, '.config', 'fterm', 'shaders'),
+        );
+        final env = Platform.isWindows
+            ? <String, String>{'APPDATA': tempDir.path}
+            : <String, String>{'HOME': tempDir.path};
+
+        final missing = SizzleConfig.parseArgs(
+          const <String>[],
+          environment: env,
+          persistedConfig: const PersistedFtermDriverConfig(
+            port: 9911,
+            password: 'saved-token',
+          ),
+        );
+        expect(missing.shaderPath, isNull);
+        expect(missing.bgShaderPath, isNull);
+
+        shadersDir.createSync(recursive: true);
+        final kaleidoscopeFile = File(
+          p.join(shadersDir.path, 'kaliedoscope.glsl'),
+        )..writeAsStringSync('// kaleidoscope');
+        final damaskRoseFile = File(p.join(shadersDir.path, 'damask rose.glsl'))
+          ..writeAsStringSync('// damask rose');
+
+        final discovered = SizzleConfig.parseArgs(
+          const <String>[],
+          environment: env,
+          persistedConfig: const PersistedFtermDriverConfig(
+            port: 9911,
+            password: 'saved-token',
+          ),
+        );
+        expect(discovered.shaderPath, kaleidoscopeFile.path);
+        expect(discovered.bgShaderPath, damaskRoseFile.path);
+      },
+    );
 
     test(
       '--launch-fterm generates ephemeral token and builds safe CLI args',

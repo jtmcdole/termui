@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
+import 'package:fterm/src/desktop_config_path_io.dart';
 import 'package:path/path.dart' as p;
 
 /// Callback used to pause choreography between scripted beats.
@@ -693,9 +694,10 @@ PersistedFtermDriverConfig? readPersistedFtermDriverConfig({
   Map<String, String>? environment,
   bool? isWindows,
 }) {
-  final settingsPath = _resolveDesktopSettingsPath(
-    environment: environment ?? Platform.environment,
-    isWindows: isWindows ?? Platform.isWindows,
+  final settingsPath = resolveDesktopConfigPath(
+    segments: const <String>['settings.json'],
+    environment: environment,
+    isWindows: isWindows,
   );
   if (settingsPath == null) return null;
   final file = File(settingsPath);
@@ -3115,12 +3117,13 @@ String? _resolveUserShaderPath(
   required Map<String, String> environment,
   bool? isWindows,
 }) {
-  final settingsPath = _resolveDesktopSettingsPath(
+  final shaderPath = resolveDesktopConfigPath(
+    segments: <String>['shaders', filename],
     environment: environment,
-    isWindows: isWindows ?? Platform.isWindows,
+    isWindows: isWindows,
   );
-  if (settingsPath == null) return null;
-  final candidate = File(p.join(p.dirname(settingsPath), 'shaders', filename));
+  if (shaderPath == null) return null;
+  final candidate = File(shaderPath);
   return candidate.existsSync() ? candidate.path : null;
 }
 
@@ -3168,27 +3171,6 @@ String? _nonEmpty(String? raw) {
   if (raw == null) return null;
   final trimmed = raw.trim();
   return trimmed.isEmpty ? null : trimmed;
-}
-
-String? _resolveDesktopSettingsPath({
-  required Map<String, String> environment,
-  required bool isWindows,
-}) {
-  if (isWindows) {
-    final appData = _nonEmpty(environment['APPDATA']);
-    if (appData != null) {
-      return p.join(appData, 'fterm', 'settings.json');
-    }
-    final profile = _nonEmpty(environment['USERPROFILE']);
-    if (profile != null) {
-      return p.join(profile, 'AppData', 'Roaming', 'fterm', 'settings.json');
-    }
-    return null;
-  }
-  final home = _nonEmpty(environment['HOME']);
-  return home == null
-      ? null
-      : p.join(home, '.config', 'fterm', 'settings.json');
 }
 
 Map<String, Object?> _asStringMap(Map<Object?, Object?> raw) =>

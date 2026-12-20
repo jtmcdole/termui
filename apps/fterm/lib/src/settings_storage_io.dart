@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'desktop_config_path_io.dart';
 import 'settings_storage.dart';
 
 /// Default platform [SettingsStorage] on `dart:io` hosts.
@@ -47,8 +48,8 @@ SettingsStorage createPlatformSettingsStorage({
 String? resolveDesktopSettingsFilePath({
   Map<String, String>? environment,
   bool? isWindows,
-}) => _resolveConfigSettingsFilePath(
-  appFolder: 'fterm',
+}) => resolveDesktopConfigPath(
+  segments: const <String>['settings.json'],
   environment: environment,
   isWindows: isWindows,
 );
@@ -58,45 +59,12 @@ String? resolveDesktopSettingsFilePath({
 String? resolveLegacyDesktopSettingsFilePath({
   Map<String, String>? environment,
   bool? isWindows,
-}) => _resolveConfigSettingsFilePath(
+}) => resolveDesktopConfigPath(
   appFolder: 'termui_cast',
+  segments: const <String>['settings.json'],
   environment: environment,
   isWindows: isWindows,
 );
-
-String? _resolveConfigSettingsFilePath({
-  required String appFolder,
-  Map<String, String>? environment,
-  bool? isWindows,
-}) {
-  final env = environment ?? Platform.environment;
-  if (isWindows ?? Platform.isWindows) {
-    final appData = _nonEmptyPath(env['APPDATA']);
-    if (appData != null) {
-      return p.windows.join(appData, appFolder, 'settings.json');
-    }
-    final userProfile = _nonEmptyPath(env['USERPROFILE']);
-    if (userProfile != null) {
-      return p.windows.join(
-        userProfile,
-        'AppData',
-        'Roaming',
-        appFolder,
-        'settings.json',
-      );
-    }
-    return null;
-  }
-  final home = _nonEmptyPath(env['HOME']);
-  if (home == null) return null;
-  return p.posix.join(home, '.config', appFolder, 'settings.json');
-}
-
-String? _nonEmptyPath(String? raw) {
-  if (raw == null) return null;
-  final trimmed = raw.trim();
-  return trimmed.isEmpty ? null : trimmed;
-}
 
 /// JSON file-backed [SettingsStorage] for macOS, Linux, and Windows desktops.
 ///
