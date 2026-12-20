@@ -1,3 +1,7 @@
+## 0.24.1
+
+ - **FEAT**(themes): add theme catalog models, Ghostty parser, and iTerm2 sync tool (#666).
+
 ## 0.24.0
 
 > Note: This release has breaking changes.

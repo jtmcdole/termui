@@ -1,3 +1,7 @@
+## 0.18.3
+
+ - Update a dependency to the latest release.
+
 ## 0.18.2
 
  - **FEAT**(termui_pty): support live scrollback limit resizing (#659).

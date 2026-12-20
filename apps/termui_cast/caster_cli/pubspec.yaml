@@ -15,9 +15,9 @@ dependencies:
   path: ^1.9.1
   pty2: ^0.10.3
   stream_channel: ^2.1.4
-  termui: ^0.24.0
+  termui: ^0.24.1
   termui_cast_protocol: ^0.9.0
-  termui_pty: ^0.18.2
+  termui_pty: ^0.18.3
 
 dev_dependencies:
   checks: ^0.4.0
