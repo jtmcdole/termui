@@ -95,6 +95,43 @@ void main() {
       expect(parsed, isNotNull);
       expect(parsed!.port, 9944);
       expect(parsed.password, 'abcde-fghjk-mnpqr-stuvw');
+
+      if (!Platform.isWindows) {
+        final xdgDir = Directory.systemTemp.createTempSync('sizzle_xdg_');
+        addTearDown(() => xdgDir.deleteSync(recursive: true));
+        // Does not fall back to $HOME/.config/fterm/settings.json when
+        // XDG_CONFIG_HOME points to another absolute directory.
+        expect(
+          readPersistedFtermDriverConfig(
+            environment: <String, String>{
+              'XDG_CONFIG_HOME': xdgDir.path,
+              'HOME': tempDir.path,
+            },
+            isWindows: false,
+          ),
+          isNull,
+        );
+        final xdgSettings = File(p.join(xdgDir.path, 'fterm', 'settings.json'));
+        xdgSettings.parent.createSync(recursive: true);
+        xdgSettings.writeAsStringSync(
+          jsonEncode(<String, Object?>{
+            'fterm.automation.v1': jsonEncode(<String, Object?>{
+              'port': 9955,
+              'password': 'fghjk-mnpqr-stuvw-abcde',
+            }),
+          }),
+        );
+        final xdgParsed = readPersistedFtermDriverConfig(
+          environment: <String, String>{
+            'XDG_CONFIG_HOME': xdgDir.path,
+            'HOME': tempDir.path,
+          },
+          isWindows: false,
+        );
+        expect(xdgParsed, isNotNull);
+        expect(xdgParsed!.port, 9955);
+        expect(xdgParsed.password, 'fghjk-mnpqr-stuvw-abcde');
+      }
     });
 
     test(

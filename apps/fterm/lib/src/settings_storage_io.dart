@@ -42,9 +42,9 @@ SettingsStorage createPlatformSettingsStorage({
   );
 }
 
-/// Resolves `~/.config/fterm/settings.json` on macOS/Linux or
-/// `%APPDATA%\fterm\settings.json` on Windows, returning `null` when
-/// no home or app-data directory is set in [environment].
+/// Resolves `${XDG_CONFIG_HOME:-~/.config}/fterm/settings.json` on macOS/Linux
+/// or `%APPDATA%\fterm\settings.json` on Windows, returning `null` when
+/// no suitable configuration root is set in [environment].
 String? resolveDesktopSettingsFilePath({
   Map<String, String>? environment,
   bool? isWindows,
@@ -54,8 +54,8 @@ String? resolveDesktopSettingsFilePath({
   isWindows: isWindows,
 );
 
-/// Resolves the legacy `~/.config/termui_cast/settings.json` path used for
-/// read-fallback migration into `~/.config/fterm/settings.json`.
+/// Resolves the legacy `${XDG_CONFIG_HOME:-~/.config}/termui_cast/settings.json`
+/// path used for read-fallback migration into `fterm/settings.json`.
 String? resolveLegacyDesktopSettingsFilePath({
   Map<String, String>? environment,
   bool? isWindows,

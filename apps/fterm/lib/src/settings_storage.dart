@@ -53,9 +53,9 @@ const String ftermAutomationConfigStorageKey = 'fterm.automation.v1';
 /// On Web, preferences use `window.localStorage`, while
 /// [ftermRelayCredentialsStorageKey] and [ftermWebWorkspaceResumeStorageKey]
 /// route to tab-scoped `window.sessionStorage` (and never persist to
-/// `localStorage`). Native desktop uses `~/.config/fterm/settings.json` (or
-/// `%APPDATA%\fterm\settings.json`), and `flutter test` uses an isolated no-op
-/// store.
+/// `localStorage`). Native desktop uses `${XDG_CONFIG_HOME:-~/.config}/fterm/settings.json`
+/// on POSIX (or `%APPDATA%\fterm\settings.json` on Windows), and `flutter test`
+/// uses an isolated no-op store.
 abstract interface class SettingsStorage {
   /// Reads the raw string stored at [key], or `null` if unset or unavailable.
   String? getItem(String key);
@@ -83,8 +83,8 @@ abstract interface class BatchSettingsStorage implements SettingsStorage {
 
 /// Default platform [SettingsStorage] (preferences in `window.localStorage` and
 /// relay credentials / layout resume in `window.sessionStorage` on Web;
-/// `~/.config/fterm/settings.json` or `%APPDATA%\fterm\settings.json` on native
-/// desktop).
+/// `${XDG_CONFIG_HOME:-~/.config}/fterm/settings.json` on POSIX or
+/// `%APPDATA%\fterm\settings.json` on Windows).
 SettingsStorage get defaultSettingsStorage => impl.platformSettingsStorage;
 
 /// Cadence for checking GitHub `fterm-v*` releases on desktop builds.

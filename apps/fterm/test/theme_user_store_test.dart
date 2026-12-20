@@ -90,6 +90,26 @@ void _defineDesktopResolutionAndFactoryTests() {
       expect(
         resolveDesktopThemesDirectoryPath(
           environment: const <String, String>{
+            'XDG_CONFIG_HOME': '/xdg/config',
+            'HOME': '/Users/alice',
+          },
+          isWindows: false,
+        ),
+        equals('/xdg/config/fterm/themes'),
+      );
+      expect(
+        resolveDesktopThemesDirectoryPath(
+          environment: const <String, String>{
+            'XDG_CONFIG_HOME': 'relative/config',
+            'HOME': '/Users/alice',
+          },
+          isWindows: false,
+        ),
+        equals('/Users/alice/.config/fterm/themes'),
+      );
+      expect(
+        resolveDesktopThemesDirectoryPath(
+          environment: const <String, String>{
             'APPDATA': r'C:\Users\alice\AppData\Roaming',
           },
           isWindows: true,

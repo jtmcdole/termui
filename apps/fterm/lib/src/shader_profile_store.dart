@@ -96,8 +96,8 @@ abstract interface class ShaderProfileStore {
 }
 
 /// Creates the default platform [ShaderProfileStore] for the active runtime
-/// (`~/.config/fterm/shaders/` or `%APPDATA%\fterm\shaders\` on desktop,
-/// `window.localStorage` on Web, or a no-op store under `flutter test`).
+/// (`${XDG_CONFIG_HOME:-~/.config}/fterm/shaders/` or `%APPDATA%\fterm\shaders\`
+/// on desktop, `window.localStorage` on Web, or a no-op store under `flutter test`).
 ShaderProfileStore createPlatformShaderProfileStore() =>
     impl.createPlatformShaderProfileStore();
 

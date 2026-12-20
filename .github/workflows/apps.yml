@@ -151,6 +151,17 @@ jobs:
           fi
           flutter test --no-pub "${extra_args[@]}"
 
+      - name: Test fterm Linux runner helpers
+        if: runner.os == 'Linux' && matrix.suite == 'fterm'
+        shell: bash
+        run: |
+          out="${RUNNER_TEMP}/linux_config_path_test"
+          c++ -std=c++17 -Wall -Wextra -Werror \
+            apps/fterm/linux/runner/config_path.cc \
+            apps/fterm/linux/test/config_path_test.cc \
+            -o "$out"
+          "$out"
+
       - name: Test fterm Windows runner helpers
         if: runner.os == 'Windows' && matrix.suite == 'fterm'
         shell: pwsh

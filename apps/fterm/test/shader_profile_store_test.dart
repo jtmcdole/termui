@@ -138,6 +138,26 @@ void _defineDesktopResolutionAndIsolationTests() {
       );
       expect(
         io_store.resolveDesktopShadersDirectoryPath(
+          environment: const {
+            'XDG_CONFIG_HOME': '/xdg/config',
+            'HOME': '/Users/alice',
+          },
+          isWindows: false,
+        ),
+        equals('/xdg/config/fterm/shaders'),
+      );
+      expect(
+        io_store.resolveDesktopShadersDirectoryPath(
+          environment: const {
+            'XDG_CONFIG_HOME': 'relative/config',
+            'HOME': '/Users/alice',
+          },
+          isWindows: false,
+        ),
+        equals('/Users/alice/.config/fterm/shaders'),
+      );
+      expect(
+        io_store.resolveDesktopShadersDirectoryPath(
           environment: const {'HOME': '   '},
           isWindows: false,
         ),

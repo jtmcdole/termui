@@ -61,9 +61,9 @@ String resolveCanonicalShaderPath(String rawPath) {
   }
 }
 
-/// Resolves `~/.config/fterm/shaders` on macOS/Linux or
-/// `%APPDATA%\fterm\shaders` on Windows, returning `null` when no home or
-/// app-data directory is set in [environment].
+/// Resolves `${XDG_CONFIG_HOME:-~/.config}/fterm/shaders` on macOS/Linux or
+/// `%APPDATA%\fterm\shaders` on Windows, returning `null` when no suitable
+/// configuration root is set in [environment].
 String? resolveDesktopShadersDirectoryPath({
   Map<String, String>? environment,
   bool? isWindows,
