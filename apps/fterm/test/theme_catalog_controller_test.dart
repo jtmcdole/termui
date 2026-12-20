@@ -1369,6 +1369,71 @@ void main() {
       },
     );
 
+    test('cold-start ensureLoaded emits DEC 2031 only when resolved brightness changes', () async {
+      // 1. Same-brightness hydration: dark fallback -> dark curated theme (0 updates).
+      final darkStorage = _MemorySettingsStorage();
+      saveStoredSettings(
+        darkStorage,
+        const CastWorkspaceSettings(
+          themeSettings: TerminalThemeSettings(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'iterm2:tokyonight_storm',
+            lightThemeId: 'termui_light',
+          ),
+        ),
+      );
+      final darkDriver = _RecordingLocalHostDriver();
+      final darkGate = Completer<String>();
+      final darkWs = _createWorkspace(
+        storage: darkStorage,
+        localHostDriver: darkDriver,
+        themeCatalogLoader: () => darkGate.future,
+      );
+      addTearDown(darkWs.dispose);
+
+      await darkWs.openLocalShellTab();
+      expect(darkWs.activeTerminalTheme.id, equals('termui_dark'));
+      darkDriver.hosts.single.colorSchemeUpdates.clear();
+
+      darkGate.complete(defaultBundleJson);
+      await darkWs.themeCatalog.ensureLoaded();
+      expect(darkWs.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+      expect(darkDriver.hosts.single.colorSchemeUpdates, isEmpty);
+
+      // 2. Cross-brightness hydration: dark fallback -> light curated theme (1 light update).
+      final crossStorage = _MemorySettingsStorage();
+      saveStoredSettings(
+        crossStorage,
+        const CastWorkspaceSettings(
+          themeSettings: TerminalThemeSettings(
+            appearanceMode: ThemeAppearanceMode.dark,
+            darkThemeId: 'iterm2:tokyonight_day',
+            lightThemeId: 'termui_light',
+          ),
+        ),
+      );
+      final crossDriver = _RecordingLocalHostDriver();
+      final crossGate = Completer<String>();
+      final crossWs = _createWorkspace(
+        storage: crossStorage,
+        localHostDriver: crossDriver,
+        themeCatalogLoader: () => crossGate.future,
+      );
+      addTearDown(crossWs.dispose);
+
+      await crossWs.openLocalShellTab();
+      expect(crossWs.activeTerminalTheme.id, equals('termui_dark'));
+      crossDriver.hosts.single.colorSchemeUpdates.clear();
+
+      crossGate.complete(defaultBundleJson);
+      await crossWs.themeCatalog.ensureLoaded();
+      expect(crossWs.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+      expect(
+        crossDriver.hosts.single.colorSchemeUpdates,
+        equals(<tui.TerminalBrightness>[tui.TerminalBrightness.light]),
+      );
+    });
+
     test('KV SecurityError, corrupt JSON, and non-dir IO store enter ThemeCatalogDegraded and preserve cached snapshots', () async {
       final myTheme = tui.TerminalColorTheme.termuiDark.copyWith(
         id: 'user:my_theme',
