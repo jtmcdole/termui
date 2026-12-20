@@ -27,6 +27,8 @@ import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_flutter/termui_flutter.dart'
     show DisabledShaderBackend, TerminalShaderController;
 
+import 'support/blender_button_test_helpers.dart';
+
 final class _MemStorage implements SettingsStorage {
   final Map<String, String> _map = <String, String>{};
   @override
@@ -1011,31 +1013,7 @@ void main() {
           await tester.tap(tabFinder);
           await tester.pump();
 
-          expect(
-            find.descendant(of: overlay, matching: find.byType(FilledButton)),
-            findsNothing,
-            reason: 'section ${section.name} must not render FilledButton',
-          );
-          expect(
-            find.descendant(of: overlay, matching: find.byType(OutlinedButton)),
-            findsNothing,
-            reason: 'section ${section.name} must not render OutlinedButton',
-          );
-          expect(
-            find.descendant(of: overlay, matching: find.byType(TextButton)),
-            findsNothing,
-            reason: 'section ${section.name} must not render TextButton',
-          );
-          expect(
-            find.descendant(of: overlay, matching: find.byType(ElevatedButton)),
-            findsNothing,
-            reason: 'section ${section.name} must not render ElevatedButton',
-          );
-          expect(
-            find.descendant(of: overlay, matching: find.byType(IconButton)),
-            findsNothing,
-            reason: 'section ${section.name} must not render IconButton',
-          );
+          expectNoMaterialButtons(overlay, context: 'section ${section.name}');
         }
         expect(visitedSections, equals(FtermSettingsSection.values.length));
 
@@ -1182,6 +1160,76 @@ void main() {
           expect(ghostIcon.color!.a, closeTo(palette.danger.a * 0.42, 0.02));
         } finally {
           semanticsHandle.dispose();
+          await _disposeWs(tester, ws);
+        }
+      },
+    );
+
+    testWidgets(
+      'buildFtermOverlayHeader renders ghost BlenderIconButton with optional closeButtonKey',
+      (tester) async {
+        final ws = _buildWorkspace();
+        try {
+          final palette = FtermOverlayPalette.fromTerminalTheme(
+            ws.activeTerminalTheme,
+          );
+          var closeTaps = 0;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Column(
+                  children: [
+                    buildFtermOverlayHeader(
+                      title: 'Active Modal',
+                      palette: palette,
+                      onClose: () => closeTaps++,
+                      closeButtonKey: const ValueKey('header-close-active'),
+                    ),
+                    buildFtermOverlayHeader(
+                      title: 'Disabled Modal',
+                      palette: palette,
+                      onClose: null,
+                      closeButtonKey: const ValueKey('header-close-disabled'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+
+          expect(find.text('Active Modal'), findsOneWidget);
+          expect(find.byType(BlenderIconButton), findsNWidgets(2));
+          expectNoMaterialButtons(find.byType(Scaffold));
+
+          await tester.tap(_k('header-close-active'));
+          await tester.pump();
+          expect(closeTaps, equals(1));
+
+          final activeButton = tester.widget<BlenderIconButton>(
+            find.ancestor(
+              of: _k('header-close-active'),
+              matching: find.byType(BlenderIconButton),
+            ),
+          );
+          expect(activeButton.tooltip, equals('Close (Esc)'));
+          expect(activeButton.variant, equals(BlenderButtonVariant.ghost));
+
+          final disabledIcon = tester.widget<Icon>(
+            find.descendant(
+              of: _k('header-close-disabled'),
+              matching: find.byType(Icon),
+            ),
+          );
+          expect(
+            disabledIcon.color,
+            equals(palette.muted.withValues(alpha: palette.muted.a * 0.42)),
+          );
+          expect(
+            tester.widget<InkWell>(_k('header-close-disabled')).onTap,
+            isNull,
+          );
+        } finally {
           await _disposeWs(tester, ws);
         }
       },
