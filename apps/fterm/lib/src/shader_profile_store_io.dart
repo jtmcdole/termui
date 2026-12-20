@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import 'desktop_config_path_io.dart';
 import 'shader_profile_store.dart';
 
 /// Creates the `dart:io` [ShaderProfileStore] for [environment] and OS
@@ -66,35 +67,11 @@ String resolveCanonicalShaderPath(String rawPath) {
 String? resolveDesktopShadersDirectoryPath({
   Map<String, String>? environment,
   bool? isWindows,
-}) {
-  final env = environment ?? Platform.environment;
-  if (isWindows ?? Platform.isWindows) {
-    final appData = _nonEmptyPath(env['APPDATA']);
-    if (appData != null) {
-      return p.windows.join(appData, 'fterm', 'shaders');
-    }
-    final userProfile = _nonEmptyPath(env['USERPROFILE']);
-    if (userProfile != null) {
-      return p.windows.join(
-        userProfile,
-        'AppData',
-        'Roaming',
-        'fterm',
-        'shaders',
-      );
-    }
-    return null;
-  }
-  final home = _nonEmptyPath(env['HOME']);
-  if (home == null) return null;
-  return p.posix.join(home, '.config', 'fterm', 'shaders');
-}
-
-String? _nonEmptyPath(String? raw) {
-  if (raw == null) return null;
-  final trimmed = raw.trim();
-  return trimmed.isEmpty ? null : trimmed;
-}
+}) => resolveDesktopConfigPath(
+  segments: const <String>['shaders'],
+  environment: environment,
+  isWindows: isWindows,
+);
 
 /// Asynchronous filesystem-backed [ShaderProfileStore] for desktop platforms.
 ///

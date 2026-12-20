@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart' show TerminalColorTheme;
 
+import '../desktop_config_path_io.dart';
 import 'ghostty_theme_parser.dart';
 import 'theme_catalog_models.dart';
 import 'theme_user_store.dart';
@@ -52,29 +53,11 @@ ThemeUserStore createPlatformThemeUserStore({
 String? resolveDesktopThemesDirectoryPath({
   Map<String, String>? environment,
   bool? isWindows,
-}) {
-  final env = environment ?? Platform.environment;
-  if (isWindows ?? Platform.isWindows) {
-    final appData = _nonEmptyPath(env['APPDATA']);
-    if (appData != null) {
-      return p.windows.join(appData, 'fterm', 'themes');
-    }
-    final userProfile = _nonEmptyPath(env['USERPROFILE']);
-    if (userProfile != null) {
-      return p.windows.join(
-        userProfile,
-        'AppData',
-        'Roaming',
-        'fterm',
-        'themes',
-      );
-    }
-    return null;
-  }
-  final home = _nonEmptyPath(env['HOME']);
-  if (home == null) return null;
-  return p.posix.join(home, '.config', 'fterm', 'themes');
-}
+}) => resolveDesktopConfigPath(
+  segments: const <String>['themes'],
+  environment: environment,
+  isWindows: isWindows,
+);
 
 /// Returns `true` when [pathOrName] has a non-dotfile basename with an
 /// accepted user theme extension (extensionless, `.ghostty`, `.theme`,
@@ -85,12 +68,6 @@ bool isSupportedUserThemeFilename(String pathOrName) =>
       p.basename(pathOrName),
       allowedExtensions: knownUserThemeExtensions,
     );
-
-String? _nonEmptyPath(String? raw) {
-  if (raw == null) return null;
-  final trimmed = raw.trim();
-  return trimmed.isEmpty ? null : trimmed;
-}
 
 /// Asynchronous filesystem-backed [ThemeUserStore] for desktop platforms.
 ///
