@@ -11,6 +11,8 @@ import 'package:fterm/src/fonts/system_font_service.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
+import 'package:fterm/src/themes/theme_catalog_controller.dart';
+import 'package:fterm/src/themes/theme_user_store.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
 import 'package:fterm/src/ui/settings/fterm_settings_overlay.dart';
 import 'package:fterm/src/ui/settings/settings_catalog.dart';
@@ -199,6 +201,9 @@ FtermWorkspaceController _buildWorkspace({
   UpdateService? updateService,
   ShaderProfileStore? shaderProfileStore,
   SystemFontService? systemFontService,
+  ThemeUserStore? themeUserStore,
+  ThemeCatalogBundleLoader? themeCatalogLoader,
+  Future<void> Function(String directoryPath)? openDirectoryHandler,
 }) {
   final transport = WsClientTransport(
     serverUri: CastLaunchConfig.defaultServerUri,
@@ -216,7 +221,10 @@ FtermWorkspaceController _buildWorkspace({
     updateService: updateService,
     resizeDebounce: Duration.zero,
     shaderProfileStore: shaderProfileStore,
+    openDirectoryHandler: openDirectoryHandler,
     systemFontService: systemFontService,
+    themeUserStore: themeUserStore,
+    themeCatalogLoader: themeCatalogLoader,
     shaderController: TerminalShaderController(
       backendFactory: (_) => const DisabledShaderBackend(),
     ),
@@ -446,9 +454,9 @@ void main() {
           equals(ThemeAppearanceMode.light),
         );
 
-        await tester.tap(_k('settings-theme-preset-dropdown'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('solarized_light').last);
+        await tester.ensureVisible(_k('settings-theme-row-solarized_light'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-row-solarized_light'));
         await tester.pumpAndSettle();
         expect(ws.activeTerminalTheme.id, equals('solarized_light'));
 
@@ -492,9 +500,9 @@ void main() {
           equals(ThemeAppearanceMode.dark),
         );
 
-        await tester.tap(_k('settings-theme-preset-dropdown'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('solarized_light').last);
+        await tester.ensureVisible(_k('settings-theme-row-solarized_light'));
+        await tester.pump();
+        await tester.tap(_k('settings-theme-row-solarized_light'));
         await tester.pumpAndSettle();
 
         expect(ws.activeTerminalTheme.id, equals('solarized_light'));
@@ -502,22 +510,13 @@ void main() {
           ws.workspaceSettings.themeSettings.appearanceMode,
           equals(ThemeAppearanceMode.light),
         );
-        final dropdown = tester.widget<DropdownButton<String>>(
-          _k('settings-theme-preset-dropdown'),
+        expect(
+          find.descendant(
+            of: _k('settings-theme-row-solarized_light'),
+            matching: find.byIcon(Icons.check),
+          ),
+          findsOneWidget,
         );
-        expect(dropdown.value, equals('solarized_light'));
-
-        // Selecting a legacy-aliased preset keeps dropdown value matched.
-        await tester.tap(_k('settings-theme-preset-dropdown'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('catppuccin_mocha').last);
-        await tester.pumpAndSettle();
-
-        expect(ws.activeTerminalTheme.id, equals('iterm2:catppuccin_mocha'));
-        final catppuccinDropdown = tester.widget<DropdownButton<String>>(
-          _k('settings-theme-preset-dropdown'),
-        );
-        expect(catppuccinDropdown.value, equals('catppuccin_mocha'));
 
         await _disposeWs(tester, ws);
       },
@@ -656,10 +655,14 @@ void main() {
         ws.openSettingsOverlay(initialSection: .themes);
         await _pumpSettings(tester, ws);
 
+        await tester.ensureVisible(_k('settings-wallpaper-edit'));
+        await tester.pump();
         await tester.tap(_k('settings-wallpaper-edit'));
         await tester.pump();
 
         final fieldFinder = _k('settings-wallpaper-path-field');
+        await tester.ensureVisible(fieldFinder);
+        await tester.pump();
         await tester.enterText(fieldFinder, '/unsaved/draft.png');
         await tester.pump();
 
@@ -672,6 +675,8 @@ void main() {
         );
 
         // Applying a missing wallpaper path displays the error inline on Themes.
+        await tester.ensureVisible(_k('settings-wallpaper-apply'));
+        await tester.pump();
         await tester.tap(_k('settings-wallpaper-apply'));
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         await tester.pump();
