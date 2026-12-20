@@ -985,7 +985,7 @@ void main() {
         expect(editorPane.controller.promptingSaveAs, isTrue);
 
         // Name the new shader and confirm -> persists and renames tab title.
-        editorPane.controller.clearSaveAsDraft();
+        editorPane.controller.saveAsTextController.clear();
         editorPane.controller.appendSaveAsText('my_new_effect');
         final saved = await editorPane.controller.confirmSaveAs();
         await tester.pump();
@@ -1849,8 +1849,8 @@ void main() {
       clipRead = '';
       expect(await ws.pasteClipboardToFocusedEditor(), isFalse);
 
-      // Save As prompt: Cmd+Left is consumed without mutating editor,
-      // while Ctrl+V pastes into Save As draft name.
+      // Save As prompt: Cmd+Left moves the Save As filename cursor to column 0
+      // (without mutating the GLSL body), and Ctrl+V pastes at that cursor.
       clipRead = '_copy';
       editor.controller.beginSaveAs();
       expect(
@@ -1866,7 +1866,7 @@ void main() {
         equals(HostShortcutResult.handled),
       );
       await Future<void>.delayed(Duration.zero);
-      expect(editor.controller.saveAsDraftName, endsWith('_copy'));
+      expect(editor.controller.saveAsDraftName, startsWith('_copy'));
       editor.controller.cancelSaveAs();
 
       // copyShaderEditorSource updates status banner.

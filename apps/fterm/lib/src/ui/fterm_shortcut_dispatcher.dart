@@ -270,8 +270,7 @@ final class FtermShortcutDispatcher {
     }
     final forwarded = _macOsEditorNavKey(key, mods, isCmdOnly: isCmdOnly);
     if (forwarded == null) return false;
-    if (!editor.controller.confirmingClose &&
-        !editor.controller.promptingSaveAs) {
+    if (!editor.controller.confirmingClose) {
       editor.handleInputEvent(forwarded);
     }
     return true;

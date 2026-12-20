@@ -302,39 +302,41 @@ final class ShaderEditorPane {
     _render(notify: true);
   }
 
-  /// Whether the editor is currently blocked by an inline modal prompt.
-  bool get _isPromptActive =>
-      controller.confirmingClose || controller.promptingSaveAs;
+  tui.TextEditingController get _activeTextController =>
+      controller.promptingSaveAs
+      ? controller.saveAsTextController
+      : controller.textController;
 
   /// Copies the current non-empty selection to the host clipboard.
   ///
   /// Returns `true` when selected text was dispatched to the clipboard writer,
   /// and `false` when the selection is collapsed, no writer is attached, the
-  /// writer throws synchronously, or an inline prompt is active.
+  /// writer throws synchronously, or close confirmation is active.
   bool copySelection() {
-    if (_disposed || _isPromptActive) return false;
-    final selected = controller.textController.selectedText;
+    if (_disposed || controller.confirmingClose) return false;
+    final selected = _activeTextController.selectedText;
     if (selected.isEmpty) return false;
     return _emitCopyText(selected);
   }
 
   /// Copies the current non-empty selection to the host clipboard and removes
-  /// it from the buffer as one undoable edit.
+  /// it from the active text field as one undoable edit.
   ///
   /// Leaves the buffer untouched and returns `false` if the selection is
-  /// collapsed, an inline prompt is active, or dispatching to the clipboard
+  /// collapsed, close confirmation is active, or dispatching to the clipboard
   /// writer fails synchronously.
   bool cutSelection() {
-    if (_disposed || _isPromptActive) return false;
-    final selected = controller.textController.selectedText;
+    if (_disposed || controller.confirmingClose) return false;
+    final active = _activeTextController;
+    final selected = active.selectedText;
     if (selected.isEmpty || !_emitCopyText(selected)) return false;
-    _runDeferredEdit(() => controller.textController.deleteSelection());
+    _runDeferredEdit(active.deleteSelection);
     return true;
   }
 
-  /// Selects the entire shader source buffer.
+  /// Selects the entire active text field (GLSL source or Save As filename).
   bool selectAll() {
-    if (_disposed || _isPromptActive) return false;
+    if (_disposed || controller.confirmingClose) return false;
     return handleInputEvent(
       const ev.KeyEvent(
         'a',
@@ -344,22 +346,24 @@ final class ShaderEditorPane {
     );
   }
 
-  /// Undoes the most recent buffer edit, returning `true` when the buffer
-  /// changed.
+  /// Undoes the most recent edit in the active text field, returning `true`
+  /// when the value changed.
   bool undo() {
-    if (_disposed || _isPromptActive) return false;
-    final before = controller.textController.value;
-    _runDeferredEdit(controller.textController.undo);
-    return controller.textController.value != before;
+    if (_disposed || controller.confirmingClose) return false;
+    final active = _activeTextController;
+    final before = active.value;
+    _runDeferredEdit(active.undo);
+    return active.value != before;
   }
 
-  /// Redoes the most recently undone buffer edit, returning `true` when the
-  /// buffer changed.
+  /// Redoes the most recently undone edit in the active text field, returning
+  /// `true` when the value changed.
   bool redo() {
-    if (_disposed || _isPromptActive) return false;
-    final before = controller.textController.value;
-    _runDeferredEdit(controller.textController.redo);
-    return controller.textController.value != before;
+    if (_disposed || controller.confirmingClose) return false;
+    final active = _activeTextController;
+    final before = active.value;
+    _runDeferredEdit(active.redo);
+    return active.value != before;
   }
 
   /// Inserts clipboard [text] into the active editor or Save As prompt,
@@ -450,15 +454,15 @@ final class ShaderEditorPane {
       _handleConfirmCloseChar(text);
       return;
     }
+    if (text.characters.length == 1 && text != '\n' && text != '\r') {
+      _dispatchKeyToTextField(ev.KeyEvent(text, ev.KeyType.character));
+      return;
+    }
     if (controller.promptingSaveAs) {
       controller.appendSaveAsText(text);
       return;
     }
-    if (text.characters.length == 1 && text != '\n' && text != '\r') {
-      _dispatchKeyToTextField(ev.KeyEvent(text, ev.KeyType.character));
-    } else {
-      controller.textController.insertText(text, multiline: true);
-    }
+    controller.textController.insertText(text, multiline: true);
   }
 
   bool _onFocusEvent(bool focused) {
@@ -476,9 +480,32 @@ final class ShaderEditorPane {
     return true;
   }
 
+  void _sanitizeMouseCapture() {
+    final capture = _mouseCapture;
+    if (capture == null) return;
+    if (capture.consumer case final tui.Element element when !element.mounted) {
+      _mouseCapture = null;
+      return;
+    }
+    if (controller.promptingSaveAs && capture.offset.dy > 0) {
+      _mouseCapture = null;
+      capture.consumer.handleMouseEvent(
+        const ev.MouseEvent(
+          x: 1,
+          y: 1,
+          button: ev.MouseButton.left,
+          type: ev.MouseEventType.release,
+        ),
+        0,
+        0,
+      );
+    }
+  }
+
   bool _handleMouse(ev.MouseEvent event) {
     final sx = event.x - 1;
     final sy = event.y - 1;
+    _sanitizeMouseCapture();
     if (event.type == ev.MouseEventType.release && _mouseCapture != null) {
       final capture = _mouseCapture!;
       _mouseCapture = null;
@@ -496,6 +523,9 @@ final class ShaderEditorPane {
         sx - capture.offset.dx,
         sy - capture.offset.dy,
       );
+    }
+    if (controller.promptingSaveAs && sy > 0) {
+      return true;
     }
     final root = _rootElement;
     if (root == null) return false;
@@ -537,21 +567,8 @@ final class ShaderEditorPane {
       unawaited(controller.confirmSaveAs());
       return true;
     }
-    if (event.type == ev.KeyType.backspace) {
-      controller.backspaceSaveAsChar();
-      return true;
-    }
-    if (event.type == ev.KeyType.character &&
-        event.key.toLowerCase() == 'u' &&
-        event.modifiers.length == 1 &&
-        event.modifiers.contains(ev.Modifier.control)) {
-      controller.clearSaveAsDraft();
-      return true;
-    }
-    if (event.type == ev.KeyType.character &&
-        !_hasCommandModifier(event.modifiers)) {
-      controller.appendSaveAsText(event.key);
-    }
+    if (_handleClipboardKey(event)) return true;
+    _dispatchKeyToTextField(event);
     return true;
   }
 
@@ -671,16 +688,22 @@ final class ShaderEditorPane {
   bool _dispatchKeyToTextField(ev.KeyEvent event) {
     final root = _rootElement;
     if (root == null) return false;
-    final field = _findTextField(root);
+    final field = _findTextField(root, _activeTextController);
     if (field == null) return false;
     return field.handleKeyEvent(event);
   }
 
-  static tui.TextField? _findTextField(tui.Element element) {
-    if (element.widget case final tui.TextField field) return field;
+  static tui.TextField? _findTextField(
+    tui.Element element,
+    tui.TextEditingController target,
+  ) {
+    if (element.widget case final tui.TextField field
+        when identical(field.controller, target)) {
+      return field;
+    }
     tui.TextField? found;
     element.visitChildren((child) {
-      found ??= _findTextField(child);
+      found ??= _findTextField(child, target);
     });
     return found;
   }

@@ -91,6 +91,19 @@ final class ShaderEditorView extends tui.StatelessWidget {
         },
       );
 
+  static final Map<tui.TextFieldShortcut, tui.TextFieldAction>
+  _saveAsShortcuts =
+      Map<tui.TextFieldShortcut, tui.TextFieldAction>.unmodifiable(
+        <tui.TextFieldShortcut, tui.TextFieldAction>{
+          ..._editorShortcuts,
+          const tui.TextFieldShortcut(
+            type: ev.KeyType.character,
+            key: 'u',
+            modifiers: {ev.Modifier.control},
+          ): tui.TextFieldAction.deleteToLineStart,
+        },
+      );
+
   /// Controller owning editor text, diagnostics, and preview configuration.
   final ShaderEditorController controller;
 
@@ -192,7 +205,10 @@ final class ShaderEditorView extends tui.StatelessWidget {
       _EditorHeaderBar(
         controller: controller,
         palette: palette,
+        theme: theme,
+        focused: focused,
         viewportCols: viewportCols,
+        saveAsShortcuts: _saveAsShortcuts,
         onConfirmSaveAndClose: onConfirmSaveAndClose,
         onConfirmDiscardAndClose: onConfirmDiscardAndClose,
         onCancelCloseConfirmation: onCancelCloseConfirmation,
@@ -540,6 +556,8 @@ final class _StripBuilder {
   final List<_HitRange> hits = <_HitRange>[];
   int _col = 0;
 
+  int get width => _col;
+
   void add(String text, tui.Style style, {void Function()? onTap}) {
     final clean = _singleLine(text);
     final start = _col;
@@ -557,29 +575,15 @@ final class _StripBuilder {
     }
     return w;
   }
-
-  static String tailFit(String text, int maxCols) {
-    final clean = _singleLine(text);
-    if (maxCols <= 0) return '';
-    if (_displayWidth(clean) <= maxCols) return clean;
-    if (maxCols == 1) return '…';
-    final chars = clean.characters.toList(growable: false);
-    var width = 1; // leading '…'
-    var start = chars.length;
-    for (var i = chars.length - 1; i >= 0; i--) {
-      final w = math.max(1, tui.graphemeWidth(chars[i]));
-      if (width + w > maxCols) break;
-      width += w;
-      start = i;
-    }
-    return '…${chars.sublist(start).join()}';
-  }
 }
 
 final class _EditorHeaderBar extends tui.StatelessWidget {
   final ShaderEditorController controller;
   final _EditorChromePalette palette;
+  final tui.TerminalColorTheme theme;
+  final bool focused;
   final int viewportCols;
+  final Map<tui.TextFieldShortcut, tui.TextFieldAction> saveAsShortcuts;
   final void Function()? onConfirmSaveAndClose;
   final void Function()? onConfirmDiscardAndClose;
   final void Function()? onCancelCloseConfirmation;
@@ -587,7 +591,10 @@ final class _EditorHeaderBar extends tui.StatelessWidget {
   const _EditorHeaderBar({
     required this.controller,
     required this.palette,
+    required this.theme,
+    required this.focused,
     required this.viewportCols,
+    required this.saveAsShortcuts,
     this.onConfirmSaveAndClose,
     this.onConfirmDiscardAndClose,
     this.onCancelCloseConfirmation,
@@ -595,11 +602,12 @@ final class _EditorHeaderBar extends tui.StatelessWidget {
 
   @override
   tui.Widget build(tui.BuildContext context) {
+    if (!controller.confirmingClose && controller.promptingSaveAs) {
+      return _buildSaveAsBar();
+    }
     final b = _StripBuilder();
     if (controller.confirmingClose) {
       _buildCloseConfirmRow(b);
-    } else if (controller.promptingSaveAs) {
-      _buildSaveAsRow(b);
     } else {
       _buildNormalHeaderRow(b);
     }
@@ -651,15 +659,10 @@ final class _EditorHeaderBar extends tui.StatelessWidget {
     );
   }
 
-  void _buildSaveAsRow(_StripBuilder b) {
+  tui.Widget _buildSaveAsBar() {
     final labelStyle = tui.Style(
       foreground: palette.accentFg,
       background: palette.barBg,
-      modifiers: tui.Modifier.bold,
-    );
-    final inputStyle = tui.Style(
-      foreground: palette.activeChipFg,
-      background: palette.activeChipBg,
       modifiers: tui.Modifier.bold,
     );
     final normalStyle = tui.Style(
@@ -670,39 +673,23 @@ final class _EditorHeaderBar extends tui.StatelessWidget {
     final compactButtons = err != null && viewportCols < 90;
     final enterLabel = compactButtons ? '[Enter]' : '[Enter: Save]';
     final escLabel = compactButtons ? '[Esc]' : '[Esc: Cancel]';
-    final prefix = ' Save As: ';
-    final fixedChromeWidth =
-        prefix.length + 3 + 1 + enterLabel.length + 1 + escLabel.length;
-    final reservedErrorCols = err == null
-        ? 0
-        : math.min(
-            _StripBuilder._displayWidth(' $err'),
-            math.max(0, viewportCols - 32),
-          );
-    final maxDraftCols = math.max(
-      4,
-      viewportCols - fixedChromeWidth - reservedErrorCols,
-    );
-    final visibleDraft = _StripBuilder.tailFit(
-      controller.saveAsDraftName,
-      maxDraftCols,
-    );
-    b.add(prefix, labelStyle);
-    b.add(' $visibleDraft█ ', inputStyle);
-    b.add(' ', normalStyle);
-    b.add(
-      enterLabel,
-      tui.Style(
-        foreground: palette.okFg,
-        background: palette.barBg,
-        modifiers: tui.Modifier.bold,
-      ),
-      onTap: () => unawaited(controller.confirmSaveAs()),
-    );
-    b.add(' ', normalStyle);
-    b.add(escLabel, normalStyle, onTap: controller.cancelSaveAs);
+
+    final prefix = _StripBuilder()..add(' Save As: ', labelStyle);
+    final suffix = _StripBuilder()
+      ..add(' ', normalStyle)
+      ..add(
+        enterLabel,
+        tui.Style(
+          foreground: palette.okFg,
+          background: palette.barBg,
+          modifiers: tui.Modifier.bold,
+        ),
+        onTap: () => unawaited(controller.confirmSaveAs()),
+      )
+      ..add(' ', normalStyle)
+      ..add(escLabel, normalStyle, onTap: controller.cancelSaveAs);
     if (err != null) {
-      b.add(
+      suffix.add(
         compactButtons ? ' $err' : '  $err',
         tui.Style(
           foreground: palette.errorFg,
@@ -711,6 +698,69 @@ final class _EditorHeaderBar extends tui.StatelessWidget {
         ),
       );
     }
+
+    final reservedErrorCols = err == null
+        ? 0
+        : math.min(
+            _StripBuilder._displayWidth(compactButtons ? ' $err' : '  $err'),
+            math.max(0, viewportCols - 32),
+          );
+    final fixedChromeWidth =
+        prefix.width + 1 + enterLabel.length + 1 + escLabel.length;
+    final availableDraftCols = math.max(
+      4,
+      viewportCols - fixedChromeWidth - reservedErrorCols,
+    );
+    final prefixCols = math.min(prefix.width, math.max(0, viewportCols - 1));
+    final inputCols = math.min(
+      math.min(availableDraftCols, 36),
+      math.max(0, viewportCols - prefixCols),
+    );
+
+    return tui.SizedBox(
+      height: 1,
+      child: tui.Row(<tui.Widget>[
+        tui.SizedBox(
+          width: prefixCols,
+          height: 1,
+          child: _ClickableStrip(
+            span: tui.TextSpan(children: prefix.spans),
+            background: palette.barBg,
+            hits: prefix.hits,
+          ),
+        ),
+        tui.SizedBox(
+          width: inputCols,
+          height: 1,
+          child: tui.TextField(
+            controller: controller.saveAsTextController,
+            multiline: false,
+            customShortcuts: saveAsShortcuts,
+            focused: focused && controller.promptingSaveAs,
+            style: tui.Style(
+              foreground: palette.activeChipFg,
+              background: palette.activeChipBg,
+              modifiers: tui.Modifier.bold,
+            ),
+            cursorStyle: tui.Style(
+              foreground: theme.cursorTextColor,
+              background: theme.cursorColor,
+            ),
+            selectionStyle: tui.Style(
+              foreground: palette.barBg,
+              background: palette.accentFg,
+            ),
+          ),
+        ),
+        tui.Expanded(
+          child: _ClickableStrip(
+            span: tui.TextSpan(children: suffix.spans),
+            background: palette.barBg,
+            hits: suffix.hits,
+          ),
+        ),
+      ], crossAxisAlignment: tui.CrossAxisAlignment.stretch),
+    );
   }
 
   void _buildNormalHeaderRow(_StripBuilder b) {
