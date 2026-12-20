@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/automation/automation_models.dart';
 import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/settings/fterm_automation_settings_tab.dart';
+import 'package:fterm/src/ui/settings/settings_primitives.dart';
 import 'package:material_ui/material_ui.dart';
 
 final class _FakeAutomationDriverViewModel extends ChangeNotifier
@@ -345,7 +346,17 @@ void main() {
         await _pumpTab(tester, driver);
 
         final regenBtn = _byKey('automation-password-regen-btn');
-        expect(tester.widget<IconButton>(regenBtn).onPressed, isNotNull);
+        expect(
+          tester
+              .widget<BlenderIconButton>(
+                find.ancestor(
+                  of: regenBtn,
+                  matching: find.byType(BlenderIconButton),
+                ),
+              )
+              .onPressed,
+          isNotNull,
+        );
 
         await tester.tap(regenBtn);
         await tester.pump();
@@ -372,7 +383,9 @@ void main() {
 
         await _pumpTab(tester, overriddenDriver);
 
-        final disabledButton = tester.widget<IconButton>(regenBtn);
+        final disabledButton = tester.widget<BlenderIconButton>(
+          find.ancestor(of: regenBtn, matching: find.byType(BlenderIconButton)),
+        );
         expect(disabledButton.onPressed, isNull);
         expect(disabledButton.tooltip, contains('FTERM_AUTOMATION_TOKEN'));
         expect(_byKey('automation-ephemeral-token-hint'), findsOneWidget);
@@ -426,7 +439,12 @@ void main() {
       );
       expect(
         tester
-            .widget<IconButton>(_byKey('automation-password-regen-btn'))
+            .widget<BlenderIconButton>(
+              find.ancestor(
+                of: _byKey('automation-password-regen-btn'),
+                matching: find.byType(BlenderIconButton),
+              ),
+            )
             .onPressed,
         isNull,
       );

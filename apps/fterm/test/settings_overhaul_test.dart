@@ -13,9 +13,11 @@ import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/themes/theme_catalog_controller.dart';
 import 'package:fterm/src/themes/theme_user_store.dart';
+import 'package:fterm/src/ui/fterm_overlays.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
 import 'package:fterm/src/ui/settings/fterm_settings_overlay.dart';
 import 'package:fterm/src/ui/settings/settings_catalog.dart';
+import 'package:fterm/src/ui/settings/settings_primitives.dart';
 import 'package:fterm/src/ui/settings/settings_sections.dart';
 import 'package:fterm/src/update/update_service.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
@@ -975,5 +977,211 @@ void main() {
         contains('shaders-actions'),
       );
     });
+
+    testWidgets(
+      'every settings section uses BlenderButton/BlenderIconButton with no Material buttons',
+      (tester) async {
+        final ws = _buildWorkspace(updateService: _AvailableUpdateService());
+        ws.setOverlay(.settings);
+        await _pumpSettings(tester, ws, platform: .windows);
+        final overlay = find.byType(FtermSettingsOverlay);
+        expect(overlay, findsOneWidget);
+
+        expect(
+          find.descendant(of: overlay, matching: find.byType(BlenderButton)),
+          findsWidgets,
+        );
+        expect(
+          find.descendant(
+            of: overlay,
+            matching: find.byType(BlenderIconButton),
+          ),
+          findsWidgets,
+        );
+
+        var visitedSections = 0;
+        for (final section in FtermSettingsSection.values) {
+          final tabFinder = _k('settings-tab-${section.name}');
+          if (tabFinder.evaluate().isEmpty) continue;
+          visitedSections++;
+          await tester.ensureVisible(tabFinder);
+          await tester.tap(tabFinder);
+          await tester.pump();
+
+          expect(
+            find.descendant(of: overlay, matching: find.byType(FilledButton)),
+            findsNothing,
+            reason: 'section ${section.name} must not render FilledButton',
+          );
+          expect(
+            find.descendant(of: overlay, matching: find.byType(OutlinedButton)),
+            findsNothing,
+            reason: 'section ${section.name} must not render OutlinedButton',
+          );
+          expect(
+            find.descendant(of: overlay, matching: find.byType(TextButton)),
+            findsNothing,
+            reason: 'section ${section.name} must not render TextButton',
+          );
+          expect(
+            find.descendant(of: overlay, matching: find.byType(ElevatedButton)),
+            findsNothing,
+            reason: 'section ${section.name} must not render ElevatedButton',
+          );
+          expect(
+            find.descendant(of: overlay, matching: find.byType(IconButton)),
+            findsNothing,
+            reason: 'section ${section.name} must not render IconButton',
+          );
+        }
+        expect(visitedSections, equals(FtermSettingsSection.values.length));
+
+        await _disposeWs(tester, ws);
+      },
+    );
+
+    testWidgets(
+      'BlenderIconButton renders variants, disabled dimming, tooltip, and tap handling',
+      (tester) async {
+        final semanticsHandle = tester.ensureSemantics();
+        final ws = _buildWorkspace();
+        try {
+          final palette = FtermOverlayPalette.fromTerminalTheme(
+            ws.activeTerminalTheme,
+          );
+          var tapped = 0;
+
+          expect(
+            () => BlenderIconButton(
+              icon: Icons.refresh,
+              palette: palette,
+              onPressed: null,
+              size: 0,
+            ),
+            throwsAssertionError,
+          );
+          expect(
+            () => BlenderIconButton(
+              icon: Icons.refresh,
+              palette: palette,
+              onPressed: null,
+              iconSize: 0,
+            ),
+            throwsAssertionError,
+          );
+          expect(
+            () => BlenderIconButton(
+              icon: Icons.refresh,
+              palette: palette,
+              onPressed: null,
+              size: 16,
+              iconSize: 20,
+            ),
+            throwsAssertionError,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Row(
+                  children: [
+                    BlenderIconButton(
+                      buttonKey: const ValueKey('test-icon-secondary'),
+                      icon: Icons.refresh,
+                      tooltip: 'Refresh',
+                      palette: palette,
+                      onPressed: () => tapped++,
+                    ),
+                    BlenderIconButton(
+                      buttonKey: const ValueKey('test-icon-disabled-ghost'),
+                      icon: Icons.close,
+                      variant: .ghost,
+                      iconColor: palette.danger,
+                      palette: palette,
+                      onPressed: null,
+                    ),
+                    BlenderIconButton(
+                      buttonKey: const ValueKey('test-icon-primary'),
+                      icon: Icons.check,
+                      variant: .primary,
+                      palette: palette,
+                      onPressed: () {},
+                    ),
+                    BlenderIconButton(
+                      buttonKey: const ValueKey('test-icon-danger'),
+                      icon: Icons.delete,
+                      variant: .danger,
+                      palette: palette,
+                      onPressed: null,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+
+          await tester.tap(_k('test-icon-secondary'));
+          await tester.pump();
+          expect(tapped, equals(1));
+          expect(find.byType(Tooltip), findsOneWidget);
+
+          // Tooltip excludes itself from semantics so label is announced once.
+          final refreshSemantics = tester.getSemantics(
+            _k('test-icon-secondary'),
+          );
+          expect(refreshSemantics.label, equals('Refresh'));
+          expect(refreshSemantics.tooltip, isEmpty);
+
+          // Primary variant uses solid accent background and contrasting foreground.
+          final primaryMaterial = tester.widget<Material>(
+            find
+                .ancestor(
+                  of: _k('test-icon-primary'),
+                  matching: find.byType(Material),
+                )
+                .first,
+          );
+          expect(primaryMaterial.color, equals(palette.accent));
+
+          // Disabled danger variant dims background alpha by 0.45 and has null onTap.
+          final dangerMaterial = tester.widget<Material>(
+            find
+                .ancestor(
+                  of: _k('test-icon-danger'),
+                  matching: find.byType(Material),
+                )
+                .first,
+          );
+          expect(
+            dangerMaterial.color!.a,
+            closeTo(palette.danger.a * 0.45, 0.02),
+          );
+          expect(tester.widget<InkWell>(_k('test-icon-danger')).onTap, isNull);
+
+          // Disabled ghost stays fully transparent (not dimmed to black).
+          final ghostMaterial = tester.widget<Material>(
+            find
+                .ancestor(
+                  of: _k('test-icon-disabled-ghost'),
+                  matching: find.byType(Material),
+                )
+                .first,
+          );
+          expect(ghostMaterial.color, equals(Colors.transparent));
+
+          // Disabled ghost custom iconColor is dimmed.
+          final ghostIcon = tester.widget<Icon>(
+            find.descendant(
+              of: _k('test-icon-disabled-ghost'),
+              matching: find.byType(Icon),
+            ),
+          );
+          expect(ghostIcon.color!.a, closeTo(palette.danger.a * 0.42, 0.02));
+        } finally {
+          semanticsHandle.dispose();
+          await _disposeWs(tester, ws);
+        }
+      },
+    );
   });
 }

@@ -346,6 +346,7 @@ final class _ShadersPipelinePanel extends StatelessWidget {
           if (filter.showItem('shaders-actions'))
             _ShaderActionsRow(
               workspace: workspace,
+              palette: palette,
               isWeb: isWeb,
               onToggleWebUpload: onToggleWebUpload,
             ),
@@ -925,26 +926,28 @@ final class _ShaderChainSelector extends StatelessWidget {
           ),
         ),
         if (isCustom)
-          IconButton(
-            key: ValueKey('$keyPrefix-edit-$id'),
+          BlenderIconButton(
+            buttonKey: ValueKey('$keyPrefix-edit-$id'),
             onPressed: () => onEditCustom(id),
-            icon: Icon(Icons.edit, size: 13, color: palette.muted),
+            icon: Icons.edit,
+            iconSize: 13,
+            iconColor: palette.muted,
+            variant: .ghost,
+            size: 24,
+            palette: palette,
             tooltip: 'Edit $label in Shader Editor',
-            padding: .zero,
-            constraints: const BoxConstraints.tightFor(width: 24, height: 24),
           )
         else if (preset != .none)
-          IconButton(
-            key: ValueKey('$keyPrefix-clone-$id'),
+          BlenderIconButton(
+            buttonKey: ValueKey('$keyPrefix-clone-$id'),
             onPressed: () => onClonePreset(preset),
-            icon: Icon(
-              Icons.file_copy_outlined,
-              size: 13,
-              color: palette.muted,
-            ),
+            icon: Icons.file_copy_outlined,
+            iconSize: 13,
+            iconColor: palette.muted,
+            variant: .ghost,
+            size: 24,
+            palette: palette,
             tooltip: 'Clone & Edit $label',
-            padding: .zero,
-            constraints: const BoxConstraints.tightFor(width: 24, height: 24),
           ),
       ],
     );
@@ -1148,29 +1151,32 @@ final class _ShaderChainOrderRow extends StatelessWidget {
             ),
           ],
           const SizedBox(width: 4),
-          IconButton(
-            key: ValueKey('$keyPrefix-move-up-$index'),
+          BlenderIconButton(
+            buttonKey: ValueKey('$keyPrefix-move-up-$index'),
             onPressed: isFirst ? null : () => onMove(index, index - 1),
-            icon: const Icon(Icons.arrow_upward, size: 14),
+            icon: Icons.arrow_upward,
+            variant: .ghost,
+            size: 24,
+            palette: palette,
             tooltip: 'Move earlier (lower priority)',
-            padding: .zero,
-            constraints: const BoxConstraints.tightFor(width: 24, height: 24),
           ),
-          IconButton(
-            key: ValueKey('$keyPrefix-move-down-$index'),
+          BlenderIconButton(
+            buttonKey: ValueKey('$keyPrefix-move-down-$index'),
             onPressed: isLast ? null : () => onMove(index, index + 1),
-            icon: const Icon(Icons.arrow_downward, size: 14),
+            icon: Icons.arrow_downward,
+            variant: .ghost,
+            size: 24,
+            palette: palette,
             tooltip: 'Move later (higher priority)',
-            padding: .zero,
-            constraints: const BoxConstraints.tightFor(width: 24, height: 24),
           ),
-          IconButton(
-            key: ValueKey('$keyPrefix-remove-$index'),
+          BlenderIconButton(
+            buttonKey: ValueKey('$keyPrefix-remove-$index'),
             onPressed: () => onRemove(entry),
-            icon: const Icon(Icons.close, size: 14),
+            icon: Icons.close,
+            variant: .ghost,
+            size: 24,
+            palette: palette,
             tooltip: 'Disable shader',
-            padding: .zero,
-            constraints: const BoxConstraints.tightFor(width: 24, height: 24),
           ),
         ],
       ),
@@ -1203,11 +1209,12 @@ final class _CustomShaderAddRow extends StatelessWidget {
         palette: palette,
         control: Align(
           alignment: .centerLeft,
-          child: OutlinedButton.icon(
-            key: const ValueKey('settings-custom-shader-toggle'),
+          child: BlenderButton(
+            buttonKey: const ValueKey('settings-custom-shader-toggle'),
             onPressed: onToggleExpanded,
-            icon: const Icon(Icons.add, size: 14),
-            label: const Text('Add Custom .glsl Path…'),
+            icon: Icons.add,
+            label: 'Add Custom .glsl Path…',
+            palette: palette,
           ),
         ),
       );
@@ -1228,16 +1235,18 @@ final class _CustomShaderAddRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 6),
-        OutlinedButton(
-          key: const ValueKey('settings-custom-shader-add-bg'),
+        BlenderButton(
+          buttonKey: const ValueKey('settings-custom-shader-add-bg'),
+          label: 'Add BG',
+          palette: palette,
           onPressed: onAddBackground,
-          child: const Text('Add BG'),
         ),
         const SizedBox(width: 4),
-        OutlinedButton(
-          key: const ValueKey('settings-custom-shader-add-fg'),
+        BlenderButton(
+          buttonKey: const ValueKey('settings-custom-shader-add-fg'),
+          label: 'Add FG',
+          palette: palette,
           onPressed: onAddForeground,
-          child: const Text('Add FG'),
         ),
       ],
     );
@@ -1474,11 +1483,13 @@ final class _ShaderParamSliders extends StatelessWidget {
 
 final class _ShaderActionsRow extends StatelessWidget {
   final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
   final bool isWeb;
   final VoidCallback onToggleWebUpload;
 
   const _ShaderActionsRow({
     required this.workspace,
+    required this.palette,
     required this.isWeb,
     required this.onToggleWebUpload,
   });
@@ -1488,33 +1499,38 @@ final class _ShaderActionsRow extends StatelessWidget {
     spacing: 8,
     runSpacing: 6,
     children: [
-      FilledButton.icon(
-        key: const ValueKey('settings-new-shader-tab'),
+      BlenderButton(
+        buttonKey: const ValueKey('settings-new-shader-tab'),
         onPressed: () => unawaited(workspace.openShaderEditorTab()),
-        icon: const Icon(Icons.code, size: 14),
-        label: const Text('New Shader Tab'),
+        icon: Icons.code,
+        label: 'New Shader Tab',
+        variant: .primary,
+        palette: palette,
       ),
       if (isWeb)
-        OutlinedButton.icon(
-          key: const ValueKey('settings-upload-glsl'),
+        BlenderButton(
+          buttonKey: const ValueKey('settings-upload-glsl'),
           onPressed: onToggleWebUpload,
-          icon: const Icon(Icons.upload_file, size: 14),
-          label: const Text('Upload .glsl'),
+          icon: Icons.upload_file,
+          label: 'Upload .glsl',
+          palette: palette,
         )
       else
-        OutlinedButton.icon(
-          key: const ValueKey('settings-open-shaders-folder'),
+        BlenderButton(
+          buttonKey: const ValueKey('settings-open-shaders-folder'),
           onPressed: () => unawaited(workspace.openShadersFolder()),
-          icon: const Icon(Icons.folder_open, size: 14),
-          label: const Text('Open Shaders Folder'),
+          icon: Icons.folder_open,
+          label: 'Open Shaders Folder',
+          palette: palette,
         ),
       Tooltip(
         message: 'Reload Shaders (Ctrl+Shift+F5)',
-        child: OutlinedButton.icon(
-          key: const ValueKey('settings-reload-shaders'),
+        child: BlenderButton(
+          buttonKey: const ValueKey('settings-reload-shaders'),
           onPressed: () => unawaited(workspace.reloadShaders()),
-          icon: const Icon(Icons.refresh, size: 14),
-          label: const Text('Reload Shaders'),
+          icon: Icons.refresh,
+          label: 'Reload Shaders',
+          palette: palette,
         ),
       ),
     ],
@@ -1606,10 +1622,12 @@ final class _WebGlslUploadForm extends StatelessWidget {
               ),
             ],
             const SizedBox(width: 8),
-            FilledButton(
-              key: const ValueKey('settings-web-glsl-save'),
+            BlenderButton(
+              buttonKey: const ValueKey('settings-web-glsl-save'),
+              label: 'Save & Apply',
+              variant: .primary,
+              palette: palette,
               onPressed: onSubmit,
-              child: const Text('Save & Apply'),
             ),
           ],
         ),
@@ -1693,12 +1711,14 @@ final class _CliTrustedHashesRow extends StatelessWidget {
             key: const ValueKey('settings-trusted-cli-hash-count'),
             style: TextStyle(color: palette.muted, fontSize: 11),
           ),
-          TextButton(
-            key: const ValueKey('settings-reset-trusted-cli-hashes'),
+          BlenderButton(
+            buttonKey: const ValueKey('settings-reset-trusted-cli-hashes'),
+            label: 'Reset Trusted Hashes',
+            variant: .ghost,
+            palette: palette,
             onPressed: trustedCount > 0
                 ? workspace.clearTrustedCliShaderHashes
                 : null,
-            child: const Text('Reset Trusted Hashes'),
           ),
         ],
       ),

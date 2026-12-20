@@ -597,34 +597,36 @@ final class _AutomationPasswordSection extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 4),
-          IconButton(
-            key: const ValueKey('automation-password-visibility-btn'),
-            visualDensity: .compact,
+          BlenderIconButton(
+            buttonKey: const ValueKey('automation-password-visibility-btn'),
             tooltip: showPassword ? 'Hide password' : 'Show password',
-            icon: Icon(
-              showPassword
-                  ? Icons.visibility_off_outlined
-                  : Icons.visibility_outlined,
-              size: 16,
-            ),
+            icon: showPassword
+                ? Icons.visibility_off_outlined
+                : Icons.visibility_outlined,
+            size: 28,
+            iconSize: 15,
+            palette: palette,
             onPressed: onToggleVisibility,
           ),
-          IconButton(
-            key: const ValueKey('automation-password-copy-btn'),
-            visualDensity: .compact,
+          const SizedBox(width: 4),
+          BlenderIconButton(
+            buttonKey: const ValueKey('automation-password-copy-btn'),
             tooltip: 'Copy password (Shift+click to copy URL & Authorization header)',
-            icon: Icon(
-              copyConfirmed ? Icons.check : Icons.content_copy_outlined,
-              size: 16,
-              color: copyConfirmed ? palette.accent : null,
-            ),
+            icon: copyConfirmed ? Icons.check : Icons.content_copy_outlined,
+            iconColor: copyConfirmed ? palette.accent : null,
+            size: 28,
+            iconSize: 15,
+            palette: palette,
             onPressed: onCopy,
           ),
-          IconButton(
-            key: const ValueKey('automation-password-regen-btn'),
-            visualDensity: .compact,
+          const SizedBox(width: 4),
+          BlenderIconButton(
+            buttonKey: const ValueKey('automation-password-regen-btn'),
             tooltip: regenTooltip,
-            icon: const Icon(Icons.refresh, size: 16),
+            icon: Icons.refresh,
+            size: 28,
+            iconSize: 15,
+            palette: palette,
             onPressed: regenEnabled ? onRegenerate : null,
           ),
         ],

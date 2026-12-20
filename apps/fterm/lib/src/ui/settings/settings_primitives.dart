@@ -675,7 +675,7 @@ final class BlenderSliderRow extends StatelessWidget {
   );
 }
 
-/// Visual emphasis variant for [BlenderButton].
+/// Visual emphasis variant for [BlenderButton] and [BlenderIconButton].
 enum BlenderButtonVariant {
   /// Accent-filled button matching the active Blender sidebar tab.
   primary,
@@ -688,6 +688,48 @@ enum BlenderButtonVariant {
 
   /// Borderless subtle button for secondary cancel/reset actions.
   ghost,
+}
+
+(Color bg, Color fg, Color borderColor, FontWeight weight)
+_resolveBlenderButtonStyle(
+  BlenderButtonVariant variant,
+  FtermOverlayPalette palette, {
+  required bool enabled,
+}) {
+  final (bg, fg, borderColor, weight) = switch (variant) {
+    .primary => (
+      palette.accent,
+      settingsContrastingOnColor(palette.accent),
+      palette.accent,
+      FontWeight.w600,
+    ),
+    .secondary => (
+      palette.surfaceAlt,
+      palette.foreground.withValues(alpha: 0.92),
+      palette.border,
+      FontWeight.w500,
+    ),
+    .danger => (
+      palette.danger,
+      settingsContrastingOnColor(palette.danger),
+      palette.danger,
+      FontWeight.w600,
+    ),
+    .ghost => (
+      Colors.transparent,
+      palette.foreground.withValues(alpha: 0.8),
+      Colors.transparent,
+      FontWeight.w500,
+    ),
+  };
+  final effectiveBg = enabled || bg.a == 0
+      ? bg
+      : bg.withValues(alpha: bg.a * 0.45);
+  final effectiveFg = enabled ? fg : fg.withValues(alpha: fg.a * 0.42);
+  final effectiveBorder = enabled || borderColor.a == 0
+      ? borderColor
+      : borderColor.withValues(alpha: borderColor.a * 0.45);
+  return (effectiveBg, effectiveFg, effectiveBorder, weight);
 }
 
 /// Compact rectangular-rounded Blender-style button matching the Settings
@@ -725,39 +767,8 @@ final class BlenderButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
-    final (bg, fg, borderColor, weight) = switch (variant) {
-      .primary => (
-        palette.accent,
-        settingsContrastingOnColor(palette.accent),
-        palette.accent,
-        FontWeight.w600,
-      ),
-      .secondary => (
-        palette.surfaceAlt,
-        palette.foreground.withValues(alpha: 0.92),
-        palette.border,
-        FontWeight.w500,
-      ),
-      .danger => (
-        palette.danger,
-        settingsContrastingOnColor(palette.danger),
-        palette.danger,
-        FontWeight.w600,
-      ),
-      .ghost => (
-        Colors.transparent,
-        palette.foreground.withValues(alpha: 0.8),
-        Colors.transparent,
-        FontWeight.w500,
-      ),
-    };
-    final effectiveBg = enabled || bg.a == 0
-        ? bg
-        : bg.withValues(alpha: bg.a * 0.45);
-    final effectiveFg = enabled ? fg : fg.withValues(alpha: fg.a * 0.42);
-    final effectiveBorder = enabled || borderColor.a == 0
-        ? borderColor
-        : borderColor.withValues(alpha: borderColor.a * 0.45);
+    final (effectiveBg, effectiveFg, effectiveBorder, weight) =
+        _resolveBlenderButtonStyle(variant, palette, enabled: enabled);
 
     return Semantics(
       button: true,
@@ -783,15 +794,17 @@ final class BlenderButton extends StatelessWidget {
                   Icon(iconData, size: 14, color: effectiveFg),
                   const SizedBox(width: 6),
                 ],
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: .ellipsis,
-                  style: TextStyle(
-                    color: effectiveFg,
-                    fontSize: 11.5,
-                    fontWeight: weight,
-                    height: 1.2,
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: .ellipsis,
+                    style: TextStyle(
+                      color: effectiveFg,
+                      fontSize: 11.5,
+                      fontWeight: weight,
+                      height: 1.2,
+                    ),
                   ),
                 ),
               ],
@@ -800,6 +813,102 @@ final class BlenderButton extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Compact square rectangular-rounded Blender-style icon button matching
+/// [BlenderButton] (`borderRadius: 5`, crisp 1px border on bordered variants).
+final class BlenderIconButton extends StatelessWidget {
+  /// Optional key placed on the interactive [InkWell].
+  final Key? buttonKey;
+
+  /// Icon rendered centered inside the button.
+  final IconData icon;
+
+  /// Visual variant controlling background, border, and foreground colors.
+  final BlenderButtonVariant variant;
+
+  /// Active overlay palette.
+  final FtermOverlayPalette palette;
+
+  /// Tap callback (`null` disables the button).
+  final VoidCallback? onPressed;
+
+  /// Optional tooltip message shown on hover and exposed via semantics.
+  final String? tooltip;
+
+  /// Square width and height in logical pixels.
+  final double size;
+
+  /// Icon glyph size in logical pixels.
+  final double iconSize;
+
+  /// Optional foreground icon color override (dimmed automatically when
+  /// disabled).
+  final Color? iconColor;
+
+  /// Creates a compact Blender-style icon button.
+  ///
+  /// Both [size] and [iconSize] must be positive, and [iconSize] must not
+  /// exceed [size].
+  const BlenderIconButton({
+    super.key,
+    this.buttonKey,
+    required this.icon,
+    required this.palette,
+    required this.onPressed,
+    this.tooltip,
+    this.variant = .secondary,
+    this.size = 26,
+    this.iconSize = 14,
+    this.iconColor,
+  }) : assert(size > 0, 'size must be positive'),
+       assert(iconSize > 0, 'iconSize must be positive'),
+       assert(iconSize <= size, 'iconSize must not exceed size');
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onPressed != null;
+    final (effectiveBg, defaultFg, effectiveBorder, _) =
+        _resolveBlenderButtonStyle(variant, palette, enabled: enabled);
+    final effectiveFg = switch (iconColor) {
+      final color? => enabled ? color : color.withValues(alpha: color.a * 0.42),
+      null => defaultFg,
+    };
+
+    Widget button = Semantics(
+      button: true,
+      enabled: enabled,
+      label: tooltip,
+      child: SizedBox.square(
+        dimension: size,
+        child: Material(
+          color: effectiveBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: .circular(5),
+            side: variant == .ghost
+                ? .none
+                : BorderSide(color: effectiveBorder, width: 1.0),
+          ),
+          clipBehavior: .antiAlias,
+          child: InkWell(
+            key: buttonKey,
+            onTap: onPressed,
+            child: Center(
+              child: Icon(icon, size: iconSize, color: effectiveFg),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (tooltip case final message?) {
+      button = Tooltip(
+        message: message,
+        excludeFromSemantics: true,
+        child: button,
+      );
+    }
+    return button;
   }
 }
 

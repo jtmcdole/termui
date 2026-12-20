@@ -363,16 +363,12 @@ final class _KeyboardPassthroughPanel extends StatelessWidget {
     onToggleExpanded: filter.toggleFor('keyboard-passthrough'),
     palette: palette,
     trailing: chords.isNotEmpty
-        ? TextButton(
-            key: const ValueKey('settings-passthrough-clear-all'),
+        ? BlenderButton(
+            buttonKey: const ValueKey('settings-passthrough-clear-all'),
+            label: 'Clear all',
+            variant: .ghost,
+            palette: palette,
             onPressed: onClearAll,
-            style: TextButton.styleFrom(
-              visualDensity: .compact,
-              padding: const .symmetric(horizontal: 8, vertical: 2),
-              minimumSize: .zero,
-              tapTargetSize: .shrinkWrap,
-            ),
-            child: const Text('Clear all'),
           )
         : null,
     child: _PassthroughShortcutsSection(
@@ -608,21 +604,20 @@ final class _PassthroughInputRow extends StatelessWidget {
       onChanged: (_) => onInputChanged(),
       onSubmitted: (_) => onSubmitInput(),
     );
-    final addButton = OutlinedButton(
-      key: const ValueKey('settings-passthrough-add'),
+    final addButton = BlenderButton(
+      buttonKey: const ValueKey('settings-passthrough-add'),
+      label: 'Add',
+      palette: palette,
       onPressed: onSubmitInput,
-      child: const Text('Add'),
     );
-    final recordButton = OutlinedButton.icon(
-      key: const ValueKey('settings-passthrough-record'),
+    final recordButton = BlenderButton(
+      buttonKey: const ValueKey('settings-passthrough-record'),
       onPressed: onToggleRecording,
-      icon: Icon(
-        isRecording
-            ? Icons.stop_circle_outlined
-            : Icons.fiber_manual_record_outlined,
-        size: 14,
-      ),
-      label: Text(isRecording ? 'Cancel' : 'Record chord'),
+      icon: isRecording
+          ? Icons.stop_circle_outlined
+          : Icons.fiber_manual_record_outlined,
+      label: isRecording ? 'Cancel' : 'Record chord',
+      palette: palette,
     );
 
     return Column(

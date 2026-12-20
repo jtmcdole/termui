@@ -868,16 +868,28 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
         prefixIcon: Icon(Icons.search, size: 15, color: palette.muted),
         suffixIcon: _query.isEmpty
             ? null
-            : IconButton(
-                key: const ValueKey('settings-theme-search-clear'),
-                icon: Icon(Icons.close, size: 14, color: palette.muted),
-                padding: EdgeInsets.zero,
-                onPressed: () {
-                  _searchCtrl.clear();
-                  _clearKeyboardAnchor();
-                  setState(() => _query = '');
-                },
+            : Center(
+                widthFactor: 1,
+                child: BlenderIconButton(
+                  buttonKey: const ValueKey('settings-theme-search-clear'),
+                  tooltip: 'Clear search',
+                  variant: .ghost,
+                  size: 24,
+                  iconSize: 14,
+                  iconColor: palette.muted,
+                  icon: Icons.close,
+                  palette: palette,
+                  onPressed: () {
+                    _searchCtrl.clear();
+                    _clearKeyboardAnchor();
+                    setState(() => _query = '');
+                  },
+                ),
               ),
+        suffixIconConstraints: const BoxConstraints.tightFor(
+          width: 28,
+          height: 30,
+        ),
         filled: true,
         fillColor: palette.surfaceAlt,
         contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -1094,18 +1106,20 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
     spacing: 8,
     runSpacing: 6,
     children: [
-      OutlinedButton.icon(
-        key: const ValueKey('settings-theme-import-button'),
+      BlenderButton(
+        buttonKey: const ValueKey('settings-theme-import-button'),
         onPressed: _importing ? null : () => unawaited(_handleImportTheme()),
-        icon: const Icon(Icons.file_upload_outlined, size: 14),
-        label: Text(_importing ? 'Importing...' : 'Import Theme...'),
+        icon: Icons.file_upload_outlined,
+        label: _importing ? 'Importing...' : 'Import Theme...',
+        palette: widget.palette,
       ),
       if (!widget.isWeb)
-        OutlinedButton.icon(
-          key: const ValueKey('settings-theme-open-folder-button'),
+        BlenderButton(
+          buttonKey: const ValueKey('settings-theme-open-folder-button'),
           onPressed: () => unawaited(widget.workspace.openThemesFolder()),
-          icon: const Icon(Icons.folder_open, size: 14),
-          label: const Text('Open Themes Folder'),
+          icon: Icons.folder_open,
+          label: 'Open Themes Folder',
+          palette: widget.palette,
         ),
     ],
   );

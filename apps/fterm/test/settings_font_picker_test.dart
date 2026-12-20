@@ -257,7 +257,14 @@ void main() {
         expect(_k('settings-font-search'), findsNothing);
         expect(_k('settings-font-source-all'), findsNothing);
         expect(
-          tester.widget<TextButton>(_k('settings-font-family-reset')).onPressed,
+          tester
+              .widget<BlenderButton>(
+                find.ancestor(
+                  of: _k('settings-font-family-reset'),
+                  matching: find.byType(BlenderButton),
+                ),
+              )
+              .onPressed,
           isNull,
         );
         expect(find.text('Cascadia Mono'), findsOneWidget);
@@ -365,7 +372,14 @@ void main() {
         expect(ws.effectiveFontFamily, equals('IBM Plex Mono'));
         expect(ws.activeFontSource, equals(FtermFontSource.system));
         expect(
-          tester.widget<TextButton>(_k('settings-font-family-reset')).onPressed,
+          tester
+              .widget<BlenderButton>(
+                find.ancestor(
+                  of: _k('settings-font-family-reset'),
+                  matching: find.byType(BlenderButton),
+                ),
+              )
+              .onPressed,
           isNotNull,
         );
 
@@ -596,7 +610,14 @@ void main() {
         expect(desktopWs.effectiveFontFamily, equals(castPrimaryFontFamily));
         expect(desktopWs.activeFontSource, equals(FtermFontSource.bundled));
         expect(
-          tester.widget<TextButton>(_k('settings-font-family-reset')).onPressed,
+          tester
+              .widget<BlenderButton>(
+                find.ancestor(
+                  of: _k('settings-font-family-reset'),
+                  matching: find.byType(BlenderButton),
+                ),
+              )
+              .onPressed,
           isNull,
         );
         expect(

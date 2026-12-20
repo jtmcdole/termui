@@ -535,11 +535,12 @@ final class _LinuxWindowDecorationRowState
             key: const ValueKey('settings-linux-decorations-restart-hint'),
             style: TextStyle(color: palette.accent, fontSize: 10.5),
           ),
-          OutlinedButton.icon(
-            key: const ValueKey('settings-linux-decorations-restart-now'),
+          BlenderButton(
+            buttonKey: const ValueKey('settings-linux-decorations-restart-now'),
             onPressed: _handleRestartPressed,
-            icon: const Icon(Icons.restart_alt, size: 14),
-            label: const Text('Restart Now'),
+            icon: Icons.restart_alt,
+            label: 'Restart Now',
+            palette: palette,
           ),
         ],
       );
@@ -553,6 +554,7 @@ final class _LinuxWindowDecorationRowState
       ),
       confirmKey: const ValueKey('settings-linux-decorations-confirm-restart'),
       cancelKey: const ValueKey('settings-linux-decorations-cancel-restart'),
+      palette: palette,
       onConfirm: _confirmRestart,
       onCancel: () => setState(() => _awaitingRestartConfirm = false),
       inlineLayout: true,
@@ -591,10 +593,12 @@ final class _WindowRememberedRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        TextButton(
-          key: const ValueKey('settings-window-remember-reset'),
+        BlenderButton(
+          buttonKey: const ValueKey('settings-window-remember-reset'),
+          label: 'Reset',
+          variant: .ghost,
+          palette: palette,
           onPressed: geometry != null ? onReset : null,
-          child: const Text('Reset'),
         ),
       ],
     ),
@@ -726,20 +730,24 @@ final class _WindowCustomBoundsEditor extends StatelessWidget {
           runSpacing: 4,
           crossAxisAlignment: .center,
           children: [
-            OutlinedButton(
-              key: const ValueKey('settings-window-custom-apply'),
+            BlenderButton(
+              buttonKey: const ValueKey('settings-window-custom-apply'),
+              label: 'Apply',
+              palette: palette,
               onPressed: onApply,
-              child: const Text('Apply'),
             ),
-            OutlinedButton(
-              key: const ValueKey('settings-window-custom-capture'),
+            BlenderButton(
+              buttonKey: const ValueKey('settings-window-custom-capture'),
+              label: 'Use Current Window',
+              palette: palette,
               onPressed: canCaptureCurrent ? onCaptureCurrent : null,
-              child: const Text('Use Current Window'),
             ),
-            TextButton(
-              key: const ValueKey('settings-window-custom-reset'),
+            BlenderButton(
+              buttonKey: const ValueKey('settings-window-custom-reset'),
+              label: 'Reset',
+              variant: .ghost,
+              palette: palette,
               onPressed: hasCustomSaved ? onReset : null,
-              child: const Text('Reset'),
             ),
           ],
         ),
@@ -1411,10 +1419,12 @@ final class _FontSizePropertyRow extends StatelessWidget {
             onPressed: canIncrease ? () => workspace.adjustFontSize(1.0) : null,
           ),
           const SizedBox(width: 8),
-          TextButton(
-            key: const ValueKey('settings-font-reset'),
+          BlenderButton(
+            buttonKey: const ValueKey('settings-font-reset'),
+            label: 'Reset',
+            variant: .ghost,
+            palette: palette,
             onPressed: hasOverride ? workspace.resetFontSize : null,
-            child: const Text('Reset'),
           ),
         ],
       ),
@@ -1517,15 +1527,18 @@ final class _WallpaperPropertyRow extends StatelessWidget {
                   ),
                 ),
               ),
-              OutlinedButton(
-                key: const ValueKey('settings-wallpaper-edit'),
+              BlenderButton(
+                buttonKey: const ValueKey('settings-wallpaper-edit'),
+                label: isEditing ? 'Cancel' : 'Set Wallpaper',
+                palette: palette,
                 onPressed: onToggleEdit,
-                child: Text(isEditing ? 'Cancel' : 'Set Wallpaper'),
               ),
-              TextButton(
-                key: const ValueKey('settings-wallpaper-clear'),
+              BlenderButton(
+                buttonKey: const ValueKey('settings-wallpaper-clear'),
+                label: 'Clear',
+                variant: .ghost,
+                palette: palette,
                 onPressed: hasWallpaper ? onClear : null,
-                child: const Text('Clear'),
               ),
             ],
           ),
@@ -1551,10 +1564,11 @@ final class _WallpaperPropertyRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
-                OutlinedButton(
-                  key: const ValueKey('settings-wallpaper-apply'),
+                BlenderButton(
+                  buttonKey: const ValueKey('settings-wallpaper-apply'),
+                  label: 'Apply',
+                  palette: palette,
                   onPressed: onApply,
-                  child: const Text('Apply'),
                 ),
               ],
             ),
@@ -2057,6 +2071,7 @@ final class _ActiveSessionRestartConfirm extends StatelessWidget {
   final Key messageKey;
   final Key confirmKey;
   final Key cancelKey;
+  final FtermOverlayPalette palette;
   final VoidCallback onConfirm;
   final VoidCallback onCancel;
   final bool inlineLayout;
@@ -2067,6 +2082,7 @@ final class _ActiveSessionRestartConfirm extends StatelessWidget {
     required this.messageKey,
     required this.confirmKey,
     required this.cancelKey,
+    required this.palette,
     required this.onConfirm,
     required this.onCancel,
     required this.inlineLayout,
@@ -2079,15 +2095,19 @@ final class _ActiveSessionRestartConfirm extends StatelessWidget {
       key: messageKey,
       style: TextStyle(color: messageColor, fontSize: inlineLayout ? 10.5 : 11),
     );
-    final confirmBtn = FilledButton(
-      key: confirmKey,
+    final confirmBtn = BlenderButton(
+      buttonKey: confirmKey,
+      label: 'Confirm Restart',
+      variant: .primary,
+      palette: palette,
       onPressed: onConfirm,
-      child: const Text('Confirm Restart'),
     );
-    final cancelBtn = TextButton(
-      key: cancelKey,
+    final cancelBtn = BlenderButton(
+      buttonKey: cancelKey,
+      label: 'Cancel',
+      variant: .ghost,
+      palette: palette,
       onPressed: onCancel,
-      child: const Text('Cancel'),
     );
     if (inlineLayout) {
       return Wrap(
@@ -2397,15 +2417,19 @@ final class _GpuDriverPreferenceRowState
                 'Integrated GPU tip: cap shader ticks for smooth pacing:',
                 style: TextStyle(color: palette.muted, fontSize: 10.5),
               ),
-              TextButton(
-                key: const ValueKey('settings-gpu-suggest-60fps'),
+              BlenderButton(
+                buttonKey: const ValueKey('settings-gpu-suggest-60fps'),
+                label: 'Use 60 FPS',
+                variant: .ghost,
+                palette: palette,
                 onPressed: () => ws.setMaxShaderFps(60),
-                child: const Text('Use 60 FPS'),
               ),
-              TextButton(
-                key: const ValueKey('settings-gpu-suggest-120fps'),
+              BlenderButton(
+                buttonKey: const ValueKey('settings-gpu-suggest-120fps'),
+                label: 'Use 120 FPS',
+                variant: .ghost,
+                palette: palette,
                 onPressed: () => ws.setMaxShaderFps(120),
-                child: const Text('Use 120 FPS'),
               ),
             ],
           ),
@@ -2444,11 +2468,12 @@ final class _GpuDriverRestartControls extends StatelessWidget {
             key: const ValueKey('settings-gpu-driver-restart-hint'),
             style: TextStyle(color: palette.accent, fontSize: 10.5),
           ),
-          OutlinedButton.icon(
-            key: const ValueKey('settings-gpu-driver-restart-now'),
+          BlenderButton(
+            buttonKey: const ValueKey('settings-gpu-driver-restart-now'),
             onPressed: onRestartPressed,
-            icon: const Icon(Icons.restart_alt, size: 14),
-            label: const Text('Restart Now'),
+            icon: Icons.restart_alt,
+            label: 'Restart Now',
+            palette: palette,
           ),
         ],
       );
@@ -2462,6 +2487,7 @@ final class _GpuDriverRestartControls extends StatelessWidget {
       messageKey: const ValueKey('settings-gpu-driver-restart-confirm-text'),
       confirmKey: const ValueKey('settings-gpu-driver-confirm-restart'),
       cancelKey: const ValueKey('settings-gpu-driver-cancel-restart'),
+      palette: palette,
       onConfirm: onConfirmRestart,
       onCancel: onCancelRestart,
       inlineLayout: true,
@@ -2634,15 +2660,16 @@ final class _UpdatesApplicationPanel extends StatelessWidget {
               palette: palette,
               control: Align(
                 alignment: .centerLeft,
-                child: OutlinedButton.icon(
-                  key: const ValueKey('settings-update-check'),
+                child: BlenderButton(
+                  buttonKey: const ValueKey('settings-update-check'),
                   onPressed: isBusy
                       ? null
                       : () => unawaited(vm.checkForUpdates()),
-                  icon: const Icon(Icons.system_update_alt, size: 14),
-                  label: Text(
-                    vm.status == .checking ? 'Checking…' : 'Check for Updates',
-                  ),
+                  icon: Icons.system_update_alt,
+                  label: vm.status == .checking
+                      ? 'Checking…'
+                      : 'Check for Updates',
+                  palette: palette,
                 ),
               ),
             ),
@@ -2755,10 +2782,12 @@ final class _UpdateReleaseCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                TextButton(
-                  key: const ValueKey('settings-update-release-link'),
+                BlenderButton(
+                  buttonKey: const ValueKey('settings-update-release-link'),
+                  label: 'Release Notes',
+                  variant: .ghost,
+                  palette: palette,
                   onPressed: () => onOpenUrl(update.htmlUrl),
-                  child: const Text('Release Notes'),
                 ),
               ],
             ),
@@ -2820,6 +2849,7 @@ final class _UpdateReleaseCard extends StatelessWidget {
               _UpdateActionButtons(
                 vm: vm,
                 update: update,
+                palette: palette,
                 onOpenUrl: onOpenUrl,
               ),
           ],
@@ -2879,6 +2909,7 @@ final class _UpdateReadyControls extends StatelessWidget {
             messageKey: const ValueKey('settings-update-restart-warning'),
             confirmKey: const ValueKey('settings-update-confirm-restart'),
             cancelKey: const ValueKey('settings-update-cancel-restart'),
+            palette: palette,
             onConfirm: onConfirmRestart,
             onCancel: onCancelRestart,
             inlineLayout: false,
@@ -2886,10 +2917,12 @@ final class _UpdateReadyControls extends StatelessWidget {
         else
           Align(
             alignment: .centerRight,
-            child: FilledButton(
-              key: const ValueKey('settings-update-restart'),
+            child: BlenderButton(
+              buttonKey: const ValueKey('settings-update-restart'),
+              label: 'Restart to Update',
+              variant: .primary,
+              palette: palette,
               onPressed: onRestartPressed,
-              child: const Text('Restart to Update'),
             ),
           ),
       ],
@@ -2900,11 +2933,13 @@ final class _UpdateReadyControls extends StatelessWidget {
 final class _UpdateActionButtons extends StatelessWidget {
   final UpdateViewModel vm;
   final AvailableUpdate update;
+  final FtermOverlayPalette palette;
   final UrlOpener onOpenUrl;
 
   const _UpdateActionButtons({
     required this.vm,
     required this.update,
+    required this.palette,
     required this.onOpenUrl,
   });
 
@@ -2918,32 +2953,37 @@ final class _UpdateActionButtons extends StatelessWidget {
       spacing: 8,
       runSpacing: 6,
       children: [
-        TextButton(
-          key: const ValueKey('settings-update-skip'),
+        BlenderButton(
+          buttonKey: const ValueKey('settings-update-skip'),
+          label: 'Skip Version',
+          variant: .ghost,
+          palette: palette,
           onPressed: vm.skipAvailableVersion,
-          child: const Text('Skip Version'),
         ),
         if (showFinderReveal)
-          FilledButton(
-            key: const ValueKey('settings-update-reveal-finder'),
+          BlenderButton(
+            buttonKey: const ValueKey('settings-update-reveal-finder'),
+            label: 'Reveal Staged App in Finder',
+            variant: .primary,
+            palette: palette,
             onPressed: () => unawaited(vm.revealStagedInFinder()),
-            child: const Text('Reveal Staged App in Finder'),
           ),
         if (canDownload)
-          FilledButton(
-            key: const ValueKey('settings-update-download'),
+          BlenderButton(
+            buttonKey: const ValueKey('settings-update-download'),
+            label: vm.status == .error ? 'Retry Download' : 'Download Update',
+            variant: .primary,
+            palette: palette,
             onPressed: vm.installingCompanion != null
                 ? null
                 : () => unawaited(vm.downloadAvailableUpdate()),
-            child: Text(
-              vm.status == .error ? 'Retry Download' : 'Download Update',
-            ),
           )
         else
-          OutlinedButton(
-            key: const ValueKey('settings-update-open-release'),
+          BlenderButton(
+            buttonKey: const ValueKey('settings-update-open-release'),
+            label: 'Open GitHub Release',
+            palette: palette,
             onPressed: () => onOpenUrl(update.htmlUrl),
-            child: const Text('Open GitHub Release'),
           ),
       ],
     );
@@ -3054,13 +3094,14 @@ final class _CompanionBinaryRow extends StatelessWidget {
         alignment: .centerLeft,
         child: installed
             ? _CompanionInstalledBadge(binary: binary, palette: palette)
-            : OutlinedButton.icon(
-                key: ValueKey('settings-companion-install-${binary.id}'),
+            : BlenderButton(
+                buttonKey: ValueKey('settings-companion-install-${binary.id}'),
                 onPressed: isBusy
                     ? null
                     : () => unawaited(vm.installCompanion(binary)),
-                icon: const Icon(Icons.download_outlined, size: 14),
-                label: Text(buttonLabel),
+                icon: Icons.download_outlined,
+                label: buttonLabel,
+                palette: palette,
               ),
       ),
       hint: SettingsSpacedColumn(
