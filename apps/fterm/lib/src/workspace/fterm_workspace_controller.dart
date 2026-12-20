@@ -317,6 +317,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final Set<String> _quitOnExitPaneIds = {};
   int _updateSwapGeneration = 0;
   bool _quitOnExitPending = false;
+  Future<void>? _activeQuitOnExit;
   final List<_PendingRemoteSpawn> _pendingRemoteSpawns = [];
   WebWorkspaceResumeSnapshot _pendingWebResumeSnapshot;
   bool _persistWebCredentialsOnAuth = true;
@@ -1666,8 +1667,15 @@ final class FtermWorkspaceController extends ChangeNotifier {
     if (!_lifecycle.tryStart()) return;
     updateViewModel.start();
     if (localHostDriver.isSupported) {
+      final swapGen = _updateSwapGeneration;
       await _openStartupLocalTab();
-      if (_disposed || _quitOnExitPending) return;
+      final pendingQuit = _activeQuitOnExit;
+      if (pendingQuit != null) {
+        await pendingQuit;
+      }
+      if (_disposed || _quitOnExitPending || _updateSwapGeneration != swapGen) {
+        return;
+      }
       if (_shouldAutoConnectRelay) {
         _startInitialRelayConnection();
       }
@@ -2101,8 +2109,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
     bool quitOnExit = false,
   }) async {
     if (_disposed || !localHostDriver.isSupported) return null;
+    final swapGen = _updateSwapGeneration;
     final host = await localHostDriver.openShell(shellConfig);
-    if (_disposed) {
+    if (_disposed || _updateSwapGeneration != swapGen) {
       await host.dispose();
       return null;
     }
@@ -6258,7 +6267,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       _disposeScopeIfUnused(pane, excludingPaneId: paneId, requireLive: true);
     }
     if (_quitOnExitPaneIds.remove(paneId)) {
-      unawaited(_closeQuitOnExitPane(paneId));
+      late final Future<void> closeFuture;
+      closeFuture = _closeQuitOnExitPane(paneId).whenComplete(() {
+        if (identical(_activeQuitOnExit, closeFuture)) {
+          _activeQuitOnExit = null;
+        }
+      });
+      _activeQuitOnExit = closeFuture;
+      unawaited(closeFuture);
       return;
     }
     _notifyChromeChanged();
@@ -6287,21 +6303,31 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       _quitOnExitPending = true;
     }
     try {
-      await _closePaneInternal(paneId, force: true);
+      await _runBestEffortQuitStep(
+        () => _closePaneInternal(paneId, force: true),
+      );
       if (_disposed || _tabs.isNotEmpty || _updateSwapGeneration != swapGen) {
         return;
       }
       _quitOnExitPending = true;
-      await _settingsSaver.flushAsync();
+      await _runBestEffortQuitStep(_settingsSaver.flushAsync);
       if (_disposed || _tabs.isNotEmpty || _updateSwapGeneration != swapGen) {
         return;
       }
-      exitRequested = await _requestQuitOnExit();
+      try {
+        exitRequested = await _requestQuitOnExit();
+      } on Object catch (_) {}
     } finally {
       if (!exitRequested) {
         _quitOnExitPending = false;
       }
     }
+  }
+
+  Future<void> _runBestEffortQuitStep(Future<void> Function() step) async {
+    try {
+      await step();
+    } on Object catch (_) {}
   }
 
   void _handlePaneShareChanged() {

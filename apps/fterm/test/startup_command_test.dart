@@ -330,6 +330,157 @@ void main() {
       expect(env.storage.flushCalls, greaterThanOrEqualTo(1));
     });
 
+    test('opening a tab while --quit-on-exit settings flush is pending cancels app exit', () async {
+      final flushStarted = Completer<void>();
+      final flushGate = Completer<void>();
+      final env = _buildEnv(
+        launchConfig: CastLaunchConfig(
+          promptForConnection: true,
+          initialCommand: 'btop',
+          initialWorkingDirectory: '/home/dev/project',
+          quitOnExit: true,
+        ),
+      );
+      addTearDown(env.dispose);
+
+      await env.workspace.start();
+      env.storage
+        ..flushStarted = flushStarted
+        ..flushGate = flushGate;
+
+      env.driver.backends.first.completeExit(0);
+      await flushStarted.future.timeout(const Duration(seconds: 2));
+
+      // Opening a new tab mid-flush must abort the pending quit.
+      await env.workspace.openLocalShellTab();
+      flushGate.complete();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(env.exitCount, equals(0));
+      expect(env.workspace.tabs, hasLength(1));
+    });
+
+    test('aborted immediate --quit-on-exit resumes start() and initiates relay startup', () async {
+      final flushStarted = Completer<void>();
+      final flushGate = Completer<void>();
+      var channelOpens = 0;
+      final env = _buildEnv(
+        launchConfig: CastLaunchConfig(
+          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+          token: 'dev-token',
+          promptForConnection: false,
+          initialCommand: 'true',
+          initialWorkingDirectory: '/home/dev/project',
+          quitOnExit: true,
+        ),
+        immediateExitCode: 0,
+        channelFactory: () {
+          channelOpens += 1;
+          return Completer<Never>().future;
+        },
+      );
+      addTearDown(env.dispose);
+      env.storage
+        ..flushStarted = flushStarted
+        ..flushGate = flushGate;
+
+      final startFuture = env.workspace.start();
+      await flushStarted.future.timeout(const Duration(seconds: 2));
+
+      // Open a tab while the immediate quit-on-exit flush is pending so exit cancels.
+      await env.workspace.openLocalShellTab();
+      flushGate.complete();
+      await startFuture;
+      await Future<void>.delayed(Duration.zero);
+
+      expect(env.exitCount, equals(0));
+      expect(env.workspace.tabs, hasLength(1));
+      expect(channelOpens, greaterThanOrEqualTo(1));
+    });
+
+    test('--quit-on-exit isolates pane dispose, flush, and exit errors without leaking unhandled zone exceptions', () async {
+      final zoneErrors = <Object>[];
+      await runZonedGuarded(() async {
+        final exited = Completer<void>();
+        final env = _buildEnv(
+          launchConfig: CastLaunchConfig(
+            promptForConnection: true,
+            initialCommand: 'btop',
+            initialWorkingDirectory: '/home/dev/project',
+            quitOnExit: true,
+          ),
+          onExit: () {
+            if (!exited.isCompleted) exited.complete();
+          },
+        );
+        addTearDown(env.dispose);
+
+        await env.workspace.start();
+        env.driver.hosts.first.throwOnDispose = StateError('pty boom');
+        env.storage.throwOnFlush = StateError('flush boom');
+
+        env.driver.backends.first.completeExit(0);
+        await exited.future.timeout(const Duration(seconds: 2));
+        expect(env.workspace.tabs, isEmpty);
+        expect(env.exitCount, equals(1));
+
+        // Throwing inside onRequestExit is also caught without leaking to the root zone.
+        final exitThrowEnv = _buildEnv(
+          launchConfig: CastLaunchConfig(
+            promptForConnection: true,
+            initialCommand: 'btop',
+            initialWorkingDirectory: '/home/dev/project',
+            quitOnExit: true,
+          ),
+          onExit: () => throw StateError('exit channel boom'),
+        );
+        addTearDown(exitThrowEnv.dispose);
+
+        await exitThrowEnv.workspace.start();
+        exitThrowEnv.driver.backends.first.completeExit(0);
+        await exitThrowEnv.driver.hosts.first.onDisposed.timeout(
+          const Duration(seconds: 2),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(exitThrowEnv.workspace.tabs, isEmpty);
+        expect(exitThrowEnv.exitCount, equals(1));
+      }, (error, _) => zoneErrors.add(error));
+      expect(zoneErrors, isEmpty);
+    });
+
+    test('prepareForUpdateSwap overlapping openShell disposes late host and does not re-arm --quit-on-exit', () async {
+      final openShellStarted = Completer<void>();
+      final openShellGate = Completer<void>();
+      final env = _buildEnv(
+        launchConfig: CastLaunchConfig(
+          promptForConnection: true,
+          initialCommand: 'btop',
+          initialWorkingDirectory: '/home/dev/project',
+          quitOnExit: true,
+        ),
+      );
+      addTearDown(env.dispose);
+      env.driver
+        ..openShellStarted = openShellStarted
+        ..openShellGate = openShellGate;
+
+      final startFuture = env.workspace.start();
+      await openShellStarted.future.timeout(const Duration(seconds: 2));
+
+      await env.workspace.prepareForUpdateSwap();
+      openShellGate.complete();
+      await startFuture;
+
+      expect(env.workspace.tabs, isEmpty);
+      expect(env.driver.hosts, hasLength(1));
+      await env.driver.hosts.single.onDisposed.timeout(
+        const Duration(seconds: 2),
+      );
+      env.driver.backends.single.completeExit(0);
+      await Future<void>.delayed(Duration.zero);
+      expect(env.exitCount, equals(0));
+    });
+
     test('--quit-on-exit handles commands that exit immediately before start() returns and skips relay startup', () async {
       final exited = Completer<void>();
       var channelOpens = 0;
@@ -716,6 +867,8 @@ final class _CapturingLocalHostDriver implements LocalHostDriver {
   final List<_FakeLocalPaneHost> hosts = [];
   int? immediateExitCode;
   bool failNextOpenShell;
+  Completer<void>? openShellStarted;
+  Completer<void>? openShellGate;
 
   _CapturingLocalHostDriver({
     this.immediateExitCode,
@@ -730,6 +883,14 @@ final class _CapturingLocalHostDriver implements LocalHostDriver {
     if (failNextOpenShell) {
       failNextOpenShell = false;
       throw StateError('openpty failed');
+    }
+    if (openShellStarted case final started? when !started.isCompleted) {
+      started.complete();
+    }
+    final gate = openShellGate;
+    if (gate != null) {
+      openShellGate = null;
+      await gate.future;
     }
     openedConfigs.add(config);
     final backend = _ControllablePtyBackend();
@@ -804,6 +965,7 @@ final class _FakeLocalPaneHost implements LocalPaneHost {
       StreamController<LocalShareSnapshot>.broadcast();
   final Completer<void> _disposedCompleter = Completer<void>();
   bool _disposed = false;
+  Object? throwOnDispose;
 
   Future<void> get onDisposed => _disposedCompleter.future;
 
@@ -855,6 +1017,11 @@ final class _FakeLocalPaneHost implements LocalPaneHost {
     if (!_disposedCompleter.isCompleted) {
       _disposedCompleter.complete();
     }
+    final err = throwOnDispose;
+    if (err != null) {
+      throwOnDispose = null;
+      throw err;
+    }
   }
 }
 
@@ -863,6 +1030,7 @@ final class _InMemorySettingsStorage implements BatchSettingsStorage {
   int flushCalls = 0;
   Completer<void>? flushStarted;
   Completer<void>? flushGate;
+  Object? throwOnFlush;
 
   Map<String, String> get entries => Map<String, String>.unmodifiable(_entries);
 
@@ -891,6 +1059,11 @@ final class _InMemorySettingsStorage implements BatchSettingsStorage {
     final gate = flushGate;
     if (gate != null) {
       await gate.future;
+    }
+    final err = throwOnFlush;
+    if (err != null) {
+      throwOnFlush = null;
+      throw err;
     }
   }
 }
