@@ -755,6 +755,10 @@ final class BlenderButton extends StatelessWidget {
   /// Tap callback (`null` disables the button).
   final VoidCallback? onPressed;
 
+  /// Optional foreground text and icon color override (dimmed automatically
+  /// when disabled).
+  final Color? foregroundColor;
+
   /// Creates a compact Blender-style button.
   const BlenderButton({
     super.key,
@@ -764,13 +768,23 @@ final class BlenderButton extends StatelessWidget {
     required this.onPressed,
     this.icon,
     this.variant = .secondary,
+    this.foregroundColor,
   });
 
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
-    final (effectiveBg, effectiveFg, effectiveBorder, weight) =
-        _resolveBlenderButtonStyle(variant, palette, enabled: enabled);
+    final (
+      effectiveBg,
+      effectiveFg,
+      effectiveBorder,
+      weight,
+    ) = _resolveBlenderButtonStyle(
+      variant,
+      palette,
+      enabled: enabled,
+      foreground: foregroundColor,
+    );
 
     return Semantics(
       button: true,

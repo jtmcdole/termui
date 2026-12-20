@@ -1234,5 +1234,104 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'BlenderButton foregroundColor overrides enabled/disabled colors and falls back to variant default',
+      (tester) async {
+        final ws = _buildWorkspace();
+        try {
+          final palette = FtermOverlayPalette.fromTerminalTheme(
+            ws.activeTerminalTheme,
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Row(
+                  children: [
+                    BlenderButton(
+                      buttonKey: const ValueKey('test-btn-fg-default'),
+                      label: 'Default Ghost',
+                      icon: Icons.undo,
+                      variant: .ghost,
+                      palette: palette,
+                      onPressed: () {},
+                    ),
+                    BlenderButton(
+                      buttonKey: const ValueKey('test-btn-fg-enabled'),
+                      label: 'Revert',
+                      icon: Icons.undo,
+                      variant: .ghost,
+                      foregroundColor: palette.warning,
+                      palette: palette,
+                      onPressed: () {},
+                    ),
+                    BlenderButton(
+                      buttonKey: const ValueKey('test-btn-fg-disabled'),
+                      label: 'Revert Disabled',
+                      icon: Icons.undo,
+                      variant: .ghost,
+                      foregroundColor: palette.warning,
+                      palette: palette,
+                      onPressed: null,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+
+          final expectedDefault = palette.foreground.withValues(alpha: 0.8);
+          final defaultIcon = tester.widget<Icon>(
+            find.descendant(
+              of: _k('test-btn-fg-default'),
+              matching: find.byType(Icon),
+            ),
+          );
+          final defaultText = tester.widget<Text>(
+            find.descendant(
+              of: _k('test-btn-fg-default'),
+              matching: find.byType(Text),
+            ),
+          );
+          expect(defaultIcon.color, equals(expectedDefault));
+          expect(defaultText.style?.color, equals(expectedDefault));
+
+          final enabledIcon = tester.widget<Icon>(
+            find.descendant(
+              of: _k('test-btn-fg-enabled'),
+              matching: find.byType(Icon),
+            ),
+          );
+          final enabledText = tester.widget<Text>(
+            find.descendant(
+              of: _k('test-btn-fg-enabled'),
+              matching: find.byType(Text),
+            ),
+          );
+          expect(enabledIcon.color, equals(palette.warning));
+          expect(enabledText.style?.color, equals(palette.warning));
+
+          final expectedDisabled = palette.warning.withValues(
+            alpha: palette.warning.a * 0.42,
+          );
+          final disabledIcon = tester.widget<Icon>(
+            find.descendant(
+              of: _k('test-btn-fg-disabled'),
+              matching: find.byType(Icon),
+            ),
+          );
+          final disabledText = tester.widget<Text>(
+            find.descendant(
+              of: _k('test-btn-fg-disabled'),
+              matching: find.byType(Text),
+            ),
+          );
+          expect(disabledIcon.color, equals(expectedDisabled));
+          expect(disabledText.style?.color, equals(expectedDisabled));
+        } finally {
+          await _disposeWs(tester, ws);
+        }
+      },
+    );
   });
 }
