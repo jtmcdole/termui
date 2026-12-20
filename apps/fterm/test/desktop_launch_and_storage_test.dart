@@ -299,7 +299,9 @@ void _defineDesktopLaunchConfigTests() {
         environment: const {
           'PATH': '/usr/bin',
           'FTERM_GPU_PREFERENCE': 'highPerformance',
+          'fterm_gpu_preference': 'low',
           'FTERM_LINUX_DECORATIONS': 'system',
+          'fterm_automation_token': 'ephemeral-secret',
         },
         processStarter:
             (

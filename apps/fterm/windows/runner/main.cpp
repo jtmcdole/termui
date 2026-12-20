@@ -5,11 +5,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <fstream>
-#include <sstream>
 #include <string>
 
 #include "flutter_window.h"
+#include "settings_file_reader.h"
 #include "startup_settings.h"
 #include "utils.h"
 
@@ -77,12 +76,27 @@ flutter::GpuPreference ToFlutterGpuPreference(
   return flutter::GpuPreference::NoPreference;
 }
 
+std::wstring TrimAsciiWide(const std::wstring& value) {
+  size_t start = 0;
+  while (start < value.size() && value[start] <= 0x7F &&
+         std::isspace(static_cast<unsigned char>(value[start]))) {
+    ++start;
+  }
+  size_t end = value.size();
+  while (end > start && value[end - 1] <= 0x7F &&
+         std::isspace(static_cast<unsigned char>(value[end - 1]))) {
+    --end;
+  }
+  return value.substr(start, end - start);
+}
+
 std::wstring ResolveSettingsFilePath() {
-  const std::wstring appdata = ReadEnvWideString(L"APPDATA");
+  const std::wstring appdata = TrimAsciiWide(ReadEnvWideString(L"APPDATA"));
   if (!appdata.empty()) {
     return appdata + L"\\fterm\\settings.json";
   }
-  const std::wstring userprofile = ReadEnvWideString(L"USERPROFILE");
+  const std::wstring userprofile =
+      TrimAsciiWide(ReadEnvWideString(L"USERPROFILE"));
   if (!userprofile.empty()) {
     return userprofile + L"\\AppData\\Roaming\\fterm\\settings.json";
   }
@@ -93,11 +107,9 @@ fterm::StartupSettings LoadStartupSettings() {
   fterm::StartupSettings settings;
   const std::wstring settings_path = ResolveSettingsFilePath();
   if (!settings_path.empty()) {
-    std::ifstream file(settings_path, std::ios::in | std::ios::binary);
-    if (file.is_open()) {
-      std::ostringstream buffer;
-      buffer << file.rdbuf();
-      settings = fterm::ParseStartupSettingsJson(buffer.str());
+    if (const auto contents = fterm::ReadSettingsFileGuarded(settings_path);
+        contents.has_value()) {
+      settings = fterm::ParseStartupSettingsJson(*contents);
     }
   }
   if (const auto env_pref =
