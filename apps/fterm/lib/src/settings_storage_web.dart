@@ -6,7 +6,7 @@ import 'settings_storage.dart';
 /// and tab-scoped relay credentials / Web layout resume to `window.sessionStorage`.
 final SettingsStorage platformSettingsStorage = const _WebSettingsStorage();
 
-final class _WebSettingsStorage implements RemovableSettingsStorage {
+final class _WebSettingsStorage implements SettingsStorage {
   const _WebSettingsStorage();
 
   static bool _isSessionScopedKey(String key) =>
@@ -60,22 +60,5 @@ final class _WebSettingsStorage implements RemovableSettingsStorage {
     } on Object {
       // Ignore SecurityError / QuotaExceededError in restricted browsing modes.
     }
-  }
-
-  @override
-  void removeItem(String key) {
-    if (key == ftermAutomationConfigStorageKey) return;
-    if (_isSessionScopedKey(key)) {
-      if (key == ftermRelayCredentialsStorageKey) {
-        _purgeLocalStorageKey(key);
-      }
-      try {
-        web.window.sessionStorage.removeItem(key);
-      } on Object {
-        // Ignore SecurityError / restricted browsing mode errors.
-      }
-      return;
-    }
-    _purgeLocalStorageKey(key);
   }
 }

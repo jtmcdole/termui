@@ -583,15 +583,32 @@ final class _IoLocalPaneHost
     await sub?.cancel();
   }
 
+  Future<void>? _stoppingShare;
+
   @override
-  Future<void> stopShare() async {
+  Future<void> stopShare() {
+    final inFlight = _stoppingShare;
+    if (inFlight != null) return inFlight;
+    final future = _stopShareInternal();
+    _stoppingShare = future;
+    return future.whenComplete(() {
+      if (identical(_stoppingShare, future)) {
+        _stoppingShare = null;
+      }
+    });
+  }
+
+  Future<void> _stopShareInternal() async {
     await _stopStatusSubscription();
     final service = _shareService;
     _shareService = null;
-    if (service != null) {
-      await service.stop(killPty: false);
+    try {
+      if (service != null) {
+        await service.stop(killPty: false);
+      }
+    } finally {
+      _setShareSnapshot(LocalShareSnapshot.unshared);
     }
-    _setShareSnapshot(LocalShareSnapshot.unshared);
   }
 
   @override

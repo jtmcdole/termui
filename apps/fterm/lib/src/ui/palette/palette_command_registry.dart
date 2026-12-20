@@ -173,7 +173,6 @@ List<PaletteItem> buildPaletteCommands(PaletteContext context) {
       ws,
       caps,
     ),
-    ..._buildRelayDisconnectCommands(ws),
   ]);
 }
 
@@ -284,41 +283,12 @@ List<PaletteItem> _rankItemsByQuery(
 int _compareRankedItems(_RankedPaletteItem a, _RankedPaletteItem b) {
   final byScore = b.score.compareTo(a.score);
   if (byScore != 0) return byScore;
+  if (a.item.isEnabled != b.item.isEnabled) {
+    return a.item.isEnabled ? -1 : 1;
+  }
   final byMru = a.mruRank.compareTo(b.mruRank);
   if (byMru != 0) return byMru;
   return a.order.compareTo(b.order);
-}
-
-List<PaletteItem> _buildRelayDisconnectCommands(FtermWorkspaceController ws) {
-  final canDisconnect = ws.canDisconnectRelay;
-  final hasSaved = ws.hasSavedRelayCredentials;
-  if (!canDisconnect && !hasSaved) return const <PaletteItem>[];
-  final savedUrl = ws.savedRelayServerUrl.trim();
-  final activeUrl = ws.activeRelayUri.toString();
-  return <PaletteItem>[
-    if (canDisconnect)
-      PaletteItem(
-        id: 'relay.disconnect',
-        category: 'Workspace',
-        title: 'Disconnect from Relay',
-        subtitle: activeUrl,
-        keywords: 'relay disconnect stop reconnect offline cancel cast remote',
-        icon: Icons.cloud_off_outlined,
-        onExecute: () => ws.disconnectRelay(),
-      ),
-    if (hasSaved)
-      PaletteItem(
-        id: 'relay.forget',
-        category: 'Workspace',
-        title: canDisconnect
-            ? 'Disconnect & Forget Relay'
-            : 'Forget Saved Relay',
-        subtitle: savedUrl.isNotEmpty ? savedUrl : activeUrl,
-        keywords: 'relay disconnect forget clear reset remove saved credentials url remote cast',
-        icon: Icons.link_off,
-        onExecute: () => ws.disconnectRelay(forgetCredentials: true),
-      ),
-  ];
 }
 
 List<PaletteItem> _buildTabColorCommands(PaletteContext ctx) {

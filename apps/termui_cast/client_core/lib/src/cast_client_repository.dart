@@ -231,12 +231,20 @@ final class CastClientRepository {
     String? tlsCaPath,
     bool replaceTlsCaPath = false,
   }) async {
-    _validateReplaceFlags(
-      iapTokenProvider: iapTokenProvider,
-      replaceIapTokenProvider: replaceIapTokenProvider,
-      tlsCaPath: tlsCaPath,
-      replaceTlsCaPath: replaceTlsCaPath,
-    );
+    if (!replaceIapTokenProvider && iapTokenProvider != null) {
+      throw ArgumentError.value(
+        iapTokenProvider,
+        'iapTokenProvider',
+        'Requires replaceIapTokenProvider: true.',
+      );
+    }
+    if (!replaceTlsCaPath && tlsCaPath != null) {
+      throw ArgumentError.value(
+        tlsCaPath,
+        'tlsCaPath',
+        'Requires replaceTlsCaPath: true.',
+      );
+    }
     if (_disposed) return;
     final swapped = _swapTransport(
       endpoint: endpoint,
@@ -257,58 +265,18 @@ final class CastClientRepository {
   /// clears cached directory summaries, and resets attached ports without
   /// initiating a new connection.
   ///
-  /// When [endpoint] is provided, replaces the standby transport target with
-  /// [endpoint]; otherwise preserves the current [CastEndpoint] on a fresh
-  /// standby transport so a subsequent [connect] call can re-dial cleanly.
-  /// On the default [WsClientTransport.copyWithEndpoint] path (when no custom
-  /// `transportFactory` was provided), [iapTokenProvider] and [tlsCaPath] are
-  /// applied whenever their corresponding replace flags are `true`.
-  Future<void> disconnect({
-    CastEndpoint? endpoint,
-    IapTokenProvider? iapTokenProvider,
-    bool replaceIapTokenProvider = false,
-    String? tlsCaPath,
-    bool replaceTlsCaPath = false,
-  }) async {
-    _validateReplaceFlags(
-      iapTokenProvider: iapTokenProvider,
-      replaceIapTokenProvider: replaceIapTokenProvider,
-      tlsCaPath: tlsCaPath,
-      replaceTlsCaPath: replaceTlsCaPath,
-    );
+  /// Preserves the current [CastEndpoint] on a fresh standby transport so a
+  /// subsequent [connect] call can re-dial cleanly.
+  Future<void> disconnect() async {
     if (_disposed) return;
-    final targetEndpoint =
-        endpoint ?? (serverUri: _transport.serverUri, token: _transport.token);
     final swapped = _swapTransport(
-      endpoint: targetEndpoint,
-      iapTokenProvider: iapTokenProvider,
-      replaceIapTokenProvider: replaceIapTokenProvider,
-      tlsCaPath: tlsCaPath,
-      replaceTlsCaPath: replaceTlsCaPath,
+      endpoint: (serverUri: _transport.serverUri, token: _transport.token),
+      iapTokenProvider: null,
+      replaceIapTokenProvider: false,
+      tlsCaPath: null,
+      replaceTlsCaPath: false,
     );
     await swapped.previous.close();
-  }
-
-  static void _validateReplaceFlags({
-    required IapTokenProvider? iapTokenProvider,
-    required bool replaceIapTokenProvider,
-    required String? tlsCaPath,
-    required bool replaceTlsCaPath,
-  }) {
-    if (!replaceIapTokenProvider && iapTokenProvider != null) {
-      throw ArgumentError.value(
-        iapTokenProvider,
-        'iapTokenProvider',
-        'Requires replaceIapTokenProvider: true.',
-      );
-    }
-    if (!replaceTlsCaPath && tlsCaPath != null) {
-      throw ArgumentError.value(
-        tlsCaPath,
-        'tlsCaPath',
-        'Requires replaceTlsCaPath: true.',
-      );
-    }
   }
 
   ({WsClientTransport previous, WsClientTransport next, int epoch})

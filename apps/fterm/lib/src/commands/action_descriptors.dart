@@ -303,6 +303,22 @@ final List<FtermActionDescriptor> systemAndOverlayActionDescriptors =
         execute: (ws) => ws.setOverlay(.connect),
       ),
       FtermActionDescriptor(
+        id: 'relay.toggle_disabled',
+        category: 'Workspace',
+        title: 'Disable Relay',
+        dynamicTitleBuilder: (ws) =>
+            ws.canEnableRelay ? 'Enable Relay' : 'Disable Relay',
+        subtitleBuilder: _relayToggleSubtitle,
+        activeBadgeBuilder: (ws) =>
+            ws.relayState == .disabled ? 'Disabled' : null,
+        isEnabledBuilder: (ws) => ws.canDisableRelay || ws.canEnableRelay,
+        keywords: 'relay disable enable disconnect reconnect stop offline cancel cast remote',
+        icon: Icons.cloud_off_outlined,
+        dynamicIconBuilder: (ws) =>
+            ws.canEnableRelay ? Icons.cloud_outlined : Icons.cloud_off_outlined,
+        execute: (ws) => ws.toggleRelayEnabled(),
+      ),
+      FtermActionDescriptor(
         id: 'overlay.stats',
         category: 'System',
         title: 'Session Stats',
@@ -377,6 +393,17 @@ String? _relayShareBadge(FtermPaneController? pane) {
     LocalShareState.connecting => 'Connecting',
     LocalShareState.unshared || LocalShareState.error => null,
   };
+}
+
+String _relayToggleSubtitle(FtermWorkspaceController ws) {
+  if (ws.relayState == .unconfigured) {
+    return 'No relay configured';
+  }
+  final savedUrl = ws.savedRelayServerUrl.trim();
+  if (ws.relayState == .disabled && savedUrl.isNotEmpty) {
+    return savedUrl;
+  }
+  return ws.activeRelayUri.toString();
 }
 
 String _dockLabel(DockPosition pos) => switch (pos) {

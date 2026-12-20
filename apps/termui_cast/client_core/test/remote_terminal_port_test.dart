@@ -2327,7 +2327,7 @@ void main() {
         check(repo.totalTxBytes).equals(txBefore);
         check(repo.requestSpawnSession(sessionId)).isFalse;
         check(repo.willAutoReconnect).isTrue;
-        check(port.slot.state).equals(ClientSessionSyncState.unsubscribed);
+        check(port.slot.state).equals(.unsubscribed);
 
         // Re-connecting to a fresh server re-authenticates and resubscribes the open port.
         await server.close();
@@ -2345,13 +2345,14 @@ void main() {
     );
 
     test(
-      'scrubs endpoint, IAP provider, and TLS CA when replaced, validates preconditions without mutating state, and is no-op after dispose',
+      'preserves endpoint, IAP provider, and TLS CA on standby transport and is a no-op after dispose',
       () async {
         final server = _FakeServerTransportHarness();
         Future<String> iapProvider() async => 'iap-jwt';
+        final relayUri = Uri.parse('wss://relay.example.com/v1/client');
         final repo = CastClientRepository(
           transport: WsClientTransport(
-            serverUri: Uri.parse('wss://relay.example.com/v1/client'),
+            serverUri: relayUri,
             token: 'saved-secret',
             iapTokenProvider: iapProvider,
             tlsCaPath: '/certs/ca.pem',
@@ -2366,38 +2367,13 @@ void main() {
         await repo.connect();
         check(repo.transport.isConnected).isTrue;
 
-        // Invalid flags must throw before mutating the active connection.
-        await check(
-          repo.disconnect(iapTokenProvider: iapProvider),
-        ).throws<ArgumentError>();
-        await check(
-          repo.disconnect(tlsCaPath: '/certs/other.pem'),
-        ).throws<ArgumentError>();
-        await check(
-          repo.disconnect(
-            endpoint: (
-              serverUri: Uri.parse('http://invalid.example.com'),
-              token: '',
-            ),
-          ),
-        ).throws<FormatException>();
-        check(repo.transport.isConnected).isTrue;
-        check(repo.token).equals('saved-secret');
-
-        // Explicit disconnect + credential scrub resets standby transport cleanly.
-        await repo.disconnect(
-          endpoint: (serverUri: WsClientTransport.defaultServerUri, token: ''),
-          iapTokenProvider: null,
-          replaceIapTokenProvider: true,
-          tlsCaPath: null,
-          replaceTlsCaPath: true,
-        );
+        await repo.disconnect();
 
         check(repo.transport.isConnected).isFalse;
-        check(repo.serverUri).equals(WsClientTransport.defaultServerUri);
-        check(repo.token).isEmpty;
-        check(repo.transport.iapTokenProvider).isNull;
-        check(repo.transport.tlsCaPath).isNull;
+        check(repo.serverUri).equals(relayUri);
+        check(repo.token).equals('saved-secret');
+        check(repo.transport.iapTokenProvider).equals(iapProvider);
+        check(repo.transport.tlsCaPath).equals('/certs/ca.pem');
 
         // Post-dispose disconnect is a safe no-op.
         await repo.dispose();
@@ -2406,13 +2382,56 @@ void main() {
     );
 
     test(
+      'uses custom transportFactory to construct standby transport on disconnect',
+      () async {
+        final server = _FakeServerTransportHarness();
+        final factoryEndpoints = <CastEndpoint>[];
+        final createdTransports = <WsClientTransport>[];
+        final relayUri = Uri.parse('ws://127.0.0.1:8420/v1/client');
+        final repo = CastClientRepository(
+          transport: WsClientTransport(
+            serverUri: relayUri,
+            token: 'factory-tok',
+            channelFactory: server.openChannel,
+          ),
+          transportFactory: (endpoint) {
+            factoryEndpoints.add(endpoint);
+            final transport = WsClientTransport(
+              serverUri: endpoint.serverUri,
+              token: endpoint.token,
+              channelFactory: server.openChannel,
+            );
+            createdTransports.add(transport);
+            return transport;
+          },
+        );
+        addTearDown(() async {
+          await repo.dispose();
+          await server.close();
+        });
+
+        await repo.connect();
+        check(repo.transport.isConnected).isTrue;
+
+        await repo.disconnect();
+
+        check(factoryEndpoints).length.equals(1);
+        check(factoryEndpoints.single.serverUri).equals(relayUri);
+        check(factoryEndpoints.single.token).equals('factory-tok');
+        check(identical(repo.transport, createdTransports.single)).isTrue;
+        check(repo.transport.isConnected).isFalse;
+      },
+    );
+
+    test(
       'commits standby transport before notifying port listeners so re-entrant dispose closes next transport without leaking',
       () async {
         const sessionId = SessionId('swap-order-s1');
         final server = _FakeServerTransportHarness();
+        final relayUri = Uri.parse('ws://127.0.0.1:8420/v1/client');
         final repo = CastClientRepository(
           transport: WsClientTransport(
-            serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
+            serverUri: relayUri,
             token: 'initial-tok',
             channelFactory: server.openChannel,
           ),
@@ -2435,7 +2454,6 @@ void main() {
         var observedConnected = true;
         Uri? observedUri;
         Future<void>? disposeFuture;
-        final nextUri = Uri.parse('ws://127.0.0.1:9002/v1/client');
         port.addListener(() {
           if (observedTransport != null) return;
           observedTransport = repo.transport;
@@ -2444,13 +2462,13 @@ void main() {
           disposeFuture = repo.dispose();
         });
 
-        await repo.disconnect(endpoint: (serverUri: nextUri, token: ''));
+        await repo.disconnect();
         await disposeFuture;
 
         check(observedTransport).isNotNull();
         check(identical(observedTransport, originalTransport)).isFalse;
         check(observedConnected).isFalse;
-        check(observedUri).equals(nextUri);
+        check(observedUri).equals(relayUri);
         // Re-entrant dispose() must have closed the swapped standby transport.
         await observedTransport!.messages.drain<void>().timeout(
           const Duration(seconds: 2),

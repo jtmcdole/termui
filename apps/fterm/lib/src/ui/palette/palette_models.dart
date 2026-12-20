@@ -127,6 +127,15 @@ final class PaletteItem {
   /// Optional inline slider specification rendered directly in this row.
   final PaletteSliderSpec? slider;
 
+  /// Whether this item can currently be executed or adjusted.
+  ///
+  /// Disabled items stay visible and searchable in the palette for
+  /// discoverability, render muted, and ignore clicks or `Enter`.
+  final bool enabled;
+
+  /// Whether this item is actionable (`enabled` and has an action or slider).
+  bool get isEnabled => enabled && (onExecute != null || slider != null);
+
   /// Creates an immutable [PaletteItem].
   const PaletteItem({
     required this.id,
@@ -142,6 +151,7 @@ final class PaletteItem {
     this.onExecute,
     this.onPreview,
     this.slider,
+    this.enabled = true,
   });
 
   /// Returns a copy with updated match indices or section grouping.
@@ -163,5 +173,6 @@ final class PaletteItem {
     onExecute: onExecute,
     onPreview: onPreview,
     slider: slider,
+    enabled: enabled,
   );
 }

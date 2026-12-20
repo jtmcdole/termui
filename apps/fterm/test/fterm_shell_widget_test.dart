@@ -3160,13 +3160,11 @@ void main() {
     );
 
     testWidgets(
-      'Connect and Session Picker overlays disconnect active/reconnecting relays and forget saved credentials',
+      'Connect overlay shows Disabling... while draining, keeps saved settings on Disable Relay, and surfaces teardown errors inline',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(960, 640));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        // 1. Failing saved relay: Disconnect stops retries while keeping Forget Saved,
-        //    and Forget Saved clears stored credentials and resets form fields.
         final storage = _MemSettings();
         saveStoredRelayCredentials(
           storage,
@@ -3176,53 +3174,81 @@ void main() {
             casterToken: 'caster-secret',
           ),
         );
-        final failingHarness = AppThreeWayWsHarness();
-        final failingDriver = _WidgetFakeLocalHostDriver(
-          harness: failingHarness,
-        );
-        FtermWorkspaceController? failingWs;
+        final harness = AppThreeWayWsHarness();
+        final driver = _WidgetFakeLocalHostDriver(harness: harness);
+        FtermWorkspaceController? workspace;
+        addTearDown(() async {
+          if (workspace != null) {
+            await tester.runAsync(() => workspace!.dispose());
+          }
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.runAsync(harness.dispose);
+        });
+
         await tester.pumpWidget(
           FtermApp(
             config: CastLaunchConfig(promptForConnection: true),
             channelFactory: () =>
                 Future.error(const SocketException('Connection refused')),
-            localHostDriver: failingDriver,
+            localHostDriver: driver,
             audioControllerFactory: () =>
                 FtermAudioController(engineFactory: _WidgetFakeAudioEngine.new),
             settingsStorage: storage,
             resizeDebounce: Duration.zero,
-            onWorkspaceCreated: (ws) => failingWs = ws,
+            onWorkspaceCreated: (ws) => workspace = ws,
           ),
         );
         await settleCastApp(tester, cycles: 3);
 
         expect(
-          failingWs!.connectionState,
+          workspace!.connectionState,
           equals(ClientConnectionState.reconnecting),
         );
-        expect(failingWs!.hasSavedRelayCredentials, isTrue);
+        expect(workspace!.relayState, equals(FtermRelayState.active));
 
-        // Open Connect overlay via chrome cloud button.
+        // Share local pane and gate stopShare() so we verify the in-flight Disabling... state.
+        await tester.runAsync(
+          () => workspace!.togglePaneShare(
+            serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+            casterToken: 'caster-secret',
+          ),
+        );
+        await tester.pump();
+        // First attempt: stopShare throws -> Connect overlay stays open with inline error.
+        driver.hosts.single.stopShareError = StateError('stop boom');
         await tester.tap(find.byKey(const ValueKey('fterm-connect-button')));
         await tester.pump();
-        expect(
-          find.byKey(const ValueKey('connect-disconnect-button')),
-          findsOneWidget,
-        );
-        expect(find.text('Disconnect'), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('connect-forget-button')),
-          findsOneWidget,
-        );
-        expect(find.text('Disconnect & Forget'), findsOneWidget);
+        final disableBtn = find.byKey(const ValueKey('connect-disable-button'));
+        expect(disableBtn, findsOneWidget);
+        expect(find.text('Disable Relay'), findsOneWidget);
 
-        // Tap Disconnect: overlay closes, state returns to unconnected, saved creds kept.
-        final disconnectBtn = find.byKey(
-          const ValueKey('connect-disconnect-button'),
-        );
-        await tester.ensureVisible(disconnectBtn);
+        await tester.ensureVisible(disableBtn);
         await tester.pump();
-        await tester.tap(disconnectBtn);
+        await tester.tap(disableBtn);
+        await settleCastApp(tester, cycles: 2);
+
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-connect')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('stop boom'), findsOneWidget);
+
+        // Second attempt: gate stopShare() so we verify the in-flight Disabling... state.
+        final stopGate = Completer<void>();
+        driver.hosts.single.stopShareGate = stopGate;
+        await tester.ensureVisible(disableBtn);
+        await tester.pump();
+        await tester.tap(disableBtn);
+        await tester.pump();
+
+        // Connect overlay stays open while stopShare() drains and shows Disabling...
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-connect')),
+          findsOneWidget,
+        );
+        expect(find.text('Disabling...'), findsOneWidget);
+
+        stopGate.complete();
         await settleCastApp(tester, cycles: 2);
 
         expect(
@@ -3230,175 +3256,172 @@ void main() {
           findsNothing,
         );
         expect(
-          failingWs!.connectionState,
+          workspace!.connectionState,
           equals(ClientConnectionState.unconnected),
         );
-        expect(failingWs!.lastConnectError, isNull);
-        expect(failingWs!.hasSavedRelayCredentials, isTrue);
+        expect(workspace!.relayState, equals(FtermRelayState.disabled));
+        expect(workspace!.lastConnectError, isNull);
+        expect(loadStoredRelayCredentials(storage).disabled, isTrue);
+        expect(
+          loadStoredRelayCredentials(storage).serverUrl,
+          equals('ws://127.0.0.1:8420/v1/client'),
+        );
 
-        // Re-open Connect overlay: Disconnect hidden, Forget Saved shown.
+        // Re-opening Connect shows disabled note and pre-populated saved URL without Disable Relay.
         await tester.tap(find.byKey(const ValueKey('fterm-connect-button')));
         await tester.pump();
         expect(
-          find.byKey(const ValueKey('connect-disconnect-button')),
+          find.byKey(const ValueKey('connect-disable-button')),
           findsNothing,
         );
         expect(
-          find.byKey(const ValueKey('connect-forget-button')),
+          find.byKey(const ValueKey('connect-relay-disabled-note')),
           findsOneWidget,
-        );
-        expect(find.text('Forget Saved'), findsOneWidget);
-
-        final forgetBtn = find.byKey(const ValueKey('connect-forget-button'));
-        await tester.ensureVisible(forgetBtn);
-        await tester.pump();
-        await tester.tap(forgetBtn);
-        await settleCastApp(tester, cycles: 2);
-
-        expect(
-          find.byKey(const ValueKey('fterm-overlay-connect')),
-          findsNothing,
-        );
-        expect(failingWs!.hasSavedRelayCredentials, isFalse);
-        expect(
-          loadStoredRelayCredentials(storage),
-          equals(RelayCredentials.empty),
-        );
-        expect(
-          failingWs!.activeRelayUri,
-          equals(CastLaunchConfig.defaultServerUri),
-        );
-
-        // Re-opening Connect now shows fresh defaults with neither Disconnect nor Forget.
-        await tester.tap(find.byKey(const ValueKey('fterm-connect-button')));
-        await tester.pump();
-        expect(
-          find.byKey(const ValueKey('connect-disconnect-button')),
-          findsNothing,
-        );
-        expect(
-          find.byKey(const ValueKey('connect-forget-button')),
-          findsNothing,
         );
         final urlField = tester.widget<TextField>(
           find.byKey(const ValueKey('connect-url-field')),
         );
         expect(
           urlField.controller!.text,
-          equals(CastLaunchConfig.defaultServerUri.toString()),
+          equals('ws://127.0.0.1:8420/v1/client'),
         );
+      },
+    );
 
-        await tester.runAsync(() => failingWs!.dispose());
+    testWidgets('Session Picker toggles Disable Relay and Enable Relay live', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(960, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final harness = AppThreeWayWsHarness();
+      await tester.runAsync(
+        () => harness.startCaster(id: 'live-s1', title: 'prod-box'),
+      );
+      final storage = _MemSettings();
+      saveStoredRelayCredentials(
+        storage,
+        RelayCredentials(
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          clientToken: harness.token,
+        ),
+      );
+      final driver = _WidgetFakeLocalHostDriver(harness: harness);
+      FtermWorkspaceController? workspace;
+      addTearDown(() async {
+        if (workspace != null) {
+          await tester.runAsync(() => workspace!.dispose());
+        }
         await tester.pumpWidget(const SizedBox.shrink());
-        await tester.runAsync(failingHarness.dispose);
+        await tester.runAsync(harness.dispose);
+      });
 
-        // 2. Live authenticated relay: Session Picker Disconnect button updates
-        //    status in place, and Connect overlay Disconnect & Forget works live.
-        final liveHarness = AppThreeWayWsHarness();
-        await tester.runAsync(
-          () => liveHarness.startCaster(id: 'live-s1', title: 'prod-box'),
-        );
-        final liveStorage = _MemSettings();
-        saveStoredRelayCredentials(
-          liveStorage,
-          RelayCredentials(
-            serverUrl: 'ws://127.0.0.1:8420/v1/client',
-            clientToken: liveHarness.token,
-          ),
-        );
-        final liveDriver = _WidgetFakeLocalHostDriver(harness: liveHarness);
-        FtermWorkspaceController? liveWs;
+      await tester.pumpWidget(
+        FtermApp(
+          config: CastLaunchConfig(promptForConnection: true),
+          channelFactory: harness.openClientChannel,
+          localHostDriver: driver,
+          audioControllerFactory: () =>
+              FtermAudioController(engineFactory: _WidgetFakeAudioEngine.new),
+          settingsStorage: storage,
+          resizeDebounce: Duration.zero,
+          onWorkspaceCreated: (ws) => workspace = ws,
+        ),
+      );
+      await settleCastApp(tester, cycles: 5);
+      expect(
+        workspace!.connectionState,
+        equals(ClientConnectionState.authenticated),
+      );
+
+      // Open Session Picker and tap Disable Relay.
+      await tester.tap(find.byKey(const ValueKey('fterm-sessions-button')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('picker-disable-relay')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('picker-disable-relay')));
+      await settleCastApp(tester, cycles: 2);
+
+      expect(
+        find.byKey(const ValueKey('fterm-overlay-sessionPicker')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('picker-disable-relay')), findsNothing);
+      expect(find.byKey(const ValueKey('picker-enable-relay')), findsOneWidget);
+      expect(workspace!.relayState, equals(FtermRelayState.disabled));
+      expect(
+        find.text(
+          'Relay is disabled — click Enable Relay or open Relay Settings.',
+        ),
+        findsOneWidget,
+      );
+
+      // Tap Enable Relay directly from Session Picker to reconnect.
+      await tester.tap(find.byKey(const ValueKey('picker-enable-relay')));
+      await settleCastApp(tester, cycles: 5);
+
+      expect(
+        workspace!.connectionState,
+        equals(ClientConnectionState.authenticated),
+      );
+      expect(workspace!.relayState, equals(FtermRelayState.active));
+      expect(
+        find.byKey(const ValueKey('picker-disable-relay')),
+        findsOneWidget,
+      );
+      expect(loadStoredRelayCredentials(storage).disabled, isFalse);
+    });
+
+    testWidgets(
+      'Command Palette renders unconfigured Disable Relay as disabled and ignores clicks',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final harness = AppThreeWayWsHarness();
+        final driver = _WidgetFakeLocalHostDriver(harness: harness);
+        FtermWorkspaceController? workspace;
+        addTearDown(() async {
+          if (workspace != null) {
+            await tester.runAsync(() => workspace!.dispose());
+          }
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.runAsync(harness.dispose);
+        });
+
         await tester.pumpWidget(
           FtermApp(
             config: CastLaunchConfig(promptForConnection: true),
-            channelFactory: liveHarness.openClientChannel,
-            localHostDriver: liveDriver,
+            channelFactory: harness.openClientChannel,
+            localHostDriver: driver,
             audioControllerFactory: () =>
                 FtermAudioController(engineFactory: _WidgetFakeAudioEngine.new),
-            settingsStorage: liveStorage,
+            settingsStorage: _MemSettings(),
             resizeDebounce: Duration.zero,
-            onWorkspaceCreated: (ws) => liveWs = ws,
+            onWorkspaceCreated: (ws) => workspace = ws,
           ),
         );
-        await settleCastApp(tester, cycles: 5);
-        expect(
-          liveWs!.connectionState,
-          equals(ClientConnectionState.authenticated),
-        );
-
-        // Open Session Picker and tap Disconnect.
-        await tester.tap(find.byKey(const ValueKey('fterm-sessions-button')));
-        await tester.pump();
-        expect(
-          find.byKey(const ValueKey('picker-disconnect-relay')),
-          findsOneWidget,
-        );
-        await tester.tap(find.byKey(const ValueKey('picker-disconnect-relay')));
         await settleCastApp(tester, cycles: 2);
 
-        expect(
-          find.byKey(const ValueKey('fterm-overlay-sessionPicker')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('picker-disconnect-relay')),
-          findsNothing,
-        );
-        expect(
-          liveWs!.connectionState,
-          equals(ClientConnectionState.unconnected),
-        );
-        expect(
-          find.text(
-            'Not connected to a relay — open Relay Settings to connect.',
-          ),
-          findsOneWidget,
-        );
-
-        // Reconnect from Relay Settings, then tap live Disconnect & Forget in Connect overlay.
-        await tester.tap(find.byKey(const ValueKey('picker-connect-relay')));
+        workspace!.openCommandPalette(initialInput: '>disable relay');
         await tester.pump();
-        final reconnectBtn = find.byKey(
-          const ValueKey('connect-submit-button'),
-        );
-        await tester.ensureVisible(reconnectBtn);
-        await tester.pump();
-        await tester.tap(reconnectBtn);
-        await settleCastApp(tester, cycles: 5);
-        expect(
-          liveWs!.connectionState,
-          equals(ClientConnectionState.authenticated),
-        );
 
-        await tester.tap(find.byKey(const ValueKey('fterm-connect-button')));
-        await tester.pump();
-        final liveForgetBtn = find.byKey(
-          const ValueKey('connect-forget-button'),
+        final tileFinder = find.byKey(
+          const ValueKey('palette-item-relay.toggle_disabled'),
         );
-        expect(liveForgetBtn, findsOneWidget);
-        expect(find.text('Disconnect & Forget'), findsOneWidget);
-        await tester.ensureVisible(liveForgetBtn);
-        await tester.pump();
-        await tester.tap(liveForgetBtn);
-        await settleCastApp(tester, cycles: 2);
+        expect(tileFinder, findsOneWidget);
+        expect(find.text('No relay configured'), findsOneWidget);
+        final inkWell = tester.widget<InkWell>(tileFinder);
+        expect(inkWell.onTap, isNull);
 
-        expect(
-          find.byKey(const ValueKey('fterm-overlay-connect')),
-          findsNothing,
-        );
-        expect(
-          liveWs!.connectionState,
-          equals(ClientConnectionState.unconnected),
-        );
-        expect(liveWs!.hasSavedRelayCredentials, isFalse);
-        expect(
-          loadStoredRelayCredentials(liveStorage),
-          equals(RelayCredentials.empty),
-        );
-
-        await tester.runAsync(() => liveWs!.dispose());
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.runAsync(liveHarness.dispose);
+        // Pressing Enter or tapping the disabled row must keep the palette open
+        // and avoid recording it in MRU.
+        await tester.tap(tileFinder);
+        await tester.pump();
+        expect(workspace!.activeOverlay, equals(FtermOverlay.commandPalette));
+        expect(workspace!.recentCommandIds, isEmpty);
       },
     );
   });
@@ -3535,6 +3558,8 @@ final class _WidgetFakeLocalPaneHost implements LocalPaneHost {
   final StreamController<LocalShareSnapshot> _shareUpdates =
       StreamController<LocalShareSnapshot>.broadcast();
   LocalShareSnapshot _snapshot = LocalShareSnapshot.unshared;
+  Completer<void>? stopShareGate;
+  Object? stopShareError;
 
   _WidgetFakeLocalPaneHost({required this.id, required this.harness});
 
@@ -3571,6 +3596,16 @@ final class _WidgetFakeLocalPaneHost implements LocalPaneHost {
 
   @override
   Future<void> stopShare() async {
+    final gate = stopShareGate;
+    if (gate != null) {
+      stopShareGate = null;
+      await gate.future;
+    }
+    final err = stopShareError;
+    if (err != null) {
+      stopShareError = null;
+      throw err;
+    }
     emitShareSnapshot(LocalShareSnapshot.unshared);
   }
 

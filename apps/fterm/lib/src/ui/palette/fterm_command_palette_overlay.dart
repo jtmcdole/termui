@@ -600,6 +600,7 @@ final class _FtermCommandPaletteOverlayState
   }
 
   void _executeItem(PaletteItem item) {
+    if (!item.isEnabled) return;
     final action = item.onExecute;
     if (action == null && item.slider == null) return;
     final isCommandRecordable =
@@ -970,12 +971,18 @@ final class _PaletteResultTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = palette;
-    final bg = selected ? p.accent.withValues(alpha: 0.16) : Colors.transparent;
+    final enabled = item.isEnabled;
+    final bg = selected
+        ? p.accent.withValues(alpha: enabled ? 0.16 : 0.07)
+        : Colors.transparent;
+    final iconColor = enabled
+        ? (selected ? p.accent : p.muted)
+        : p.muted.withValues(alpha: 0.45);
     final slider = item.slider;
     return InkWell(
       key: ValueKey('palette-item-${item.id}'),
       canRequestFocus: false,
-      onTap: onTap,
+      onTap: enabled ? onTap : null,
       child: Container(
         color: bg,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -986,7 +993,7 @@ final class _PaletteResultTile extends StatelessWidget {
             Row(
               children: <Widget>[
                 if (item.icon case final icon?) ...<Widget>[
-                  Icon(icon, size: 14, color: selected ? p.accent : p.muted),
+                  Icon(icon, size: 14, color: iconColor),
                   const SizedBox(width: 8),
                 ],
                 Expanded(
@@ -999,6 +1006,7 @@ final class _PaletteResultTile extends StatelessWidget {
                         title: item.title,
                         matchedIndices: item.matchedTitleIndices,
                         palette: p,
+                        enabled: enabled,
                       ),
                       if (slider == null &&
                           item.subtitle != null &&
@@ -1009,7 +1017,12 @@ final class _PaletteResultTile extends StatelessWidget {
                             item.subtitle!,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: p.muted, fontSize: 10.5),
+                            style: TextStyle(
+                              color: enabled
+                                  ? p.muted
+                                  : p.muted.withValues(alpha: 0.55),
+                              fontSize: 10.5,
+                            ),
                           ),
                         ),
                     ],
@@ -1184,30 +1197,41 @@ final class _HighlightedTitleText extends StatelessWidget {
   final String title;
   final List<int> matchedIndices;
   final FtermOverlayPalette palette;
+  final bool enabled;
 
   const _HighlightedTitleText({
     required this.category,
     required this.title,
     required this.matchedIndices,
     required this.palette,
+    this.enabled = true,
   });
 
   @override
   Widget build(BuildContext context) {
+    final textColor = enabled
+        ? palette.foreground
+        : palette.muted.withValues(alpha: 0.55);
+    final categoryColor = enabled
+        ? palette.muted
+        : palette.muted.withValues(alpha: 0.45);
+    final matchColor = enabled
+        ? palette.accent
+        : palette.muted.withValues(alpha: 0.7);
     final baseStyle = TextStyle(
-      color: palette.foreground,
+      color: textColor,
       fontFamily: castPrimaryFontFamily,
       fontSize: 12,
     );
     final matchStyle = baseStyle.copyWith(
-      color: palette.accent,
+      color: matchColor,
       fontWeight: FontWeight.w700,
     );
     final spans = <TextSpan>[
       if (category case final cat? when cat.isNotEmpty)
         TextSpan(
           text: '$cat: ',
-          style: baseStyle.copyWith(color: palette.muted),
+          style: baseStyle.copyWith(color: categoryColor),
         ),
       ..._buildTitleSpans(title, matchedIndices, baseStyle, matchStyle),
     ];

@@ -1611,20 +1611,27 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(queryMatches.first.id, equals('workspace.new_remote_shell'));
     });
 
-    test('surfaces relay.disconnect and relay.forget dynamically based on connection and saved credentials', () async {
+    test('surfaces relay.toggle_disabled as disabled when unconfigured and toggles Disable/Enable Relay across states', () async {
       final storage = _MemStorage();
       final ws = _createWorkspace(storage: storage);
       addTearDown(ws.dispose);
       final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
 
-      // Fresh unconnected workspace with no saved credentials hides both items.
-      final initialIds = {
-        for (final item in buildPaletteCommands(ctx)) item.id,
-      };
-      expect(initialIds, isNot(contains('relay.disconnect')));
-      expect(initialIds, isNot(contains('relay.forget')));
+      // Fresh unconfigured workspace still surfaces Disable Relay as disabled for discoverability.
+      final unconfiguredItem = _byId(
+        buildPaletteCommands(ctx),
+        'relay.toggle_disabled',
+      );
+      expect(unconfiguredItem.title, equals('Disable Relay'));
+      expect(unconfiguredItem.subtitle, equals('No relay configured'));
+      expect(unconfiguredItem.isEnabled, isFalse);
+      expect(unconfiguredItem.onExecute, isNull);
+      expect(
+        queryPaletteCommands(ctx, 'disconnect').map((i) => i.id),
+        contains('relay.toggle_disabled'),
+      );
 
-      // Hydrate saved credentials + active reconnecting state.
+      // Active relay (saved credentials + reconnecting): enabled as Disable Relay.
       saveStoredRelayCredentials(
         storage,
         const RelayCredentials(
@@ -1641,42 +1648,63 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         platform: .linux,
       );
 
-      final activeCmds = buildPaletteCommands(connectedCtx);
-      final disconnectItem = _byId(activeCmds, 'relay.disconnect');
-      final forgetItem = _byId(activeCmds, 'relay.forget');
-      expect(disconnectItem.title, equals('Disconnect from Relay'));
-      expect(disconnectItem.subtitle, equals('ws://127.0.0.1:8420/v1/client'));
-      expect(forgetItem.title, equals('Disconnect & Forget Relay'));
-      expect(forgetItem.subtitle, equals('ws://127.0.0.1:8420/v1/client'));
+      final disableItem = _byId(
+        buildPaletteCommands(connectedCtx),
+        'relay.toggle_disabled',
+      );
+      expect(disableItem.title, equals('Disable Relay'));
+      expect(disableItem.subtitle, equals('ws://127.0.0.1:8420/v1/client'));
+      expect(disableItem.activeBadge, isNull);
+      expect(disableItem.isEnabled, isTrue);
 
-      // Executing relay.disconnect stops reconnecting while keeping Forget Saved Relay.
-      await disconnectItem.onExecute!();
+      // Executing Disable Relay stops reconnecting, preserves credentials with disabled: true,
+      // and flips the palette item to Enable Relay with a Disabled badge.
+      await disableItem.onExecute!();
       expect(
         connectedWs.connectionState,
         equals(ClientConnectionState.unconnected),
       );
-      expect(connectedWs.hasSavedRelayCredentials, isTrue);
+      expect(connectedWs.relayState, equals(FtermRelayState.disabled));
+      expect(connectedWs.hasSavedRelayConfiguration, isTrue);
+      expect(loadStoredRelayCredentials(storage).disabled, isTrue);
 
-      final afterDisconnectCmds = buildPaletteCommands(connectedCtx);
-      expect(
-        afterDisconnectCmds.map((i) => i.id),
-        isNot(contains('relay.disconnect')),
+      final enableItem = _byId(
+        buildPaletteCommands(connectedCtx),
+        'relay.toggle_disabled',
       );
-      final forgetSavedItem = _byId(afterDisconnectCmds, 'relay.forget');
-      expect(forgetSavedItem.title, equals('Forget Saved Relay'));
+      expect(enableItem.title, equals('Enable Relay'));
+      expect(enableItem.activeBadge, equals('Disabled'));
+      expect(enableItem.subtitle, equals('ws://127.0.0.1:8420/v1/client'));
+      expect(enableItem.isEnabled, isTrue);
 
-      // Executing relay.forget clears stored credentials and hides the command.
-      await forgetSavedItem.onExecute!();
-      expect(connectedWs.hasSavedRelayCredentials, isFalse);
-      expect(
-        loadStoredRelayCredentials(storage),
-        equals(RelayCredentials.empty),
+      // Executing Enable Relay clears disabled: true and resumes connection.
+      await enableItem.onExecute!();
+      expect(connectedWs.isRelayDisabled, isFalse);
+      expect(loadStoredRelayCredentials(storage).disabled, isFalse);
+    });
+
+    test('enables relay.toggle_disabled when unconnected with an active local pane share', () async {
+      final ws = _createWorkspace();
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+      final shared = await ws.togglePaneShare(
+        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
+        casterToken: 'caster-tok',
       );
-      final afterForgetIds = {
-        for (final item in buildPaletteCommands(connectedCtx)) item.id,
-      };
-      expect(afterForgetIds, isNot(contains('relay.disconnect')));
-      expect(afterForgetIds, isNot(contains('relay.forget')));
+      expect(shared, isTrue);
+      expect(ws.connectionState, equals(ClientConnectionState.unconnected));
+      expect(ws.hasActiveLocalShares, isTrue);
+      expect(ws.relayState, equals(FtermRelayState.active));
+
+      final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
+      final item = _byId(buildPaletteCommands(ctx), 'relay.toggle_disabled');
+      expect(item.title, equals('Disable Relay'));
+      expect(item.isEnabled, isTrue);
+      expect(item.subtitle, equals(ws.activeRelayUri.toString()));
+
+      await item.onExecute!();
+      expect(ws.hasActiveLocalShares, isFalse);
+      expect(ws.relayState, equals(FtermRelayState.disabled));
     });
   });
 }

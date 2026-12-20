@@ -2638,11 +2638,18 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         Color(theme.resolveAnsi256(1).argb),
         'Relay authentication failed — configure (Ctrl+\\ c)',
       ),
-      ClientConnectionState.unconnected => (
-        Icons.cloud_outlined,
-        fg.withValues(alpha: 0.72),
-        'Relay connection settings (Ctrl+\\ c)',
-      ),
+      ClientConnectionState.unconnected =>
+        widget.workspace.isRelayDisabled
+            ? (
+                Icons.cloud_off_outlined,
+                fg.withValues(alpha: 0.45),
+                'Relay disabled — configure (Ctrl+\\ c)',
+              )
+            : (
+                Icons.cloud_outlined,
+                fg.withValues(alpha: 0.72),
+                'Relay connection settings (Ctrl+\\ c)',
+              ),
     };
     return _chromeIconButton(
       key: const ValueKey('fterm-connect-button'),

@@ -264,6 +264,23 @@ final class FtermTabState {
   }
 }
 
+/// High-level relay lifecycle state surfaced across overlays, chrome badges,
+/// and the Command Palette.
+enum FtermRelayState {
+  /// No relay connection or local pane share is active and no saved relay
+  /// configuration is disabled.
+  unconfigured,
+
+  /// A relay transport connection (`connecting`, `authenticated`,
+  /// `reconnecting`, or `authFailed`) or an outbound local pane share is
+  /// active.
+  active,
+
+  /// Relay connections are explicitly disabled; saved relay settings are
+  /// preserved without auto-connecting on launch.
+  disabled,
+}
+
 /// Top-level workspace coordinator unifying local desktop shells, remote relay
 /// sessions, binary split trees, audio chimes, settings, and modal overlays.
 final class FtermWorkspaceController extends ChangeNotifier {
@@ -416,6 +433,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
   Map<String, String> _activeGcloudEnvironment = const <String, String>{};
   bool _hasRuntimeIapOverride = false;
   bool _shouldAutoConnectRelay = false;
+  bool _relayDisabled = false;
+  int _relayDisconnectEpoch = 0;
+  int _activeDisableRelayCalls = 0;
 
   /// Creates the workspace coordinator for `fterm`.
   factory FtermWorkspaceController({
@@ -693,13 +713,17 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   void _hydrateWebRelaySettings() {
     final savedUrl = _relayCredentials.serverUrl.trim();
+    final matchesSavedUrl =
+        savedUrl.isEmpty || savedUrl == _activeRelayUri.toString();
     if (_activeClientToken.isEmpty &&
         _relayCredentials.clientToken.isNotEmpty &&
         savedUrl == _activeRelayUri.toString()) {
       _activeClientToken = _relayCredentials.clientToken;
     }
+    _relayDisabled = _relayCredentials.disabled && matchesSavedUrl;
     _shouldAutoConnectRelay =
-        !launchConfig.promptForConnection || _activeClientToken.isNotEmpty;
+        !_relayDisabled &&
+        (!launchConfig.promptForConnection || _activeClientToken.isNotEmpty);
   }
 
   void _hydrateDesktopRelaySettings() {
@@ -726,10 +750,16 @@ final class FtermWorkspaceController extends ChangeNotifier {
         _relayCredentials.tlsCaPath.trim().isNotEmpty) {
       _activeTlsCaPath = _relayCredentials.tlsCaPath.trim();
     }
+    final hasExplicitLaunchTarget = !launchConfig.promptForConnection;
+    _relayDisabled =
+        !hasExplicitLaunchTarget &&
+        _relayCredentials.disabled &&
+        _relayCredentials.hasConfiguration;
     _shouldAutoConnectRelay =
-        !launchConfig.promptForConnection ||
-        _activeClientToken.isNotEmpty ||
-        _relayCredentials.serverUrl.trim().isNotEmpty;
+        hasExplicitLaunchTarget ||
+        (!_relayDisabled &&
+            (_activeClientToken.isNotEmpty ||
+                _relayCredentials.serverUrl.trim().isNotEmpty));
   }
 
   void _hydrateSavedIapSettings() {
@@ -1086,29 +1116,58 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Whether non-empty relay credentials or a saved relay URL are currently
   /// persisted in storage (`0600` desktop `settings.json` or Web
   /// `sessionStorage`).
-  bool get hasSavedRelayCredentials => !_relayCredentials.isEmpty;
+  bool get hasSavedRelayConfiguration => _relayCredentials.hasConfiguration;
 
   /// Persisted relay server URL (`''` when none is saved).
   String get savedRelayServerUrl => _relayCredentials.serverUrl;
+
+  /// Whether any relay target (saved or active in this session) is configured
+  /// so a disabled relay can be re-enabled directly.
+  bool get hasRelayConfiguration =>
+      _relayCredentials.hasConfiguration ||
+      _activeClientToken.isNotEmpty ||
+      _activeCasterToken.isNotEmpty ||
+      _activeIapServiceAccount.isNotEmpty ||
+      _activeIapKeyFilePath.isNotEmpty ||
+      _activeTlsCaPath.isNotEmpty ||
+      _activeRelayUri != CastLaunchConfig.defaultServerUri ||
+      !localHostDriver.isSupported;
 
   /// Whether any local desktop shell pane currently has a live, connecting, or
   /// errored outbound relay share.
   bool get hasActiveLocalShares {
     for (final pane in _panes.values) {
       final host = pane.localHost;
-      if (host != null &&
-          host.shareSnapshot.state != LocalShareState.unshared) {
+      if (host != null && host.shareSnapshot.state != .unshared) {
         return true;
       }
     }
     return false;
   }
 
-  /// Whether an active, connecting, reconnecting, or auth-failed relay client
-  /// connection or an outbound local pane share can be disconnected.
-  bool get canDisconnectRelay =>
-      connectionState != ClientConnectionState.unconnected ||
-      hasActiveLocalShares;
+  /// High-level relay lifecycle state across transport, local shares, and
+  /// persisted disabled preference.
+  FtermRelayState get relayState {
+    if (connectionState != .unconnected || hasActiveLocalShares) {
+      return .active;
+    }
+    if (_relayDisabled) return .disabled;
+    return .unconfigured;
+  }
+
+  /// Whether relay connections are currently disabled.
+  bool get isRelayDisabled => relayState == .disabled;
+
+  /// Whether a [disableRelay] teardown is currently draining.
+  bool get isDisablingRelay => _activeDisableRelayCalls > 0;
+
+  /// Whether an active relay connection or outbound local pane share can be
+  /// disabled.
+  bool get canDisableRelay => relayState == .active;
+
+  /// Whether a disabled relay has a configured target that can be re-enabled
+  /// immediately via [enableRelay].
+  bool get canEnableRelay => relayState == .disabled && hasRelayConfiguration;
 
   /// Probes `PATH` and standard SDK locations for an installed `gcloud`
   /// executable on desktop, returning `null` when unavailable or on Web.
@@ -1701,8 +1760,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
       await _maybeStartAutomationDriver();
       return;
     }
-    if (launchConfig.promptForConnection && _activeClientToken.isEmpty) {
-      _setOverlay(FtermOverlay.connect);
+    if (!_shouldAutoConnectRelay) {
+      if (!_relayDisabled) {
+        _setOverlay(.connect);
+      }
     } else {
       _startInitialRelayConnection();
     }
@@ -1886,8 +1947,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
     if (relayUriChanged) {
       _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
       _relayConnection.markWebResumeReconciled();
+      await _closeOpenRemotePanes();
+      if (_disposed) return;
     }
     _cancelAllPendingRemoteSpawns();
+    _relayDisabled = false;
     _shouldAutoConnectRelay = true;
     _statusBanner = null;
     _lastConnectError = null;
@@ -1896,8 +1960,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
       clientToken: clientToken,
       persistCredentials: persistCredentials,
     );
-    if (_overlayMachine.activeOverlay == FtermOverlay.connect) {
-      _overlayMachine.open(FtermOverlay.none);
+    if (_overlayMachine.activeOverlay == .connect) {
+      _overlayMachine.open(.none);
     }
     _notifyChromeChanged();
     await repository.reconnect(
@@ -1911,91 +1975,152 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
   }
 
-  /// Disconnects the relay client transport, cancels automatic reconnection,
-  /// aborts in-flight uploads and pending remote shell spawns, and stops any
-  /// active outbound local pane shares.
-  ///
-  /// When [forgetCredentials] is `true`, also resets active relay URL, bearer
-  /// tokens, Cloud Run IAP, and custom TLS CA settings back to defaults and
-  /// clears persisted relay credentials (and Web workspace resume state on
-  /// Web) so future launches do not auto-connect.
-  Future<void> disconnectRelay({bool forgetCredentials = false}) async {
+  /// Disables relay connections, cancels automatic reconnection, aborts
+  /// in-flight uploads and pending remote shell spawns, stops active outbound
+  /// local pane shares, and persists the disabled flag while keeping saved
+  /// relay settings intact so future launches do not auto-connect.
+  Future<void> disableRelay() async {
     if (_disposed) return;
+    _relayDisconnectEpoch += 1;
+    _activeDisableRelayCalls += 1;
     _overlayMachine.cancelFileUpload();
     _cancelAllPendingRemoteSpawns();
     _shouldAutoConnectRelay = false;
+    _relayDisabled = true;
     _statusBanner = null;
     _lastConnectError = null;
     _remoteDirectorySessions.clear();
     _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
     _relayConnection.resetWebResumeReconciled();
     _relayConnection.markUnconnected();
-    final resetRelayUri = localHostDriver.isSupported
-        ? CastLaunchConfig.defaultServerUri
-        : launchConfig.serverUri;
-    if (forgetCredentials) {
-      _forgetSavedRelayConfiguration(resetRelayUri);
-    }
-    if (_overlayMachine.activeOverlay == FtermOverlay.connect) {
-      _overlayMachine.open(FtermOverlay.none);
-    }
+    final persistedDisabled = _persistRelayDisabledState(disabled: true);
     _notifyChromeChanged();
-    final disconnectFuture = forgetCredentials
-        ? repository.disconnect(
-            endpoint: (serverUri: resetRelayUri, token: ''),
-            iapTokenProvider: null,
-            replaceIapTokenProvider: true,
-            tlsCaPath: null,
-            replaceTlsCaPath: true,
-          )
-        : repository.disconnect();
-    await Future.wait([
-      disconnectFuture,
-      _stopAllLocalPaneShares(),
-      if (_storage case final BatchSettingsStorage batch when forgetCredentials)
-        batch.flush(),
-    ]);
-    if (!_disposed) {
-      _notifyChromeChanged();
+
+    final errors = <Object>[];
+    try {
+      await Future.wait([
+        _runTeardownStep(repository.disconnect, errors),
+        _stopAllLocalPaneShares(errors),
+        if (persistedDisabled && _storage is BatchSettingsStorage)
+          _flushRelaySettingsStorage(_storage, errors),
+      ]);
+      if (_disposed) return;
+      if (errors.isEmpty) {
+        if (_overlayMachine.activeOverlay == .connect) {
+          _overlayMachine.open(.none);
+        }
+      } else {
+        _setStatusBanner('Failed to fully disable relay: ${errors.first}');
+      }
+    } finally {
+      _activeDisableRelayCalls -= 1;
+      if (!_disposed) {
+        _notifyChromeChanged();
+      }
     }
   }
 
-  void _forgetSavedRelayConfiguration(Uri resetRelayUri) {
-    _activeRelayUri = resetRelayUri;
-    _activeClientToken = '';
-    _activeCasterToken = '';
-    _activeIapServiceAccount = '';
-    _activeIapKeyFilePath = '';
-    _activeGcloudPath = '';
-    _activeGcloudEnvironment = const <String, String>{};
-    _activeTlsCaPath = '';
-    _hasRuntimeIapOverride = true;
-    _iapProviderCache.clear();
-    _persistWebCredentialsOnAuth = false;
-    _relayCredentials = RelayCredentials.empty;
-    clearStoredRelayCredentials(_storage);
+  /// Re-enables a disabled relay connection using the currently configured
+  /// relay URL, tokens, IAP, and TLS CA settings without re-prompting.
+  Future<void> enableRelay() async {
+    if (_disposed || !canEnableRelay) return;
+    await connectRelay(
+      serverUri: _activeRelayUri,
+      clientToken: _activeClientToken,
+      persistCredentials:
+          _relayCredentials.hasConfiguration || !localHostDriver.isSupported,
+    );
+  }
+
+  /// Toggles relay connectivity between [disableRelay] (when active) and
+  /// [enableRelay] (when disabled with a configured target).
+  Future<void> toggleRelayEnabled() async {
+    if (_disposed) return;
+    if (canDisableRelay) {
+      await disableRelay();
+      return;
+    }
+    if (canEnableRelay) {
+      await enableRelay();
+    }
+  }
+
+  bool _persistRelayDisabledState({required bool disabled}) {
     if (!localHostDriver.isSupported) {
-      _dismissedRemoteSessions.clear();
-      clearWebWorkspaceResumeSnapshot(_storage);
+      final serverUrl = _relayCredentials.serverUrl.isNotEmpty
+          ? _relayCredentials.serverUrl
+          : _activeRelayUri.toString();
+      _relayCredentials = RelayCredentials(
+        serverUrl: serverUrl,
+        clientToken: _relayCredentials.clientToken,
+        disabled: disabled,
+      );
+      saveStoredRelayCredentials(_storage, _relayCredentials);
+      return true;
+    }
+    if (!_relayCredentials.hasConfiguration) return false;
+    _relayCredentials = _relayCredentials.copyWith(disabled: disabled);
+    saveStoredRelayCredentials(_storage, _relayCredentials);
+    return true;
+  }
+
+  Future<void> _runTeardownStep(
+    Future<void> Function() step,
+    List<Object> errors,
+  ) async {
+    try {
+      await step();
+    } on Object catch (error) {
+      errors.add(error);
     }
   }
 
-  Future<void> _stopAllLocalPaneShares() async {
+  Future<void> _flushRelaySettingsStorage(
+    BatchSettingsStorage batch,
+    List<Object> errors,
+  ) async {
+    try {
+      await batch.flush();
+    } on Object catch (error) {
+      errors.add(error);
+      return;
+    }
+    if (batch.lastError case final error?) {
+      errors.add(error);
+    }
+  }
+
+  Future<void> _closeOpenRemotePanes() async {
+    final remotePaneIds = <String>[
+      for (final pane in _panes.values)
+        if (!pane.isLocal) pane.paneId,
+    ];
+    for (final paneId in remotePaneIds) {
+      if (_disposed) return;
+      await _closePaneInternal(paneId, force: true);
+    }
+    _dismissedRemoteSessions.clear();
+  }
+
+  Future<void> _stopAllLocalPaneShares(List<Object> errors) async {
     final hosts = <LocalPaneHost>[
       for (final pane in _panes.values)
         if (pane.localHost case final host?
-            when host.shareSnapshot.state != LocalShareState.unshared)
+            when host.shareSnapshot.state != .unshared)
           host,
     ];
     try {
       if (hosts.isNotEmpty) {
-        await Future.wait([for (final host in hosts) _stopShareForHost(host)]);
+        await Future.wait([
+          for (final host in hosts)
+            _runTeardownStep(() => _stopShareForHost(host), errors),
+        ]);
       }
     } finally {
       final activeSharedIds = <SessionId>{
         for (final pane in _panes.values)
           if (pane.localHost?.shareSnapshot case LocalShareSnapshot(
-            state: != LocalShareState.unshared,
+            state: != .unshared,
             sessionId: final sessionId?,
           ))
             sessionId,
@@ -2107,6 +2232,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
   }) {
     if (!localHostDriver.isSupported) {
       _persistWebCredentialsOnAuth = persistCredentials;
+      if (_relayCredentials.disabled) {
+        _relayCredentials = _relayCredentials.copyWith(disabled: false);
+        saveStoredRelayCredentials(_storage, _relayCredentials);
+      }
       return;
     }
     if (!persistCredentials) return;
@@ -4163,14 +4292,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       if (pane == null || host == null) return false;
 
       final shareState = host.shareSnapshot.state;
-      if (shareState == LocalShareState.connecting ||
-          shareState == LocalShareState.live) {
+      final disconnectEpoch = _relayDisconnectEpoch;
+      if (shareState == .connecting || shareState == .live) {
         await _stopShareForHost(host);
         _notifyChromeChanged();
         return true;
       }
-      if (shareState == LocalShareState.error) {
+      if (shareState == .error) {
         await _stopShareForHost(host);
+        if (_disposed || disconnectEpoch != _relayDisconnectEpoch) {
+          return false;
+        }
       }
 
       final resolvedServer =
@@ -4186,35 +4318,61 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         serverUri: resolvedServer,
       )) {
         _setStatusBanner('Configure relay caster token before sharing.');
-        _setOverlay(FtermOverlay.connect);
+        _setOverlay(.connect);
         return false;
       }
 
       final tabTitle = _resolveShareTitle(targetId, pane);
-      if (host case final TlsShareConfigurablePaneHost tlsHost) {
-        tlsHost.setShareTlsCaPath(
-          resolvedServer.scheme == 'wss' && _activeTlsCaPath.isNotEmpty
-              ? _activeTlsCaPath
-              : null,
-        );
-      }
-      try {
-        final assignedId = await host.startShare(
-          serverUri: resolvedServer,
-          casterToken: resolvedToken,
-          title: tabTitle,
-          iapTokenProvider: resolveIapTokenProviderFor(resolvedServer),
-          channelOpener: channelOpener,
-        );
-        _ownedSharedSessionIds.add(assignedId);
-        _notifyChromeChanged();
-        return true;
-      } on Object catch (error) {
-        _setStatusBanner('Share failed: $error');
-        return false;
-      }
+      return await _startShareForHost(
+        host: host,
+        serverUri: resolvedServer,
+        casterToken: resolvedToken,
+        title: tabTitle,
+        disconnectEpoch: disconnectEpoch,
+        channelOpener: channelOpener,
+      );
     } finally {
       _togglingSharePaneIds.remove(targetId);
+    }
+  }
+
+  Future<bool> _startShareForHost({
+    required LocalPaneHost host,
+    required Uri serverUri,
+    required String casterToken,
+    required String title,
+    required int disconnectEpoch,
+    required CasterTransportOpener? channelOpener,
+  }) async {
+    if (host case final TlsShareConfigurablePaneHost tlsHost) {
+      final tlsCaPath = serverUri.scheme == 'wss' && _activeTlsCaPath.isNotEmpty
+          ? _activeTlsCaPath
+          : null;
+      tlsHost.setShareTlsCaPath(tlsCaPath);
+    }
+    try {
+      final assignedId = await host.startShare(
+        serverUri: serverUri,
+        casterToken: casterToken,
+        title: title,
+        iapTokenProvider: resolveIapTokenProviderFor(serverUri),
+        channelOpener: channelOpener,
+      );
+      if (_disposed || disconnectEpoch != _relayDisconnectEpoch) {
+        if (!_disposed && host.shareSnapshot.state != .unshared) {
+          await _stopShareForHost(host);
+        }
+        return false;
+      }
+      if (host.shareSnapshot.state == .unshared) return false;
+      _ownedSharedSessionIds.add(assignedId);
+      _notifyChromeChanged();
+      return true;
+    } on Object catch (error) {
+      if (!_disposed && disconnectEpoch == _relayDisconnectEpoch) {
+        _setStatusBanner('Share failed: $error');
+      }
+      return false;
     }
   }
 

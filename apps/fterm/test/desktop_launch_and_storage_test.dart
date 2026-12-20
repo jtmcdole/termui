@@ -1746,6 +1746,8 @@ final class _CountingSettingsStorage implements BatchSettingsStorage {
   int writeCount = 0;
   int batchWriteCount = 0;
   bool throwOnNextSetItem = false;
+  @override
+  Object? lastError;
 
   @override
   String? getItem(String key) => _entries[key];
@@ -2949,87 +2951,48 @@ void _definePersistentIapAndGcloudTests() {
     });
   });
 
-  group('FileSettingsStorage.removeItem and desktop relay forget persistence', () {
-    test('removeItem deletes persisted keys, preserves siblings, handles legacy migration, and skips resume key', () async {
-      final tmp = Directory.systemTemp.createTempSync(
-        'fterm_remove_item_test_',
+  group('Desktop relay disabled state persistence', () {
+    test('RelayCredentials round-trips disabled flag while staying backward-compatible with legacy JSON', () {
+      expect(RelayCredentials.empty.hasConfiguration, isFalse);
+      expect(RelayCredentials.empty.disabled, isFalse);
+
+      const configured = RelayCredentials(
+        serverUrl: 'wss://relay.example/v1/client',
+        clientToken: 'viewer-tok',
+        casterToken: 'caster-tok',
+        disabled: true,
       );
-      addTearDown(() => tmp.deleteSync(recursive: true));
+      expect(configured.hasConfiguration, isTrue);
+      expect(configured.isEmpty, isFalse);
+      expect(
+        RelayCredentials.fromJsonString(configured.toJsonString()),
+        equals(configured),
+      );
+      expect(
+        RelayCredentials.fromJsonString(configured.toJsonString()).hashCode,
+        equals(configured.hashCode),
+      );
 
-      final settingsFile = File(p.join(tmp.path, 'fterm', 'settings.json'));
-      final legacyFile = File(p.join(tmp.path, 'termui_cast', 'settings.json'));
-      final storage = FileSettingsStorage(settingsFile, legacyFile: legacyFile);
+      // Enabled credentials omit the optional 'disabled' key for backward compatibility.
+      final enabled = configured.copyWith(disabled: false);
+      expect(enabled.disabled, isFalse);
+      final decodedMap =
+          jsonDecode(enabled.toJsonString()) as Map<Object?, Object?>;
+      expect(decodedMap.containsKey('disabled'), isFalse);
 
-      // Removing an absent key does not create settings.json.
-      storage.removeItem(ftermRelayCredentialsStorageKey);
-      await storage.flush();
-      expect(settingsFile.existsSync(), isFalse);
-
-      // Removing the Web resume key is ignored on desktop FileSettingsStorage.
-      clearWebWorkspaceResumeSnapshot(storage);
-      await storage.flush();
-      expect(settingsFile.existsSync(), isFalse);
-
-      // Removing a key migrated from legacyFile writes primary settings.json
-      // without the removed key so a fresh reader does not resurrect legacy data.
-      legacyFile.parent.createSync(recursive: true);
-      legacyFile.writeAsStringSync(
+      // Legacy JSON without 'disabled' defaults to disabled == false.
+      final legacy = RelayCredentials.fromJsonString(
         jsonEncode(<String, Object?>{
-          ftermPreferencesStorageKey: const FtermPreferences(audioMuted: true)
-              .toJsonString(),
-          ftermRelayCredentialsStorageKey: const RelayCredentials(
-            serverUrl: 'ws://127.0.0.1:8420/v1/client',
-            clientToken: 'legacy-token',
-          ).toJsonString(),
+          'serverUrl': 'wss://legacy.example/v1/client',
+          'clientToken': 'old-tok',
         }),
       );
-      storage.invalidateCache();
-      expect(
-        loadStoredRelayCredentials(storage).serverUrl,
-        equals('ws://127.0.0.1:8420/v1/client'),
-      );
-
-      clearStoredRelayCredentials(storage);
-      await storage.flush();
-
-      expect(settingsFile.existsSync(), isTrue);
-      final decoded =
-          jsonDecode(settingsFile.readAsStringSync()) as Map<Object?, Object?>;
-      expect(decoded.containsKey(ftermRelayCredentialsStorageKey), isFalse);
-      expect(decoded.containsKey(ftermPreferencesStorageKey), isTrue);
-
-      final fresh = FileSettingsStorage(settingsFile, legacyFile: legacyFile);
-      expect(loadStoredRelayCredentials(fresh), equals(RelayCredentials.empty));
-      expect(loadStoredPreferences(fresh).audioMuted, isTrue);
-
-      // Plain SettingsStorage (non-removable) falls back to writing empty values.
-      final plain = _CountingSettingsStorage();
-      saveStoredRelayCredentials(
-        plain,
-        const RelayCredentials(
-          serverUrl: 'ws://127.0.0.1:8420/v1/client',
-          clientToken: 'tok',
-        ),
-      );
-      saveWebWorkspaceResumeSnapshot(
-        plain,
-        const WebWorkspaceResumeSnapshot(
-          serverUrl: 'ws://127.0.0.1:8420/v1/client',
-          tabs: [WebTabResumeState(root: WebResumePaneLeaf('s1'))],
-        ),
-      );
-      clearStoredRelayCredentials(plain);
-      clearWebWorkspaceResumeSnapshot(plain);
-      expect(loadStoredRelayCredentials(plain), equals(RelayCredentials.empty));
-      expect(
-        loadWebWorkspaceResumeSnapshot(plain),
-        equals(WebWorkspaceResumeSnapshot.empty),
-      );
+      expect(legacy.disabled, isFalse);
     });
 
-    test('disconnectRelay(forgetCredentials: true) removes fterm.relay_credentials.v1 from settings.json so next desktop launch does not auto-connect', () async {
+    test('disableRelay persists disabled: true while preserving credentials so next desktop launch does not auto-connect, and enableRelay reconnects', () async {
       final tmp = Directory.systemTemp.createTempSync(
-        'fterm_forget_restart_test_',
+        'fterm_disable_restart_test_',
       );
       addTearDown(() => tmp.deleteSync(recursive: true));
 
@@ -3043,13 +3006,13 @@ void _definePersistentIapAndGcloudTests() {
         initialStorage,
         const RelayCredentials(
           serverUrl: 'ws://127.0.0.1:8420/v1/client',
-          clientToken: 'stale-client-token',
-          casterToken: 'stale-caster-token',
+          clientToken: 'saved-client-token',
+          casterToken: 'saved-caster-token',
         ),
       );
       await initialStorage.flush();
 
-      // First launch: hydrated desktop credentials trigger auto-connect to dead relay.
+      // First launch: saved desktop credentials trigger auto-connect to dead relay.
       final firstAttempts = <Uri>[];
       final firstStorage = FileSettingsStorage(settingsFile);
       final firstRepo = CastClientRepository(
@@ -3085,31 +3048,41 @@ void _definePersistentIapAndGcloudTests() {
         firstWs.connectionState,
         equals(ClientConnectionState.reconnecting),
       );
-      expect(firstWs.canDisconnectRelay, isTrue);
-      expect(firstWs.hasSavedRelayCredentials, isTrue);
+      expect(firstWs.relayState, equals(FtermRelayState.active));
+      expect(firstWs.canDisableRelay, isTrue);
+      expect(firstWs.hasSavedRelayConfiguration, isTrue);
       expect(
         firstWs.savedRelayServerUrl,
         equals('ws://127.0.0.1:8420/v1/client'),
       );
 
-      // Forget credentials and disconnect.
-      await firstWs.disconnectRelay(forgetCredentials: true);
+      // Disable relay: stops retries, preserves saved URL/tokens, writes disabled: true.
+      await firstWs.disableRelay();
       expect(
         firstWs.connectionState,
         equals(ClientConnectionState.unconnected),
       );
-      expect(firstWs.canDisconnectRelay, isFalse);
-      expect(firstWs.hasSavedRelayCredentials, isFalse);
-      expect(firstWs.activeRelayUri, equals(CastLaunchConfig.defaultServerUri));
-      expect(firstWs.activeClientToken, isEmpty);
-      expect(firstWs.activeCasterToken, isEmpty);
+      expect(firstWs.relayState, equals(FtermRelayState.disabled));
+      expect(firstWs.canDisableRelay, isFalse);
+      expect(firstWs.canEnableRelay, isTrue);
+      expect(firstWs.hasSavedRelayConfiguration, isTrue);
+      expect(
+        firstWs.activeRelayUri,
+        equals(Uri.parse('ws://127.0.0.1:8420/v1/client')),
+      );
+      expect(firstWs.activeClientToken, equals('saved-client-token'));
+      expect(firstWs.activeCasterToken, equals('saved-caster-token'));
       expect(firstWs.lastConnectError, isNull);
+      expect(firstWs.statusBanner, isNull);
 
-      // settings.json on disk no longer contains relay credentials, keeping preferences.
-      final onDisk =
-          jsonDecode(settingsFile.readAsStringSync()) as Map<Object?, Object?>;
-      expect(onDisk.containsKey(ftermRelayCredentialsStorageKey), isFalse);
-      expect(onDisk.containsKey(ftermPreferencesStorageKey), isTrue);
+      // settings.json retains saved credentials with disabled: true and siblings.
+      final onDisk = loadStoredRelayCredentials(
+        FileSettingsStorage(settingsFile),
+      );
+      expect(onDisk.disabled, isTrue);
+      expect(onDisk.serverUrl, equals('ws://127.0.0.1:8420/v1/client'));
+      expect(onDisk.clientToken, equals('saved-client-token'));
+      expect(onDisk.casterToken, equals('saved-caster-token'));
 
       // Second launch reading the same settings.json must NOT dial any relay.
       final secondAttempts = <Uri>[];
@@ -3117,9 +3090,10 @@ void _definePersistentIapAndGcloudTests() {
       final secondRepo = CastClientRepository(
         transport: WsClientTransport(
           channelFactory: () => Future<StreamChannel<Uint8List>>.error(
-            const SocketException('Should never dial'),
+            const SocketException('Connection refused'),
           ),
         ),
+        baseReconnectDelay: const Duration(seconds: 30),
       );
       clientConnectingEvent.addListener(secondRepo.bus, secondAttempts.add);
       final secondDriver = _RecordingDesktopHostDriver();
@@ -3143,9 +3117,66 @@ void _definePersistentIapAndGcloudTests() {
         secondWs.connectionState,
         equals(ClientConnectionState.unconnected),
       );
-      expect(secondWs.hasSavedRelayCredentials, isFalse);
+      expect(secondWs.relayState, equals(FtermRelayState.disabled));
+      expect(secondWs.canEnableRelay, isTrue);
       expect(secondWs.preferences.autoHideSingleTab, isTrue);
       expect(secondWs.tabs, hasLength(1));
+
+      // Re-enabling clears disabled: true on disk and dials the preserved relay.
+      await secondWs.enableRelay();
+      await secondStorage.flush();
+      expect(
+        secondAttempts,
+        equals([Uri.parse('ws://127.0.0.1:8420/v1/client')]),
+      );
+      expect(secondWs.relayState, equals(FtermRelayState.active));
+      expect(
+        loadStoredRelayCredentials(FileSettingsStorage(settingsFile)).disabled,
+        isFalse,
+      );
+    });
+
+    test('disableRelay surfaces a statusBanner warning when BatchSettingsStorage records a flush error', () async {
+      final storage = _CountingSettingsStorage()
+        ..lastError = const FileSystemException('Permission denied');
+      saveStoredRelayCredentials(
+        storage,
+        const RelayCredentials(
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          clientToken: 'tok',
+        ),
+      );
+      final repo = CastClientRepository(
+        transport: WsClientTransport(
+          channelFactory: () => Future<StreamChannel<Uint8List>>.error(
+            const SocketException('Connection refused'),
+          ),
+        ),
+        baseReconnectDelay: const Duration(seconds: 30),
+      );
+      final driver = _RecordingDesktopHostDriver();
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: repo,
+        localHostDriver: driver,
+        audioController: FtermAudioController(),
+        storage: storage,
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(() async {
+        await ws.dispose();
+        await driver.dispose();
+      });
+
+      await ws.start();
+      await Future<void>.delayed(Duration.zero);
+      ws.setOverlay(.connect);
+
+      await ws.disableRelay();
+
+      expect(ws.statusBanner, contains('Permission denied'));
+      // Connect overlay remains open so the user sees the persistence failure.
+      expect(ws.activeOverlay, equals(FtermOverlay.connect));
     });
   });
 }
