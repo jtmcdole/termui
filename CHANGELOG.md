@@ -11,6 +11,57 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - [`fterm` - `v0.13.0`](#fterm---v0130)
+
+Packages with other changes:
+
+ - [`termui_cast_client_core` - `v0.8.1`](#termui_cast_client_core---v081)
+
+---
+
+#### `fterm` - `v0.13.0`
+
+ - **REFACTOR**(fterm): extract shared resolveDesktopConfigPath helper (#702).
+ - **REFACTOR**(fterm): extract shell scaffold window-chrome helpers (#687).
+ - **FIX**(termui_flutter): resolve macOS Option-as-Alt keys from logicalKey (#699).
+ - **FIX**(fterm): replace remaining Material buttons in Settings with BlenderButton and BlenderIconButton (#701).
+ - **FIX**(review): remove unused ShaderEditorPane.copyAllSource - pass 4.
+ - **FIX**(review): address code review feedback - pass 3.
+ - **FIX**(review): address code review feedback - pass 2.
+ - **FIX**(review): address code review feedback - pass 1.
+ - **FIX**(fterm): support copy, cut, paste, and editing shortcuts in shader editor.
+ - **FEAT**(palette): add inline Command Palette theme picker with live preview (#669).
+ - **FEAT**(automation): add theme catalog endpoints and /v1/ui theme slots (#697).
+ - **FEAT**(themes): add Settings theme picker UI and ANSI specimen preview (#668).
+ - **FEAT**(themes): add pure-Dart theme picker model and workspace folder helpers (#695).
+ - **FEAT**(fterm): add persistent disable and enable relay toggle (#682).
+ - **FEAT**(fterm): add -e / --command and --quit-on-exit CLI options (#684).
+ - **FEAT**(fterm): use TextField for shader editor Save As prompt (#693).
+ - **FEAT**(fterm): emit indexed ANSI colors on local PTY sessions (#694).
+ - **FEAT**(themes): add runtime theme catalog, user stores, and WCAG chrome contrast (#667).
+ - **FEAT**(shaders): add per-shader frame-budget overrides for watchdog (#680) (#692).
+ - **FEAT**(fterm): add selectable integrated and system window decorations on Linux (#683).
+ - **FEAT**(themes): add theme catalog models, Ghostty parser, and iTerm2 sync tool (#666).
+ - **DOCS**(fterm): document shader editor clipboard and editing shortcuts in README.
+ - **BREAKING** **FIX**(fterm): ensure shaders folder exists, harden OS launcher, and surface UI feedback (#700).
+ - **BREAKING** **FIX**(fterm): harden Windows startup settings read and relaunch env stripping (#688).
+ - **BREAKING** **FEAT**(fterm): honor XDG_CONFIG_HOME on POSIX in Dart and Linux runner (#703).
+ - **BREAKING** **FEAT**(fterm): add selectable integrated and system window decorations on Windows (#689).
+
+#### `termui_cast_client_core` - `v0.8.1`
+
+ - **FEAT**(fterm): add persistent disable and enable relay toggle (#682).
+ - **FEAT**(themes): add theme catalog models, Ghostty parser, and iTerm2 sync tool (#666).
+
+
+## 2026-12-20
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - There are no breaking changes in this release.
 
 Packages with other changes:

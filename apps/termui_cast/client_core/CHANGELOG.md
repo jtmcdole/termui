@@ -1,3 +1,8 @@
+## 0.8.1
+
+ - **FEAT**(fterm): add persistent disable and enable relay toggle (#682).
+ - **FEAT**(themes): add theme catalog models, Ghostty parser, and iTerm2 sync tool (#666).
+
 ## 0.8.0
 
 > Note: This release has breaking changes.

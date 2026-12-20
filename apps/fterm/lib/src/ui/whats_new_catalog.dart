@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 /// pair of this constant against the bumped `apps/fterm/pubspec.yaml` version
 /// and adds a refresh reminder to the release PR whenever a minor or major
 /// release advances ahead of these cards.
-const String whatsNewContentVersion = '0.12.1';
+const String whatsNewContentVersion = '0.13.0';
 
 /// Optional interactive footer rendered at the bottom of a [WhatsNewHighlight]
 /// card inside the What's New modal.
@@ -56,6 +56,51 @@ final class WhatsNewHighlight {
 /// [whatsNewContentVersion].
 const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
   .new(
+    id: 'color-themes-catalog',
+    icon: Icons.palette_outlined,
+    title: 'Color Theme Catalog, Live Picker & Ghostty Themes',
+    description:
+        'Browse 83 built-in and curated themes or import custom Ghostty and '
+        'JSON themes under Settings > Themes with a live ANSI specimen '
+        'preview, System Dark/Light slot pairing, and WCAG chrome contrast, '
+        'or live-preview themes inline from the Command Palette '
+        '(Theme: Choose Color Theme...) with immediate indexed-color updates '
+        'on local shells.',
+    action: .openSettings,
+  ),
+  .new(
+    id: 'desktop-window-decorations',
+    icon: Icons.web_asset,
+    title: 'Integrated & System Window Decorations (Windows & Linux)',
+    description:
+        'Windows and Linux now default to a compact 28px integrated tab bar '
+        'with native-style caption buttons, window dragging, and edge '
+        'resizing. Switch between Integrated and System title bars under '
+        'Settings > Interface > Window (live with no restart on Windows; '
+        'Restart Now on Linux).',
+  ),
+  .new(
+    id: 'cli-launch-and-xdg',
+    icon: Icons.play_arrow,
+    title: 'CLI Launch Commands & XDG Config Support',
+    description:
+        'Run an executable directly in the initial tab with -e <cmd> [args...] '
+        '(or --command) in your current directory, and add --quit-on-exit to '
+        'close the pane and exit fterm when it finishes. POSIX desktop '
+        r'installs now honor XDG_CONFIG_HOME ($XDG_CONFIG_HOME/fterm/) for '
+        'settings, shaders, and themes.',
+  ),
+  .new(
+    id: 'relay-disable-toggle',
+    icon: Icons.cloud_off_outlined,
+    title: 'Persistent Disable & Enable Relay Toggle',
+    description:
+        'Pause relay connections and suppress startup auto-reconnect without '
+        'losing saved server URLs, tokens, IAP config, or custom CA bundles. '
+        'Toggle Disable Relay or Enable Relay from Connect to Relay, '
+        r'Sessions & Shells (Ctrl+\ c), or the Command Palette.',
+  ),
+  .new(
     id: 'configurable-scrollback-length',
     icon: Icons.history,
     title: 'Configurable Scrollback Length',
@@ -65,47 +110,8 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
         'Settings > System or in the Command Palette, override per session '
         'via --scrollback-lines, and propagate overrides to new remote '
         'shells over authenticated wss:// relays (protocol v12).',
-    action: .openSettings,
   ),
-  WhatsNewHighlight(
-    id: 'tab-colors-and-tracking',
-    icon: Icons.palette_outlined,
-    title: 'Custom Tab Colors & Auto-Color Tracking',
-    description:
-        'Tint tabs from a customizable Charm-inspired palette with a '
-        'Blender-style HSV picker, adjustable background opacity, and exact, '
-        'glob, or regex auto-color rules with Off, On Open, or Live title '
-        'tracking under Settings > Interface.',
-  ),
-  WhatsNewHighlight(
-    id: 'kitty-gpu-performance',
-    icon: Icons.speed,
-    title: 'Zero-Decode Kitty RGB24 & GPU Texture Recycling',
-    description:
-        'Preserves raw format=24 RGB24 Kitty frames end-to-end (including '
-        'termui_cast wire protocol v11), unpacks them directly on GPU without '
-        'CPU ui.Image decoding, recycles evicted GPU textures via a '
-        'frame-quarantined pool, and prunes detached pane caches immediately.',
-  ),
-  WhatsNewHighlight(
-    id: 'custom-fonts',
-    icon: Icons.format_size,
-    title: 'Custom Bundled, System & Google Fonts',
-    description:
-        'Pick from bundled fonts, installed OS fonts, or Google Fonts '
-        'monospace families under Settings > Typography with a live specimen '
-        'preview and instant glyph-atlas hot-swap.',
-  ),
-  WhatsNewHighlight(
-    id: 'tls-custom-ca-tokens',
-    icon: Icons.security_outlined,
-    title: 'In-App TLS, Custom CA Trust & Live Tokens',
-    description:
-        'Terminate HTTPS/WSS directly in termui_cast_server with ACME '
-        'HTTP-01 and live tokens.yaml reloads, and trust custom PEM CA '
-        'bundles on desktop from the Connect to Relay dialog.',
-  ),
-  WhatsNewHighlight(
+  .new(
     id: 'command-palette',
     icon: Icons.terminal,
     title: 'VS Code-Style Command Palette',
@@ -116,16 +122,18 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
         'or switch tabs and panes.',
     action: .openCommandPalette,
   ),
-  WhatsNewHighlight(
+  .new(
     id: 'shader-editor-estop',
     icon: Icons.code,
-    title: 'Built-In GLSL Shader Editor & Emergency Stop',
+    title: 'GLSL Shader Editor, Clipboard Shortcuts & Watchdog Budgets',
     description:
-        'Edit custom Ghostty .glsl shaders in a split tab (Ctrl+\\ e) with '
-        'live debounced compile, Save As (Alt+S / Cmd+S), GPU watchdog '
-        'recovery, and instant Emergency Stop (Ctrl+Shift+F6 / Ctrl+\\ 0).',
+        r'Edit custom .glsl shaders in a split tab (Ctrl+\ e) with '
+        'copy/cut/paste (Cmd/Ctrl+C/X/V), undo/redo, a Save As prompt, '
+        r'instant Emergency Stop (Ctrl+Shift+F6 / Ctrl+\ 0), and per-shader '
+        'watchdog frame budgets (1ms to 2000ms or Unlimited in Settings or '
+        '// @fterm-frame-budget:).',
   ),
-  WhatsNewHighlight(
+  .new(
     id: 'ghostty-shaders',
     icon: Icons.auto_awesome,
     title: 'Ghostty GLSL Shaders & Built-In Presets',

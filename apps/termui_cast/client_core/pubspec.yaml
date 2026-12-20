@@ -1,6 +1,6 @@
 name: termui_cast_client_core
 description: Pure-Dart client transport, repository, and headless remote terminal port primitives.
-version: 0.8.0
+version: 0.8.1
 publish_to: none
 resolution: workspace
 
