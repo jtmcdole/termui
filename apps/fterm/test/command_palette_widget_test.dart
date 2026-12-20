@@ -2073,6 +2073,22 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await tester.pump();
         expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+
+        // Filtering and then clearing back to '' must still scroll the snapped
+        // active theme row (_selectedIndex > 0) back into view instead of jumpTo(0).
+        await tester.enterText(
+          find.byKey(const ValueKey('palette-input')),
+          'TokyoNight Day',
+        );
+        await tester.pumpAndSettle();
+        expect(listView.controller!.offset, equals(0));
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_day'));
+
+        await tester.enterText(find.byKey(const ValueKey('palette-input')), '');
+        await tester.pumpAndSettle();
+        expect(ws.activeTerminalTheme.id, equals('iterm2:tokyonight_storm'));
+        expect(stormFinder, findsOneWidget);
+        expect(listView.controller!.offset, greaterThan(0));
       },
     );
 

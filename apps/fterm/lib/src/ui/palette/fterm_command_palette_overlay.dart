@@ -490,7 +490,7 @@ final class _FtermCommandPaletteOverlayState
     }
     final snapWithoutPreview = query.isEmpty && !_themePickerUserInteracted;
     _loadThemePickerResults(query, selectActiveIfEmpty: true);
-    if ((!applyPreview || snapWithoutPreview) && _selectedIndex > 0) {
+    if (_selectedIndex > 0) {
       _scheduleScrollSelectedIntoView();
     } else if (_listScrollController.hasClients) {
       _listScrollController.jumpTo(0);
