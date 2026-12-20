@@ -859,7 +859,9 @@ final class BlenderIconButton extends StatelessWidget {
     this.size = 26,
     this.iconSize = 14,
     this.iconColor,
-  });
+  }) : assert(size > 0, 'size must be positive'),
+       assert(iconSize > 0, 'iconSize must be positive'),
+       assert(iconSize <= size, 'iconSize must not exceed size');
 
   @override
   Widget build(BuildContext context) {
@@ -897,7 +899,11 @@ final class BlenderIconButton extends StatelessWidget {
       ),
     );
     if (tooltip case final message?) {
-      button = Tooltip(message: message, child: button);
+      button = Tooltip(
+        message: message,
+        excludeFromSemantics: true,
+        child: button,
+      );
     }
     return button;
   }

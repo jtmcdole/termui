@@ -886,6 +886,10 @@ final class _SettingsThemePickerState extends State<SettingsThemePicker> {
                   },
                 ),
               ),
+        suffixIconConstraints: const BoxConstraints.tightFor(
+          width: 28,
+          height: 30,
+        ),
         filled: true,
         fillColor: palette.surfaceAlt,
         contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
