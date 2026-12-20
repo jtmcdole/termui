@@ -1,3 +1,8 @@
+## 0.21.3
+
+ - **FIX**(termui_flutter): resolve macOS Option-as-Alt keys from logicalKey (#699).
+ - **FEAT**(shaders): add per-shader frame-budget overrides for watchdog (#680) (#692).
+
 ## 0.21.2
 
  - **FIX**(fterm,termui_flutter): address code review findings H1-H2, M1-M2, M4-M7, L1-L2, L4-L5.

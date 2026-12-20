@@ -3,6 +3,48 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-20
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - There are no breaking changes in this release.
+
+Packages with other changes:
+
+ - [`termui` - `v0.24.1`](#termui---v0241)
+ - [`termui_flutter` - `v0.21.3`](#termui_flutter---v0213)
+ - [`termui_recorder` - `v0.10.20`](#termui_recorder---v01020)
+ - [`termui_test` - `v0.4.20`](#termui_test---v0420)
+ - [`termui_hotreload` - `v0.6.46`](#termui_hotreload---v0646)
+ - [`termui_pty` - `v0.18.3`](#termui_pty---v0183)
+ - [`termui_tinpot` - `v0.5.18`](#termui_tinpot---v0518)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_recorder` - `v0.10.20`
+ - `termui_test` - `v0.4.20`
+ - `termui_hotreload` - `v0.6.46`
+ - `termui_pty` - `v0.18.3`
+ - `termui_tinpot` - `v0.5.18`
+
+---
+
+#### `termui` - `v0.24.1`
+
+ - **FEAT**(themes): add theme catalog models, Ghostty parser, and iTerm2 sync tool (#666).
+
+#### `termui_flutter` - `v0.21.3`
+
+ - **FIX**(termui_flutter): resolve macOS Option-as-Alt keys from logicalKey (#699).
+ - **FEAT**(shaders): add per-shader frame-budget overrides for watchdog (#680) (#692).
+
+
 ## 2026-12-17
 
 ### Changes
