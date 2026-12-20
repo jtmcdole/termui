@@ -3,7 +3,7 @@ import 'dart:collection' show UnmodifiableMapView;
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' as ui show AppExitType;
+import 'dart:ui' as ui show AppExitResponse, AppExitType;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart'
@@ -319,6 +319,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final Set<SessionId> _ownedSharedSessionIds = {};
   final Set<SessionId> _dismissedRemoteSessions = {};
   final Set<String> _togglingSharePaneIds = {};
+  final Set<String> _quitOnExitPaneIds = {};
+  int _updateSwapGeneration = 0;
+  bool _quitOnExitPending = false;
+  Future<void>? _activeQuitOnExit;
   final List<_PendingRemoteSpawn> _pendingRemoteSpawns = [];
   WebWorkspaceResumeSnapshot _pendingWebResumeSnapshot;
   bool _persistWebCredentialsOnAuth = true;
@@ -1738,6 +1742,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// before an update swap, bounded by a 2-second timeout.
   Future<void> prepareForUpdateSwap() async {
     if (_disposed) return;
+    _updateSwapGeneration += 1;
+    _quitOnExitPaneIds.clear();
     _settingsSaver.flush();
     await _settingsSaver.flushAsync();
     final activePanes = [..._panes.values];
@@ -1749,6 +1755,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     _latchedPaneAutoShaderPatterns.clear();
     _tabs.clear();
     _ownedSharedSessionIds.clear();
+    _quitOnExitPaneIds.clear();
     _activeTabIndex = 0;
     for (final editor in activeEditors) {
       _disposeEditorPane(editor);
@@ -1774,14 +1781,16 @@ final class FtermWorkspaceController extends ChangeNotifier {
     if (!_lifecycle.tryStart()) return;
     updateViewModel.start();
     if (localHostDriver.isSupported) {
-      try {
-        await openLocalShellTab();
-      } on Object catch (error) {
-        if (!_disposed) {
-          _setStatusBanner('Local shell failed: $error');
-        }
+      final swapGen = _updateSwapGeneration;
+      await _openStartupLocalTab();
+      final pendingQuit = _activeQuitOnExit;
+      if (pendingQuit != null) {
+        await pendingQuit;
       }
-      if (!_disposed && _shouldAutoConnectRelay) {
+      if (_disposed || _quitOnExitPending || _updateSwapGeneration != swapGen) {
+        return;
+      }
+      if (_shouldAutoConnectRelay) {
         _startInitialRelayConnection();
       }
       _maybeStartLaunchTrace();
@@ -2185,15 +2194,45 @@ final class FtermWorkspaceController extends ChangeNotifier {
   }
 
   /// Opens a new local shell tab (desktop only).
-  Future<String?> openLocalShellTab([LocalShellConfig? config]) async {
+  Future<String?> openLocalShellTab([LocalShellConfig? config]) =>
+      _openLocalShellTab(config ?? _defaultLocalShellConfig());
+
+  Future<void> _openStartupLocalTab() async {
+    final command = launchConfig.initialCommand?.trim();
+    final hasInitialCommand = command != null && command.isNotEmpty;
+    final quitOnExit = hasInitialCommand && launchConfig.quitOnExit;
+    try {
+      await _openLocalShellTab(
+        _startupLocalShellConfig(),
+        quitOnExit: quitOnExit,
+      );
+      if (quitOnExit && !_disposed) {
+        // Yield one microtask so an already-completed exitCode callback can
+        // mark _quitOnExitPending before start() launches relay/trace/automation.
+        await Future<void>.microtask(() {});
+      }
+    } on Object catch (error) {
+      if (!_disposed) {
+        _setStatusBanner('Local shell failed: $error');
+      }
+    }
+  }
+
+  Future<String?> _openLocalShellTab(
+    LocalShellConfig shellConfig, {
+    bool quitOnExit = false,
+  }) async {
     if (_disposed || !localHostDriver.isSupported) return null;
-    final shellConfig = config ?? _defaultLocalShellConfig();
+    final swapGen = _updateSwapGeneration;
     final host = await localHostDriver.openShell(shellConfig);
-    if (_disposed) {
+    if (_disposed || _updateSwapGeneration != swapGen) {
       await host.dispose();
       return null;
     }
     final paneId = _allocatePaneId();
+    if (quitOnExit) {
+      _quitOnExitPaneIds.add(paneId);
+    }
     final pane = _createPaneController(
       paneId: paneId,
       port: host.port,
@@ -2782,6 +2821,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _cancelPendingSpawnsForPane(targetPaneId);
     _latchedPaneAutoShaders.remove(targetPaneId);
     _latchedPaneAutoShaderPatterns.remove(targetPaneId);
+    _quitOnExitPaneIds.remove(targetPaneId);
     final removedPane = _panes.remove(targetPaneId);
     final removedEditor = _editorPanes.remove(targetPaneId);
     final nextTree = tab.splitTree.closePane(targetPaneId);
@@ -6020,19 +6060,44 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   LocalShellConfig _defaultLocalShellConfig({String? workingDirectory}) =>
-      LocalShellConfig(
+      _buildLocalShellConfig(
         executable: _preferences.shellExecutable,
         arguments: _preferences.shellArguments,
         loginShell: _preferences.loginShell,
         workingDirectory: workingDirectory,
-        colorScheme: _platformBrightness,
-        maxScrollbackLines: effectiveScrollbackLines,
-        allowLocalKittyMedia: _preferences.kittyTempFileMedium,
-        allowLocalKittyFiles: _preferences.kittyFileMedium,
-        allowLocalKittyShm: _preferences.kittySharedMemoryMedium,
-        allowClipboardWrite: _preferences.localClipboardWrite,
-        allowClipboardRead: _preferences.localClipboardRead,
       );
+
+  LocalShellConfig _startupLocalShellConfig() {
+    final command = launchConfig.initialCommand?.trim();
+    if (command == null || command.isEmpty) {
+      return _defaultLocalShellConfig();
+    }
+    return _buildLocalShellConfig(
+      executable: command,
+      arguments: launchConfig.initialCommandArgs,
+      loginShell: false,
+      workingDirectory: launchConfig.initialWorkingDirectory,
+    );
+  }
+
+  LocalShellConfig _buildLocalShellConfig({
+    required String? executable,
+    required List<String> arguments,
+    required bool loginShell,
+    String? workingDirectory,
+  }) => LocalShellConfig(
+    executable: executable,
+    arguments: arguments,
+    loginShell: loginShell,
+    workingDirectory: workingDirectory,
+    colorScheme: _platformBrightness,
+    maxScrollbackLines: effectiveScrollbackLines,
+    allowLocalKittyMedia: _preferences.kittyTempFileMedium,
+    allowLocalKittyFiles: _preferences.kittyFileMedium,
+    allowLocalKittyShm: _preferences.kittySharedMemoryMedium,
+    allowClipboardWrite: _preferences.localClipboardWrite,
+    allowClipboardRead: _preferences.localClipboardRead,
+  );
 
   /// Reloads stored settings and preferences synchronously from disk/localStorage.
   bool reloadSettingsFromStorage() {
@@ -6582,7 +6647,68 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (pane != null) {
       _disposeScopeIfUnused(pane, excludingPaneId: paneId, requireLive: true);
     }
+    if (_quitOnExitPaneIds.remove(paneId)) {
+      late final Future<void> closeFuture;
+      closeFuture = _closeQuitOnExitPane(paneId).whenComplete(() {
+        if (identical(_activeQuitOnExit, closeFuture)) {
+          _activeQuitOnExit = null;
+        }
+      });
+      _activeQuitOnExit = closeFuture;
+      unawaited(closeFuture);
+      return;
+    }
     _notifyChromeChanged();
+  }
+
+  bool _isSoleRemainingPane(String paneId) =>
+      _tabs.length == 1 &&
+      _tabs.single.splitTree.paneIds.length == 1 &&
+      _tabs.single.splitTree.paneIds.single == paneId;
+
+  Future<bool> _requestQuitOnExit() async {
+    if (_onRequestExit == _defaultRequestExit) {
+      final response = await ServicesBinding.instance.exitApplication(
+        ui.AppExitType.cancelable,
+      );
+      return response != ui.AppExitResponse.cancel;
+    }
+    await _onRequestExit();
+    return true;
+  }
+
+  Future<void> _closeQuitOnExitPane(String paneId) async {
+    final swapGen = _updateSwapGeneration;
+    var exitRequested = false;
+    if (_isSoleRemainingPane(paneId)) {
+      _quitOnExitPending = true;
+    }
+    try {
+      await _runBestEffortQuitStep(
+        () => _closePaneInternal(paneId, force: true),
+      );
+      if (_disposed || _tabs.isNotEmpty || _updateSwapGeneration != swapGen) {
+        return;
+      }
+      _quitOnExitPending = true;
+      await _runBestEffortQuitStep(_settingsSaver.flushAsync);
+      if (_disposed || _tabs.isNotEmpty || _updateSwapGeneration != swapGen) {
+        return;
+      }
+      try {
+        exitRequested = await _requestQuitOnExit();
+      } on Object catch (_) {}
+    } finally {
+      if (!exitRequested) {
+        _quitOnExitPending = false;
+      }
+    }
+  }
+
+  Future<void> _runBestEffortQuitStep(Future<void> Function() step) async {
+    try {
+      await step();
+    } on Object catch (_) {}
   }
 
   void _handlePaneShareChanged() {
@@ -7272,6 +7398,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _latchedPaneAutoShaderPatterns.clear();
     _tabs.clear();
     _ownedSharedSessionIds.clear();
+    _quitOnExitPaneIds.clear();
     for (final editor in activeEditors) {
       _disposeEditorPane(editor);
     }
