@@ -704,6 +704,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   bool get _disposed => _lifecycle.isDisposed;
 
+  /// Whether this workspace controller has been disposed.
+  bool get isDisposed => _disposed;
+
   static TerminalColorResolver _buildColorResolver(
     TerminalThemeSettings settings,
     tui.TerminalBrightness brightness, {
@@ -7110,7 +7113,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           settings != _colorResolver.settings) {
         _applyColorResolverInstance(
           TerminalColorResolver(theme: nextTheme, settings: settings),
-          notifyHostColorScheme: true,
+          notifyHostColorScheme:
+              nextTheme.brightness != _colorResolver.theme.brightness,
         );
       }
     }
@@ -7270,12 +7274,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     updateViewModel.dispose();
     aboutViewModel.dispose();
     fontCatalog.dispose();
-    themeCatalog.removeListener(_onThemeCatalogChanged);
-    themeCatalog.dispose();
     _automationPointerDispatcher = null;
     _automationDriver.removeListener(_onAutomationDriverChanged);
     await _automationDriver.setEnabled(false);
     _automationDriver.dispose();
+    themeCatalog.removeListener(_onThemeCatalogChanged);
+    themeCatalog.dispose();
     final shaderWatchSubscription = _shaderWatchSubscription;
     _shaderWatchSubscription = null;
     _shaderController.removeListener(_onShaderControllerChanged);
