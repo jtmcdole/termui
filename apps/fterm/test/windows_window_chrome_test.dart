@@ -689,6 +689,14 @@ void main() {
         );
 
         expect(tester.takeException(), isNull);
+        final dragStripFinder = find.byKey(
+          const ValueKey('fterm-window-drag-strip'),
+        );
+        expect(dragStripFinder, findsOneWidget);
+        expect(
+          tester.getSize(dragStripFinder).width,
+          greaterThanOrEqualTo(48.0),
+        );
         final closeFinder = find.byKey(
           const ValueKey('fterm-window-btn-close'),
         );
@@ -816,6 +824,165 @@ void main() {
         await tester.pump();
         await tester.pump();
         expect(setCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'PlatformException reconciles active mode and allows retry, and runner refusal avoids retry loops',
+      (tester) async {
+        var setCalls = 0;
+        var failNext = true;
+        var refuseNext = false;
+        const integratedState = <String, Object?>{
+          'integratedChrome': true,
+          'nativeResizeBorders': true,
+          'nativeTopBorder': true,
+          'maximized': false,
+          'fullscreen': false,
+          'focused': true,
+          'decorationMode': 'integrated',
+        };
+        const systemState = <String, Object?>{
+          'integratedChrome': false,
+          'nativeResizeBorders': true,
+          'nativeTopBorder': true,
+          'maximized': false,
+          'fullscreen': false,
+          'focused': true,
+          'decorationMode': 'system',
+        };
+        final harness = await _pumpWindowsScaffold(
+          tester,
+          chromeState: integratedState,
+          onChannelCall: (call) async {
+            if (call.method == 'getWindowChromeState') return integratedState;
+            if (call.method == 'setWindowDecorationMode') {
+              setCalls++;
+              if (failNext) {
+                failNext = false;
+                throw PlatformException(code: 'TRANSIENT', message: 'busy');
+              }
+              if (refuseNext) {
+                refuseNext = false;
+                return integratedState;
+              }
+              final mode = (call.arguments as Map<Object?, Object?>)['mode'];
+              return mode == 'system' ? systemState : integratedState;
+            }
+            return null;
+          },
+        );
+
+        // First toggle fails with PlatformException: reconciles back to
+        // integrated without locking out retries.
+        harness.workspace.setWindowsWindowDecorationMode(.system);
+        await tester.pump();
+        await tester.pump();
+        expect(setCalls, 1);
+        expect(
+          harness.workspace.activeWindowsWindowDecorationMode,
+          WindowsWindowDecorationMode.integrated,
+        );
+
+        // Runner refusal (returns integrated for requested system): reconciles
+        // back to integrated without entering an infinite retry loop.
+        refuseNext = true;
+        harness.workspace.setWindowsWindowDecorationMode(.system);
+        await tester.pump();
+        await tester.pump();
+        expect(setCalls, 2);
+        expect(
+          harness.workspace.activeWindowsWindowDecorationMode,
+          WindowsWindowDecorationMode.integrated,
+        );
+
+        // Subsequent retry succeeds cleanly.
+        harness.workspace.setWindowsWindowDecorationMode(.system);
+        await tester.pump();
+        await tester.pump();
+        expect(setCalls, 3);
+        expect(
+          harness.workspace.activeWindowsWindowDecorationMode,
+          WindowsWindowDecorationMode.system,
+        );
+      },
+    );
+
+    testWidgets(
+      'back-to-back mode toggles coalesce while setWindowDecorationMode is in flight and startup race flushes early mode changes',
+      (tester) async {
+        final startupCompleter = Completer<Map<String, Object?>?>();
+        final firstSetCompleter = Completer<Map<String, Object?>?>();
+        final requestedModes = <String>[];
+        const integratedState = <String, Object?>{
+          'integratedChrome': true,
+          'nativeResizeBorders': true,
+          'nativeTopBorder': true,
+          'maximized': false,
+          'fullscreen': false,
+          'focused': true,
+          'decorationMode': 'integrated',
+        };
+        const systemState = <String, Object?>{
+          'integratedChrome': false,
+          'nativeResizeBorders': true,
+          'nativeTopBorder': true,
+          'maximized': false,
+          'fullscreen': false,
+          'focused': true,
+          'decorationMode': 'system',
+        };
+
+        final harness = await _pumpWindowsScaffold(
+          tester,
+          chromeState: integratedState,
+          onChannelCall: (call) async {
+            if (call.method == 'getWindowChromeState') {
+              return startupCompleter.future;
+            }
+            if (call.method == 'setWindowDecorationMode') {
+              final mode =
+                  (call.arguments as Map<Object?, Object?>)['mode']! as String;
+              requestedModes.add(mode);
+              if (requestedModes.length == 1) {
+                return firstSetCompleter.future;
+              }
+              return mode == 'system' ? systemState : integratedState;
+            }
+            return null;
+          },
+        );
+
+        // Mode changed before initial getWindowChromeState completes.
+        harness.workspace.setWindowsWindowDecorationMode(.system);
+        await tester.pump();
+        expect(requestedModes, isEmpty);
+
+        // Startup reply reports 'integrated': must NOT overwrite the early
+        // 'system' selection and must immediately flush 'system' to native.
+        startupCompleter.complete(integratedState);
+        await tester.pump();
+        await tester.pump();
+        expect(requestedModes, <String>['system']);
+        expect(
+          harness.workspace.activeWindowsWindowDecorationMode,
+          WindowsWindowDecorationMode.system,
+        );
+
+        // While the first 'system' request is still in flight, toggle back to
+        // 'integrated': must queue until the first completes, then flush once.
+        harness.workspace.setWindowsWindowDecorationMode(.integrated);
+        await tester.pump();
+        expect(requestedModes, <String>['system']);
+
+        firstSetCompleter.complete(systemState);
+        await tester.pump();
+        await tester.pump();
+        expect(requestedModes, <String>['system', 'integrated']);
+        expect(
+          harness.workspace.activeWindowsWindowDecorationMode,
+          WindowsWindowDecorationMode.integrated,
+        );
       },
     );
 

@@ -303,31 +303,55 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     }
   }
 
+  WindowsWindowDecorationMode _resolveWindowsMode(
+    WindowChromeState state, {
+    required WindowsWindowDecorationMode fallback,
+  }) => state.decorationMode != null
+      ? WindowsWindowDecorationMode.fromWireName(state.decorationMode)
+      : fallback;
+
   Future<void> _queryWindowChromeState() async {
     try {
+      final initialActiveMode =
+          widget.workspace.activeWindowsWindowDecorationMode;
       final info = await _windowChannel.invokeMapMethod<String, Object?>(
         'getWindowChromeState',
       );
       if (!mounted || info == null) return;
       final next = WindowChromeState.fromChannelMap(info);
-      if (_isWindowsDesktop) {
-        final activeMode = next.decorationMode != null
-            ? WindowsWindowDecorationMode.fromWireName(next.decorationMode)
-            : (next.integratedChrome
-                  ? WindowsWindowDecorationMode.integrated
-                  : WindowsWindowDecorationMode.system);
-        _nativeWindowsMode = activeMode;
-        widget.workspace.syncNativeWindowsWindowDecorationMode(activeMode);
-      } else {
-        widget.workspace.setInitialLinuxWindowDecorationMode(
-          next.integratedChrome ? .integrated : .system,
-        );
+      final needsModeSync = _adoptInitialChromeMode(next, initialActiveMode);
+      if (next != _chrome) {
+        setState(() => _chrome = next);
       }
-      if (next == _chrome) return;
-      setState(() => _chrome = next);
+      if (needsModeSync) {
+        _syncWindowsDecorationMode();
+      }
     } on Object {
       // Non-supporting runners and unit tests may not register this method.
     }
+  }
+
+  bool _adoptInitialChromeMode(
+    WindowChromeState next,
+    WindowsWindowDecorationMode initialActiveMode,
+  ) {
+    if (!_isWindowsDesktop) {
+      widget.workspace.setInitialLinuxWindowDecorationMode(
+        next.integratedChrome ? .integrated : .system,
+      );
+      return false;
+    }
+    final activeMode = _resolveWindowsMode(
+      next,
+      fallback: next.integratedChrome ? .integrated : .system,
+    );
+    _nativeWindowsMode = activeMode;
+    if (widget.workspace.activeWindowsWindowDecorationMode ==
+        initialActiveMode) {
+      widget.workspace.syncNativeWindowsWindowDecorationMode(activeMode);
+      return false;
+    }
+    return true;
   }
 
   void _syncWindowsDecorationMode() {
@@ -339,9 +363,20 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     unawaited(_applyWindowsDecorationMode(target));
   }
 
+  void _reconcileWindowsMode(
+    WindowsWindowDecorationMode requested,
+    WindowsWindowDecorationMode? actual,
+  ) {
+    if (!mounted || actual == null || actual == requested) return;
+    if (widget.workspace.activeWindowsWindowDecorationMode == requested) {
+      widget.workspace.syncNativeWindowsWindowDecorationMode(actual);
+    }
+  }
+
   Future<void> _applyWindowsDecorationMode(
     WindowsWindowDecorationMode target,
   ) async {
+    final previousNative = _nativeWindowsMode;
     _windowsModeRequestInFlight = true;
     try {
       final resp = await _windowChannel.invokeMapMethod<String, Object?>(
@@ -351,24 +386,25 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       if (!mounted) return;
       if (resp != null) {
         final next = WindowChromeState.fromChannelMap(resp);
-        final resolved = next.decorationMode != null
-            ? WindowsWindowDecorationMode.fromWireName(next.decorationMode)
-            : target;
+        final resolved = _resolveWindowsMode(next, fallback: target);
         _nativeWindowsMode = resolved;
         if (next != _chrome) {
           setState(() => _chrome = next);
         }
+        _reconcileWindowsMode(target, resolved);
       } else {
         _nativeWindowsMode = target;
       }
     } on MissingPluginException {
       _nativeWindowsMode = null;
+      _reconcileWindowsMode(target, previousNative);
     } on PlatformException {
-      _nativeWindowsMode = null;
+      _reconcileWindowsMode(target, previousNative);
     } finally {
       _windowsModeRequestInFlight = false;
     }
-    if (mounted) {
+    if (mounted &&
+        widget.workspace.activeWindowsWindowDecorationMode != target) {
       _syncWindowsDecorationMode();
     }
   }
@@ -1831,7 +1867,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                         ),
                         ConstrainedBox(
                           constraints: BoxConstraints(
-                            maxWidth: contentConstraints.maxWidth,
+                            maxWidth: math.max(
+                              0.0,
+                              contentConstraints.maxWidth - 48.0,
+                            ),
                           ),
                           child: SingleChildScrollView(
                             scrollDirection: Axis.horizontal,

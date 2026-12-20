@@ -78,6 +78,7 @@ class FlutterWindow : public Win32Window {
   bool native_top_border_ = false;
   bool is_maximized_ = false;
   bool is_focused_ = false;
+  bool in_caption_drag_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

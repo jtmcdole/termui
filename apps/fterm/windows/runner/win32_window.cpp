@@ -33,12 +33,22 @@ constexpr UINT_PTR kChildHitTestSubclassId = 0x4654524Du;
 constexpr int kAutoHideTaskbarInsetPx = 2;
 
 void ApplyAutoHideTaskbarInsets(const RECT& monitor_rect, RECT* client_rect) {
+  const bool flush_left = client_rect->left == monitor_rect.left;
+  const bool flush_top = client_rect->top == monitor_rect.top;
+  const bool flush_right = client_rect->right == monitor_rect.right;
+  const bool flush_bottom = client_rect->bottom == monitor_rect.bottom;
+  if (!flush_left && !flush_top && !flush_right && !flush_bottom) {
+    return;
+  }
   APPBARDATA state_data{};
   state_data.cbSize = sizeof(state_data);
   if ((SHAppBarMessage(ABM_GETSTATE, &state_data) & ABS_AUTOHIDE) == 0) {
     return;
   }
-  auto has_autohide_bar = [&](UINT edge) -> bool {
+  auto has_autohide_bar = [&](UINT edge, bool flush) -> bool {
+    if (!flush) {
+      return false;
+    }
     APPBARDATA query{};
     query.cbSize = sizeof(query);
     query.uEdge = edge;
@@ -46,10 +56,10 @@ void ApplyAutoHideTaskbarInsets(const RECT& monitor_rect, RECT* client_rect) {
     return SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &query) != 0;
   };
   const fterm::frame::EdgeSet edges{
-      has_autohide_bar(ABE_LEFT),
-      has_autohide_bar(ABE_TOP),
-      has_autohide_bar(ABE_RIGHT),
-      has_autohide_bar(ABE_BOTTOM),
+      has_autohide_bar(ABE_LEFT, flush_left),
+      has_autohide_bar(ABE_TOP, flush_top),
+      has_autohide_bar(ABE_RIGHT, flush_right),
+      has_autohide_bar(ABE_BOTTOM, flush_bottom),
   };
   const fterm::frame::IntRect inset = fterm::frame::ApplyEdgeInsets(
       fterm::frame::IntRect{

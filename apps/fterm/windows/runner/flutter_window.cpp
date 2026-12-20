@@ -867,6 +867,38 @@ std::optional<flutter::EncodableList> QuerySystemFonts(
   return results;
 }
 
+std::optional<POINT> ResolveShowWindowMenuPoint(
+    HWND hwnd, const flutter::EncodableValue* arguments) {
+  constexpr double kMinCoord = -32768.0;
+  constexpr double kMaxCoord = 32767.0;
+  if (hwnd != nullptr && arguments != nullptr) {
+    if (const auto* map = std::get_if<flutter::EncodableMap>(arguments)) {
+      const auto x = TryGetDouble(*map, "x");
+      const auto y = TryGetDouble(*map, "y");
+      if (x.has_value() && y.has_value()) {
+        const double dpr = static_cast<double>(QueryWindowDpi(hwnd)) / 96.0;
+        POINT screen{
+            static_cast<LONG>(
+                std::llround(std::clamp(*x * dpr, kMinCoord, kMaxCoord))),
+            static_cast<LONG>(
+                std::llround(std::clamp(*y * dpr, kMinCoord, kMaxCoord)))};
+        if (ClientToScreen(hwnd, &screen)) {
+          screen.x = std::clamp<LONG>(screen.x, -32768, 32767);
+          screen.y = std::clamp<LONG>(screen.y, -32768, 32767);
+          return screen;
+        }
+      }
+    }
+  }
+  POINT screen{};
+  if (!GetCursorPos(&screen)) {
+    return std::nullopt;
+  }
+  screen.x = std::clamp<LONG>(screen.x, -32768, 32767);
+  screen.y = std::clamp<LONG>(screen.y, -32768, 32767);
+  return screen;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project,
@@ -931,8 +963,12 @@ void FlutterWindow::UpdateChromeState(bool maximized, bool focused) {
 }
 
 void FlutterWindow::BeginCaptionDrag() {
+  if (in_caption_drag_) {
+    return;
+  }
   HWND hwnd = GetHandle();
-  if (hwnd == nullptr) {
+  if (hwnd == nullptr || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+      GetForegroundWindow() != hwnd) {
     return;
   }
   const int vk = GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON;
@@ -954,13 +990,16 @@ void FlutterWindow::BeginCaptionDrag() {
   POINT client = screen;
   ScreenToClient(hwnd, &client);
   PostMessage(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(client.x, client.y));
+  in_caption_drag_ = true;
   SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION,
               MAKELPARAM(screen.x, screen.y));
+  in_caption_drag_ = false;
 }
 
 void FlutterWindow::ShowSystemMenuAt(int screen_x, int screen_y) {
   HWND hwnd = GetHandle();
-  if (hwnd == nullptr) {
+  if (hwnd == nullptr || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+      GetForegroundWindow() != hwnd) {
     return;
   }
   HMENU menu = GetSystemMenu(hwnd, FALSE);
@@ -986,29 +1025,11 @@ void FlutterWindow::ShowSystemMenuAt(int screen_x, int screen_y) {
   const UINT cmd = static_cast<UINT>(TrackPopupMenu(
       menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | align, screen_x, screen_y, 0,
       hwnd, nullptr));
+  GetSystemMenu(hwnd, TRUE);
+  PostMessage(hwnd, WM_NULL, 0, 0);
   if (cmd != 0) {
     PostMessage(hwnd, WM_SYSCOMMAND, static_cast<WPARAM>(cmd), 0);
   }
-}
-
-POINT ResolveShowWindowMenuPoint(HWND hwnd,
-                                   const flutter::EncodableValue* arguments) {
-  if (hwnd != nullptr && arguments != nullptr) {
-    if (const auto* map = std::get_if<flutter::EncodableMap>(arguments)) {
-      const auto x = TryGetDouble(*map, "x");
-      const auto y = TryGetDouble(*map, "y");
-      if (x.has_value() && y.has_value()) {
-        const double dpr = static_cast<double>(QueryWindowDpi(hwnd)) / 96.0;
-        POINT screen{static_cast<LONG>(std::llround(*x * dpr)),
-                     static_cast<LONG>(std::llround(*y * dpr))};
-        ClientToScreen(hwnd, &screen);
-        return screen;
-      }
-    }
-  }
-  POINT screen{};
-  GetCursorPos(&screen);
-  return screen;
 }
 
 bool FlutterWindow::HandleChromeMethodCall(
@@ -1035,8 +1056,10 @@ bool FlutterWindow::HandleChromeMethodCall(
   }
   if (method == "startDrag") {
     result->Success();
-    if (HWND hwnd = GetHandle()) {
-      PostMessage(hwnd, kWmBeginCaptionDrag, 0, 0);
+    if (!in_caption_drag_) {
+      if (HWND hwnd = GetHandle()) {
+        PostMessage(hwnd, kWmBeginCaptionDrag, 0, 0);
+      }
     }
     return true;
   }
@@ -1064,10 +1087,10 @@ bool FlutterWindow::HandleChromeMethodCall(
   }
   if (method == "showWindowMenu") {
     HWND hwnd = GetHandle();
-    const POINT screen = ResolveShowWindowMenuPoint(hwnd, call.arguments());
+    const auto screen = ResolveShowWindowMenuPoint(hwnd, call.arguments());
     result->Success();
-    if (hwnd != nullptr) {
-      PostMessage(hwnd, kWmShowSystemMenu, 0, MAKELPARAM(screen.x, screen.y));
+    if (hwnd != nullptr && screen.has_value()) {
+      PostMessage(hwnd, kWmShowSystemMenu, 0, MAKELPARAM(screen->x, screen->y));
     }
     return true;
   }
