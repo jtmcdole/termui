@@ -1164,6 +1164,27 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return themeCatalog.byId(canonicalId) == null;
   }
 
+  /// Resolves the effective [tui.TerminalColorTheme] (with custom overrides
+  /// applied) for brightness [slot], consulting [themeCatalog], unloaded
+  /// startup snapshots, legacy aliases, and the slot polarity fallback.
+  tui.TerminalColorTheme resolveThemeForSlot(tui.TerminalBrightness slot) {
+    final settings = _workspaceSettings.themeSettings;
+    final isDark = slot == .dark;
+    final rawId = isDark ? settings.darkThemeId : settings.lightThemeId;
+    final fallback = isDark
+        ? tui.TerminalColorTheme.termuiDark
+        : tui.TerminalColorTheme.termuiLight;
+    final base =
+        _resolveThemeById(
+          rawId,
+          preferences: _preferences,
+          catalog: themeCatalog,
+        ) ??
+        fallback;
+    final overrides = settings.customOverrides;
+    return overrides.isEmpty ? base : base.withOverrides(overrides);
+  }
+
   /// Active `copyOnSelect` preference.
   bool get copyOnSelect => _workspaceSettings.copyOnSelect;
 
@@ -5250,22 +5271,73 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   /// Opens or reveals the desktop shaders directory, returning `true` when a
   /// shaders folder path is available on the current platform.
-  Future<bool> openShadersFolder() async {
+  Future<bool> openShadersFolder() => _openUserFolder(
+    _shaderProfileStore.shadersDirectoryPath,
+    label: 'Shaders',
+  );
+
+  /// Opens the user themes directory in the OS file manager on desktop
+  /// platforms, or copies its path to the clipboard when unavailable.
+  Future<bool> openThemesFolder() => _openUserFolder(
+    themeCatalog.userStore.themesDirectoryPath,
+    label: 'Themes',
+    prepareDirectory: themeCatalog.userStore.ensureDirectory,
+  );
+
+  Future<bool> _openUserFolder(
+    String? dirPath, {
+    required String label,
+    Future<void> Function()? prepareDirectory,
+  }) async {
     if (_disposed) return false;
-    final dirPath = _shaderProfileStore.shadersDirectoryPath;
+    final lowerLabel = label.toLowerCase();
     if (dirPath == null || dirPath.trim().isEmpty) {
-      _setStatusBanner('Shaders folder is unavailable on this platform.');
+      _setStatusBanner('$label folder is unavailable on this platform.');
       return false;
     }
-    final handler = _openDirectoryHandler;
-    if (handler != null) {
-      await handler(dirPath);
-      return true;
+    if (prepareDirectory != null &&
+        !await _runFolderStep(prepareDirectory, lowerLabel)) {
+      return false;
     }
-    unawaited(
-      Clipboard.setData(ClipboardData(text: dirPath)).catchError((_) {}),
-    );
-    _setStatusBanner('Shaders folder copied: $dirPath');
+    if (_openDirectoryHandler case final handler?) {
+      return _runFolderStep(() => handler(dirPath), lowerLabel);
+    }
+    if (await openDesktopDirectory(dirPath)) return true;
+    return _copyFolderPathToClipboard(dirPath, label: label);
+  }
+
+  Future<bool> _runFolderStep(
+    Future<void> Function() action,
+    String lowerLabel,
+  ) async {
+    try {
+      await action();
+      return !_disposed;
+    } on Object catch (error) {
+      if (!_disposed) {
+        _setStatusBanner('Failed to open $lowerLabel folder: $error');
+      }
+      return false;
+    }
+  }
+
+  Future<bool> _copyFolderPathToClipboard(
+    String dirPath, {
+    required String label,
+  }) async {
+    if (_disposed) return false;
+    try {
+      await Clipboard.setData(ClipboardData(text: dirPath));
+    } on Object catch (error) {
+      if (!_disposed) {
+        _setStatusBanner(
+          'Failed to copy ${label.toLowerCase()} folder path: $error',
+        );
+      }
+      return false;
+    }
+    if (_disposed) return false;
+    _setStatusBanner('$label folder copied: $dirPath');
     return true;
   }
 

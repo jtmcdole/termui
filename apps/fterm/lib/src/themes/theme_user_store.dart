@@ -93,6 +93,14 @@ String stripKnownThemeExtension(
   return baseName;
 }
 
+/// Returns `true` when [filename] has a `.json` extension under POSIX filename
+/// semantics (rejecting literal dotfiles like `".json"` while handling colons
+/// and Windows fake paths consistently on Web and desktop).
+bool isJsonThemeImportFilename(String filename) {
+  final baseName = p.posix.basename(filename.trim().replaceAll(r'\', '/'));
+  return p.posix.extension(baseName).toLowerCase() == '.json';
+}
+
 /// Validates and parses raw UTF-8 user theme bytes imported from [filename].
 ///
 /// Enforces [isSupportedThemeFilename] across [knownUserThemeExtensions],
@@ -116,7 +124,7 @@ List<ThemeCatalogEntry> parseImportedUserThemeBytes(
   )) {
     throw FormatException('Unsupported theme filename extension: "$filename".');
   }
-  final isJson = baseName.toLowerCase().endsWith('.json');
+  final isJson = p.posix.extension(baseName).toLowerCase() == '.json';
   final maxBytes = isJson ? maxThemeBundleBytes : maxLooseThemeBytes;
   if (bytes.length > maxBytes) {
     throw ThemeStoreQuotaException(
@@ -227,6 +235,12 @@ abstract interface class ThemeUserStore {
   /// without a local filesystem themes folder (such as Web or test no-ops).
   String? get themesDirectoryPath;
 
+  /// Ensures the backing themes directory exists and passes safety validation
+  /// (for example rejecting symlinks or non-directory paths on desktop).
+  ///
+  /// No-op on platforms without a local filesystem themes folder.
+  Future<void> ensureDirectory();
+
   /// Loads all valid user themes from persistent storage.
   Future<ThemeUserLoadResult> loadUserThemes();
 
@@ -256,6 +270,9 @@ final class NoopThemeUserStore implements ThemeUserStore {
 
   @override
   String? get themesDirectoryPath => null;
+
+  @override
+  Future<void> ensureDirectory() => Future<void>.value();
 
   @override
   Future<ThemeUserLoadResult> loadUserThemes() async =>

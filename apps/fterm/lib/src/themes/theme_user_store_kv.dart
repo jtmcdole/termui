@@ -32,6 +32,9 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
   String? get themesDirectoryPath => null;
 
   @override
+  Future<void> ensureDirectory() => Future<void>.value();
+
+  @override
   Future<ThemeUserLoadResult> loadUserThemes() async => _loadUserThemesSync();
 
   ThemeUserLoadResult _loadUserThemesSync() {
