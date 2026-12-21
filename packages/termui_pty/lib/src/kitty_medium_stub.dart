@@ -48,3 +48,23 @@ bool claimQueuedPlatformKittyMediumRead(Object claimKey) => false;
 /// Shuts down the shared background Kitty media worker immediately if idle.
 /// No-op on non-`dart:io` platforms.
 void shutdownKittyMediaWorker() {}
+
+/// No-op stub returning `(fd: null, error: null)` on non-`dart:io` platforms.
+PreopenedKittyShmResult openAndUnlinkPlatformKittyShm(
+  Uint8List encodedPathBytes, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  int minBytes = 0,
+}) => (fd: null, error: null);
+
+/// Unsupported stub on non-`dart:io` platforms.
+KittyMediumReadResult readPreopenedPlatformKittyShm(
+  int fd, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+}) => const KittyMediumReadUnsupported();
+
+/// No-op stub on non-`dart:io` platforms.
+void closePreopenedPlatformKittyShm(int fd) {}

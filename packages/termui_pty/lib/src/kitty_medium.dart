@@ -79,6 +79,10 @@ bool kittyMediumSliceFitsBounds(
   return readLen >= minBytes && readLen <= maxBytes;
 }
 
+/// Result of synchronously opening and unlinking a POSIX `t=s` shared-memory
+/// object before handing its descriptor to the background media worker.
+typedef PreopenedKittyShmResult = ({int? fd, KittyMediumReadResult? error});
+
 /// Result of reading a local Kitty Graphics Protocol medium (`t=t`, `t=s`, or `t=f`).
 sealed class KittyMediumReadResult {
   /// Creates a [KittyMediumReadResult].
