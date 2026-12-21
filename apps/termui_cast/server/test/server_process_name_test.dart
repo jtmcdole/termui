@@ -158,6 +158,7 @@ clients:
 
       final listeningReady = Completer<void>();
       final reloaded = Completer<void>();
+      reloaded.future.ignore();
       final stdoutLines = <String>[];
       final stderrLines = <String>[];
       final outSub = proc.stdout
