@@ -573,4 +573,150 @@ void main() {
       expect(attempts, equals(1));
     });
   });
+
+  group('openAndUnlinkPosixKittyShm and pre-opened fd readers', () {
+    test('maps ENOENT to NotFound and EACCES to Invalid', () {
+      final missing = _withFakePosixBindings(
+        (bindings, _) => openAndUnlinkPosixKittyShm(
+          leafName: 'mpv-kitty-missing',
+          maxBytes: 64,
+          bindings: bindings,
+        ),
+        openat: (errno, dirFd, path, oflag, mode) {
+          errno.value = 2; // ENOENT
+          return -1;
+        },
+      );
+      expect(missing.fd, isNull);
+      expect(missing.error, isA<KittyMediumReadNotFound>());
+
+      final denied = _withFakePosixBindings(
+        (bindings, _) => openAndUnlinkPosixKittyShm(
+          leafName: 'mpv-kitty-denied',
+          maxBytes: 64,
+          bindings: bindings,
+        ),
+        openat: (errno, dirFd, path, oflag, mode) {
+          errno.value = 13; // EACCES
+          return -1;
+        },
+      );
+      expect(denied.fd, isNull);
+      expect(denied.error, isA<KittyMediumReadInvalid>());
+    });
+
+    test(
+      'returns TooLarge when malloc fails during pre-opened native read',
+      () {
+        final shmName = 'mpv-kitty-malloc-fail-$pid';
+        final shmFile = File('/dev/shm/$shmName')
+          ..writeAsBytesSync(Uint8List.fromList([1, 2, 3, 4]));
+        addTearDown(() {
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+
+        final opened = openAndUnlinkPosixKittyShm(
+          leafName: shmName,
+          maxBytes: 64,
+        );
+        expect(opened.fd, isNotNull);
+        expect(shmFile.existsSync(), isFalse);
+
+        var mallocCalls = 0;
+        final outcome = _withFakePosixBindings(
+          (bindings, _) => readPreopenedPosixFdToNative(
+            fd: opened.fd!,
+            maxBytes: 64,
+            bindings: bindings,
+          ),
+          malloc: (_, alloc, size) => ++mallocCalls == 1 ? alloc(size) : nullptr,
+        );
+        expect(outcome.buffer, isNull);
+        expect(outcome.error, isA<KittyMediumReadTooLarge>());
+      },
+      skip: !Platform.isLinux ? 'Requires Linux /dev/shm' : false,
+    );
+
+    test(
+      'preserves Frame 1 bytes after unlinking and reusing the same /dev/shm path',
+      () {
+        final shmName = 'mpv-kitty-test-$pid';
+        final shmFile = File('/dev/shm/$shmName');
+        final frame1 = Uint8List.fromList([10, 20, 30, 40, 50, 60]);
+        final frame2 = Uint8List.fromList([99, 88, 77, 66, 55, 44]);
+        shmFile.writeAsBytesSync(frame1);
+        addTearDown(() {
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+
+        final opened = openAndUnlinkPosixKittyShm(
+          leafName: shmName,
+          maxBytes: 64,
+          minBytes: frame1.length,
+        );
+        expect(opened.error, isNull);
+        expect(opened.fd, isNotNull);
+        expect(shmFile.existsSync(), isFalse);
+
+        // Immediately recreate the exact same path with Frame 2 bytes.
+        shmFile.writeAsBytesSync(frame2);
+
+        final native = readPreopenedPosixFdToNative(
+          fd: opened.fd!,
+          maxBytes: 64,
+          minBytes: frame1.length,
+        );
+        expect(native.error, isNull);
+        expect(native.buffer, isNotNull);
+        final readFrame1 = adoptPosixNativeBuffer(
+          native.buffer!.address,
+          native.buffer!.length,
+        );
+        expect(readFrame1, equals(frame1));
+        expect(shmFile.existsSync(), isTrue);
+        expect(shmFile.readAsBytesSync(), equals(frame2));
+      },
+      skip: !Platform.isLinux ? 'Requires Linux /dev/shm' : false,
+    );
+
+    test(
+      'readPreopenedPosixFd reads bytes and closes fd; closePosixFd handles unused fd',
+      () {
+        final shmName = 'mpv-kitty-pread-close-$pid';
+        final shmFile = File('/dev/shm/$shmName');
+        final payload = Uint8List.fromList([1, 3, 5, 7]);
+        shmFile.writeAsBytesSync(payload);
+        addTearDown(() {
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+
+        final opened1 = openAndUnlinkPosixKittyShm(
+          leafName: shmName,
+          maxBytes: 64,
+        );
+        expect(opened1.fd, isNotNull);
+        final res = readPreopenedPosixFd(fd: opened1.fd!, maxBytes: 64);
+        expect(res, isA<KittyMediumReadOk>());
+        expect((res as KittyMediumReadOk).bytes, equals(payload));
+
+        // Second read on the already-closed fd must fail cleanly.
+        final afterClose = readPreopenedPosixFd(fd: opened1.fd!, maxBytes: 64);
+        expect(afterClose, isA<KittyMediumReadInvalid>());
+
+        // Verify closePosixFd cleanly closes an unused descriptor.
+        shmFile.writeAsBytesSync(payload);
+        final opened2 = openAndUnlinkPosixKittyShm(
+          leafName: shmName,
+          maxBytes: 64,
+        );
+        expect(opened2.fd, isNotNull);
+        closePosixFd(opened2.fd!);
+        expect(
+          readPreopenedPosixFd(fd: opened2.fd!, maxBytes: 64),
+          isA<KittyMediumReadInvalid>(),
+        );
+      },
+      skip: !Platform.isLinux ? 'Requires Linux /dev/shm' : false,
+    );
+  });
 }
