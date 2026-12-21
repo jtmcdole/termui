@@ -277,7 +277,13 @@ final class VirtualTerminal implements TerminalHandler {
   int height;
 
   /// Scoped Kitty Graphics image registry owned by this terminal instance.
-  final KittyImageRegistry imageRegistry = KittyImageRegistry();
+  ///
+  /// Uses [KittyImageRegistry.defaultMaxImageBytes] (`320 MiB`); configurable
+  /// per-terminal byte quotas can be exposed here in the future if a host
+  /// setting requires one.
+  late final KittyImageRegistry imageRegistry = KittyImageRegistry(
+    onImagesEvicted: _handleKittyImagesEvicted,
+  );
 
   /// Monotonically increasing revision of [imageRegistry], incremented on
   /// `APC G` image mutations and terminal resets.
@@ -1050,6 +1056,7 @@ final class VirtualTerminal implements TerminalHandler {
         onReply: _emitReply,
         onPlaceVirtual: _placeVirtualImage,
         onClearPlacements: _clearKittyPlacements,
+        onClearDirectPlacementsForImages: _clearDirectKittyPlacementsForImages,
         cellPixelSize: () => (_cellPixelWidth, _cellPixelHeight),
         cursorPosition: () => (cursorX, cursorY),
         viewportSize: () => (width, height),
@@ -1324,6 +1331,32 @@ final class VirtualTerminal implements TerminalHandler {
     }
   }
 
+  void _handleKittyImagesEvicted(List<KittyImageEviction> evictions) {
+    _kittyApcHandlerInstance?.handleRegistryImagesEvicted(evictions);
+  }
+
+  void _clearDirectKittyPlacementsForImages(Set<int> imageIds) {
+    if (imageIds.isEmpty) return;
+    _clearDirectKittyPlacementsInBuffer(_primaryBuffer, imageIds);
+    final alt = _altBuffer;
+    if (alt != null) {
+      _clearDirectKittyPlacementsInBuffer(alt, imageIds);
+    }
+  }
+
+  void _clearDirectKittyPlacementsInBuffer(Buffer target, Set<int> imageIds) {
+    for (var y = 0; y < target.height; y++) {
+      _clearKittyPlacementsInRow(
+        target,
+        y,
+        null,
+        null,
+        true,
+        imageIds: imageIds,
+      );
+    }
+  }
+
   void _clearKittyPlacements(
     int? imageId, {
     int? placementId,
@@ -1340,12 +1373,14 @@ final class VirtualTerminal implements TerminalHandler {
     int y,
     int? imageId,
     int? placementId,
-    bool directOnly,
-  ) {
+    bool directOnly, {
+    Set<int>? imageIds,
+  }) {
     var activeImageId = 0;
     var activeUnderline = 0;
-    final rowBase = y * width;
-    for (var x = 0; x < width; x++) {
+    final rowWidth = active.width;
+    final rowBase = y * rowWidth;
+    for (var x = 0; x < rowWidth; x++) {
       final cellIdx = rowBase + x;
       if (!Modifier.has(
         active.attributes[cellIdx * 3 + 2],
@@ -1371,7 +1406,9 @@ final class VirtualTerminal implements TerminalHandler {
           : extractKittyCellImageId(cellChar, cellFg);
       activeImageId = cellId;
       activeUnderline = cellUnderline;
-      final matchesId = imageId == null || cellId == imageId;
+      final matchesId = imageIds != null
+          ? imageIds.contains(cellId)
+          : (imageId == null || cellId == imageId);
       if (matchesId &&
           _matchesClearUnderline(cellUnderline, placementId, directOnly)) {
         _resetSplitCell(active, cellIdx);

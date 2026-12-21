@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:termui/termui.dart';
+import 'package:termui_pty/src/kitty_apc_handler.dart';
 import 'package:termui_pty/src/kitty_medium_io.dart'
     hide shutdownKittyMediaWorker;
 import 'package:termui_pty/src/kitty_shm_macos.dart';
@@ -2157,5 +2158,181 @@ void main() {
       expect(replies, equals(['\x1b_Gi=99;OK\x1b\\']));
       expect(vt.imageRegistry.lookupImage(99)?.rgbaPixels, equals(pixels));
     });
+  });
+
+  group('KittyImageRegistry quota eviction integration', () {
+    test(
+      'prunes _imageNumberToId and batches direct-only cell clears without scanning unreferenced or virtual evictions',
+      () {
+        final replies = <String>[];
+        final clearedBatches = <Set<int>>[];
+        late final KittyApcHandler handler;
+        final registry = KittyImageRegistry(
+          maxImageBytes: 32,
+          onImagesEvicted: (evictions) =>
+              handler.handleRegistryImagesEvicted(evictions),
+        );
+        handler = KittyApcHandler(
+          registry: registry,
+          onReply: replies.add,
+          onPlaceVirtual: (_, _, _, _, _) {},
+          cellPixelSize: () => (8, 16),
+          onClearDirectPlacementsForImages: clearedBatches.add,
+        );
+
+        final p16 = base64Encode(Uint8List.fromList(List<int>.filled(16, 1)));
+        final p32 = base64Encode(Uint8List.fromList(List<int>.filled(32, 2)));
+
+        // Upload unreferenced I=10 (16B) and virtual U=1 i=20 (16B).
+        handler.handleApc('Ga=t,f=32,s=2,v=2,I=10;$p16');
+        handler.handleApc('Ga=T,U=1,f=32,s=2,v=2,i=20;$p16');
+        expect(registry.totalImageBytes, equals(32));
+
+        // Evict both unreferenced I=10 and virtual i=20 with a 32B direct upload.
+        // Neither had a direct placement, so no direct-cell clear batch may run.
+        replies.clear();
+        handler.handleApc('Ga=T,f=32,s=4,v=2,i=30,C=1;$p32');
+        expect(clearedBatches, isEmpty);
+        expect(registry.lookupImage(20), isNull);
+
+        // I=10 must be pruned so a=p,I=10 replies without a leaked internal i=.
+        replies.clear();
+        handler.handleApc('Ga=p,I=10');
+        expect(replies, equals(['\x1b_GI=10;ENOENT:image not found\x1b\\']));
+
+        // Now evict the placed direct image i=30 and verify one batched clear.
+        handler.handleApc('Ga=T,f=32,s=4,v=2,i=31,C=1;$p32');
+        expect(
+          clearedBatches,
+          equals([
+            {30},
+          ]),
+        );
+      },
+    );
+
+    test(
+      'preserves in-flight async 0-byte placeholder across concurrent quota eviction',
+      () async {
+        shutdownKittyMediaWorker();
+        addTearDown(shutdownKittyMediaWorker);
+
+        final asyncPixels = Uint8List.fromList(List<int>.filled(16, 7));
+        final tempFile = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-quota-async-$pid.rgba',
+        )..writeAsBytesSync(asyncPixels);
+        addTearDown(() {
+          if (tempFile.existsSync()) tempFile.deleteSync();
+        });
+
+        final replies = <String>[];
+        final asyncDone = Completer<String>();
+        late final KittyApcHandler handler;
+        final registry = KittyImageRegistry(
+          maxImageBytes: 32,
+          onImagesEvicted: (evictions) =>
+              handler.handleRegistryImagesEvicted(evictions),
+        );
+        handler = KittyApcHandler(
+          registry: registry,
+          onReply: (reply) {
+            replies.add(reply);
+            if (reply.contains('i=500') && !asyncDone.isCompleted) {
+              asyncDone.complete(reply);
+            }
+          },
+          onPlaceVirtual: (_, _, _, _, _) {},
+          cellPixelSize: () => (8, 16),
+          allowLocalMedia: true,
+          asyncLocalMedia: true,
+        );
+
+        final p16 = base64Encode(Uint8List.fromList(List<int>.filled(16, 3)));
+        handler.handleApc('Ga=t,f=32,s=2,v=2,i=401;$p16');
+        handler.handleApc('Ga=t,f=32,s=2,v=2,i=402;$p16');
+
+        // Start async t=t upload (registers 0-byte placeholder i=500).
+        handler.handleApc(
+          'Ga=t,t=t,f=32,s=2,v=2,i=500;${base64Encode(utf8.encode(tempFile.path))}',
+        );
+        expect(registry.lookupImage(500), isNotNull);
+
+        // Concurrent quota-triggering upload evicts i=401, NOT 0-byte i=500.
+        handler.handleApc('Ga=t,f=32,s=2,v=2,i=403;$p16');
+        expect(registry.lookupImage(401), isNull);
+        expect(registry.lookupImage(500), isNotNull);
+
+        expect(
+          await asyncDone.future.timeout(const Duration(seconds: 5)),
+          equals('\x1b_Gi=500;OK\x1b\\'),
+        );
+        expect(registry.lookupImage(500)?.rgbaPixels, equals(asyncPixels));
+      },
+    );
+
+    test(
+      'VirtualTerminal clears direct U+10EEEE cells across primary and alt buffers on quota eviction while preserving virtual U=1 cells',
+      () {
+        final replies = <String>[];
+        final vt = VirtualTerminal(width: 10, height: 4, onReply: replies.add);
+        addTearDown(vt.dispose);
+
+        final p4 = base64Encode(const [255, 0, 0, 255]);
+        // Direct image with I=10 on primary screen at (0, 0).
+        vt.writeString('\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,I=10,C=1;$p4\x1b\\');
+        final primaryDirectId = vt.imageRegistry.registeredImageIds.single;
+
+        // Virtual U=1 image i=20 with a client-written placeholder cell at (2, 0).
+        vt.writeString('\x1b_Ga=T,U=1,f=32,s=1,v=1,c=1,r=1,i=20;$p4\x1b\\');
+        vt.writeString(
+          '\x1b[1;3H\x1b[38;2;0;0;20m$kittyPlaceholderChar\x1b[0m',
+        );
+
+        // Direct image i=30 on alternate screen at (0, 0).
+        vt.writeString('\x1b[?1049h');
+        vt.writeString('\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=30,C=1;$p4\x1b\\');
+
+        expect(
+          Modifier.has(vt.buffer.attributes[2], Modifier.kittyPlaceholder),
+          isTrue,
+        );
+
+        // Simulate quota eviction of all three images via VirtualTerminal's callback.
+        vt.imageRegistry.unregisterImage(primaryDirectId);
+        vt.imageRegistry.unregisterImage(20);
+        vt.imageRegistry.unregisterImage(30);
+        vt.imageRegistry.onImagesEvicted!([
+          (imageId: primaryDirectId, hadDirectPlacement: true),
+          (imageId: 20, hadDirectPlacement: false),
+          (imageId: 30, hadDirectPlacement: true),
+        ]);
+
+        // Alt-screen direct cell at (0, 0) must be cleared.
+        expect(
+          Modifier.has(vt.buffer.attributes[2], Modifier.kittyPlaceholder),
+          isFalse,
+        );
+
+        // Switch back to primary screen: direct cell at (0, 0) must be cleared,
+        // while virtual U=1 cell at (2, 0) must remain intact.
+        vt.writeString('\x1b[?1049l');
+        expect(
+          Modifier.has(vt.buffer.attributes[2], Modifier.kittyPlaceholder),
+          isFalse,
+        );
+        expect(
+          Modifier.has(
+            vt.buffer.attributes[2 * 3 + 2],
+            Modifier.kittyPlaceholder,
+          ),
+          isTrue,
+        );
+
+        // I=10 mapping must be pruned (no leaked internal i= in ENOENT reply).
+        replies.clear();
+        vt.writeString('\x1b_Ga=p,I=10\x1b\\');
+        expect(replies, equals(['\x1b_GI=10;ENOENT:image not found\x1b\\']));
+      },
+    );
   });
 }
