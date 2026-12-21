@@ -1065,9 +1065,8 @@ class KittyImageRegistry {
       for (final p in _placements.values) p.imageId & 0xFFFFFFFF,
     };
     final candidates = [
-      for (final entry in _images.entries)
-        if (entry.key != incomingKey && entry.value.rgbaPixels.isNotEmpty)
-          entry.key,
+      for (final MapEntry(:key, :value) in _images.entries)
+        if (key != incomingKey && value.rgbaPixels.isNotEmpty) key,
     ];
     candidates.sort((a, b) {
       final aUnref = !referenced.contains(a);
@@ -1081,11 +1080,11 @@ class KittyImageRegistry {
       if (_totalImageBytes - replacingBytes + incomingBytes <= maxImageBytes) {
         break;
       }
-      final outcome = _removeImageInternal(candidate);
-      if (outcome.changed && onImagesEvicted != null) {
+      final (:changed, :hadDirectPlacement) = _removeImageInternal(candidate);
+      if (changed && onImagesEvicted != null) {
         (evictions ??= <KittyImageEviction>[]).add((
           imageId: candidate,
-          hadDirectPlacement: outcome.hadDirectPlacement,
+          hadDirectPlacement: hadDirectPlacement,
         ));
       }
     }
@@ -1118,8 +1117,8 @@ class KittyImageRegistry {
     _totalImageBytes = max(0, _totalImageBytes - oldBytes + newBytes);
     _touchImage(key);
     _revision++;
-    if (evictions != null && onImagesEvicted != null) {
-      onImagesEvicted!(evictions);
+    if (evictions case final batch?) {
+      onImagesEvicted?.call(batch);
     }
   }
 
