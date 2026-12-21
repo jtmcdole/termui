@@ -1260,13 +1260,13 @@ final class VirtualTerminal implements TerminalHandler {
     final active = buffer;
     for (final candidateId in overwrittenIds) {
       if (!handler.isAnonymousImage(candidateId)) continue;
-      final placementInfo = _inspectActiveDirectPlacements(candidateId);
-      if (placementInfo.hasScrollbackRows) continue;
-      final single = placementInfo.singlePlacement;
-      if (single != null &&
+      final (:hasScrollbackRows, :singlePlacement) =
+          _inspectActiveDirectPlacements(candidateId);
+      if (hasScrollbackRows) continue;
+      if (singlePlacement != null &&
           !didScroll &&
           _placementRectCovered(
-            single,
+            singlePlacement,
             writeX0: writeX0,
             writeX1: writeX1,
             writeY0: writeY0,
@@ -1278,7 +1278,7 @@ final class VirtualTerminal implements TerminalHandler {
       if (!_bufferContainsDirectPlacement(
         active,
         candidateId,
-        bounds: single,
+        bounds: singlePlacement,
       )) {
         handler.evictOverwrittenAnonymousImage(candidateId);
       }
@@ -1326,19 +1326,24 @@ final class VirtualTerminal implements TerminalHandler {
     int imageId, {
     KittyPlacement? bounds,
   }) {
-    final startX = bounds != null ? bounds.gridCol.clamp(0, width) : 0;
-    final endX = bounds != null
-        ? (bounds.gridCol + bounds.cols).clamp(0, width)
-        : width;
-    final startY = bounds != null ? bounds.gridRow.clamp(0, height) : 0;
-    final endY = bounds != null
-        ? (bounds.gridRow + bounds.rows).clamp(0, height)
-        : height;
+    final (startX, endX, startY, endY) = switch (bounds) {
+      final p? => (
+        p.gridCol.clamp(0, width),
+        (p.gridCol + p.cols).clamp(0, width),
+        p.gridRow.clamp(0, height),
+        (p.gridRow + p.rows).clamp(0, height),
+      ),
+      null => (0, width, 0, height),
+    };
     for (var y = startY; y < endY; y++) {
       final rowBase = y * width;
       for (var x = startX; x < endX; x++) {
-        final key = _directPlacementKeyAt(active, rowBase + x, x, y);
-        if (key != null && key.$1 == imageId) return true;
+        if (_directPlacementKeyAt(active, rowBase + x, x, y) case (
+          final id,
+          _,
+        ) when id == imageId) {
+          return true;
+        }
       }
     }
     return false;
@@ -1652,14 +1657,10 @@ final class VirtualTerminal implements TerminalHandler {
     final rowBase = y * width;
     for (var c = 0; c < validCols; c++) {
       if (overwrittenIds != null) {
-        final existing = _directPlacementKeyAt(
-          buffer,
-          rowBase + startX + c,
-          startX + c,
-          y,
-        );
-        if (existing != null && existing.$1 != 0 && existing.$1 != newImageId) {
-          overwrittenIds.add(existing.$1);
+        if (_directPlacementKeyAt(buffer, rowBase + startX + c, startX + c, y)
+            case (final existingId, _)
+            when existingId != 0 && existingId != newImageId) {
+          overwrittenIds.add(existingId);
         }
       }
       buffer.setAttributes(

@@ -387,7 +387,7 @@ final class KittyApcHandler {
 
   final Map<int, _PendingUpload> _pendingUploads = {};
   final Map<int, int> _imageNumberToId = {};
-  final Set<int> _anonymousImageIds = <int>{};
+  final Set<int> _anonymousImageIds = {};
   final Map<int, _AsyncUploadEntry> _pendingAsyncUploads = {};
   final Set<_AsyncUploadEntry> _inFlightAsyncEntries = Set.identity();
   void Function(String reply)? _activeReplySink;
