@@ -354,6 +354,11 @@ final class KittyApcHandler {
   /// cursor/column/row/z-index filters.
   final void Function({int? col, int? row, int? zIndex})? onClearPlacementsAt;
 
+  /// Optional callback invoked when [registry] evicts one or more images with
+  /// direct placements to satisfy its byte quota, clearing matching direct
+  /// `U+10EEEE` cells in a single batch.
+  final void Function(Set<int> imageIds)? onClearDirectPlacementsForImages;
+
   /// Whether local filesystem (`t=t`) transmission media is enabled.
   /// Defaults to `false`.
   bool allowLocalMedia;
@@ -405,6 +410,7 @@ final class KittyApcHandler {
     this.resolvePendingWrap,
     this.onAdvanceCursor,
     this.onClearPlacementsAt,
+    this.onClearDirectPlacementsForImages,
     this.allowLocalMedia = false,
     bool? allowLocalShm,
     this.allowLocalFiles = false,
@@ -428,6 +434,27 @@ final class KittyApcHandler {
     _totalPendingBase64 = 0;
     _lastActiveUploadId = null;
     _primaryRegistry.clearImages();
+  }
+
+  /// Prunes handler metadata and clears stale direct placement cells when
+  /// [registry] evicts images to satisfy its byte quota.
+  void handleRegistryImagesEvicted(List<KittyImageEviction> evictions) {
+    if (evictions.isEmpty) return;
+    final evictedIds = <int>{};
+    Set<int>? directIds;
+    for (final entry in evictions) {
+      final key = entry.imageId & 0xFFFFFFFF;
+      evictedIds.add(key);
+      if (entry.hadDirectPlacement) {
+        (directIds ??= <int>{}).add(key);
+      }
+    }
+    if (_imageNumberToId.isNotEmpty) {
+      _imageNumberToId.removeWhere((_, mapped) => evictedIds.contains(mapped));
+    }
+    if (directIds != null && directIds.isNotEmpty) {
+      onClearDirectPlacementsForImages?.call(directIds);
+    }
   }
 
   /// Handles an APC payload starting with `G` or `_G`.
