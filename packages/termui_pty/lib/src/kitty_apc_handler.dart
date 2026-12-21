@@ -1913,6 +1913,10 @@ final class KittyApcHandler {
       final KittyImageData built;
       final preopenedFd = claim.preopenedFd;
       if (preopenedFd != null) {
+        if (!_isMediumAllowed(meta.pending.medium)) {
+          closePreopenedPlatformKittyShm(preopenedFd);
+          throw const _UnsupportedMediumException();
+        }
         final read = readPreopenedPlatformKittyShm(
           preopenedFd,
           maxBytes: _maxInflatedBytes,
