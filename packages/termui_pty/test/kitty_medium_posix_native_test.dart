@@ -1,9 +1,11 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:termui_pty/src/kitty_medium.dart';
+import 'package:termui_pty/src/kitty_medium_io.dart';
 import 'package:termui_pty/src/kitty_medium_posix.dart';
+import 'package:termui_pty/src/kitty_shm_macos.dart';
 import 'package:test/test.dart';
 
 typedef _MallocNative = Pointer<Uint8> Function(IntPtr size);
@@ -575,6 +577,91 @@ void main() {
   });
 
   group('openAndUnlinkPosixKittyShm and pre-opened fd readers', () {
+    final skipLinuxShm =
+        !Platform.isLinux || !Directory('/dev/shm').existsSync()
+        ? 'Requires Linux /dev/shm'
+        : false;
+
+    test('rejects negative bounds and invalid names across helpers', () {
+      expect(
+        openAndUnlinkPosixKittyShm(
+          leafName: 'mpv-kitty-neg',
+          maxBytes: 64,
+          offset: -1,
+        ).error,
+        isA<KittyMediumReadInvalid>(),
+      );
+      expect(
+        openAndUnlinkPosixKittyShm(
+          leafName: 'mpv-kitty-neg',
+          maxBytes: 64,
+          size: -1,
+        ).error,
+        isA<KittyMediumReadInvalid>(),
+      );
+      expect(
+        openAndUnlinkMacosPosixShm('/mpv-kitty-neg', maxBytes: -1).error,
+        isA<KittyMediumReadInvalid>(),
+      );
+      expect(
+        openAndUnlinkMacosPosixShm(
+          '/mpv-kitty-neg',
+          maxBytes: 64,
+          offset: -1,
+        ).error,
+        isA<KittyMediumReadInvalid>(),
+      );
+      if (Platform.isMacOS) {
+        expect(
+          openAndUnlinkMacosPosixShm('/../escape', maxBytes: 64).error,
+          isA<KittyMediumReadInvalid>(),
+        );
+      } else {
+        expect(
+          openAndUnlinkMacosPosixShm('/mpv-kitty-nonmacos', maxBytes: 64).error,
+          isA<KittyMediumReadUnsupported>(),
+        );
+        expect(
+          readPreopenedMacosShmFd(-1, maxBytes: 64),
+          isA<KittyMediumReadUnsupported>(),
+        );
+      }
+      // Negative fd closers must be safe no-ops on every OS.
+      closePosixFd(-1);
+      closeMacosShmFd(-1);
+      closePreopenedPlatformKittyShm(-1);
+
+      if (Platform.isLinux || Platform.isMacOS) {
+        // Invalid UTF-8 bytes and blocked IPC shm names fail validation cleanly.
+        expect(
+          openAndUnlinkPlatformKittyShm(
+            Uint8List.fromList(const [0xFF, 0xFE]),
+            maxBytes: 64,
+          ).error,
+          isA<KittyMediumReadInvalid>(),
+        );
+        expect(
+          openAndUnlinkPlatformKittyShm(
+            Uint8List.fromList(utf8.encode('/pulse-shm-blocked')),
+            maxBytes: 64,
+          ).error,
+          isA<KittyMediumReadInvalid>(),
+        );
+      } else {
+        expect(
+          openAndUnlinkPlatformKittyShm(
+            Uint8List.fromList(utf8.encode('/mpv-kitty-win')),
+            maxBytes: 64,
+          ),
+          equals((fd: null, error: null)),
+        );
+        expect(
+          readPreopenedPlatformKittyShm(-1, maxBytes: 64),
+          isA<KittyMediumReadUnsupported>(),
+        );
+      }
+    });
+
     test('maps ENOENT to NotFound and EACCES to Invalid', () {
       final missing = _withFakePosixBindings(
         (bindings, _) => openAndUnlinkPosixKittyShm(
@@ -582,6 +669,8 @@ void main() {
           maxBytes: 64,
           bindings: bindings,
         ),
+        open: (_, _, _, _) => 100,
+        close: (_, _) => 0,
         openat: (errno, dirFd, path, oflag, mode) {
           errno.value = 2; // ENOENT
           return -1;
@@ -596,6 +685,8 @@ void main() {
           maxBytes: 64,
           bindings: bindings,
         ),
+        open: (_, _, _, _) => 100,
+        close: (_, _) => 0,
         openat: (errno, dirFd, path, oflag, mode) {
           errno.value = 13; // EACCES
           return -1;
@@ -603,7 +694,7 @@ void main() {
       );
       expect(denied.fd, isNull);
       expect(denied.error, isA<KittyMediumReadInvalid>());
-    });
+    }, skip: Platform.isWindows ? 'POSIX-only' : null);
 
     test(
       'returns TooLarge when malloc fails during pre-opened native read',
@@ -629,12 +720,67 @@ void main() {
             maxBytes: 64,
             bindings: bindings,
           ),
-          malloc: (_, alloc, size) => ++mallocCalls == 1 ? alloc(size) : nullptr,
+          malloc: (_, alloc, size) =>
+              ++mallocCalls == 1 ? alloc(size) : nullptr,
         );
         expect(outcome.buffer, isNull);
         expect(outcome.error, isA<KittyMediumReadTooLarge>());
       },
-      skip: !Platform.isLinux ? 'Requires Linux /dev/shm' : false,
+      skip: skipLinuxShm,
+    );
+
+    test(
+      'preserves /dev/shm entry on bounds errors and rejects symlinks without unlinking',
+      () {
+        final shmName = 'mpv-kitty-bounds-$pid';
+        final shmFile = File('/dev/shm/$shmName')
+          ..writeAsBytesSync(Uint8List.fromList([1, 2, 3, 4, 5, 6]));
+        final linkName = 'mpv-kitty-link-$pid';
+        final shmLink = Link('/dev/shm/$linkName')..createSync(shmFile.path);
+        addTearDown(() {
+          if (shmLink.existsSync()) shmLink.deleteSync();
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+
+        // Exceeding maxBytes returns TooLarge and preserves the shm entry.
+        final tooLarge = openAndUnlinkPosixKittyShm(
+          leafName: shmName,
+          maxBytes: 4,
+        );
+        expect(tooLarge.fd, isNull);
+        expect(tooLarge.error, isA<KittyMediumReadTooLarge>());
+        expect(shmFile.existsSync(), isTrue);
+
+        // Short payload (< minBytes) returns Invalid and preserves the shm entry.
+        final tooShort = openAndUnlinkPosixKittyShm(
+          leafName: shmName,
+          maxBytes: 64,
+          minBytes: 10,
+        );
+        expect(tooShort.fd, isNull);
+        expect(tooShort.error, isA<KittyMediumReadInvalid>());
+        expect(shmFile.existsSync(), isTrue);
+
+        // Out-of-range offset returns Invalid and preserves the shm entry.
+        final badOffset = openAndUnlinkPosixKittyShm(
+          leafName: shmName,
+          maxBytes: 64,
+          offset: 10,
+        );
+        expect(badOffset.fd, isNull);
+        expect(badOffset.error, isA<KittyMediumReadInvalid>());
+        expect(shmFile.existsSync(), isTrue);
+
+        // Symlink under /dev/shm is rejected by O_NOFOLLOW and preserved.
+        final linkRes = openAndUnlinkPosixKittyShm(
+          leafName: linkName,
+          maxBytes: 64,
+        );
+        expect(linkRes.fd, isNull);
+        expect(linkRes.error, isA<KittyMediumReadInvalid>());
+        expect(shmLink.existsSync(), isTrue);
+      },
+      skip: skipLinuxShm,
     );
 
     test(
@@ -676,11 +822,11 @@ void main() {
         expect(shmFile.existsSync(), isTrue);
         expect(shmFile.readAsBytesSync(), equals(frame2));
       },
-      skip: !Platform.isLinux ? 'Requires Linux /dev/shm' : false,
+      skip: skipLinuxShm,
     );
 
     test(
-      'readPreopenedPosixFd reads bytes and closes fd; closePosixFd handles unused fd',
+      'readPreopenedPosixFd validates negative args while closing fd and handles zero-length native reads',
       () {
         final shmName = 'mpv-kitty-pread-close-$pid';
         final shmFile = File('/dev/shm/$shmName');
@@ -690,33 +836,69 @@ void main() {
           if (shmFile.existsSync()) shmFile.deleteSync();
         });
 
-        final opened1 = openAndUnlinkPosixKittyShm(
-          leafName: shmName,
+        // Platform dispatch round-trip via openAndUnlinkPlatformKittyShm + readPreopenedPlatformKittyShm.
+        final opened1 = openAndUnlinkPlatformKittyShm(
+          Uint8List.fromList(utf8.encode('/$shmName')),
           maxBytes: 64,
         );
         expect(opened1.fd, isNotNull);
-        final res = readPreopenedPosixFd(fd: opened1.fd!, maxBytes: 64);
+        expect(shmFile.existsSync(), isFalse);
+        final res = readPreopenedPlatformKittyShm(opened1.fd!, maxBytes: 64);
         expect(res, isA<KittyMediumReadOk>());
         expect((res as KittyMediumReadOk).bytes, equals(payload));
 
         // Second read on the already-closed fd must fail cleanly.
-        final afterClose = readPreopenedPosixFd(fd: opened1.fd!, maxBytes: 64);
-        expect(afterClose, isA<KittyMediumReadInvalid>());
+        expect(
+          readPreopenedPosixFd(fd: opened1.fd!, maxBytes: 64),
+          isA<KittyMediumReadInvalid>(),
+        );
 
-        // Verify closePosixFd cleanly closes an unused descriptor.
+        // Negative size fails with Invalid AND still closes fd.
         shmFile.writeAsBytesSync(payload);
-        final opened2 = openAndUnlinkPosixKittyShm(
+        final openedNeg = openAndUnlinkPosixKittyShm(
           leafName: shmName,
           maxBytes: 64,
         );
+        expect(openedNeg.fd, isNotNull);
+        expect(
+          readPreopenedPosixFd(fd: openedNeg.fd!, maxBytes: 64, size: -1),
+          isA<KittyMediumReadInvalid>(),
+        );
+        expect(
+          readPreopenedPosixFd(fd: openedNeg.fd!, maxBytes: 64),
+          isA<KittyMediumReadInvalid>(),
+        );
+
+        // Zero-length slice (offset == fileLen) succeeds with empty buffer and closes fd.
+        shmFile.writeAsBytesSync(payload);
+        final openedZero = openAndUnlinkPosixKittyShm(
+          leafName: shmName,
+          maxBytes: 64,
+          offset: payload.length,
+        );
+        expect(openedZero.fd, isNotNull);
+        final zeroOut = readPreopenedPosixFdToNative(
+          fd: openedZero.fd!,
+          maxBytes: 64,
+          offset: payload.length,
+        );
+        expect(zeroOut.error, isNull);
+        expect(zeroOut.buffer, equals((address: 0, length: 0)));
+
+        // Verify closePreopenedPlatformKittyShm cleanly closes an unused descriptor.
+        shmFile.writeAsBytesSync(payload);
+        final opened2 = openAndUnlinkPlatformKittyShm(
+          Uint8List.fromList(utf8.encode('/$shmName')),
+          maxBytes: 64,
+        );
         expect(opened2.fd, isNotNull);
-        closePosixFd(opened2.fd!);
+        closePreopenedPlatformKittyShm(opened2.fd!);
         expect(
           readPreopenedPosixFd(fd: opened2.fd!, maxBytes: 64),
           isA<KittyMediumReadInvalid>(),
         );
       },
-      skip: !Platform.isLinux ? 'Requires Linux /dev/shm' : false,
+      skip: skipLinuxShm,
     );
   });
 }

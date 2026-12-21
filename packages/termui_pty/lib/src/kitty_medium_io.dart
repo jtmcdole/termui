@@ -1045,7 +1045,7 @@ PreopenedKittyShmResult openAndUnlinkPlatformKittyShm(
   int? size,
   int minBytes = 0,
 }) {
-  if (Platform.isWindows) return (fd: null, error: null);
+  if (!Platform.isLinux && !Platform.isMacOS) return (fd: null, error: null);
   final decoded = _decodePosixMediumPath(encodedPathBytes);
   if (decoded == null) {
     return (fd: null, error: const KittyMediumReadInvalid());
@@ -1059,7 +1059,7 @@ PreopenedKittyShmResult openAndUnlinkPlatformKittyShm(
       minBytes: minBytes,
     );
   }
-  if (!Platform.isLinux || !isAllowedKittyShmName(decoded)) {
+  if (!isAllowedKittyShmName(decoded)) {
     return (fd: null, error: const KittyMediumReadInvalid());
   }
   final clean = decoded.startsWith('/') ? decoded.substring(1) : decoded;
