@@ -228,7 +228,7 @@ final class _AsyncUploadEntry {
   KittyImageData? previousImage;
   int previousImageToken;
   final KittyPlacement? previousPlacement;
-  final int? previousMappedId;
+  int? previousMappedId;
   final int quiet;
   final KittyAsyncReplyCompleter completeReply;
   final List<void Function(bool rootSucceeded)> continuations = [];
@@ -451,6 +451,12 @@ final class KittyApcHandler {
     }
     if (_imageNumberToId.isNotEmpty) {
       _imageNumberToId.removeWhere((_, mapped) => evictedIds.contains(mapped));
+    }
+    for (final entry in _inFlightAsyncEntries) {
+      if (entry.previousMappedId case final prev?
+          when evictedIds.contains(prev)) {
+        entry.previousMappedId = null;
+      }
     }
     if (directIds != null && directIds.isNotEmpty) {
       onClearDirectPlacementsForImages?.call(directIds);
@@ -2013,7 +2019,8 @@ final class KittyApcHandler {
   ) {
     final explicitNum = pending.explicitNumber;
     if (explicitNum <= 0) return;
-    if (previousMappedId != null) {
+    if (previousMappedId != null &&
+        registry.lookupImage(previousMappedId) != null) {
       _imageNumberToId[explicitNum] = previousMappedId;
     } else {
       _imageNumberToId.remove(explicitNum);

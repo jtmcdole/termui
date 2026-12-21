@@ -1342,6 +1342,102 @@ final class VirtualTerminal implements TerminalHandler {
     if (alt != null) {
       _clearDirectKittyPlacementsInBuffer(alt, imageIds);
     }
+    _clearDirectKittyPlacementsInScrollback(imageIds);
+  }
+
+  void _clearDirectKittyPlacementsInScrollback(Set<int> imageIds) {
+    if (_scrollback.isEmpty) return;
+    _scrollback.mapRetainedLines(
+      (line) => _clearDirectKittyPlacementsInScrollbackLine(line, imageIds),
+    );
+  }
+
+  ScrollbackLine _clearDirectKittyPlacementsInScrollbackLine(
+    ScrollbackLine line,
+    Set<int> imageIds,
+  ) {
+    final underlineColors = line.underlineColors;
+    final len = line.characters.length;
+    if (underlineColors == null || len == 0) return line;
+    final blankMod = transparentBackground
+        ? Modifier.transparent
+        : Modifier.none;
+    GlyphCellList? nextCells;
+    Uint32List? nextAttrs;
+    Uint32List? nextUnderlines;
+    List<String?>? nextUris;
+    Uint32List? nextTextSizing;
+    var activeImageId = 0;
+    var activeUnderline = 0;
+    for (var x = 0; x < len; x++) {
+      final attrIdx = x * 3;
+      if (!Modifier.has(
+        line.attributes[attrIdx + 2],
+        Modifier.kittyPlaceholder,
+      )) {
+        activeImageId = 0;
+        activeUnderline = 0;
+        continue;
+      }
+      final cellUnderline = underlineColors[x];
+      final cellId = _resolveKittyCellImageId(
+        line.characters[x],
+        line.attributes[attrIdx],
+        cellUnderline,
+        activeImageId,
+        activeUnderline,
+      );
+      activeImageId = cellId;
+      activeUnderline = cellUnderline;
+      if (!imageIds.contains(cellId) ||
+          !_matchesClearUnderline(cellUnderline, null, true)) {
+        continue;
+      }
+      if (nextCells == null) {
+        nextCells = GlyphCellList.filled(len)
+          ..copyCellsFrom(line.glyphCellList, 0, 0, len);
+        nextAttrs = Uint32List.fromList(line.attributes);
+        nextUnderlines = Uint32List.fromList(underlineColors);
+        nextUris = line.uris != null ? List<String?>.of(line.uris!) : null;
+        nextTextSizing = line.textSizing != null
+            ? Uint32List.fromList(line.textSizing!)
+            : null;
+      }
+      nextCells.setCodeAt(x, GlyphCellList.spaceCode);
+      nextAttrs![attrIdx] = 0;
+      nextAttrs[attrIdx + 1] = 0;
+      nextAttrs[attrIdx + 2] = blankMod;
+      nextUnderlines![x] = 0;
+      nextUris?[x] = null;
+      if (nextTextSizing != null) nextTextSizing[x] = KittyTextSizing.none;
+    }
+    if (nextCells == null) return line;
+    return ScrollbackLine.fromGlyphCells(
+      width: line.width,
+      glyphCells: nextCells,
+      attributes: nextAttrs!,
+      underlineColors: nextUnderlines,
+      uris: nextUris,
+      textSizing: nextTextSizing,
+      isWrapped: line.isWrapped,
+    );
+  }
+
+  static int _resolveKittyCellImageId(
+    String cellChar,
+    int cellFg,
+    int cellUnderline,
+    int activeImageId,
+    int activeUnderline,
+  ) {
+    final inherits =
+        activeImageId != 0 &&
+        cellUnderline == activeUnderline &&
+        (cellChar == kittyPlaceholderChar ||
+            (cellChar.length == 3 &&
+                cellChar.startsWith(kittyPlaceholderChar))) &&
+        extractKittyCellImageId(cellChar, cellFg) == (activeImageId & 0xFFFFFF);
+    return inherits ? activeImageId : extractKittyCellImageId(cellChar, cellFg);
   }
 
   void _clearDirectKittyPlacementsInBuffer(Buffer target, Set<int> imageIds) {
@@ -1390,20 +1486,14 @@ final class VirtualTerminal implements TerminalHandler {
         activeUnderline = 0;
         continue;
       }
-      final cellChar = active.getCharacter(x, y);
-      final cellFg = active.attributes[cellIdx * 3];
       final cellUnderline = active.getUnderlineColor(x, y);
-      final inherits =
-          activeImageId != 0 &&
-          cellUnderline == activeUnderline &&
-          (cellChar == kittyPlaceholderChar ||
-              (cellChar.length == 3 &&
-                  cellChar.startsWith(kittyPlaceholderChar))) &&
-          extractKittyCellImageId(cellChar, cellFg) ==
-              (activeImageId & 0xFFFFFF);
-      final cellId = inherits
-          ? activeImageId
-          : extractKittyCellImageId(cellChar, cellFg);
+      final cellId = _resolveKittyCellImageId(
+        active.getCharacter(x, y),
+        active.attributes[cellIdx * 3],
+        cellUnderline,
+        activeImageId,
+        activeUnderline,
+      );
       activeImageId = cellId;
       activeUnderline = cellUnderline;
       final matchesId = imageIds != null
