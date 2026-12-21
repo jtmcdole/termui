@@ -82,7 +82,7 @@ Pass tokens on Web via `#token=...` URL fragments or `--dart-define=TERMUI_CAST_
 
 ## Run on Native Desktop (macOS, Linux, Windows)
 
-Launch on `macos`, `linux`, or `windows` using `--dart-define`, runtime environment variables, or CLI flags (`--server` / `--url`, `--token`, `--caster-token`, `--scrollback-lines` / `FTERM_SCROLLBACK_LINES` / `TERMUI_CAST_SCROLLBACK_LINES`, `-e` / `--command`, `--quit-on-exit`):
+Launch on `macos`, `linux`, or `windows` using `--dart-define`, runtime environment variables, or CLI flags (`--server` / `--url`, `--token`, `--caster-token`, `--scrollback-lines` / `FTERM_SCROLLBACK_LINES` / `TERMUI_CAST_SCROLLBACK_LINES`, `--quit-on-exit`, and `-- <executable> [args...]`):
 
 ```bash
 # Runtime environment variables (replace -d macos with -d linux or -d windows)
@@ -104,22 +104,21 @@ flutter run -d macos \
   --caster-token dev-caster
 ```
 
-### Run a Command on Startup (`-e` / `--command`)
+### Run a Command on Startup (`[--] <executable> [args...]`)
 
-Pass `-e` or `--command` to launch an executable in the initial desktop tab instead of your default shell:
+Pass a trailing command (recommended after `--`) to launch an executable in the initial desktop tab instead of your default shell:
 
 ```bash
 # Run btop directly in the initial tab (keeps the pane open after exit)
-fterm -e btop -p 1
-fterm --command btop -p 1
+fterm -- btop -p 1
 
 # Close the pane when btop exits (and quit fterm if no other panes or tabs remain)
-fterm --quit-on-exit -e btop -p 1
+fterm --quit-on-exit -- btop -p 1
 ```
 
-Put all `fterm` flags before `-e` or `--command`. Both `-e` and `--command` (including `--command=<exe>`) treat every remaining argument as part of the command. The process starts in your current working directory without a POSIX login-shell `-l` flag, while any tabs or splits you open later use your configured default shell.
+Put all `fterm` flags before `--` (or before the positional executable). Every argument after `--` (or from the first positional argument onward) is forwarded verbatim as the executable and its arguments; use `--` whenever the command or its flags could be confused with `fterm` options (such as `--window-title` on Windows). The process starts in your current working directory without a POSIX login-shell `-l` flag, while any tabs or splits you open later use your configured default shell.
 
-By default, the pane remains open after the command finishes so you can inspect its output. Add `--quit-on-exit` (which requires `-e` or `--command`) to close that pane automatically on exit and quit `fterm` when no other panes or tabs remain.
+By default, the pane remains open after the command finishes so you can inspect its output. Add `--quit-on-exit` (which requires a startup command) to close that pane automatically on exit and quit `fterm` when no other panes or tabs remain.
 
 ### Connecting Through Google Cloud Run IAP
 

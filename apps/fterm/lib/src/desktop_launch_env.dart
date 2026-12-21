@@ -1,3 +1,4 @@
+import 'package:args/args.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 
 import 'automation/automation_models.dart';
@@ -109,16 +110,17 @@ final class DesktopLaunchOverrides {
   /// Optional `--scrollback-lines` value explicitly passed on the CLI.
   final int? cliScrollbackLines;
 
-  /// Optional startup executable passed via `-e` or `--command`.
+  /// Optional startup executable passed via trailing command arguments
+  /// (`-- <executable> [args...]`).
   final String? initialCommand;
 
-  /// Arguments captured after `-e` / `--command` for [initialCommand].
+  /// Arguments captured after [initialCommand] (`-- <executable> [args...]`).
   final List<String> initialCommandArgs;
 
   /// Caller working directory captured at launch when [initialCommand] is set.
   final String? initialWorkingDirectory;
 
-  /// Whether `--quit-on-exit` was passed alongside `-e` / `--command`.
+  /// Whether `--quit-on-exit` was passed alongside a startup command.
   final bool quitOnExit;
 
   /// Creates an immutable set of desktop launch overrides.
@@ -170,8 +172,8 @@ final class DesktopLaunchOverrides {
 
   /// Sanitized CLI arguments safe to forward across an auto-update relaunch
   /// (preserving canonicalized file flags and server URL while stripping raw
-  /// `--token`, `--caster-token`, `--automation-*`, `-e` / `--command`, and
-  /// `--quit-on-exit` flags).
+  /// `--token`, `--caster-token`, `--automation-*`, `--quit-on-exit`, and
+  /// trailing `-- <command>` arguments).
   List<String> get relaunchArgs => List<String>.unmodifiable(<String>[
     if (cliServerUrl case final server?) ...['--server', server],
     if (tokenFile case final tf?) ...['--token-file', tf],
@@ -187,18 +189,103 @@ final class DesktopLaunchOverrides {
   ]);
 }
 
+/// Builds the `package:args` [ArgParser] for `fterm` desktop CLI options and
+/// flags (`allowTrailingOptions: false` so trailing `-- <executable> [args...]`
+/// tokens stay untouched in `ArgResults.rest`).
+ArgParser buildDesktopLaunchArgParser() =>
+    ArgParser(allowTrailingOptions: false)
+      ..addOption(
+        'server',
+        aliases: const ['url'],
+        help: 'Relay WebSocket or HTTPS URL (/v1/client).',
+      )
+      ..addOption(
+        'token',
+        help: 'Viewer bearer token (prefer --token-file or TERMUI_CAST_TOKEN).',
+      )
+      ..addOption(
+        'token-file',
+        help: 'Path to file containing the viewer bearer token.',
+      )
+      ..addOption(
+        'caster-token',
+        help:
+            'Caster bearer token (prefer --caster-token-file or '
+            'TERMUI_CAST_CASTER_TOKEN).',
+      )
+      ..addOption(
+        'caster-token-file',
+        help: 'Path to file containing the caster bearer token.',
+      )
+      ..addOption(
+        'iap-service-account',
+        help: 'Cloud Run IAP service account email.',
+      )
+      ..addOption(
+        'iap-key-file',
+        help: 'Path to Cloud Run IAP service account JSON key file.',
+      )
+      ..addOption(
+        'gcloud-path',
+        help: 'Explicit path to the gcloud executable.',
+      )
+      ..addOption(
+        'tls-ca',
+        help: 'Path to a custom PEM CA certificate for wss:// relays.',
+      )
+      ..addOption(
+        'trace-out',
+        help: 'Base output path for automatic startup performance tracing.',
+      )
+      ..addOption(
+        'trace-seconds',
+        help: 'Positive duration in seconds for automatic startup tracing.',
+      )
+      ..addFlag(
+        'trace-exit',
+        negatable: false,
+        help: 'Exit cleanly after a timed startup trace completes.',
+      )
+      ..addFlag(
+        'automation-driver',
+        negatable: false,
+        help: 'Start the loopback HTTP automation driver on launch.',
+      )
+      ..addFlag(
+        'automation-allow-pty',
+        negatable: false,
+        help: 'Enable PTY-scoped endpoints on the automation driver.',
+      )
+      ..addOption(
+        'automation-port',
+        help: 'Loopback TCP port (1..65535) for the HTTP automation driver.',
+      )
+      ..addOption('automation-token', hide: true)
+      ..addOption(
+        'scrollback-lines',
+        help:
+            'Primary-screen scrollback line limit '
+            '(0..${BufferFrameCodec.maxScrollbackLinesLimit}).',
+      )
+      ..addFlag(
+        'quit-on-exit',
+        negatable: false,
+        help:
+            'Close the startup command tab on exit and quit when no tabs '
+            'remain.',
+      )
+      ..addOption('window-title', hide: true);
+
 /// Parses optional `--server` / `--url`, `--token`, `--token-file`,
 /// `--caster-token`, `--caster-token-file`, `--iap-service-account`,
 /// `--iap-key-file`, `--gcloud-path`, `--tls-ca`, `--scrollback-lines`,
-/// `--trace-*`, `--automation-*`, `--quit-on-exit`, and `-e` / `--command` CLI
-/// flags from [args], along with `TERMUI_CAST_*` / `FTERM_*` environment
-/// fallbacks in [environment].
+/// `--trace-*`, `--automation-*`, and `--quit-on-exit` CLI flags plus optional
+/// trailing `-- <executable> [args...]` from [args], along with
+/// `TERMUI_CAST_*` / `FTERM_*` environment fallbacks in [environment].
 ///
-/// `-e` / `--command` consumes all remaining arguments as the executable and
-/// its arguments. Unknown platform arguments (such as macOS LaunchServices
-/// flags) and any arguments following `--` are ignored. Throws
-/// [FormatException] when a recognized option flag is missing or blank where a
-/// value is required.
+/// macOS LaunchServices / Cocoa flags (`-psn_*`, `-NS* <value>`, and
+/// `-Apple* <value>`) before `--` are stripped before parsing. Throws
+/// [FormatException] on unknown flags or missing/invalid option values.
 DesktopLaunchOverrides parseDesktopLaunchOverrides({
   List<String> args = const [],
   Map<String, String> environment = const {},
@@ -206,76 +293,66 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
   String? Function()? readCurrentDirectory,
 }) {
   final canonicalize = canonicalizePath ?? impl.canonicalizePlatformFilePath;
-  final cli = _parseCliArgs(args);
-  _validateMutualExclusions(cli);
+  final results = _parseDesktopLaunchArgs(args);
+  _validateMutualExclusions(results);
   final cliTokenFile = _resolveRequiredFileFlag(
-    present: cli.hasTokenFile,
-    raw: cli.tokenFile,
-    flag: '--token-file',
+    results,
+    option: 'token-file',
     canonicalize: canonicalize,
   );
   final cliCasterTokenFile = _resolveRequiredFileFlag(
-    present: cli.hasCasterTokenFile,
-    raw: cli.casterTokenFile,
-    flag: '--caster-token-file',
+    results,
+    option: 'caster-token-file',
     canonicalize: canonicalize,
   );
   final cliAccount = _resolveRequiredTextFlag(
-    present: cli.hasIapServiceAccount,
-    raw: cli.iapServiceAccount,
-    flag: '--iap-service-account',
+    results,
+    option: 'iap-service-account',
   );
   final cliKeyFile = _resolveRequiredFileFlag(
-    present: cli.hasIapKeyFile,
-    raw: cli.iapKeyFile,
-    flag: '--iap-key-file',
+    results,
+    option: 'iap-key-file',
     canonicalize: canonicalize,
   );
   final cliGcloudPath = _resolveRequiredFileFlag(
-    present: cli.hasGcloudPath,
-    raw: cli.gcloudPath,
-    flag: '--gcloud-path',
+    results,
+    option: 'gcloud-path',
     canonicalize: canonicalize,
   );
   final cliTlsCaPath = _resolveRequiredFileFlag(
-    present: cli.hasTlsCa,
-    raw: cli.tlsCa,
-    flag: '--tls-ca',
+    results,
+    option: 'tls-ca',
     canonicalize: canonicalize,
   );
-  final cliTraceOut = _resolveRequiredTextFlag(
-    present: cli.hasTraceOut,
-    raw: cli.traceOut,
-    flag: '--trace-out',
-  );
+  final cliTraceOut = _resolveRequiredTextFlag(results, option: 'trace-out');
   final traceDuration = _resolveTraceDuration(
-    hasCliSeconds: cli.hasTraceSeconds,
-    cliSecondsRaw: cli.traceSeconds,
+    hasCliSeconds: results.wasParsed('trace-seconds'),
+    cliSecondsRaw: results.option('trace-seconds'),
     envSecondsRaw: environment['TERMUI_TRACE_SECONDS'],
   );
-  if (cli.traceExit && traceDuration == null) {
+  final traceExit = results.flag('trace-exit');
+  if (traceExit && traceDuration == null) {
     throw const FormatException(
       '--trace-exit requires --trace-seconds or TERMUI_TRACE_SECONDS.',
     );
   }
   final automationPort = _resolveAutomationPort(
-    hasCliPort: cli.hasAutomationPort,
-    cliPortRaw: cli.automationPort,
+    hasCliPort: results.wasParsed('automation-port'),
+    cliPortRaw: results.option('automation-port'),
   );
   final scrollback = _resolveScrollbackLines(
-    hasCliScrollbackLines: cli.hasScrollbackLines,
-    cliScrollbackLinesRaw: cli.scrollbackLines,
+    hasCliScrollbackLines: results.wasParsed('scrollback-lines'),
+    cliScrollbackLinesRaw: results.option('scrollback-lines'),
     environment: environment,
   );
-  final cliCommand = _resolveRequiredTextFlag(
-    present: cli.commandFlag != null,
-    raw: cli.command,
-    flag: cli.commandFlag ?? '--command',
-  );
-  if (cli.quitOnExit && cliCommand == null) {
-    throw const FormatException('--quit-on-exit requires -e or --command.');
+  final (:command, :commandArgs) = _resolveStartupCommand(results.rest);
+  final quitOnExit = results.flag('quit-on-exit');
+  if (quitOnExit && command == null) {
+    throw const FormatException(
+      '--quit-on-exit requires a command (pass `-- <executable> [args...]`).',
+    );
   }
-  final initialWorkingDirectory = cliCommand == null
+  final initialWorkingDirectory = command == null
       ? null
       : _nonEmptyTrimmed(
           (readCurrentDirectory ?? impl.readPlatformCurrentDirectory)(),
@@ -283,7 +360,7 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
   final automationTokenOverride = _nonEmptyTrimmed(
     environment['FTERM_AUTOMATION_TOKEN'],
   );
-  final cliServer = _nonEmptyTrimmed(cli.serverUrl);
+  final cliServer = _nonEmptyTrimmed(results.option('server'));
   final envKeyRaw = _nonEmptyTrimmed(environment['TERMUI_CAST_IAP_KEY_FILE']);
   final envGcloudRaw = _nonEmptyTrimmed(environment['TERMUI_CAST_GCLOUD_PATH']);
   final envTlsCaRaw = _nonEmptyTrimmed(environment['TERMUI_CAST_TLS_CA']);
@@ -292,11 +369,11 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
         cliServer ?? _nonEmptyTrimmed(environment['TERMUI_CAST_SERVER_URL']),
     cliServerUrl: cliServer,
     token:
-        _nonEmptyRaw(cli.token) ??
+        _nonEmptyRaw(results.option('token')) ??
         _nonEmptyRaw(environment['TERMUI_CAST_TOKEN']),
     tokenFile: cliTokenFile,
     casterToken:
-        _nonEmptyRaw(cli.casterToken) ??
+        _nonEmptyRaw(results.option('caster-token')) ??
         _nonEmptyRaw(environment['TERMUI_CAST_CASTER_TOKEN']),
     casterTokenFile: cliCasterTokenFile,
     cliIapServiceAccount: cliAccount,
@@ -311,25 +388,25 @@ DesktopLaunchOverrides parseDesktopLaunchOverrides({
     cliGcloudPath: cliGcloudPath,
     cliTlsCaPath: cliTlsCaPath,
     envTlsCaPath: envTlsCaRaw == null ? null : canonicalize(envTlsCaRaw),
-    hasCliToken: cli.hasToken,
-    hasCliCasterToken: cli.hasCasterToken,
-    hasCliIapServiceAccount: cli.hasIapServiceAccount,
-    hasCliIapKeyFile: cli.hasIapKeyFile,
-    hasCliTlsCa: cli.hasTlsCa,
+    hasCliToken: results.wasParsed('token'),
+    hasCliCasterToken: results.wasParsed('caster-token'),
+    hasCliIapServiceAccount: results.wasParsed('iap-service-account'),
+    hasCliIapKeyFile: results.wasParsed('iap-key-file'),
+    hasCliTlsCa: results.wasParsed('tls-ca'),
     traceOutPath:
         cliTraceOut ?? _nonEmptyTrimmed(environment['TERMUI_TRACE_OUT']),
     traceDuration: traceDuration,
-    traceExitOnComplete: cli.traceExit,
-    automationDriverEnabled: cli.automationDriver,
-    automationAllowPty: cli.automationAllowPty,
+    traceExitOnComplete: traceExit,
+    automationDriverEnabled: results.flag('automation-driver'),
+    automationAllowPty: results.flag('automation-allow-pty'),
     automationPort: automationPort,
     automationTokenOverride: automationTokenOverride,
     scrollbackLines: scrollback.effective,
     cliScrollbackLines: scrollback.cli,
-    initialCommand: cliCommand,
-    initialCommandArgs: cliCommand == null ? const [] : cli.commandArgs,
+    initialCommand: command,
+    initialCommandArgs: commandArgs,
     initialWorkingDirectory: initialWorkingDirectory,
-    quitOnExit: cli.quitOnExit,
+    quitOnExit: quitOnExit,
   );
 }
 
@@ -421,42 +498,34 @@ Duration _parsePositiveTraceSeconds(String? raw, {required String flag}) {
   return Duration(seconds: parsed);
 }
 
-void _validateMutualExclusions(_ParsedCliFlags cli) {
-  if (cli.hasToken && cli.hasTokenFile) {
+void _validateMutualExclusions(ArgResults results) {
+  if (results.wasParsed('token') && results.wasParsed('token-file')) {
     throw const FormatException(
       'Cannot specify both --token and --token-file.',
     );
   }
-  if (cli.hasCasterToken && cli.hasCasterTokenFile) {
+  if (results.wasParsed('caster-token') &&
+      results.wasParsed('caster-token-file')) {
     throw const FormatException(
       'Cannot specify both --caster-token and --caster-token-file.',
     );
   }
 }
 
-String? _resolveRequiredTextFlag({
-  required bool present,
-  required String? raw,
-  required String flag,
-}) {
-  final normalized = _nonEmptyTrimmed(raw);
-  if (present && normalized == null) {
-    throw FormatException('Missing non-empty value for $flag.');
+String? _resolveRequiredTextFlag(ArgResults results, {required String option}) {
+  final normalized = _nonEmptyTrimmed(results.option(option));
+  if (results.wasParsed(option) && normalized == null) {
+    throw FormatException('Missing non-empty value for --$option.');
   }
   return normalized;
 }
 
-String? _resolveRequiredFileFlag({
-  required bool present,
-  required String? raw,
-  required String flag,
+String? _resolveRequiredFileFlag(
+  ArgResults results, {
+  required String option,
   required String Function(String path) canonicalize,
 }) {
-  final normalized = _resolveRequiredTextFlag(
-    present: present,
-    raw: raw,
-    flag: flag,
-  );
+  final normalized = _resolveRequiredTextFlag(results, option: option);
   return normalized == null ? null : canonicalize(normalized);
 }
 
@@ -732,242 +801,66 @@ void _validateIapOptions({
   }
 }
 
-// Immutable carrier class rather than a 20-field record (which triggers a
-// dart2wasm TFA crash in Dart 3.14, dart-lang/sdk#64709).
-final class _ParsedCliFlags {
-  final String? serverUrl;
-  final String? token;
-  final String? tokenFile;
-  final String? casterToken;
-  final String? casterTokenFile;
-  final String? iapServiceAccount;
-  final String? iapKeyFile;
-  final String? gcloudPath;
-  final String? tlsCa;
-  final String? traceOut;
-  final String? traceSeconds;
-  final bool hasToken;
-  final bool hasTokenFile;
-  final bool hasCasterToken;
-  final bool hasCasterTokenFile;
-  final bool hasIapServiceAccount;
-  final bool hasIapKeyFile;
-  final bool hasGcloudPath;
-  final bool hasTlsCa;
-  final bool hasTraceOut;
-  final bool hasTraceSeconds;
-  final bool traceExit;
-  final bool automationDriver;
-  final bool automationAllowPty;
-  final String? automationPort;
-  final bool hasAutomationPort;
-  final String? scrollbackLines;
-  final bool hasScrollbackLines;
-  final String? command;
-  final String? commandFlag;
-  final List<String> commandArgs;
-  final bool quitOnExit;
+const FormatException _automationTokenCliError = FormatException(
+  '--automation-token is not supported on the command line; '
+  'use the FTERM_AUTOMATION_TOKEN environment variable instead.',
+);
 
-  const _ParsedCliFlags({
-    required this.serverUrl,
-    required this.token,
-    required this.tokenFile,
-    required this.casterToken,
-    required this.casterTokenFile,
-    required this.iapServiceAccount,
-    required this.iapKeyFile,
-    required this.gcloudPath,
-    required this.tlsCa,
-    required this.traceOut,
-    required this.traceSeconds,
-    required this.hasToken,
-    required this.hasTokenFile,
-    required this.hasCasterToken,
-    required this.hasCasterTokenFile,
-    required this.hasIapServiceAccount,
-    required this.hasIapKeyFile,
-    required this.hasGcloudPath,
-    required this.hasTlsCa,
-    required this.hasTraceOut,
-    required this.hasTraceSeconds,
-    required this.traceExit,
-    required this.automationDriver,
-    required this.automationAllowPty,
-    required this.automationPort,
-    required this.hasAutomationPort,
-    required this.scrollbackLines,
-    required this.hasScrollbackLines,
-    required this.command,
-    required this.commandFlag,
-    required this.commandArgs,
-    required this.quitOnExit,
-  });
+ArgResults _parseDesktopLaunchArgs(List<String> args) {
+  final parser = buildDesktopLaunchArgParser();
+  final ArgResults results;
+  try {
+    results = parser.parse(_stripMacOsLaunchArgs(args));
+  } on ArgParserException catch (e) {
+    if (e.argumentName == '--automation-token') {
+      throw _automationTokenCliError;
+    }
+    rethrow;
+  }
+  if (results.wasParsed('automation-token')) {
+    throw _automationTokenCliError;
+  }
+  return results;
 }
 
-_ParsedCliFlags _parseCliArgs(List<String> args) {
-  String? serverUrl;
-  String? token;
-  String? tokenFile;
-  String? casterToken;
-  String? casterTokenFile;
-  String? iapServiceAccount;
-  String? iapKeyFile;
-  String? gcloudPath;
-  String? tlsCa;
-  String? traceOut;
-  String? traceSeconds;
-  String? automationPort;
-  String? scrollbackLines;
-  String? command;
-  String? commandFlag;
-  var commandArgs = const <String>[];
-  var hasToken = false;
-  var hasTokenFile = false;
-  var hasCasterToken = false;
-  var hasCasterTokenFile = false;
-  var hasIapServiceAccount = false;
-  var hasIapKeyFile = false;
-  var hasGcloudPath = false;
-  var hasTlsCa = false;
-  var hasTraceOut = false;
-  var hasTraceSeconds = false;
-  var traceExit = false;
-  var automationDriver = false;
-  var automationAllowPty = false;
-  var hasAutomationPort = false;
-  var hasScrollbackLines = false;
-  var quitOnExit = false;
+({String? command, List<String> commandArgs}) _resolveStartupCommand(
+  List<String> rest,
+) {
+  if (rest.isEmpty) {
+    return (command: null, commandArgs: const <String>[]);
+  }
+  final executable = _nonEmptyTrimmed(rest.first);
+  if (executable == null) {
+    throw const FormatException('Missing non-empty command executable.');
+  }
+  final commandArgs = rest.length > 1
+      ? List<String>.unmodifiable(rest.sublist(1))
+      : const <String>[];
+  return (command: executable, commandArgs: commandArgs);
+}
+
+List<String> _stripMacOsLaunchArgs(List<String> args) {
+  final filtered = <String>[];
   for (var i = 0; i < args.length; i++) {
     final current = args[i];
-    if (current == '--') break;
-    final split = _splitEqualsOption(current);
-    final flag = split?.flag ?? current;
-    String readValue() =>
-        split?.value ?? _requireNextArgValue(args, ++i, current);
-    switch (flag) {
-      case '--server' || '--url':
-        serverUrl = readValue();
-      case '--token':
-        token = readValue();
-        hasToken = true;
-      case '--token-file':
-        tokenFile = readValue();
-        hasTokenFile = true;
-      case '--caster-token':
-        casterToken = readValue();
-        hasCasterToken = true;
-      case '--caster-token-file':
-        casterTokenFile = readValue();
-        hasCasterTokenFile = true;
-      case '--iap-service-account':
-        iapServiceAccount = readValue();
-        hasIapServiceAccount = true;
-      case '--iap-key-file':
-        iapKeyFile = readValue();
-        hasIapKeyFile = true;
-      case '--gcloud-path':
-        gcloudPath = readValue();
-        hasGcloudPath = true;
-      case '--tls-ca':
-        tlsCa = readValue();
-        hasTlsCa = true;
-      case '--trace-out':
-        traceOut = readValue();
-        hasTraceOut = true;
-      case '--trace-seconds':
-        traceSeconds = readValue();
-        hasTraceSeconds = true;
-      case '--trace-exit':
-        _rejectFlagValue(split, '--trace-exit', current);
-        traceExit = true;
-      case '--automation-driver':
-        _rejectFlagValue(split, '--automation-driver', current);
-        automationDriver = true;
-      case '--automation-allow-pty':
-        _rejectFlagValue(split, '--automation-allow-pty', current);
-        automationAllowPty = true;
-      case '--automation-port':
-        automationPort = readValue();
-        hasAutomationPort = true;
-      case '--scrollback-lines':
-        scrollbackLines = readValue();
-        hasScrollbackLines = true;
-      case '--quit-on-exit':
-        _rejectFlagValue(split, '--quit-on-exit', current);
-        quitOnExit = true;
-      case '-e' || '--command':
-        command = readValue();
-        commandFlag = flag;
-        final trailing = args.sublist(i + 1);
-        commandArgs = trailing.isEmpty
-            ? const <String>[]
-            : List<String>.unmodifiable(trailing);
-        i = args.length;
-      case '--automation-token':
-        throw const FormatException(
-          '--automation-token is not supported on the command line; '
-          'use the FTERM_AUTOMATION_TOKEN environment variable instead.',
-        );
+    if (current == '--') {
+      filtered.addAll(args.sublist(i));
+      break;
     }
+    if (current.startsWith('-psn_')) continue;
+    if (_isMacOsKeyValueFlag(current)) {
+      if (i + 1 < args.length && !args[i + 1].startsWith('-')) {
+        i++;
+      }
+      continue;
+    }
+    filtered.add(current);
   }
-  return _ParsedCliFlags(
-    serverUrl: serverUrl,
-    token: token,
-    tokenFile: tokenFile,
-    casterToken: casterToken,
-    casterTokenFile: casterTokenFile,
-    iapServiceAccount: iapServiceAccount,
-    iapKeyFile: iapKeyFile,
-    gcloudPath: gcloudPath,
-    tlsCa: tlsCa,
-    traceOut: traceOut,
-    traceSeconds: traceSeconds,
-    hasToken: hasToken,
-    hasTokenFile: hasTokenFile,
-    hasCasterToken: hasCasterToken,
-    hasCasterTokenFile: hasCasterTokenFile,
-    hasIapServiceAccount: hasIapServiceAccount,
-    hasIapKeyFile: hasIapKeyFile,
-    hasGcloudPath: hasGcloudPath,
-    hasTlsCa: hasTlsCa,
-    hasTraceOut: hasTraceOut,
-    hasTraceSeconds: hasTraceSeconds,
-    traceExit: traceExit,
-    automationDriver: automationDriver,
-    automationAllowPty: automationAllowPty,
-    automationPort: automationPort,
-    hasAutomationPort: hasAutomationPort,
-    scrollbackLines: scrollbackLines,
-    hasScrollbackLines: hasScrollbackLines,
-    command: command,
-    commandFlag: commandFlag,
-    commandArgs: commandArgs,
-    quitOnExit: quitOnExit,
-  );
+  return filtered;
 }
 
-void _rejectFlagValue(
-  ({String flag, String value})? split,
-  String flag,
-  String current,
-) {
-  if (split != null) {
-    throw FormatException('Unexpected value for $flag: $current');
-  }
-}
-
-({String flag, String value})? _splitEqualsOption(String arg) {
-  final eq = arg.indexOf('=');
-  if (!arg.startsWith('--') || eq <= 2) return null;
-  return (flag: arg.substring(0, eq), value: arg.substring(eq + 1));
-}
-
-String _requireNextArgValue(List<String> args, int index, String flag) {
-  if (index >= args.length) {
-    throw FormatException('Missing value for $flag.');
-  }
-  return args[index];
-}
+bool _isMacOsKeyValueFlag(String arg) =>
+    arg.startsWith('-NS') || arg.startsWith('-Apple');
 
 String? _nonEmptyTrimmed(String? value) {
   final trimmed = value?.trim();

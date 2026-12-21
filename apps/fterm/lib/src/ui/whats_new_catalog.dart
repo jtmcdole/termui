@@ -84,8 +84,8 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
     icon: Icons.play_arrow,
     title: 'CLI Launch Commands & XDG Config Support',
     description:
-        'Run an executable directly in the initial tab with -e <cmd> [args...] '
-        '(or --command) in your current directory, and add --quit-on-exit to '
+        'Run an executable directly in the initial tab with -- <cmd> [args...] '
+        'in your current directory, and add --quit-on-exit to '
         'close the pane and exit fterm when it finishes. POSIX desktop '
         r'installs now honor XDG_CONFIG_HOME ($XDG_CONFIG_HOME/fterm/) for '
         'settings, shaders, and themes.',

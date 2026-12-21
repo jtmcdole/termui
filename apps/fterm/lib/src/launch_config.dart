@@ -78,7 +78,7 @@ final class CastLaunchConfig {
   final int? scrollbackLines;
 
   /// Optional startup executable launched in the initial local desktop tab
-  /// instead of the configured default shell (`-e` / `--command`).
+  /// instead of the configured default shell (`-- <executable> [args...]`).
   final String? initialCommand;
 
   /// Arguments forwarded verbatim to [initialCommand].
