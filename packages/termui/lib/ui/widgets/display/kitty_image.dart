@@ -935,26 +935,48 @@ class KittyImageRegistry {
   /// Maximum aggregate pixel bytes across all animation frames in one registry.
   static const int maxAnimationBytes = 32 * 1024 * 1024;
 
+  /// Default maximum aggregate image bytes retained in one registry (`320 MiB`).
+  static const int defaultMaxImageBytes = 320 * 1024 * 1024;
+
   /// Default per-frame delay in milliseconds when `gapMs == 0`.
   static const int defaultFrameGapMs = 40;
 
   /// Process-wide default registry used by host [KittyImage] widgets.
   static final KittyImageRegistry global = KittyImageRegistry();
 
+  /// Maximum aggregate image bytes retained before LRU eviction runs.
+  final int maxImageBytes;
+
   final Map<int, KittyImageData> _images = {};
+  final Map<int, int> _imageAccessOrder = {};
   final Map<(int imageId, int placementId), KittyPlacement> _placements = {};
   final Map<int, KittyAnimationState> _animations = {};
+  int _totalImageBytes = 0;
   int _totalAnimationBytes = 0;
+  int _accessClock = 0;
   bool _activeAltScreen = false;
   int _viewportScrollOffset = 0;
   int _revision = 0;
 
-  /// Creates an empty [KittyImageRegistry].
-  KittyImageRegistry();
+  /// Creates an empty [KittyImageRegistry] bounded by [maxImageBytes].
+  ///
+  /// Throws a [RangeError] if [maxImageBytes] is not strictly positive.
+  KittyImageRegistry({this.maxImageBytes = defaultMaxImageBytes}) {
+    if (maxImageBytes <= 0) {
+      throw RangeError.value(
+        maxImageBytes,
+        'maxImageBytes',
+        'Must be positive',
+      );
+    }
+  }
 
   /// Monotonically increasing revision counter incremented whenever images,
   /// placements, screen/scroll state, or animation frames change.
   int get revision => _revision;
+
+  /// Total pixel/PNG bytes currently retained across registered images.
+  int get totalImageBytes => _totalImageBytes;
 
   /// Total RGBA/PNG bytes currently retained across animation frames.
   int get totalAnimationBytes => _totalAnimationBytes;
@@ -977,23 +999,89 @@ class KittyImageRegistry {
     _revision++;
   }
 
+  void _touchImage(int maskedKey) {
+    _imageAccessOrder[maskedKey] = ++_accessClock;
+  }
+
+  bool _removeImageInternal(int maskedKey) {
+    final removed = _images.remove(maskedKey);
+    _imageAccessOrder.remove(maskedKey);
+    if (removed != null) {
+      _totalImageBytes = max(0, _totalImageBytes - removed.rgbaPixels.length);
+    }
+    var changed = removed != null;
+    if (_removePlacementsForImage(maskedKey)) changed = true;
+    if (_removeAnimationInternal(maskedKey)) changed = true;
+    return changed;
+  }
+
+  void _evictForIncomingBytes({
+    required int incomingKey,
+    required int incomingBytes,
+    required int replacingBytes,
+  }) {
+    final projected = _totalImageBytes - replacingBytes + incomingBytes;
+    if (projected <= maxImageBytes) return;
+
+    final referenced = {
+      for (final p in _placements.values) p.imageId & 0xFFFFFFFF,
+    };
+    final candidates = [
+      for (final id in _images.keys)
+        if (id != incomingKey) id,
+    ];
+    candidates.sort((a, b) {
+      final aUnref = !referenced.contains(a);
+      final bUnref = !referenced.contains(b);
+      if (aUnref != bUnref) return aUnref ? -1 : 1;
+      return (_imageAccessOrder[a] ?? 0).compareTo(_imageAccessOrder[b] ?? 0);
+    });
+
+    for (final candidate in candidates) {
+      if (_totalImageBytes - replacingBytes + incomingBytes <= maxImageBytes) {
+        break;
+      }
+      _removeImageInternal(candidate);
+    }
+  }
+
   /// Registers or updates [data] in this registry under its 32-bit `imageId`.
   ///
   /// If an entry with identical dimensions, version, format, and [Uint8List]
   /// pixel reference is already registered, the existing [KittyImageData]
   /// instance is retained so downstream GPU texture caches stay warm.
+  ///
+  /// When inserting or replacing [data] would exceed [maxImageBytes], older
+  /// images are evicted (unreferenced images first, then least recently used).
   void registerImage(KittyImageData data) {
     final key = data.imageId & 0xFFFFFFFF;
     final existing = _images[key];
     if (existing != null && existing.isSameContentAs(data)) {
+      _touchImage(key);
       return;
     }
+    final oldBytes = existing?.rgbaPixels.length ?? 0;
+    final newBytes = data.rgbaPixels.length;
+    _evictForIncomingBytes(
+      incomingKey: key,
+      incomingBytes: newBytes,
+      replacingBytes: oldBytes,
+    );
     _images[key] = data;
+    _totalImageBytes = max(0, _totalImageBytes - oldBytes + newBytes);
+    _touchImage(key);
     _revision++;
   }
 
   /// Looks up the [KittyImageData] for [imageId] in this registry, or `null`.
-  KittyImageData? lookupImage(int imageId) => _images[imageId & 0xFFFFFFFF];
+  KittyImageData? lookupImage(int imageId) {
+    final key = imageId & 0xFFFFFFFF;
+    final data = _images[key];
+    if (data != null) {
+      _touchImage(key);
+    }
+    return data;
+  }
 
   /// Returns the currently active [KittyImageData] for [imageId].
   ///
@@ -1012,11 +1100,7 @@ class KittyImageRegistry {
   /// Removes the registered [KittyImageData] (plus any placements and animation
   /// frames) for [imageId] from this registry.
   void unregisterImage(int imageId) {
-    final key = imageId & 0xFFFFFFFF;
-    var changed = _images.remove(key) != null;
-    if (_removePlacementsForImage(key)) changed = true;
-    if (_removeAnimationInternal(key)) changed = true;
-    if (changed) {
+    if (_removeImageInternal(imageId & 0xFFFFFFFF)) {
       _revision++;
     }
   }
@@ -1024,8 +1108,10 @@ class KittyImageRegistry {
   /// Removes all images, placements, and animations from this registry.
   void clearImages() {
     _images.clear();
+    _imageAccessOrder.clear();
     _placements.clear();
     _animations.clear();
+    _totalImageBytes = 0;
     _totalAnimationBytes = 0;
     _revision++;
   }
@@ -1038,11 +1124,12 @@ class KittyImageRegistry {
 
   /// Registers or updates a [KittyPlacement] keyed by `(imageId, placementId)`.
   void registerPlacement(KittyPlacement placement) {
-    final key = (
-      placement.imageId & 0xFFFFFFFF,
-      placement.placementId & 0xFFFFFFFF,
-    );
+    final maskedImageId = placement.imageId & 0xFFFFFFFF;
+    final key = (maskedImageId, placement.placementId & 0xFFFFFFFF);
     _placements[key] = placement;
+    if (_images.containsKey(maskedImageId)) {
+      _touchImage(maskedImageId);
+    }
     _revision++;
   }
 
