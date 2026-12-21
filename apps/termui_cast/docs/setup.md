@@ -616,6 +616,9 @@ Edit `tokens.yaml` in place or replace it atomically (`mv tokens.yaml.tmp tokens
 
 ```bash
 # Optional manual reload signal (prebuilt binary)
+# On Linux (/proc/<pid>/comm is set to "termui_relay"):
+pkill -HUP -x termui_relay
+# On macOS:
 pkill -HUP -x termui_cast_server
 ```
 
