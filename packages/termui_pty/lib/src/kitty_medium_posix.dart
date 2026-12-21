@@ -972,21 +972,21 @@ PreopenedKittyShmResult openAndUnlinkPosixKittyShm({
   int minBytes = 0,
   PosixFileBindings? bindings,
 }) {
-  if (offset < 0 ||
-      (size != null && size < 0) ||
-      minBytes < 0 ||
-      maxBytes < 0) {
+  if (offset < 0 || (size ?? 0) < 0 || minBytes < 0 || maxBytes < 0) {
     return (fd: null, error: const KittyMediumReadInvalid());
   }
   final lib = bindings ?? PosixFileBindings.loadSystem();
   if (lib == null) return (fd: null, error: const KittyMediumReadUnsupported());
 
-  final walk = _openDirectoryWalk(lib, '/dev/shm', const []);
-  final dirFd = walk.fd;
+  final (fd: dirFd, errno: walkErrno) = _openDirectoryWalk(
+    lib,
+    '/dev/shm',
+    const [],
+  );
   if (dirFd < 0) {
     return (
       fd: null,
-      error: walk.errno == _enoent
+      error: walkErrno == _enoent
           ? const KittyMediumReadNotFound()
           : const KittyMediumReadInvalid(),
     );
@@ -998,7 +998,7 @@ PreopenedKittyShmResult openAndUnlinkPosixKittyShm({
     return (fd: null, error: const KittyMediumReadInvalid());
   }
   try {
-    final opened = runPosixOpenWithErrno(
+    final (fd: fileFd, :errno) = runPosixOpenWithErrno(
       lib.errnoPtr,
       () => lib.openat(
         dirFd,
@@ -1007,15 +1007,14 @@ PreopenedKittyShmResult openAndUnlinkPosixKittyShm({
         0,
       ),
     );
-    if (opened.fd < 0) {
+    if (fileFd < 0) {
       return (
         fd: null,
-        error: opened.errno == _enoent
+        error: errno == _enoent
             ? const KittyMediumReadNotFound()
             : const KittyMediumReadInvalid(),
       );
     }
-    final fileFd = opened.fd;
     final stat = _statFd(lib, fileFd);
     if (stat == null ||
         (stat.mode & _sIfmt) != _sIfreg ||
@@ -1023,16 +1022,16 @@ PreopenedKittyShmResult openAndUnlinkPosixKittyShm({
       lib.close(fileFd);
       return (fd: null, error: const KittyMediumReadInvalid());
     }
-    final range = _validatePosixNativeRange(
+    final (:error, targetLen: _) = _validatePosixNativeRange(
       stat,
       offset: offset,
       size: size,
       minBytes: minBytes,
       maxBytes: maxBytes,
     );
-    if (range.error != null) {
+    if (error != null) {
       lib.close(fileFd);
-      return (fd: null, error: range.error);
+      return (fd: null, error: error);
     }
     // Unlink immediately after verifying ownership and bounds so reusing the
     // same name allocates a fresh inode (matching Kitty's rule to unlink t=s).
@@ -1065,17 +1064,16 @@ PosixNativeReadOutcome readPreopenedPosixFdToNative({
         stat.uid != lib.geteuid()) {
       return (buffer: null, error: const KittyMediumReadInvalid());
     }
-    final range = _validatePosixNativeRange(
+    final (:targetLen, :error) = _validatePosixNativeRange(
       stat,
       offset: offset,
       size: size,
       minBytes: minBytes,
       maxBytes: maxBytes,
     );
-    if (range.error != null) {
-      return (buffer: null, error: range.error);
+    if (error != null) {
+      return (buffer: null, error: error);
     }
-    final targetLen = range.targetLen;
     if (targetLen == 0) {
       return (buffer: (address: 0, length: 0), error: null);
     }
@@ -1116,7 +1114,7 @@ KittyMediumReadResult readPreopenedPosixFd({
   final lib = bindings ?? PosixFileBindings.loadSystem();
   if (lib == null) return const KittyMediumReadUnsupported();
   try {
-    if (offset < 0 || maxBytes < 0 || (size != null && size < 0)) {
+    if (offset < 0 || maxBytes < 0 || (size ?? 0) < 0) {
       return const KittyMediumReadInvalid();
     }
     final stat = _statFd(lib, fd);
