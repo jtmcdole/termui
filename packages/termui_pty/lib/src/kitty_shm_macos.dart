@@ -309,10 +309,7 @@ PreopenedKittyShmResult openAndUnlinkMacosPosixShm(
   int? size,
   int minBytes = 0,
 }) {
-  if (offset < 0 ||
-      (size != null && size < 0) ||
-      minBytes < 0 ||
-      maxBytes < 0) {
+  if (offset < 0 || (size ?? 0) < 0 || minBytes < 0 || maxBytes < 0) {
     return (fd: null, error: const KittyMediumReadInvalid());
   }
   final lib = _loadMacosBindings();
@@ -333,19 +330,18 @@ PreopenedKittyShmResult openAndUnlinkMacosPosixShm(
     namePtr.asTypedList(nameBytes.length).setAll(0, nameBytes);
     namePtr[nameBytes.length] = 0;
 
-    final opened = runPosixOpenWithErrno(
+    final (:fd, :errno) = runPosixOpenWithErrno(
       lib.errnoPtr,
       () => lib.shmOpen(namePtr, _oRdOnly, 0),
     );
-    if (opened.fd < 0) {
+    if (fd < 0) {
       return (
         fd: null,
-        error: opened.errno == _enoent
+        error: errno == _enoent
             ? const KittyMediumReadNotFound()
             : const KittyMediumReadInvalid(),
       );
     }
-    final fd = opened.fd;
     final fileLen = _readMacosOwnedFdSize(lib, fd);
     if (fileLen == null) {
       lib.close(fd);
@@ -384,7 +380,7 @@ KittyMediumReadResult readPreopenedMacosShmFd(
   final lib = _loadMacosBindings();
   if (lib == null) return const KittyMediumReadUnsupported();
   try {
-    if (offset < 0 || maxBytes < 0 || (size != null && size < 0)) {
+    if (offset < 0 || maxBytes < 0 || (size ?? 0) < 0) {
       return const KittyMediumReadInvalid();
     }
     final fileLen = _readMacosOwnedFdSize(lib, fd);
