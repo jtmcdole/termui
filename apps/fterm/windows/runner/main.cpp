@@ -11,6 +11,7 @@
 #include "settings_file_reader.h"
 #include "startup_settings.h"
 #include "utils.h"
+#include "window_frame_math.h"
 
 namespace {
 
@@ -222,8 +223,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   double probe_dpr = 1.0;
   if (startup_settings.window_geometry.has_value()) {
     const auto& geom = *startup_settings.window_geometry;
-    const double clamped_w = std::clamp(geom.width, 320.0, 32768.0);
-    const double clamped_h = std::clamp(geom.height, 200.0, 32768.0);
+    const double clamped_w = std::clamp(
+        geom.width,
+        static_cast<double>(fterm::frame::kMinWindowWidthLogical), 32768.0);
+    const double clamped_h = std::clamp(
+        geom.height,
+        static_cast<double>(fterm::frame::kMinWindowHeightLogical), 32768.0);
     size = Win32Window::Size(
         static_cast<unsigned int>(std::llround(clamped_w)),
         static_cast<unsigned int>(std::llround(clamped_h)));

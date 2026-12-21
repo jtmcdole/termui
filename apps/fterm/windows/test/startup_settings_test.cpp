@@ -209,6 +209,113 @@ void TestWindowsWindowDecorationModeParsing() {
          "ParseWindowDecorationModeValue rejects empty string");
 }
 
+void TestJsonFormFeedEscapesInStartupSettings() {
+  using fterm::ParseStartupSettingsJson;
+  using fterm::StartupGpuPreference;
+  using fterm::StartupWindowDecorationMode;
+
+  // \f (0x0C) must decode to form-feed whitespace, not literal 'f'.
+  const std::string form_feed_trimmed =
+      "{\"fterm.preferences.v1\": "
+      "{\"windowsWindowDecorationMode\": \"\\fsystem\\f\"}}";
+  Expect(ParseStartupSettingsJson(form_feed_trimmed).window_decoration_mode ==
+             StartupWindowDecorationMode::kSystem,
+         "\\f escapes decode to whitespace and trim around system");
+
+  // \f must not masquerade as literal 'f' in "systemDefault".
+  const std::string fake_system_default =
+      "{\"fterm.preferences.v1\": "
+      "{\"windowStartupPolicy\": \"systemDe\\fault\", "
+      "\"lastWindowGeometry\": {\"width\": 1024, \"height\": 768}}}";
+  Expect(ParseStartupSettingsJson(fake_system_default)
+             .window_geometry.has_value(),
+         "systemDe\\fault does not falsely match systemDefault");
+
+  // \f must not masquerade as literal 'f' in "highPerformance".
+  const std::string fake_high_perf =
+      "{\"fterm.preferences.v1\": "
+      "{\"gpuDriverPreference\": \"highPer\\formance\"}}";
+  Expect(ParseStartupSettingsJson(fake_high_perf).gpu_preference ==
+             StartupGpuPreference::kAuto,
+         "highPer\\formance does not falsely match highPerformance");
+
+  // Nested escaped preferences JSON containing \f and \b escapes in other
+  // fields must still parse cleanly.
+  const std::string nested_escaped =
+      "{\"fterm.preferences.v1\": "
+      "\"{\\\"notes\\\":\\\"a\\\\bb\\\\fc\\\","
+      "\\\"windowsWindowDecorationMode\\\":\\\"\\\\fsystem\\\\f\\\"}\"}";
+  Expect(ParseStartupSettingsJson(nested_escaped).window_decoration_mode ==
+             StartupWindowDecorationMode::kSystem,
+         "nested escaped preferences string decodes \\b and \\f cleanly");
+
+  // Direct ParseJsonStringAt verification of all RFC 8259 escapes,
+  // including \b (0x08), \f (0x0C), \uXXXX BMP, and UTF-16 surrogate pairs.
+  {
+    const std::string literal = "\"a\\bb\\fc\\nd\\re\\tf\\\"g\\\\h\\/i\"";
+    std::size_t cursor = 0;
+    const auto decoded = fterm::ParseJsonStringAt(literal, &cursor);
+    const std::string expected = "a\bb\fc\nd\re\tf\"g\\h/i";
+    Expect(decoded.has_value() && *decoded == expected,
+           "ParseJsonStringAt decodes \\b, \\f, and all simple RFC 8259 escapes");
+    Expect(cursor == literal.size(),
+           "ParseJsonStringAt advances cursor past closing quote");
+  }
+  {
+    const std::string unicode =
+        "\"\\u0041\\u00e9\\u2603\\uD83D\\uDE00\\u001b\"";
+    std::size_t cursor = 0;
+    const auto decoded = fterm::ParseJsonStringAt(unicode, &cursor);
+    const std::string expected = "A\xC3\xA9\xE2\x98\x83\xF0\x9F\x98\x80\x1B";
+    Expect(decoded.has_value() && *decoded == expected,
+           "ParseJsonStringAt decodes \\uXXXX BMP and surrogate pairs to UTF-8");
+    Expect(cursor == unicode.size(),
+           "ParseJsonStringAt advances cursor past unicode string");
+  }
+  {
+    // Valid \u001b control escape in an earlier Dart-written field must not
+    // break subsequent preference extraction.
+    const std::string with_unicode_field =
+        "{\"fterm.preferences.v1\": "
+        "{\"promptPrefix\": \"\\u001b[32m\", "
+        "\"windowsWindowDecorationMode\": \"system\"}}";
+    Expect(ParseStartupSettingsJson(with_unicode_field).window_decoration_mode ==
+               StartupWindowDecorationMode::kSystem,
+           "valid \\u001b escape in earlier field does not abort settings parse");
+  }
+  {
+    // Invalid escape sequences must be rejected and leave *cursor untouched.
+    const std::string bad_escapes[] = {
+        "\"systemD\\efault\"",
+        "\"abc",
+        "\"abc\\",
+        "\"\\u123\"",
+        "\"\\uZZZZ\"",
+        "\"\\uD800\"",
+        "\"\\uD800\\u0041\"",
+        "\"\\uDC00\"",
+    };
+    for (const auto& bad : bad_escapes) {
+      std::size_t cursor = 0;
+      Expect(!fterm::ParseJsonStringAt(bad, &cursor).has_value(),
+             "ParseJsonStringAt rejects malformed/invalid JSON escape");
+      Expect(cursor == 0,
+             "ParseJsonStringAt leaves cursor untouched on failure");
+    }
+    Expect(!fterm::ParseJsonStringAt("\"ok\"", nullptr).has_value(),
+           "ParseJsonStringAt rejects null cursor");
+  }
+  {
+    // Invalid escape in an enum value must not strip backslash and false-match.
+    const std::string bad_gpu =
+        "{\"fterm.preferences.v1\": "
+        "{\"gpuDriverPreference\": \"highP\\erformance\"}}";
+    Expect(ParseStartupSettingsJson(bad_gpu).gpu_preference ==
+               StartupGpuPreference::kAuto,
+           "highP\\erformance does not falsely match highPerformance");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -219,6 +326,7 @@ int main() {
   TestInlineObjectFormatAndNestedStringKeysDoNotCollide();
   TestStrictJsonTokenDelimitersNullAndInvalidFields();
   TestWindowsWindowDecorationModeParsing();
+  TestJsonFormFeedEscapesInStartupSettings();
 
   if (g_failures == 0) {
     std::cout << "ALL startup_settings tests passed.\n";
