@@ -1197,7 +1197,8 @@ final class VirtualTerminal implements TerminalHandler {
       return;
     }
 
-    var y = cursorY.clamp(0, height - 1);
+    final startY = cursorY.clamp(0, height - 1);
+    var y = startY;
     final usesScrollRegion = y <= _scrollBottom;
     var didScroll = false;
     for (var r = 0; r < totalRows; r++) {
@@ -1235,8 +1236,8 @@ final class VirtualTerminal implements TerminalHandler {
       overwrittenIds,
       writeX0: startX,
       writeX1: startX + validCols,
-      writeY0: 0,
-      writeY1: height,
+      writeY0: startY,
+      writeY1: y + 1,
       didScroll: didScroll,
     );
 
@@ -1258,40 +1259,61 @@ final class VirtualTerminal implements TerminalHandler {
     if (handler == null) return;
     final active = buffer;
     for (final candidateId in overwrittenIds) {
-      if (_isPlacementFullyCovered(
-        candidateId,
-        writeX0: writeX0,
-        writeX1: writeX1,
-        writeY0: writeY0,
-        writeY1: writeY1,
-        didScroll: didScroll,
-      )) {
+      if (!handler.isAnonymousImage(candidateId)) continue;
+      final placementInfo = _inspectActiveDirectPlacements(candidateId);
+      if (placementInfo.hasScrollbackRows) continue;
+      final single = placementInfo.singlePlacement;
+      if (single != null &&
+          !didScroll &&
+          _placementRectCovered(
+            single,
+            writeX0: writeX0,
+            writeX1: writeX1,
+            writeY0: writeY0,
+            writeY1: writeY1,
+          )) {
         handler.evictOverwrittenAnonymousImage(candidateId);
         continue;
       }
-      if (!_bufferContainsDirectPlacement(active, candidateId)) {
+      if (!_bufferContainsDirectPlacement(
+        active,
+        candidateId,
+        bounds: single,
+      )) {
         handler.evictOverwrittenAnonymousImage(candidateId);
       }
     }
   }
 
-  bool _isPlacementFullyCovered(
-    int imageId, {
+  ({bool hasScrollbackRows, KittyPlacement? singlePlacement})
+  _inspectActiveDirectPlacements(int imageId) {
+    final checkScrollback = !_usingAltScreen && _scrollback.retainedLines > 0;
+    KittyPlacement? single;
+    var activeDirectCount = 0;
+    for (final p in imageRegistry.allPlacements) {
+      if ((p.imageId & 0xFFFFFFFF) != imageId) continue;
+      if (p.isVirtual ||
+          p.isRelative ||
+          p.zIndex != 0 ||
+          p.isAltScreen != _usingAltScreen) {
+        continue;
+      }
+      if (checkScrollback && p.gridRow < 0) {
+        return (hasScrollbackRows: true, singlePlacement: null);
+      }
+      activeDirectCount++;
+      single = activeDirectCount == 1 ? p : null;
+    }
+    return (hasScrollbackRows: false, singlePlacement: single);
+  }
+
+  bool _placementRectCovered(
+    KittyPlacement p, {
     required int writeX0,
     required int writeX1,
     required int writeY0,
     required int writeY1,
-    required bool didScroll,
   }) {
-    if (didScroll) return false;
-    final p = imageRegistry.lookupPlacement(imageId, 0);
-    if (p == null ||
-        p.isVirtual ||
-        p.isRelative ||
-        p.zIndex != 0 ||
-        p.isAltScreen != _usingAltScreen) {
-      return false;
-    }
     final pX0 = p.gridCol.clamp(0, width);
     final pX1 = (p.gridCol + p.cols).clamp(0, width);
     final pY0 = p.gridRow.clamp(0, height);
@@ -1299,12 +1321,19 @@ final class VirtualTerminal implements TerminalHandler {
     return writeX0 <= pX0 && writeX1 >= pX1 && writeY0 <= pY0 && writeY1 >= pY1;
   }
 
-  bool _bufferContainsDirectPlacement(Buffer active, int imageId) {
-    final p = imageRegistry.lookupPlacement(imageId, 0);
-    final startX = p != null ? p.gridCol.clamp(0, width) : 0;
-    final endX = p != null ? (p.gridCol + p.cols).clamp(0, width) : width;
-    final startY = p != null ? p.gridRow.clamp(0, height) : 0;
-    final endY = p != null ? (p.gridRow + p.rows).clamp(0, height) : height;
+  bool _bufferContainsDirectPlacement(
+    Buffer active,
+    int imageId, {
+    KittyPlacement? bounds,
+  }) {
+    final startX = bounds != null ? bounds.gridCol.clamp(0, width) : 0;
+    final endX = bounds != null
+        ? (bounds.gridCol + bounds.cols).clamp(0, width)
+        : width;
+    final startY = bounds != null ? bounds.gridRow.clamp(0, height) : 0;
+    final endY = bounds != null
+        ? (bounds.gridRow + bounds.rows).clamp(0, height)
+        : height;
     for (var y = startY; y < endY; y++) {
       final rowBase = y * width;
       for (var x = startX; x < endX; x++) {
