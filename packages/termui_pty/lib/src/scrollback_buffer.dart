@@ -286,6 +286,24 @@ final class ScrollbackBuffer {
     return [for (var i = 0; i < take; i++) this[clampedStart + i]!];
   }
 
+  /// Replaces each retained line with the result of [transform] when the
+  /// returned instance is not [identical] to the existing line.
+  void mapRetainedLines(
+    ScrollbackLine Function(ScrollbackLine line) transform,
+  ) {
+    if (_count == 0) return;
+    final len = _ring.length;
+    for (var i = 0; i < _count; i++) {
+      final slot = (_head + i) % len;
+      final line = _ring[slot];
+      if (line == null) continue;
+      final updated = transform(line);
+      if (!identical(updated, line)) {
+        _ring[slot] = updated;
+      }
+    }
+  }
+
   /// Wipes all retained lines, resets line counters to `0`, and increments [clearSeq].
   void clear() {
     _clearSeq++;

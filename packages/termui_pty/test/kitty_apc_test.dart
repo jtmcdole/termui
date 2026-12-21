@@ -2200,12 +2200,15 @@ void main() {
         handler.handleApc('Ga=p,I=10');
         expect(replies, equals(['\x1b_GI=10;ENOENT:image not found\x1b\\']));
 
-        // Now evict the placed direct image i=30 and verify one batched clear.
-        handler.handleApc('Ga=T,f=32,s=4,v=2,i=31,C=1;$p32');
+        // Evict two placed 16B direct images in one 32B upload to verify batching.
+        handler.handleApc('Ga=T,f=32,s=2,v=2,i=31,C=1;$p16');
+        handler.handleApc('Ga=T,f=32,s=2,v=2,i=32,C=1;$p16');
+        clearedBatches.clear();
+        handler.handleApc('Ga=T,f=32,s=4,v=2,i=33,C=1;$p32');
         expect(
           clearedBatches,
           equals([
-            {30},
+            {31, 32},
           ]),
         );
       },
@@ -2282,10 +2285,12 @@ void main() {
         vt.writeString('\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,I=10,C=1;$p4\x1b\\');
         final primaryDirectId = vt.imageRegistry.registeredImageIds.single;
 
-        // Virtual U=1 image i=20 with a client-written placeholder cell at (2, 0).
+        // Virtual U=1 cells for i=20 (excluded from directIds) and i=30
+        // (included in directIds via hadDirectPlacement: true) at (2, 0) and (3, 0).
         vt.writeString('\x1b_Ga=T,U=1,f=32,s=1,v=1,c=1,r=1,i=20;$p4\x1b\\');
         vt.writeString(
-          '\x1b[1;3H\x1b[38;2;0;0;20m$kittyPlaceholderChar\x1b[0m',
+          '\x1b[1;3H\x1b[38;2;0;0;20m$kittyPlaceholderChar'
+          '\x1b[38;2;0;0;30m$kittyPlaceholderChar\x1b[0m',
         );
 
         // Direct image i=30 on alternate screen at (0, 0).
@@ -2327,10 +2332,117 @@ void main() {
           ),
           isTrue,
         );
+        // Virtual U+10EEEE cell for evicted direct ID i=30 must also survive
+        // (guards directOnly: true against regression).
+        expect(
+          Modifier.has(
+            vt.buffer.attributes[3 * 3 + 2],
+            Modifier.kittyPlaceholder,
+          ),
+          isTrue,
+        );
 
         // I=10 mapping must be pruned (no leaked internal i= in ENOENT reply).
         replies.clear();
         vt.writeString('\x1b_Ga=p,I=10\x1b\\');
+        expect(replies, equals(['\x1b_GI=10;ENOENT:image not found\x1b\\']));
+      },
+    );
+
+    test(
+      'VirtualTerminal clears evicted direct U+10EEEE cells from scrollback so ID reuse cannot paint over history',
+      () {
+        final vt = VirtualTerminal(
+          width: 10,
+          height: 4,
+          maxScrollbackLines: 20,
+        );
+        addTearDown(vt.dispose);
+
+        final p4 = base64Encode(const [255, 0, 0, 255]);
+        // Place direct image i=40 on row 0, then plain text on row 1, and scroll both into scrollback.
+        vt.writeString('\x1b_Ga=T,f=32,s=1,v=1,c=2,r=1,i=40,C=1;$p4\x1b\\');
+        vt.writeString('\r\nhello\r\n\r\n\r\n\r\n\r\n');
+        expect(vt.scrollback.retainedLines, greaterThanOrEqualTo(2));
+
+        // Scroll back to row 0 and confirm the direct placeholder is in scrollback.
+        vt.scrollViewport(vt.scrollback.retainedLines);
+        final before = vt.renderBuffer();
+        expect(
+          Modifier.has(before.attributes[2], Modifier.kittyPlaceholder),
+          isTrue,
+        );
+        expect(before.getCharacter(0, 1), equals('h'));
+
+        // Simulate quota eviction of i=40, then reuse i=40 with a new upload.
+        vt.imageRegistry.unregisterImage(40);
+        vt.imageRegistry.onImagesEvicted!([
+          (imageId: 40, hadDirectPlacement: true),
+        ]);
+
+        final after = vt.renderBuffer();
+        expect(
+          Modifier.has(after.attributes[2], Modifier.kittyPlaceholder),
+          isFalse,
+        );
+        expect(
+          Modifier.has(after.attributes[3 + 2], Modifier.kittyPlaceholder),
+          isFalse,
+        );
+        // Plain text scrollback row must remain untouched.
+        expect(after.getCharacter(0, 1), equals('h'));
+      },
+    );
+
+    test(
+      'failed async I= upload does not resurrect a previousMappedId evicted while in flight',
+      () async {
+        shutdownKittyMediaWorker();
+        addTearDown(shutdownKittyMediaWorker);
+
+        final replies = <String>[];
+        final failedDone = Completer<String>();
+        late final KittyApcHandler handler;
+        final registry = KittyImageRegistry(
+          maxImageBytes: 32,
+          onImagesEvicted: (evictions) =>
+              handler.handleRegistryImagesEvicted(evictions),
+        );
+        handler = KittyApcHandler(
+          registry: registry,
+          onReply: (reply) {
+            replies.add(reply);
+            if (reply.contains('ENOENT') && !failedDone.isCompleted) {
+              failedDone.complete(reply);
+            }
+          },
+          onPlaceVirtual: (_, _, _, _, _) {},
+          cellPixelSize: () => (8, 16),
+          allowLocalMedia: true,
+          asyncLocalMedia: true,
+        );
+
+        final p16 = base64Encode(Uint8List.fromList(List<int>.filled(16, 4)));
+        final p32 = base64Encode(Uint8List.fromList(List<int>.filled(32, 5)));
+        // Register initial I=10 image (16B).
+        handler.handleApc('Ga=t,f=32,s=2,v=2,I=10;$p16');
+
+        // Start an async I=10 upload pointing to a missing file so it rolls back.
+        final missingPath =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-missing-$pid.rgba';
+        handler.handleApc(
+          'Ga=t,t=t,f=32,s=2,v=2,I=10;${base64Encode(utf8.encode(missingPath))}',
+        );
+
+        // Evict the prior I=10 image while the async upload is in flight.
+        handler.handleApc('Ga=t,f=32,s=4,v=2,i=900;$p32');
+
+        // Wait for the missing async upload to fail and run rollback.
+        await failedDone.future.timeout(const Duration(seconds: 5));
+
+        // I=10 must NOT resurrect the evicted previousMappedId.
+        replies.clear();
+        handler.handleApc('Ga=p,I=10');
         expect(replies, equals(['\x1b_GI=10;ENOENT:image not found\x1b\\']));
       },
     );
