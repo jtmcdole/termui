@@ -1168,6 +1168,7 @@ final class VirtualTerminal implements TerminalHandler {
     final fgArgb = 0xFF00_0000 | (maskedId & 0xFF_FFFF);
     final imageIdMsb = (maskedId >>> 24) & 0xFF;
     final ulArgb = _kittyDirectPlacementTag | (placementId & 0xFF_FFFF);
+    final overwrittenIds = <int>{};
 
     if (!advanceCursor) {
       final startY = cursorY.clamp(0, height - 1);
@@ -1181,16 +1182,28 @@ final class VirtualTerminal implements TerminalHandler {
           fgArgb,
           imageIdMsb,
           ulArgb,
+          newImageId: maskedId,
+          overwrittenIds: overwrittenIds,
         );
       }
+      _evictFullyOverwrittenAnonymousImages(
+        overwrittenIds,
+        writeX0: startX,
+        writeX1: startX + validCols,
+        writeY0: startY,
+        writeY1: startY + clippedRows,
+        didScroll: false,
+      );
       return;
     }
 
     var y = cursorY.clamp(0, height - 1);
     final usesScrollRegion = y <= _scrollBottom;
+    var didScroll = false;
     for (var r = 0; r < totalRows; r++) {
       if (r > 0) {
         if (usesScrollRegion && y >= _scrollBottom) {
+          didScroll = true;
           _scrollRegion(
             _scrollTop,
             _scrollBottom,
@@ -1205,12 +1218,101 @@ final class VirtualTerminal implements TerminalHandler {
           break;
         }
       }
-      _writeKittyImageRow(startX, y, r, validCols, fgArgb, imageIdMsb, ulArgb);
+      _writeKittyImageRow(
+        startX,
+        y,
+        r,
+        validCols,
+        fgArgb,
+        imageIdMsb,
+        ulArgb,
+        newImageId: maskedId,
+        overwrittenIds: overwrittenIds,
+      );
     }
+
+    _evictFullyOverwrittenAnonymousImages(
+      overwrittenIds,
+      writeX0: startX,
+      writeX1: startX + validCols,
+      writeY0: 0,
+      writeY1: height,
+      didScroll: didScroll,
+    );
 
     cursorY = y;
     cursorX = startX;
     _advanceCursorAfterPrint(validCols);
+  }
+
+  void _evictFullyOverwrittenAnonymousImages(
+    Set<int> overwrittenIds, {
+    required int writeX0,
+    required int writeX1,
+    required int writeY0,
+    required int writeY1,
+    required bool didScroll,
+  }) {
+    if (overwrittenIds.isEmpty) return;
+    final handler = _kittyApcHandlerInstance;
+    if (handler == null) return;
+    final active = buffer;
+    for (final candidateId in overwrittenIds) {
+      if (_isPlacementFullyCovered(
+        candidateId,
+        writeX0: writeX0,
+        writeX1: writeX1,
+        writeY0: writeY0,
+        writeY1: writeY1,
+        didScroll: didScroll,
+      )) {
+        handler.evictOverwrittenAnonymousImage(candidateId);
+        continue;
+      }
+      if (!_bufferContainsDirectPlacement(active, candidateId)) {
+        handler.evictOverwrittenAnonymousImage(candidateId);
+      }
+    }
+  }
+
+  bool _isPlacementFullyCovered(
+    int imageId, {
+    required int writeX0,
+    required int writeX1,
+    required int writeY0,
+    required int writeY1,
+    required bool didScroll,
+  }) {
+    if (didScroll) return false;
+    final p = imageRegistry.lookupPlacement(imageId, 0);
+    if (p == null ||
+        p.isVirtual ||
+        p.isRelative ||
+        p.zIndex != 0 ||
+        p.isAltScreen != _usingAltScreen) {
+      return false;
+    }
+    final pX0 = p.gridCol.clamp(0, width);
+    final pX1 = (p.gridCol + p.cols).clamp(0, width);
+    final pY0 = p.gridRow.clamp(0, height);
+    final pY1 = (p.gridRow + p.rows).clamp(0, height);
+    return writeX0 <= pX0 && writeX1 >= pX1 && writeY0 <= pY0 && writeY1 >= pY1;
+  }
+
+  bool _bufferContainsDirectPlacement(Buffer active, int imageId) {
+    final p = imageRegistry.lookupPlacement(imageId, 0);
+    final startX = p != null ? p.gridCol.clamp(0, width) : 0;
+    final endX = p != null ? (p.gridCol + p.cols).clamp(0, width) : width;
+    final startY = p != null ? p.gridRow.clamp(0, height) : 0;
+    final endY = p != null ? (p.gridRow + p.rows).clamp(0, height) : height;
+    for (var y = startY; y < endY; y++) {
+      final rowBase = y * width;
+      for (var x = startX; x < endX; x++) {
+        final key = _directPlacementKeyAt(active, rowBase + x, x, y);
+        if (key != null && key.$1 == imageId) return true;
+      }
+    }
+    return false;
   }
 
   static const int _kittyDirectPlacementTag = 0xFE00_0000;
@@ -1513,10 +1615,24 @@ final class VirtualTerminal implements TerminalHandler {
     int validCols,
     int fgArgb,
     int imageIdMsb,
-    int underlineColor,
-  ) {
+    int underlineColor, {
+    int newImageId = 0,
+    Set<int>? overwrittenIds,
+  }) {
     _clearOverlappingTextSizing(buffer, startX, y, validCols);
+    final rowBase = y * width;
     for (var c = 0; c < validCols; c++) {
+      if (overwrittenIds != null) {
+        final existing = _directPlacementKeyAt(
+          buffer,
+          rowBase + startX + c,
+          startX + c,
+          y,
+        );
+        if (existing != null && existing.$1 != 0 && existing.$1 != newImageId) {
+          overwrittenIds.add(existing.$1);
+        }
+      }
       buffer.setAttributes(
         startX + c,
         y,

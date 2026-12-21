@@ -387,6 +387,7 @@ final class KittyApcHandler {
 
   final Map<int, _PendingUpload> _pendingUploads = {};
   final Map<int, int> _imageNumberToId = {};
+  final Set<int> _anonymousImageIds = <int>{};
   final Map<int, _AsyncUploadEntry> _pendingAsyncUploads = {};
   final Set<_AsyncUploadEntry> _inFlightAsyncEntries = Set.identity();
   void Function(String reply)? _activeReplySink;
@@ -424,6 +425,7 @@ final class KittyApcHandler {
   void reset() {
     _pendingUploads.clear();
     _imageNumberToId.clear();
+    _anonymousImageIds.clear();
     for (final entry in _inFlightAsyncEntries) {
       entry.abortAllSlots();
     }
@@ -629,6 +631,13 @@ final class KittyApcHandler {
   }
 
   int _allocateAutoId() {
+    for (var i = 0; i < 64; i++) {
+      final id = _nextAutoId & 0xFFFFFFFF;
+      _nextAutoId = ((_nextAutoId + 1) & 0x7FFFFFFF) | 0x80000000;
+      if (id != 0 && registry.activeImageData(id) == null) {
+        return id;
+      }
+    }
     final id = _nextAutoId & 0xFFFFFFFF;
     _nextAutoId = ((_nextAutoId + 1) & 0x7FFFFFFF) | 0x80000000;
     return id == 0 ? 0x80000001 : id;
@@ -1588,6 +1597,46 @@ final class KittyApcHandler {
     _finalizeUpload(pending, chunk.effectiveQuiet);
   }
 
+  void _recordAnonymousFlag(_PendingUpload pending) {
+    final key = pending.imageId & 0xFFFFFFFF;
+    if (!pending.hasAddressableId && pending.explicitNumber == 0) {
+      _anonymousImageIds.add(key);
+    } else {
+      _anonymousImageIds.remove(key);
+    }
+    if (_anonymousImageIds.length >
+        registry.registeredImageIds.length * 2 + 64) {
+      _anonymousImageIds.removeWhere((id) => registry.lookupImage(id) == null);
+    }
+  }
+
+  /// Evicts an anonymous (auto-ID) direct `z=0` image once every cell backing
+  /// its placement on the active screen has been overwritten.
+  ///
+  /// Explicit IDs (`i=`), image-numbered images (`I=`), and images with any
+  /// virtual, relative, non-zero `z`, or opposite-screen placement are kept.
+  void evictOverwrittenAnonymousImage(int imageId) {
+    final key = imageId & 0xFFFFFFFF;
+    if (!_anonymousImageIds.contains(key)) return;
+    final activeAlt = isAltScreen?.call() ?? false;
+    for (final p in registry.allPlacements) {
+      if ((p.imageId & 0xFFFFFFFF) != key) continue;
+      if (p.isVirtual ||
+          p.isRelative ||
+          p.zIndex != 0 ||
+          p.isAltScreen != activeAlt) {
+        return;
+      }
+    }
+    _anonymousImageIds.remove(key);
+    if (_pendingAsyncUploads[key] case final entry?) {
+      if (!_isAsyncUploadActive(key, entry.token)) {
+        _pendingAsyncUploads.remove(key);
+      }
+    }
+    registry.unregisterImage(key);
+  }
+
   String? _commitUploadedImage(
     _PendingUpload pending,
     KittyImageData imageData,
@@ -1613,6 +1662,7 @@ final class KittyApcHandler {
             )
           : imageData;
       registry.registerImage(finalImage);
+      _recordAnonymousFlag(pending);
       if (pending.explicitNumber > 0) {
         _imageNumberToId[pending.explicitNumber] = pending.imageId;
       }
@@ -1621,6 +1671,7 @@ final class KittyApcHandler {
     }
 
     registry.registerImage(imageData);
+    _recordAnonymousFlag(pending);
     if (pending.explicitNumber > 0) {
       _imageNumberToId[pending.explicitNumber] = pending.imageId;
     }

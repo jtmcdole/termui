@@ -2447,4 +2447,114 @@ void main() {
       },
     );
   });
+
+  group('Evict fully overwritten anonymous direct z=0 placements', () {
+    test('100 consecutive anonymous a=T,C=1 frames retain only the latest', () {
+      final vt = VirtualTerminal(width: 20, height: 10);
+      addTearDown(vt.dispose);
+      final pixels = Uint8List.fromList([
+        255,
+        0,
+        0,
+        255,
+        0,
+        255,
+        0,
+        255,
+        0,
+        0,
+        255,
+        255,
+        255,
+        255,
+        0,
+        255,
+      ]);
+      final b64 = base64Encode(pixels);
+
+      for (var i = 0; i < 100; i++) {
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=2,v=2,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+      }
+
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+      expect(vt.imageRegistry.allPlacements, hasLength(1));
+    });
+
+    test('partial overwrite keeps the anonymous image alive', () {
+      final vt = VirtualTerminal(width: 20, height: 10);
+      addTearDown(vt.dispose);
+      final b64 = base64Encode(Uint8List.fromList([1, 2, 3, 255]));
+
+      // Frame 1 covers cols 0..3, rows 0..1.
+      vt.writeString(
+        '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+      );
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+
+      // Frame 2 covers only cols 0..1, rows 0..1 (left half).
+      vt.writeString(
+        '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=2,C=1,q=2;$b64\x1b\\',
+      );
+      expect(vt.imageRegistry.registeredImageIds, hasLength(2));
+      expect(vt.imageRegistry.allPlacements, hasLength(2));
+    });
+
+    test(
+      'explicit high ID and image-numbered placements are never auto-evicted',
+      () {
+        final vt = VirtualTerminal(width: 20, height: 10);
+        addTearDown(vt.dispose);
+        final b64 = base64Encode(Uint8List.fromList([1, 2, 3, 255]));
+
+        // Explicit ID >= 0x80000000.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,i=2147483649,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+        // Image number I=7.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,I=7,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+        // Overwrite with a new anonymous frame covering the exact same rect.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+
+        expect(vt.imageRegistry.lookupImage(2147483649), isNotNull);
+        expect(vt.imageRegistry.registeredImageIds, hasLength(3));
+      },
+    );
+
+    test('non-clear text erasure (EL) does not evict anonymous z=0 image', () {
+      final vt = VirtualTerminal(width: 20, height: 10);
+      addTearDown(vt.dispose);
+      final b64 = base64Encode(Uint8List.fromList([1, 2, 3, 255]));
+
+      vt.writeString(
+        '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=1,C=1,q=2;$b64\x1b\\',
+      );
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+
+      vt.writeString('\x1b[1;1H\x1b[2K');
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+    });
+
+    test('alt-screen frames do not evict primary-screen anonymous images', () {
+      final vt = VirtualTerminal(width: 20, height: 10);
+      addTearDown(vt.dispose);
+      final b64 = base64Encode(Uint8List.fromList([1, 2, 3, 255]));
+
+      vt.writeString(
+        '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+      );
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+
+      // Switch to alt screen and write an anonymous frame at (0, 0).
+      vt.writeString(
+        '\x1b[?1049h\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+      );
+      expect(vt.imageRegistry.registeredImageIds, hasLength(2));
+    });
+  });
 }
