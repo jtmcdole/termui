@@ -87,6 +87,9 @@ class Win32Window {
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
+  // Returns the effective DPI for |hwnd|, falling back to 96 if unavailable.
+  static UINT QueryWindowDpi(HWND hwnd);
+
  protected:
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
@@ -120,6 +123,9 @@ class Win32Window {
                                                    DWORD_PTR ref_data) noexcept;
 
   LRESULT HitTestTopBand(POINT screen_pt) const;
+  void HandleDpiChanged(HWND hwnd, WPARAM wparam, LPARAM lparam);
+  bool HandleGetMinMaxInfo(HWND hwnd, MINMAXINFO* mmi);
+  static void HandleSettingChange(HWND hwnd, LPARAM lparam);
 
   // OS callback called by message pump. Handles the WM_NCCREATE message which
   // is passed when the non-client area is being created and enables automatic
@@ -141,6 +147,8 @@ class Win32Window {
   bool is_cloaked_ = false;
   bool child_subclass_installed_ = false;
   WindowFrameMode frame_mode_ = WindowFrameMode::kSystem;
+  UINT last_dpi_ = 0;
+  UINT pending_dpi_ = 0;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

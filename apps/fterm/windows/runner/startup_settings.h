@@ -1,6 +1,7 @@
 #ifndef RUNNER_STARTUP_SETTINGS_H_
 #define RUNNER_STARTUP_SETTINGS_H_
 
+#include <cstddef>
 #include <optional>
 #include <string>
 
@@ -33,6 +34,13 @@ struct StartupSettings {
       StartupWindowDecorationMode::kIntegrated;
   std::optional<StartupWindowGeometry> window_geometry;
 };
+
+// Parses a JSON string literal starting at `*cursor` (which must point to `"`),
+// decoding RFC 8259 escapes (\", \\, \/, \b, \f, \n, \r, \t, and \uXXXX
+// including UTF-16 surrogate pairs) and rejecting invalid escapes. Advances
+// `*cursor` past the closing `"` only on success.
+std::optional<std::string> ParseJsonStringAt(const std::string& json,
+                                             std::size_t* cursor);
 
 // Normalizes a GPU driver preference token (from FTERM_GPU_PREFERENCE or
 // settings.json) into a StartupGpuPreference.

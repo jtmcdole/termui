@@ -177,14 +177,6 @@ BoundsMutation ParseBoundsMutation(const flutter::EncodableMap& args) {
   return mutation;
 }
 
-UINT QueryWindowDpi(HWND hwnd) {
-  UINT dpi = GetDpiForWindow(hwnd);
-  if (dpi == 0) {
-    dpi = FlutterDesktopGetDpiForHWND(hwnd);
-  }
-  return dpi == 0 ? 96u : dpi;
-}
-
 RECT QueryExtendedFrameRect(HWND hwnd, const RECT& window_rect) {
   RECT extended_rect = window_rect;
   if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -271,7 +263,7 @@ flutter::EncodableMap QueryWindowBounds(HWND hwnd) {
     }
     extended_rect = QueryExtendedFrameRect(hwnd, window_rect);
   }
-  const double dpr = static_cast<double>(QueryWindowDpi(hwnd)) / 96.0;
+  const double dpr = static_cast<double>(Win32Window::QueryWindowDpi(hwnd)) / 96.0;
   const double phys_x = static_cast<double>(extended_rect.left);
   const double phys_y = static_cast<double>(extended_rect.top);
   const double phys_w =
@@ -441,7 +433,7 @@ void ApplyCorrectiveWindowPosIfNeeded(HWND hwnd, const BoundsMutation& mutation,
     return;
   }
   const RECT post_ext = QueryExtendedFrameRect(hwnd, post_window_rect);
-  const UINT post_dpi = QueryWindowDpi(hwnd);
+  const UINT post_dpi = Win32Window::QueryWindowDpi(hwnd);
   const double post_scale =
       mutation.is_logical ? (static_cast<double>(post_dpi) / 96.0) : 1.0;
   const RECT final_target_ext =
@@ -535,7 +527,7 @@ flutter::EncodableMap ApplyWindowBounds(HWND hwnd,
     return MakeUnsupportedBounds();
   }
   const RECT initial_ext = QueryExtendedFrameRect(hwnd, window_rect);
-  const UINT initial_dpi = QueryWindowDpi(hwnd);
+  const UINT initial_dpi = Win32Window::QueryWindowDpi(hwnd);
   const double initial_dpr = static_cast<double>(initial_dpi) / 96.0;
 
   if (mutation.has_move() || mutation.has_size() ||
@@ -876,7 +868,7 @@ std::optional<POINT> ResolveShowWindowMenuPoint(
       const auto x = TryGetDouble(*map, "x");
       const auto y = TryGetDouble(*map, "y");
       if (x.has_value() && y.has_value()) {
-        const double dpr = static_cast<double>(QueryWindowDpi(hwnd)) / 96.0;
+        const double dpr = static_cast<double>(Win32Window::QueryWindowDpi(hwnd)) / 96.0;
         POINT screen{
             static_cast<LONG>(
                 std::llround(std::clamp(*x * dpr, kMinCoord, kMaxCoord))),

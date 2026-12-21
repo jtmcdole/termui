@@ -5,12 +5,11 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "window_frame_math.h"
+
 namespace fterm {
 
 namespace {
-
-constexpr double kMinWindowWidth = 320.0;
-constexpr double kMinWindowHeight = 200.0;
 
 std::string ToLowerAscii(std::string value) {
   std::transform(value.begin(), value.end(), value.begin(),
@@ -40,51 +39,6 @@ bool SkipWhitespace(const std::string& json, size_t* cursor) {
     ++(*cursor);
   }
   return *cursor < json.size();
-}
-
-// Parses a JSON string starting at `*cursor` (which must point to `"`).
-// Advances `*cursor` past the closing `"` on success.
-std::optional<std::string> ParseJsonStringAt(const std::string& json,
-                                             size_t* cursor) {
-  if (*cursor >= json.size() || json[*cursor] != '"') {
-    return std::nullopt;
-  }
-  ++(*cursor);
-  std::string out;
-  while (*cursor < json.size()) {
-    const char ch = json[(*cursor)++];
-    if (ch == '"') {
-      return out;
-    }
-    if (ch == '\\') {
-      if (*cursor >= json.size()) {
-        return std::nullopt;
-      }
-      const char esc = json[(*cursor)++];
-      switch (esc) {
-        case '"':
-        case '\\':
-        case '/':
-          out.push_back(esc);
-          break;
-        case 'n':
-          out.push_back('\n');
-          break;
-        case 'r':
-          out.push_back('\r');
-          break;
-        case 't':
-          out.push_back('\t');
-          break;
-        default:
-          out.push_back(esc);
-          break;
-      }
-      continue;
-    }
-    out.push_back(ch);
-  }
-  return std::nullopt;
 }
 
 bool SkipBalancedContainer(const std::string& json, size_t* cursor, char open,
@@ -138,7 +92,7 @@ bool SkipJsonValue(const std::string& json, size_t* cursor) {
 }
 
 bool IsJsonValueDelimiter(char ch) {
-  return ch == '\0' || ch == ',' || ch == '}' || ch == ']' ||
+  return ch == ',' || ch == '}' || ch == ']' ||
          std::isspace(static_cast<unsigned char>(ch));
 }
 
@@ -242,7 +196,9 @@ std::optional<double> ExtractNumberMember(const std::string& json,
   const char* begin = json.c_str() + *pos;
   char* end = nullptr;
   const double value = std::strtod(begin, &end);
-  if (end == begin || !IsJsonValueDelimiter(*end) || !std::isfinite(value)) {
+  const bool at_end = end == json.c_str() + json.size();
+  if (end == begin || (!at_end && !IsJsonValueDelimiter(*end)) ||
+      !std::isfinite(value)) {
     if (out_invalid_non_null != nullptr) {
       *out_invalid_non_null = true;
     }
@@ -275,7 +231,8 @@ std::optional<StartupWindowGeometry> ParseWindowGeometryObject(
   const auto width = ExtractNumberMember(obj_json, "width", &invalid);
   const auto height = ExtractNumberMember(obj_json, "height", &invalid);
   if (invalid || !width.has_value() || !height.has_value() ||
-      *width < kMinWindowWidth || *height < kMinWindowHeight) {
+      *width < static_cast<double>(frame::kMinWindowWidthLogical) ||
+      *height < static_cast<double>(frame::kMinWindowHeightLogical)) {
     return std::nullopt;
   }
   const auto x = ExtractNumberMember(obj_json, "x", &invalid);
@@ -314,7 +271,138 @@ std::optional<StartupWindowGeometry> ResolveStartupWindowGeometry(
   return ParseWindowGeometryObject(*geom_obj);
 }
 
+int HexDigitValue(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return 10 + (c - 'a');
+  }
+  if (c >= 'A' && c <= 'F') {
+    return 10 + (c - 'A');
+  }
+  return -1;
+}
+
+bool ParseHex4(const std::string& json, std::size_t* pos, unsigned int* out) {
+  if (json.size() - *pos < 4) {
+    return false;
+  }
+  unsigned int value = 0;
+  for (int i = 0; i < 4; ++i) {
+    const int nibble = HexDigitValue(json[(*pos)++]);
+    if (nibble < 0) {
+      return false;
+    }
+    value = (value << 4) | static_cast<unsigned int>(nibble);
+  }
+  *out = value;
+  return true;
+}
+
+void AppendUtf8(unsigned int cp, std::string* out) {
+  if (cp <= 0x7Fu) {
+    out->push_back(static_cast<char>(cp));
+  } else if (cp <= 0x7FFu) {
+    out->push_back(static_cast<char>(0xC0u | (cp >> 6)));
+    out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0xFFFFu) {
+    out->push_back(static_cast<char>(0xE0u | (cp >> 12)));
+    out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+    out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  } else {
+    out->push_back(static_cast<char>(0xF0u | (cp >> 18)));
+    out->push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+    out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+    out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  }
+}
+
+bool DecodeUnicodeEscape(const std::string& json, std::size_t* pos,
+                         std::string* out) {
+  unsigned int unit = 0;
+  if (!ParseHex4(json, pos, &unit) || (unit >= 0xDC00u && unit <= 0xDFFFu)) {
+    return false;
+  }
+  if (unit >= 0xD800u && unit <= 0xDBFFu) {
+    if (json.size() - *pos < 2 || json[*pos] != '\\' ||
+        json[*pos + 1] != 'u') {
+      return false;
+    }
+    *pos += 2;
+    unsigned int low = 0;
+    if (!ParseHex4(json, pos, &low) || low < 0xDC00u || low > 0xDFFFu) {
+      return false;
+    }
+    AppendUtf8(0x10000u + (((unit - 0xD800u) << 10) | (low - 0xDC00u)), out);
+    return true;
+  }
+  AppendUtf8(unit, out);
+  return true;
+}
+
+bool DecodeEscapeSequence(const std::string& json, std::size_t* pos,
+                          std::string* out) {
+  if (*pos >= json.size()) {
+    return false;
+  }
+  const char esc = json[(*pos)++];
+  switch (esc) {
+    case '"':
+    case '\\':
+    case '/':
+      out->push_back(esc);
+      return true;
+    case 'b':
+      out->push_back('\b');
+      return true;
+    case 'f':
+      out->push_back('\f');
+      return true;
+    case 'n':
+      out->push_back('\n');
+      return true;
+    case 'r':
+      out->push_back('\r');
+      return true;
+    case 't':
+      out->push_back('\t');
+      return true;
+    case 'u':
+      return DecodeUnicodeEscape(json, pos, out);
+    default:
+      return false;
+  }
+}
+
 }  // namespace
+
+std::optional<std::string> ParseJsonStringAt(const std::string& json,
+                                             std::size_t* cursor) {
+  if (cursor == nullptr || *cursor >= json.size() || json[*cursor] != '"') {
+    return std::nullopt;
+  }
+  std::size_t pos = *cursor + 1;
+  std::string out;
+  while (pos < json.size()) {
+    const char ch = json[pos++];
+    if (ch == '"') {
+      *cursor = pos;
+      return out;
+    }
+    if (ch == '\\') {
+      if (!DecodeEscapeSequence(json, &pos, &out)) {
+        return std::nullopt;
+      }
+      continue;
+    }
+    if (static_cast<unsigned char>(ch) < 0x20u) {
+      return std::nullopt;
+    }
+    out.push_back(ch);
+  }
+  return std::nullopt;
+}
 
 std::optional<StartupGpuPreference> ParseGpuPreferenceValue(
     const std::string& raw) {

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 
 #include "resource.h"
 #include "window_frame_math.h"
@@ -73,6 +74,32 @@ void ApplyAutoHideTaskbarInsets(const RECT& monitor_rect, RECT* client_rect) {
   client_rect->top = static_cast<LONG>(inset.top);
   client_rect->right = static_cast<LONG>(inset.right);
   client_rect->bottom = static_cast<LONG>(inset.bottom);
+}
+
+fterm::frame::IntSize QueryInvisibleFrameExtents(HWND hwnd) {
+  if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || IsZoomed(hwnd)) {
+    return {};
+  }
+  RECT window_rect{};
+  RECT extended_rect{};
+  if (!GetWindowRect(hwnd, &window_rect) ||
+      FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                   &extended_rect, sizeof(extended_rect)))) {
+    return {};
+  }
+  return fterm::frame::ComputeInvisibleFrameExtents(
+      fterm::frame::IntRect{
+          static_cast<int>(window_rect.left),
+          static_cast<int>(window_rect.top),
+          static_cast<int>(window_rect.right),
+          static_cast<int>(window_rect.bottom),
+      },
+      fterm::frame::IntRect{
+          static_cast<int>(extended_rect.left),
+          static_cast<int>(extended_rect.top),
+          static_cast<int>(extended_rect.right),
+          static_cast<int>(extended_rect.bottom),
+      });
 }
 
 /// Registry key for app theme preference.
@@ -255,6 +282,8 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
+  last_dpi_ = QueryWindowDpi(window);
+
   if (frame_mode_ == WindowFrameMode::kIntegrated) {
     SetWindowPos(window, nullptr, 0, 0, 0, 0,
                  SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
@@ -308,10 +337,7 @@ LRESULT Win32Window::HitTestTopBand(POINT screen_pt) const {
       frame_mode_ != WindowFrameMode::kIntegrated || IsZoomed(window_handle_)) {
     return HTCLIENT;
   }
-  UINT dpi = GetDpiForWindow(window_handle_);
-  if (dpi == 0) {
-    dpi = FlutterDesktopGetDpiForHWND(window_handle_);
-  }
+  const UINT dpi = QueryWindowDpi(window_handle_);
   const int band = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi);
   const int corner = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) +
                      GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
@@ -418,7 +444,7 @@ bool Win32Window::Show(bool maximized) {
 }
 
 void Win32Window::FocusChildContent() {
-  if (child_content_ != nullptr) {
+  if (child_content_ != nullptr && IsWindow(child_content_)) {
     SetFocus(child_content_);
   }
 }
@@ -494,16 +520,10 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
-    case WM_DPICHANGED: {
-      auto newRectSize = reinterpret_cast<RECT*>(lparam);
-      LONG newWidth = newRectSize->right - newRectSize->left;
-      LONG newHeight = newRectSize->bottom - newRectSize->top;
-
-      SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
-                   newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
-
+    case WM_DPICHANGED:
+      HandleDpiChanged(hwnd, wparam, lparam);
       return 0;
-    }
+
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
@@ -514,11 +534,21 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
 
+    case WM_GETMINMAXINFO:
+      if (HandleGetMinMaxInfo(hwnd, reinterpret_cast<MINMAXINFO*>(lparam))) {
+        return 0;
+      }
+      break;
+
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
-        SetFocus(child_content_);
+      if (LOWORD(wparam) != WA_INACTIVE && HIWORD(wparam) == 0) {
+        FocusChildContent();
       }
       return 0;
+
+    case WM_SETTINGCHANGE:
+      HandleSettingChange(hwnd, lparam);
+      break;
 
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
@@ -534,6 +564,8 @@ void Win32Window::Destroy() {
   child_content_ = nullptr;
 
   is_cloaked_ = false;
+  last_dpi_ = 0;
+  pending_dpi_ = 0;
   if (window_handle_) {
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;
@@ -571,6 +603,63 @@ RECT Win32Window::GetClientArea() {
   RECT frame;
   GetClientRect(window_handle_, &frame);
   return frame;
+}
+
+// static
+UINT Win32Window::QueryWindowDpi(HWND hwnd) {
+  UINT dpi = GetDpiForWindow(hwnd);
+  if (dpi == 0) {
+    dpi = FlutterDesktopGetDpiForHWND(hwnd);
+  }
+  return dpi == 0 ? 96u : dpi;
+}
+
+void Win32Window::HandleDpiChanged(HWND hwnd, WPARAM wparam, LPARAM lparam) {
+  const UINT prev_pending = pending_dpi_;
+  pending_dpi_ = HIWORD(wparam);
+  auto* new_rect = reinterpret_cast<RECT*>(lparam);
+  const LONG new_width = new_rect->right - new_rect->left;
+  const LONG new_height = new_rect->bottom - new_rect->top;
+
+  SetWindowPos(hwnd, nullptr, new_rect->left, new_rect->top, new_width,
+               new_height, SWP_NOZORDER | SWP_NOACTIVATE);
+  pending_dpi_ = prev_pending;
+  if (window_handle_ == hwnd) {
+    last_dpi_ = QueryWindowDpi(hwnd);
+  }
+}
+
+bool Win32Window::HandleGetMinMaxInfo(HWND hwnd, MINMAXINFO* mmi) {
+  if (mmi == nullptr) {
+    return false;
+  }
+  const UINT target_dpi =
+      pending_dpi_ != 0 ? pending_dpi_ : QueryWindowDpi(hwnd);
+  if (pending_dpi_ == 0) {
+    last_dpi_ = target_dpi;
+  }
+  const UINT rescale_from_dpi = pending_dpi_ != 0 ? last_dpi_ : 0;
+  const fterm::frame::IntSize invisible_extents =
+      fterm::frame::RescaleFrameExtentsForDpi(QueryInvisibleFrameExtents(hwnd),
+                                              rescale_from_dpi, target_dpi);
+  const fterm::frame::IntSize min_size = fterm::frame::ComputeMinTrackSize(
+      fterm::frame::IntSize{fterm::frame::kMinWindowWidthLogical,
+                            fterm::frame::kMinWindowHeightLogical},
+      target_dpi, invisible_extents);
+  mmi->ptMinTrackSize.x =
+      std::max<LONG>(mmi->ptMinTrackSize.x, static_cast<LONG>(min_size.width));
+  mmi->ptMinTrackSize.y =
+      std::max<LONG>(mmi->ptMinTrackSize.y, static_cast<LONG>(min_size.height));
+  return true;
+}
+
+// static
+void Win32Window::HandleSettingChange(HWND hwnd, LPARAM lparam) {
+  if (lparam != 0 &&
+      std::wcscmp(reinterpret_cast<const wchar_t*>(lparam),
+                  L"ImmersiveColorSet") == 0) {
+    UpdateTheme(hwnd);
+  }
 }
 
 HWND Win32Window::GetHandle() {

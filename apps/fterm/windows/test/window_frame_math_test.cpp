@@ -101,11 +101,152 @@ void TestApplyEdgeInsets() {
          "zero inset is a no-op");
 }
 
+void TestComputeMinTrackSize() {
+  using fterm::frame::ComputeMinTrackSize;
+  using fterm::frame::IntSize;
+  using fterm::frame::kMinWindowHeightLogical;
+  using fterm::frame::kMinWindowWidthLogical;
+
+  Expect(kMinWindowWidthLogical == 320 && kMinWindowHeightLogical == 200,
+         "logical min size constants match WindowGeometry 320x200");
+
+  const IntSize logical_min{kMinWindowWidthLogical, kMinWindowHeightLogical};
+
+  // Standard Windows DPI scales (exact integer results)
+  const IntSize dpi96 = ComputeMinTrackSize(logical_min, 96);
+  Expect(dpi96.width == 320 && dpi96.height == 200, "96 DPI -> 320x200");
+
+  const IntSize dpi120 = ComputeMinTrackSize(logical_min, 120);
+  Expect(dpi120.width == 400 && dpi120.height == 250, "120 DPI -> 400x250");
+
+  const IntSize dpi144 = ComputeMinTrackSize(logical_min, 144);
+  Expect(dpi144.width == 480 && dpi144.height == 300, "144 DPI -> 480x300");
+
+  const IntSize dpi168 = ComputeMinTrackSize(logical_min, 168);
+  Expect(dpi168.width == 560 && dpi168.height == 350, "168 DPI -> 560x350");
+
+  const IntSize dpi192 = ComputeMinTrackSize(logical_min, 192);
+  Expect(dpi192.width == 640 && dpi192.height == 400, "192 DPI -> 640x400");
+
+  // Non-standard DPI rounds UP so physical / (dpi/96) >= logical minimum
+  const IntSize dpi100 = ComputeMinTrackSize(logical_min, 100);
+  Expect(dpi100.width == 334 && dpi100.height == 209,
+         "100 DPI rounds up to 334x209");
+
+  // Zero DPI falls back to 96
+  const IntSize dpi0 = ComputeMinTrackSize(logical_min, 0);
+  Expect(dpi0.width == 320 && dpi0.height == 200, "0 DPI falls back to 96");
+
+  // Invisible DWM frame extents are added to physical min size
+  const IntSize with_extents =
+      ComputeMinTrackSize(logical_min, 96, IntSize{14, 7});
+  Expect(with_extents.width == 334 && with_extents.height == 207,
+         "96 DPI with 14x7 invisible border extents -> 334x207");
+
+  // Negative extents and negative logical inputs clamp to zero
+  const IntSize clamped =
+      ComputeMinTrackSize(IntSize{-10, 200}, 96, IntSize{-5, -3});
+  Expect(clamped.width == 0 && clamped.height == 200,
+         "negative logical dimensions and extents clamp safely");
+}
+
+void TestComputeInvisibleFrameExtents() {
+  using fterm::frame::ComputeInvisibleFrameExtents;
+  using fterm::frame::IntRect;
+  using fterm::frame::IntSize;
+
+  // Typical Win10/11 96-DPI DWM frame: 7px left/right/bottom invisible border
+  const IntSize normal = ComputeInvisibleFrameExtents(
+      IntRect{100, 100, 1114, 707}, IntRect{107, 100, 1107, 700});
+  Expect(normal.width == 14 && normal.height == 7,
+         "computes 14x7 invisible DWM border extents");
+
+  // Non-zero top border extent contributes to vertical extent
+  const IntSize with_top = ComputeInvisibleFrameExtents(
+      IntRect{100, 100, 1114, 710}, IntRect{107, 103, 1107, 703});
+  Expect(with_top.width == 14 && with_top.height == 10,
+         "includes non-zero top invisible border extent");
+
+  // Degenerate or out-of-bounds extended rects return 0x0
+  const IntSize empty_w = ComputeInvisibleFrameExtents(
+      IntRect{100, 100, 1100, 700}, IntRect{200, 100, 200, 500});
+  Expect(empty_w.width == 0 && empty_w.height == 0,
+         "zero-width extended rect yields 0x0 extents");
+
+  const IntSize empty_h = ComputeInvisibleFrameExtents(
+      IntRect{100, 100, 1100, 700}, IntRect{100, 300, 500, 300});
+  Expect(empty_h.width == 0 && empty_h.height == 0,
+         "zero-height extended rect yields 0x0 extents");
+
+  const IntSize outside_left = ComputeInvisibleFrameExtents(
+      IntRect{100, 100, 500, 400}, IntRect{90, 100, 500, 400});
+  Expect(outside_left.width == 0 && outside_left.height == 0,
+         "extended rect left of window rect yields 0x0 extents");
+
+  const IntSize outside_top = ComputeInvisibleFrameExtents(
+      IntRect{100, 100, 500, 400}, IntRect{100, 95, 500, 400});
+  Expect(outside_top.width == 0 && outside_top.height == 0,
+         "extended rect above window rect yields 0x0 extents");
+
+  const IntSize outside_right = ComputeInvisibleFrameExtents(
+      IntRect{100, 100, 500, 400}, IntRect{100, 100, 505, 400});
+  Expect(outside_right.width == 0 && outside_right.height == 0,
+         "extended rect right of window rect yields 0x0 extents");
+
+  const IntSize outside_bottom = ComputeInvisibleFrameExtents(
+      IntRect{100, 100, 500, 400}, IntRect{100, 100, 500, 405});
+  Expect(outside_bottom.width == 0 && outside_bottom.height == 0,
+         "extended rect below window rect yields 0x0 extents");
+
+  // Negative multi-monitor virtual-screen coordinates
+  const IntSize neg_monitor = ComputeInvisibleFrameExtents(
+      IntRect{-1927, -100, -913, 507}, IntRect{-1920, -100, -920, 500});
+  Expect(neg_monitor.width == 14 && neg_monitor.height == 7,
+         "computes invisible extents on negative multi-monitor coordinates");
+}
+
+void TestRescaleFrameExtentsForDpi() {
+  using fterm::frame::IntSize;
+  using fterm::frame::RescaleFrameExtentsForDpi;
+
+  // 200% -> 100% DPI (192 -> 96)
+  const IntSize down = RescaleFrameExtentsForDpi(IntSize{28, 14}, 192, 96);
+  Expect(down.width == 14 && down.height == 7,
+         "rescales 28x14 from 192 DPI to 14x7 at 96 DPI");
+
+  // 100% -> 200% DPI (96 -> 192)
+  const IntSize up = RescaleFrameExtentsForDpi(IntSize{14, 7}, 96, 192);
+  Expect(up.width == 28 && up.height == 14,
+         "rescales 14x7 from 96 DPI to 28x14 at 192 DPI");
+
+  // 150% -> 100% DPI (144 -> 96)
+  const IntSize mid = RescaleFrameExtentsForDpi(IntSize{21, 10}, 144, 96);
+  Expect(mid.width == 14 && mid.height == 7,
+         "rescales 21x10 from 144 DPI to 14x7 at 96 DPI");
+
+  // Equal or zero DPI is a no-op
+  const IntSize same = RescaleFrameExtentsForDpi(IntSize{14, 7}, 96, 96);
+  Expect(same.width == 14 && same.height == 7, "equal DPI is a no-op");
+  const IntSize zero_from = RescaleFrameExtentsForDpi(IntSize{14, 7}, 0, 96);
+  Expect(zero_from.width == 14 && zero_from.height == 7,
+         "zero from_dpi is a no-op");
+  const IntSize zero_to = RescaleFrameExtentsForDpi(IntSize{14, 7}, 96, 0);
+  Expect(zero_to.width == 14 && zero_to.height == 7, "zero to_dpi is a no-op");
+
+  // Negative extents clamp to 0 when rescaled
+  const IntSize neg = RescaleFrameExtentsForDpi(IntSize{-4, 14}, 192, 96);
+  Expect(neg.width == 0 && neg.height == 7,
+         "negative extent clamps to 0 during rescale");
+}
+
 }  // namespace
 
 int main() {
   TestClassifyTopBandBoundaries();
   TestApplyEdgeInsets();
+  TestComputeMinTrackSize();
+  TestComputeInvisibleFrameExtents();
+  TestRescaleFrameExtentsForDpi();
 
   if (g_failures == 0) {
     std::cout << "ALL window_frame_math tests passed.\n";
