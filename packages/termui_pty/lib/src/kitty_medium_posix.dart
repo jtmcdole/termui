@@ -1023,9 +1023,6 @@ PreopenedKittyShmResult openAndUnlinkPosixKittyShm({
       lib.close(fileFd);
       return (fd: null, error: const KittyMediumReadInvalid());
     }
-    // Unlink immediately after verifying ownership so reusing the same name
-    // allocates a fresh inode (matching Kitty's rule to unlink opened t=s).
-    _unlinkIfSameInode(lib, dirFd, leafPtr, stat);
     final range = _validatePosixNativeRange(
       stat,
       offset: offset,
@@ -1037,6 +1034,9 @@ PreopenedKittyShmResult openAndUnlinkPosixKittyShm({
       lib.close(fileFd);
       return (fd: null, error: range.error);
     }
+    // Unlink immediately after verifying ownership and bounds so reusing the
+    // same name allocates a fresh inode (matching Kitty's rule to unlink t=s).
+    _unlinkIfSameInode(lib, dirFd, leafPtr, stat);
     return (fd: fileFd, error: null);
   } finally {
     lib.free(leafPtr);
@@ -1116,6 +1116,9 @@ KittyMediumReadResult readPreopenedPosixFd({
   final lib = bindings ?? PosixFileBindings.loadSystem();
   if (lib == null) return const KittyMediumReadUnsupported();
   try {
+    if (offset < 0 || maxBytes < 0 || (size != null && size < 0)) {
+      return const KittyMediumReadInvalid();
+    }
     final stat = _statFd(lib, fd);
     if (stat == null ||
         (stat.mode & _sIfmt) != _sIfreg ||
