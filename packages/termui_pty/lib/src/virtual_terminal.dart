@@ -1338,8 +1338,7 @@ final class VirtualTerminal implements TerminalHandler {
   void _clearDirectKittyPlacementsForImages(Set<int> imageIds) {
     if (imageIds.isEmpty) return;
     _clearDirectKittyPlacementsInBuffer(_primaryBuffer, imageIds);
-    final alt = _altBuffer;
-    if (alt != null) {
+    if (_altBuffer case final alt?) {
       _clearDirectKittyPlacementsInBuffer(alt, imageIds);
     }
     _clearDirectKittyPlacementsInScrollback(imageIds);
@@ -1362,11 +1361,14 @@ final class VirtualTerminal implements TerminalHandler {
     final blankMod = transparentBackground
         ? Modifier.transparent
         : Modifier.none;
-    GlyphCellList? nextCells;
-    Uint32List? nextAttrs;
-    Uint32List? nextUnderlines;
-    List<String?>? nextUris;
-    Uint32List? nextTextSizing;
+    ({
+      GlyphCellList cells,
+      Uint32List attrs,
+      Uint32List underlines,
+      List<String?>? uris,
+      Uint32List? textSizing,
+    })?
+    edited;
     var activeImageId = 0;
     var activeUnderline = 0;
     for (var x = 0; x < len; x++) {
@@ -1393,32 +1395,30 @@ final class VirtualTerminal implements TerminalHandler {
           !_matchesClearUnderline(cellUnderline, null, true)) {
         continue;
       }
-      if (nextCells == null) {
-        nextCells = GlyphCellList.filled(len)
-          ..copyCellsFrom(line.glyphCellList, 0, 0, len);
-        nextAttrs = Uint32List.fromList(line.attributes);
-        nextUnderlines = Uint32List.fromList(underlineColors);
-        nextUris = line.uris != null ? List<String?>.of(line.uris!) : null;
-        nextTextSizing = line.textSizing != null
-            ? Uint32List.fromList(line.textSizing!)
-            : null;
-      }
-      nextCells.setCodeAt(x, GlyphCellList.spaceCode);
-      nextAttrs![attrIdx] = 0;
-      nextAttrs[attrIdx + 1] = 0;
-      nextAttrs[attrIdx + 2] = blankMod;
-      nextUnderlines![x] = 0;
-      nextUris?[x] = null;
-      if (nextTextSizing != null) nextTextSizing[x] = KittyTextSizing.none;
+      final (:cells, :attrs, :underlines, :uris, :textSizing) = edited ??= (
+        cells: GlyphCellList.filled(len)
+          ..copyCellsFrom(line.glyphCellList, 0, 0, len),
+        attrs: Uint32List.fromList(line.attributes),
+        underlines: Uint32List.fromList(underlineColors),
+        uris: line.uris?.toList(),
+        textSizing: line.textSizing?.sublist(0),
+      );
+      cells.setCodeAt(x, GlyphCellList.spaceCode);
+      attrs[attrIdx] = 0;
+      attrs[attrIdx + 1] = 0;
+      attrs[attrIdx + 2] = blankMod;
+      underlines[x] = 0;
+      uris?[x] = null;
+      if (textSizing != null) textSizing[x] = KittyTextSizing.none;
     }
-    if (nextCells == null) return line;
+    if (edited == null) return line;
     return ScrollbackLine.fromGlyphCells(
       width: line.width,
-      glyphCells: nextCells,
-      attributes: nextAttrs!,
-      underlineColors: nextUnderlines,
-      uris: nextUris,
-      textSizing: nextTextSizing,
+      glyphCells: edited.cells,
+      attributes: edited.attrs,
+      underlineColors: edited.underlines,
+      uris: edited.uris,
+      textSizing: edited.textSizing,
       isWrapped: line.isWrapped,
     );
   }
