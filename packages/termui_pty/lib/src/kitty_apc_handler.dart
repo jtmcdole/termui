@@ -442,10 +442,10 @@ final class KittyApcHandler {
     if (evictions.isEmpty) return;
     final evictedIds = <int>{};
     Set<int>? directIds;
-    for (final entry in evictions) {
-      final key = entry.imageId & 0xFFFFFFFF;
+    for (final (:imageId, :hadDirectPlacement) in evictions) {
+      final key = imageId & 0xFFFFFFFF;
       evictedIds.add(key);
-      if (entry.hadDirectPlacement) {
+      if (hadDirectPlacement) {
         (directIds ??= <int>{}).add(key);
       }
     }
@@ -458,8 +458,8 @@ final class KittyApcHandler {
         entry.previousMappedId = null;
       }
     }
-    if (directIds != null && directIds.isNotEmpty) {
-      onClearDirectPlacementsForImages?.call(directIds);
+    if (directIds case final ids? when ids.isNotEmpty) {
+      onClearDirectPlacementsForImages?.call(ids);
     }
   }
 
