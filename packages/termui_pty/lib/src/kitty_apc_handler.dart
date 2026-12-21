@@ -831,7 +831,9 @@ final class KittyApcHandler {
     int quiet,
     _PendingUpload? pendingContinuation,
   ) {
-    final isMore = (int.tryParse(control['m'] ?? '0') ?? 0) == 1;
+    final isMore =
+        _parseMedium(control) == 'd' &&
+        (int.tryParse(control['m'] ?? '0') ?? 0) == 1;
     final explicitId = _parsePositiveId(control['i']);
     final explicitNumber = _parsePositiveId(control['I']);
     final existing = pendingContinuation ?? _resolveActiveContinuation(control);
@@ -1521,7 +1523,8 @@ final class KittyApcHandler {
     String dataPart,
     int quiet,
   ) {
-    final isMore = (int.tryParse(control['m'] ?? '0') ?? 0) == 1;
+    final isMore =
+        pending.medium == 'd' && (int.tryParse(control['m'] ?? '0') ?? 0) == 1;
     if (isMore) {
       _lastActiveUploadId = pending.imageId;
     }

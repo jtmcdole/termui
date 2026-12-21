@@ -978,18 +978,15 @@ void main() {
     );
 
     test(
-      're-checks allowLocalKittyFiles before reading file bytes on chunked m=1 -> m=0 upload',
+      'ignores m=1 on t=f uploads and finalizes immediately matching Kitty and Ghostty',
       () {
         final regularFile = File(
-          '${Directory.systemTemp.path}/termui-pty-chunked-tf-$pid.rgba',
+          '${Directory.systemTemp.path}/termui-pty-tf-m1-$pid.rgba',
         )..writeAsBytesSync(const [1, 2, 3, 255]);
         addTearDown(() {
           if (regularFile.existsSync()) regularFile.deleteSync();
         });
         final pathB64 = base64Encode(utf8.encode(regularFile.path));
-        final splitAt = pathB64.length ~/ 2;
-        final chunk1 = pathB64.substring(0, splitAt);
-        final chunk2 = pathB64.substring(splitAt);
 
         final replies = <String>[];
         final vt = VirtualTerminal(
@@ -997,20 +994,64 @@ void main() {
           onReply: replies.add,
         );
 
-        // Start chunked t=f upload while enabled.
-        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=777,t=f,m=1;$chunk1\x1b\\');
+        // When enabled, m=1 is ignored for t=f and the upload completes immediately.
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=777,t=f,m=1;$pathB64\x1b\\');
+        expect(replies, equals(['\x1b_Gi=777;OK\x1b\\']));
+        expect(vt.imageRegistry.lookupImage(777), isNotNull);
+
+        // When disabled, m=1 is still ignored and fails immediately without m=0.
+        replies.clear();
+        vt.allowLocalKittyFiles = false;
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=778,t=f,m=1;$pathB64\x1b\\');
+        expect(
+          replies,
+          equals(['\x1b_Gi=778;EINVAL:unsupported transmission medium\x1b\\']),
+        );
+        expect(vt.imageRegistry.lookupImage(778), isNull);
+        vt.dispose();
+      },
+    );
+
+    test(
+      're-checks allowLocalKittyFiles during synchronous materialization of a queued async t=f root',
+      () {
+        shutdownKittyMediaWorker();
+        addTearDown(shutdownKittyMediaWorker);
+
+        final regularFile = File(
+          '${Directory.systemTemp.path}/termui-pty-tf-materialize-revoke-$pid.rgba',
+        )..writeAsBytesSync(const [1, 2, 3, 255]);
+        addTearDown(() {
+          if (regularFile.existsSync()) regularFile.deleteSync();
+        });
+        final pathB64 = base64Encode(utf8.encode(regularFile.path));
+
+        final replies = <String>[];
+        final vt = VirtualTerminal(
+          allowLocalKittyFiles: true,
+          asyncLocalKittyMedia: true,
+          onReply: replies.add,
+        );
+        addTearDown(vt.dispose);
+
+        // Queue async t=f root while enabled (worker is cold, so the job stays queued).
+        vt.writeString('\x1b_Ga=t,f=32,s=1,v=1,i=779,t=f;$pathB64\x1b\\');
         expect(replies, isEmpty);
 
-        // Disable t=f before final chunk arrives.
+        // Revoke t=f permission, then force synchronous root materialization via a=f.
         vt.allowLocalKittyFiles = false;
-        vt.writeString('\x1b_Gm=0;$chunk2\x1b\\');
+        vt.writeString(
+          '\x1b_Ga=f,f=32,s=1,v=1,i=779,r=2;${base64Encode(const [9, 8, 7, 255])}\x1b\\',
+        );
 
         expect(
           replies,
-          equals(['\x1b_Gi=777;EINVAL:unsupported transmission medium\x1b\\']),
+          equals([
+            '\x1b_Gi=779;EINVAL:unsupported transmission medium\x1b\\',
+            '\x1b_Gi=779;ENOENT:image not found\x1b\\',
+          ]),
         );
-        expect(vt.imageRegistry.lookupImage(777), isNull);
-        vt.dispose();
+        expect(vt.imageRegistry.lookupImage(779), isNull);
       },
     );
   });

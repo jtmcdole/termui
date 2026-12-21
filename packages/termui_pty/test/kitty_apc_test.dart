@@ -1987,4 +1987,165 @@ void main() {
       },
     );
   });
+
+  group('Non-direct media ignores m=1 chunking', () {
+    test('a=T,t=t,f=24,m=1 finalizes immediately without m=0', () {
+      final pixels = Uint8List.fromList([
+        255,
+        0,
+        0,
+        0,
+        255,
+        0,
+        0,
+        0,
+        255,
+        255,
+        255,
+        255,
+      ]);
+      final tempFile = File(
+        '${Directory.systemTemp.path}/tty-graphics-protocol-tt-m1-$pid.rgb',
+      )..writeAsBytesSync(pixels);
+      addTearDown(() {
+        if (tempFile.existsSync()) tempFile.deleteSync();
+      });
+      final pathB64 = base64Encode(utf8.encode(tempFile.path));
+      final replies = <String>[];
+      final vt = VirtualTerminal(
+        width: 20,
+        height: 10,
+        allowLocalKittyMedia: true,
+        onReply: replies.add,
+      );
+      addTearDown(vt.dispose);
+
+      vt.writeString('\x1b_Ga=T,t=t,f=24,s=2,v=2,C=1,q=2,m=1;$pathB64\x1b\\');
+
+      expect(replies, isEmpty);
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+      final id = vt.imageRegistry.registeredImageIds.first;
+      expect(vt.imageRegistry.lookupImage(id)?.rgbaPixels, equals(pixels));
+      expect(tempFile.existsSync(), isFalse);
+    });
+
+    test('a=q and a=f with t=t and m=1 finalize immediately without m=0', () {
+      final rootPixels = Uint8List.fromList(List<int>.filled(16, 0x22));
+      final framePixels = Uint8List.fromList(List<int>.filled(16, 0x44));
+      final queryFile = File(
+        '${Directory.systemTemp.path}/tty-graphics-protocol-q-m1-$pid.rgba',
+      )..writeAsBytesSync(rootPixels);
+      final frameFile = File(
+        '${Directory.systemTemp.path}/tty-graphics-protocol-f-m1-$pid.rgba',
+      )..writeAsBytesSync(framePixels);
+      addTearDown(() {
+        if (queryFile.existsSync()) queryFile.deleteSync();
+        if (frameFile.existsSync()) frameFile.deleteSync();
+      });
+
+      final replies = <String>[];
+      final vt = VirtualTerminal(
+        width: 20,
+        height: 10,
+        allowLocalKittyMedia: true,
+        onReply: replies.add,
+      );
+      addTearDown(vt.dispose);
+
+      // Query with m=1 executes immediately.
+      vt.writeString(
+        '\x1b_Ga=q,t=t,f=32,s=2,v=2,i=51,m=1;'
+        '${base64Encode(utf8.encode(queryFile.path))}\x1b\\',
+      );
+      expect(replies, equals(['\x1b_Gi=51;OK\x1b\\']));
+      // Query action preserves temp files.
+      expect(queryFile.existsSync(), isTrue);
+
+      // Seed root image directly via t=d so we can test a=f with t=t,m=1.
+      replies.clear();
+      vt.writeString(
+        '\x1b_Ga=t,t=d,f=32,s=2,v=2,i=52;${base64Encode(rootPixels)}\x1b\\',
+      );
+      expect(replies, equals(['\x1b_Gi=52;OK\x1b\\']));
+
+      replies.clear();
+      vt.writeString(
+        '\x1b_Ga=f,t=t,f=32,s=2,v=2,i=52,m=1;'
+        '${base64Encode(utf8.encode(frameFile.path))}\x1b\\',
+      );
+      expect(replies, equals(['\x1b_Gi=52,r=2;OK\x1b\\']));
+      expect(frameFile.existsSync(), isFalse);
+      final anim = vt.imageRegistry.lookupAnimation(52);
+      expect(anim?.frames, hasLength(2));
+      expect(anim?.frames.last.imageData.rgbaPixels, equals(framePixels));
+    });
+
+    test(
+      'mpv-style a=T,t=s,f=24,m=1 finalizes immediately on Linux /dev/shm',
+      () {
+        final shmName = '/mpv-kitty-m1-test-$pid';
+        final shmFile = File('/dev/shm$shmName');
+        final pixels = Uint8List.fromList([
+          10,
+          20,
+          30,
+          40,
+          50,
+          60,
+          70,
+          80,
+          90,
+          100,
+          110,
+          120,
+        ]);
+        shmFile.writeAsBytesSync(pixels);
+        addTearDown(() {
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+
+        final replies = <String>[];
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          allowLocalKittyShm: true,
+          onReply: replies.add,
+        );
+        addTearDown(vt.dispose);
+
+        vt.writeString(
+          '\x1b_Ga=T,t=s,f=24,s=2,v=2,C=1,q=2,m=1;'
+          '${base64Encode(utf8.encode(shmName))}\x1b\\',
+        );
+
+        expect(replies, isEmpty);
+        expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+        final id = vt.imageRegistry.registeredImageIds.first;
+        expect(vt.imageRegistry.lookupImage(id)?.rgbaPixels, equals(pixels));
+        expect(shmFile.existsSync(), isFalse);
+      },
+      skip: !Platform.isLinux || !Directory('/dev/shm').existsSync()
+          ? 'Requires Linux /dev/shm'
+          : false,
+    );
+
+    test('direct t=d still buffers m=1 chunks until m=0', () {
+      final pixels = Uint8List.fromList([1, 2, 3, 255]);
+      final b64 = base64Encode(pixels);
+      final chunk1 = b64.substring(0, 4);
+      final chunk2 = b64.substring(4);
+      final replies = <String>[];
+      final vt = VirtualTerminal(onReply: replies.add);
+      addTearDown(vt.dispose);
+
+      vt.writeString('\x1b_Ga=t,t=d,f=32,s=1,v=1,i=99,m=1;$chunk1\x1b\\');
+      expect(replies, isEmpty);
+      expect(vt.imageRegistry.lookupImage(99), isNull);
+
+      vt.writeString('\x1b_Gm=0;$chunk2\x1b\\');
+      expect(replies, equals(['\x1b_Gi=99;OK\x1b\\']));
+      expect(vt.imageRegistry.lookupImage(99)?.rgbaPixels, equals(pixels));
+    });
+  });
 }
