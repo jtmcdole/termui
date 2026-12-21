@@ -460,6 +460,9 @@ final class KittyApcHandler {
         entry.previousMappedId = null;
       }
     }
+    if (_anonymousImageIds.isNotEmpty) {
+      _anonymousImageIds.removeAll(evictedIds);
+    }
     if (directIds case final ids? when ids.isNotEmpty) {
       onClearDirectPlacementsForImages?.call(ids);
     }
@@ -1075,6 +1078,7 @@ final class KittyApcHandler {
       _removePendingUpload(id);
       _markAsyncUploadDeleted(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
+      _anonymousImageIds.remove(id & 0xFFFFFFFF);
     }
   }
 
@@ -1121,6 +1125,7 @@ final class KittyApcHandler {
       }
       _pendingAsyncUploads.clear();
       _imageNumberToId.clear();
+      _anonymousImageIds.clear();
       return;
     }
     final toEvict = [
@@ -1131,6 +1136,7 @@ final class KittyApcHandler {
       registry.unregisterImage(id);
       _markAsyncUploadDeleted(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
+      _anonymousImageIds.remove(id & 0xFFFFFFFF);
     }
   }
 
@@ -1604,10 +1610,6 @@ final class KittyApcHandler {
     } else {
       _anonymousImageIds.remove(key);
     }
-    if (_anonymousImageIds.length >
-        registry.registeredImageIds.length * 2 + 64) {
-      _anonymousImageIds.removeWhere((id) => registry.lookupImage(id) == null);
-    }
   }
 
   /// Evicts an anonymous (auto-ID) direct `z=0` image once every cell backing
@@ -2026,6 +2028,7 @@ final class KittyApcHandler {
       onClearPlacements?.call(imageId);
       registry.unregisterImage(imageId);
       _imageNumberToId.removeWhere((_, mapped) => mapped == imageId);
+      _anonymousImageIds.remove(imageId & 0xFFFFFFFF);
       _restoreImageNumberMapping(pending, previousMappedId);
       onAsyncImageReady?.call();
       return true;
