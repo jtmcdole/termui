@@ -1750,22 +1750,24 @@ final class KittyApcHandler {
     final minBytes = pending.compressed
         ? 0
         : pending.width * pending.height * bpp;
-    final preopened = openAndUnlinkPlatformKittyShm(
+    final (:fd, :error) = openAndUnlinkPlatformKittyShm(
       encodedPathBytes,
       maxBytes: _maxInflatedBytes,
       offset: pending.dataOffset,
       size: pending.dataSize,
       minBytes: minBytes,
     );
-    if (preopened.error != null) {
-      throw switch (preopened.error!) {
+    if (error != null) {
+      throw switch (error) {
         KittyMediumReadNotFound() => const _MediumNotFoundException(),
         KittyMediumReadTooLarge() => const _PayloadTooLargeException(),
         KittyMediumReadUnsupported() => const _UnsupportedMediumException(),
-        _ => const _InvalidPayloadException(),
+        KittyMediumReadInvalid() ||
+        KittyMediumReadCancelled() ||
+        KittyMediumReadOk() => const _InvalidPayloadException(),
       };
     }
-    return preopened.fd;
+    return fd;
   }
 
   void _startAsyncLocalUpload(_PendingUpload pending, int quiet) {
@@ -1907,11 +1909,12 @@ final class KittyApcHandler {
   void _materializePendingAsyncRoot(int imageId) {
     final meta = _activeAsyncEntry(imageId);
     if (meta == null) return;
-    final claim = claimQueuedPlatformKittyMediumRead(meta.claimKey);
-    if (!claim.claimed) return;
+    final (:claimed, :preopenedFd) = claimQueuedPlatformKittyMediumRead(
+      meta.claimKey,
+    );
+    if (!claimed) return;
     try {
       final KittyImageData built;
-      final preopenedFd = claim.preopenedFd;
       if (preopenedFd != null) {
         if (!_isMediumAllowed(meta.pending.medium)) {
           closePreopenedPlatformKittyShm(preopenedFd);
@@ -1929,7 +1932,8 @@ final class KittyApcHandler {
           KittyMediumReadTooLarge() => throw const _PayloadTooLargeException(),
           KittyMediumReadUnsupported() =>
             throw const _UnsupportedMediumException(),
-          _ => throw const _InvalidPayloadException(),
+          KittyMediumReadInvalid() ||
+          KittyMediumReadCancelled() => throw const _InvalidPayloadException(),
         };
         final rawBytes = meta.pending.compressed
             ? _inflateZlibBytes(payloadBytes)
