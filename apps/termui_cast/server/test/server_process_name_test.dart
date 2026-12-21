@@ -110,11 +110,11 @@ void main() {
     );
 
     final comm = File('/proc/${proc.pid}/comm').readAsStringSync().trim();
-    check(comm).equals('termui_cast_ser');
+    check(comm).equals('termui_relay');
   });
 
   test(
-    'pkill -HUP -x matches 15-byte termui_cast_ser and reloads tokens.yaml on Linux',
+    'pkill -HUP -x matches termui_relay and reloads tokens.yaml on Linux',
     () async {
       if (!_hasPkill()) {
         markTestSkipped('pkill is not installed in this environment');
@@ -231,14 +231,14 @@ clients:
       ]);
       check(fullNameResult.exitCode).isGreaterThan(0);
 
-      final truncatedResult = await Process.run('pkill', <String>[
+      final relayNameResult = await Process.run('pkill', <String>[
         '-HUP',
         '-P',
         '$pid',
         '-x',
-        'termui_cast_ser',
+        'termui_relay',
       ]);
-      check(truncatedResult.exitCode).equals(0);
+      check(relayNameResult.exitCode).equals(0);
 
       await reloaded.future.timeout(
         const Duration(seconds: 10),
