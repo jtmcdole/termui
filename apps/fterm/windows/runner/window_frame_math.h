@@ -48,9 +48,8 @@ IntRect ApplyEdgeInsets(IntRect rect, EdgeSet edges, int inset_px);
 // (96 = 100% scale; 0 falls back to 96), adding any non-negative invisible
 // DWM frame border extents. Uses ceiling scaling so physical / (dpi / 96.0)
 // never dips below the logical minimum.
-IntSize ComputeMinTrackSize(int min_logical_width, int min_logical_height,
-                            unsigned int dpi, int extra_width_px = 0,
-                            int extra_height_px = 0);
+IntSize ComputeMinTrackSize(IntSize min_logical_size, unsigned int dpi,
+                            IntSize extra_px = {});
 
 // Computes non-negative invisible DWM frame extents (window_rect minus
 // extended_rect) when |extended_rect| is non-empty and contained within

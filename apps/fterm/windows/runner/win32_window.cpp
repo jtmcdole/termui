@@ -102,26 +102,6 @@ fterm::frame::IntSize QueryInvisibleFrameExtents(HWND hwnd) {
       });
 }
 
-bool ApplyMinMaxTrackSize(HWND hwnd, MINMAXINFO* mmi, UINT dpi,
-                          UINT transition_from_dpi, UINT transition_to_dpi) {
-  if (mmi == nullptr) {
-    return false;
-  }
-  const fterm::frame::IntSize invisible_extents =
-      fterm::frame::RescaleFrameExtentsForDpi(QueryInvisibleFrameExtents(hwnd),
-                                              transition_from_dpi,
-                                              transition_to_dpi);
-  const fterm::frame::IntSize min_size = fterm::frame::ComputeMinTrackSize(
-      fterm::frame::kMinWindowWidthLogical,
-      fterm::frame::kMinWindowHeightLogical, dpi, invisible_extents.width,
-      invisible_extents.height);
-  mmi->ptMinTrackSize.x =
-      std::max<LONG>(mmi->ptMinTrackSize.x, static_cast<LONG>(min_size.width));
-  mmi->ptMinTrackSize.y =
-      std::max<LONG>(mmi->ptMinTrackSize.y, static_cast<LONG>(min_size.height));
-  return true;
-}
-
 /// Registry key for app theme preference.
 ///
 /// A value of 0 indicates apps should use dark mode. A non-zero or missing
@@ -540,24 +520,10 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
-    case WM_DPICHANGED: {
-      const UINT new_dpi = HIWORD(wparam);
-      dpi_transition_from_ = last_dpi_;
-      dpi_transition_to_ = new_dpi;
-      auto newRectSize = reinterpret_cast<RECT*>(lparam);
-      LONG newWidth = newRectSize->right - newRectSize->left;
-      LONG newHeight = newRectSize->bottom - newRectSize->top;
-
-      SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
-                   newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
-      dpi_transition_from_ = 0;
-      dpi_transition_to_ = 0;
-      if (new_dpi != 0) {
-        last_dpi_ = new_dpi;
-      }
-
+    case WM_DPICHANGED:
+      HandleDpiChanged(hwnd, wparam, lparam);
       return 0;
-    }
+
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
@@ -568,17 +534,11 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
 
-    case WM_GETMINMAXINFO: {
-      const UINT dpi = QueryWindowDpi(hwnd);
-      if (last_dpi_ == 0) {
-        last_dpi_ = dpi;
-      }
-      if (ApplyMinMaxTrackSize(hwnd, reinterpret_cast<MINMAXINFO*>(lparam), dpi,
-                               dpi_transition_from_, dpi_transition_to_)) {
+    case WM_GETMINMAXINFO:
+      if (HandleGetMinMaxInfo(hwnd, reinterpret_cast<MINMAXINFO*>(lparam))) {
         return 0;
       }
       break;
-    }
 
     case WM_ACTIVATE:
       if (LOWORD(wparam) != WA_INACTIVE && HIWORD(wparam) == 0) {
@@ -587,11 +547,7 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_SETTINGCHANGE:
-      if (lparam != 0 &&
-          std::wcscmp(reinterpret_cast<const wchar_t*>(lparam),
-                      L"ImmersiveColorSet") == 0) {
-        UpdateTheme(hwnd);
-      }
+      HandleSettingChange(hwnd, lparam);
       break;
 
     case WM_DWMCOLORIZATIONCOLORCHANGED:
@@ -609,8 +565,7 @@ void Win32Window::Destroy() {
 
   is_cloaked_ = false;
   last_dpi_ = 0;
-  dpi_transition_from_ = 0;
-  dpi_transition_to_ = 0;
+  pending_dpi_ = 0;
   if (window_handle_) {
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;
@@ -657,6 +612,54 @@ UINT Win32Window::QueryWindowDpi(HWND hwnd) {
     dpi = FlutterDesktopGetDpiForHWND(hwnd);
   }
   return dpi == 0 ? 96u : dpi;
+}
+
+void Win32Window::HandleDpiChanged(HWND hwnd, WPARAM wparam, LPARAM lparam) {
+  const UINT prev_pending = pending_dpi_;
+  pending_dpi_ = HIWORD(wparam);
+  auto* new_rect = reinterpret_cast<RECT*>(lparam);
+  const LONG new_width = new_rect->right - new_rect->left;
+  const LONG new_height = new_rect->bottom - new_rect->top;
+
+  SetWindowPos(hwnd, nullptr, new_rect->left, new_rect->top, new_width,
+               new_height, SWP_NOZORDER | SWP_NOACTIVATE);
+  pending_dpi_ = prev_pending;
+  if (window_handle_ == hwnd) {
+    last_dpi_ = QueryWindowDpi(hwnd);
+  }
+}
+
+bool Win32Window::HandleGetMinMaxInfo(HWND hwnd, MINMAXINFO* mmi) {
+  if (mmi == nullptr) {
+    return false;
+  }
+  const UINT target_dpi =
+      pending_dpi_ != 0 ? pending_dpi_ : QueryWindowDpi(hwnd);
+  if (pending_dpi_ == 0) {
+    last_dpi_ = target_dpi;
+  }
+  const UINT rescale_from_dpi = pending_dpi_ != 0 ? last_dpi_ : 0;
+  const fterm::frame::IntSize invisible_extents =
+      fterm::frame::RescaleFrameExtentsForDpi(QueryInvisibleFrameExtents(hwnd),
+                                              rescale_from_dpi, target_dpi);
+  const fterm::frame::IntSize min_size = fterm::frame::ComputeMinTrackSize(
+      fterm::frame::IntSize{fterm::frame::kMinWindowWidthLogical,
+                            fterm::frame::kMinWindowHeightLogical},
+      target_dpi, invisible_extents);
+  mmi->ptMinTrackSize.x =
+      std::max<LONG>(mmi->ptMinTrackSize.x, static_cast<LONG>(min_size.width));
+  mmi->ptMinTrackSize.y =
+      std::max<LONG>(mmi->ptMinTrackSize.y, static_cast<LONG>(min_size.height));
+  return true;
+}
+
+// static
+void Win32Window::HandleSettingChange(HWND hwnd, LPARAM lparam) {
+  if (lparam != 0 &&
+      std::wcscmp(reinterpret_cast<const wchar_t*>(lparam),
+                  L"ImmersiveColorSet") == 0) {
+    UpdateTheme(hwnd);
+  }
 }
 
 HWND Win32Window::GetHandle() {

@@ -123,6 +123,9 @@ class Win32Window {
                                                    DWORD_PTR ref_data) noexcept;
 
   LRESULT HitTestTopBand(POINT screen_pt) const;
+  void HandleDpiChanged(HWND hwnd, WPARAM wparam, LPARAM lparam);
+  bool HandleGetMinMaxInfo(HWND hwnd, MINMAXINFO* mmi);
+  static void HandleSettingChange(HWND hwnd, LPARAM lparam);
 
   // OS callback called by message pump. Handles the WM_NCCREATE message which
   // is passed when the non-client area is being created and enables automatic
@@ -145,8 +148,7 @@ class Win32Window {
   bool child_subclass_installed_ = false;
   WindowFrameMode frame_mode_ = WindowFrameMode::kSystem;
   UINT last_dpi_ = 0;
-  UINT dpi_transition_from_ = 0;
-  UINT dpi_transition_to_ = 0;
+  UINT pending_dpi_ = 0;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

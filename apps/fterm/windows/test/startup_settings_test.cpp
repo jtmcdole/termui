@@ -273,6 +273,22 @@ void TestJsonFormFeedEscapesInStartupSettings() {
            "ParseJsonStringAt advances cursor past unicode string");
   }
   {
+    // UTF-8 byte-width and surrogate boundary code points + non-zero cursor.
+    const std::string padded =
+        "prefix:\"\\u0000\\u007F\\u0080\\u07FF\\u0800\\uD7FF\\uE000\\uFFFF"
+        "\\uD800\\uDC00\\uDBFF\\uDFFF\"suffix";
+    std::size_t cursor = 7;
+    const auto decoded = fterm::ParseJsonStringAt(padded, &cursor);
+    const std::string expected(
+        "\x00\x7F\xC2\x80\xDF\xBF\xE0\xA0\x80\xED\x9F\xBF\xEE\x80\x80"
+        "\xEF\xBF\xBF\xF0\x90\x80\x80\xF4\x8F\xBF\xBF",
+        26);
+    Expect(decoded.has_value() && *decoded == expected,
+           "ParseJsonStringAt decodes UTF-8 and surrogate boundary code points");
+    Expect(cursor == padded.size() - 6,
+           "ParseJsonStringAt advances non-zero cursor past closing quote");
+  }
+  {
     // Valid \u001b control escape in an earlier Dart-written field must not
     // break subsequent preference extraction.
     const std::string with_unicode_field =
@@ -284,24 +300,63 @@ void TestJsonFormFeedEscapesInStartupSettings() {
            "valid \\u001b escape in earlier field does not abort settings parse");
   }
   {
-    // Invalid escape sequences must be rejected and leave *cursor untouched.
-    const std::string bad_escapes[] = {
-        "\"systemD\\efault\"",
-        "\"abc",
-        "\"abc\\",
-        "\"\\u123\"",
-        "\"\\uZZZZ\"",
-        "\"\\uD800\"",
-        "\"\\uD800\\u0041\"",
-        "\"\\uDC00\"",
+    // Decoded \u0000 in stringified preferences must not act as a JSON value
+    // delimiter for numbers or literals.
+    const std::string nul_in_number =
+        "{\"fterm.preferences.v1\": "
+        "\"{\\\"lastWindowGeometry\\\":{\\\"width\\\":800\\u0000px,"
+        "\\\"height\\\":600}}\"}";
+    Expect(!ParseStartupSettingsJson(nul_in_number).window_geometry.has_value(),
+           "embedded \\u0000 does not truncate numeric delimiter validation");
+
+    const std::string nul_in_null =
+        "{\"fterm.preferences.v1\": "
+        "\"{\\\"lastWindowGeometry\\\":{\\\"x\\\":null\\u0000ish,"
+        "\\\"width\\\":800,\\\"height\\\":600}}\"}";
+    Expect(!ParseStartupSettingsJson(nul_in_null).window_geometry.has_value(),
+           "embedded \\u0000 does not truncate null literal validation");
+
+    const std::string nul_in_bool =
+        "{\"fterm.preferences.v1\": "
+        "\"{\\\"lastWindowGeometry\\\":{\\\"width\\\":800,\\\"height\\\":600,"
+        "\\\"maximized\\\":true\\u0000ish}}\"}";
+    const auto parsed_bool = ParseStartupSettingsJson(nul_in_bool);
+    Expect(parsed_bool.window_geometry.has_value() &&
+               !parsed_bool.window_geometry->maximized,
+           "embedded \\u0000 does not truncate true literal validation");
+  }
+  {
+    // Invalid escape sequences, unescaped control chars (0x00..0x1F), and bad
+    // surrogate tails must be rejected without modifying a non-zero *cursor.
+    const std::string bad_inputs[] = {
+        "xxx\"systemD\\efault\"",
+        "xxx\"abc",
+        "xxx\"abc\\",
+        "xxx\"\\u123\"",
+        "xxx\"\\uZZZZ\"",
+        "xxx\"\\uD800\"",
+        "xxx\"\\uD800\\",
+        "xxx\"\\uD800\\n\"",
+        "xxx\"\\uD800\\uDC0\"",
+        "xxx\"\\uD800\\u0041\"",
+        "xxx\"\\uD800\\uE000\"",
+        "xxx\"\\uDC00\"",
+        std::string("xxx\"a\0b\"", 7),
+        "xxx\"a\nb\"",
+        "xxx\"a\x1F" "b\"",
+        "xxxnot-a-quote",
     };
-    for (const auto& bad : bad_escapes) {
-      std::size_t cursor = 0;
+    for (const auto& bad : bad_inputs) {
+      std::size_t cursor = 3;
       Expect(!fterm::ParseJsonStringAt(bad, &cursor).has_value(),
-             "ParseJsonStringAt rejects malformed/invalid JSON escape");
-      Expect(cursor == 0,
-             "ParseJsonStringAt leaves cursor untouched on failure");
+             "ParseJsonStringAt rejects invalid escape or control char");
+      Expect(cursor == 3,
+             "ParseJsonStringAt preserves non-zero cursor on failure");
     }
+    std::size_t oob_cursor = 4;
+    Expect(!fterm::ParseJsonStringAt("\"ok\"", &oob_cursor).has_value() &&
+               oob_cursor == 4,
+           "ParseJsonStringAt rejects out-of-bounds cursor without mutating it");
     Expect(!fterm::ParseJsonStringAt("\"ok\"", nullptr).has_value(),
            "ParseJsonStringAt rejects null cursor");
   }

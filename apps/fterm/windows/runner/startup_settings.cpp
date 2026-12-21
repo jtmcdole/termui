@@ -92,7 +92,7 @@ bool SkipJsonValue(const std::string& json, size_t* cursor) {
 }
 
 bool IsJsonValueDelimiter(char ch) {
-  return ch == '\0' || ch == ',' || ch == '}' || ch == ']' ||
+  return ch == ',' || ch == '}' || ch == ']' ||
          std::isspace(static_cast<unsigned char>(ch));
 }
 
@@ -196,7 +196,9 @@ std::optional<double> ExtractNumberMember(const std::string& json,
   const char* begin = json.c_str() + *pos;
   char* end = nullptr;
   const double value = std::strtod(begin, &end);
-  if (end == begin || !IsJsonValueDelimiter(*end) || !std::isfinite(value)) {
+  const bool at_end = end == json.c_str() + json.size();
+  if (end == begin || (!at_end && !IsJsonValueDelimiter(*end)) ||
+      !std::isfinite(value)) {
     if (out_invalid_non_null != nullptr) {
       *out_invalid_non_null = true;
     }
@@ -393,6 +395,9 @@ std::optional<std::string> ParseJsonStringAt(const std::string& json,
         return std::nullopt;
       }
       continue;
+    }
+    if (static_cast<unsigned char>(ch) < 0x20u) {
+      return std::nullopt;
     }
     out.push_back(ch);
   }

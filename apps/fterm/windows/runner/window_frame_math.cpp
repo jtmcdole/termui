@@ -58,14 +58,13 @@ IntRect ApplyEdgeInsets(IntRect rect, EdgeSet edges, int inset_px) {
   return rect;
 }
 
-IntSize ComputeMinTrackSize(int min_logical_width, int min_logical_height,
-                            unsigned int dpi, int extra_width_px,
-                            int extra_height_px) {
-  const int phys_w = ScaleLogicalCeil(min_logical_width, dpi);
-  const int phys_h = ScaleLogicalCeil(min_logical_height, dpi);
+IntSize ComputeMinTrackSize(IntSize min_logical_size, unsigned int dpi,
+                            IntSize extra_px) {
+  const int phys_w = ScaleLogicalCeil(min_logical_size.width, dpi);
+  const int phys_h = ScaleLogicalCeil(min_logical_size.height, dpi);
   return IntSize{
-      phys_w + std::max(0, extra_width_px),
-      phys_h + std::max(0, extra_height_px),
+      phys_w + std::max(0, extra_px.width),
+      phys_h + std::max(0, extra_px.height),
   };
 }
 
