@@ -23,6 +23,7 @@ import 'settings_storage_stub.dart'
     if (dart.library.io) 'settings_storage_io.dart'
     as impl;
 import 'themes/theme_catalog_models.dart';
+import 'workspace/relay_connection_models.dart';
 import 'workspace/split_tree_model.dart';
 import 'workspace/tab_color_palette.dart';
 import 'workspace/tab_shader_rules.dart';
@@ -36,6 +37,10 @@ const String ftermPreferencesStorageKey = 'fterm.preferences.v1';
 /// Storage key used to persist relay connection credentials (`0600` on POSIX,
 /// tab-scoped `window.sessionStorage` on Web).
 const String ftermRelayCredentialsStorageKey = 'fterm.relay_credentials.v1';
+
+/// Storage key used to persist the `v2` multi-connection relay store (`0600`
+/// on POSIX, tab-scoped `window.sessionStorage` on Web).
+const String ftermRelayConnectionsStorageKey = 'fterm.relay_connections.v2';
 
 /// Storage key used to persist Web tab and split layout state in
 /// `window.sessionStorage` across same-tab reloads (ignored on desktop).
@@ -1884,6 +1889,91 @@ void saveStoredRelayCredentials(
   ftermRelayCredentialsStorageKey,
   credentials.toJsonString(),
 );
+
+/// Loads the `v2` [RelayConnectionsStore] from [storage].
+///
+/// Only when `fterm.relay_connections.v2` is absent (`null`) does this migrate
+/// a legacy `fterm.relay_credentials.v1` record into a single profile. Corrupt
+/// or empty `v2` payloads never fall back to `v1`.
+RelayConnectionsStore loadStoredRelayConnections(SettingsStorage storage) {
+  final rawV2 = storage.getItem(ftermRelayConnectionsStorageKey);
+  if (rawV2 != null) {
+    return RelayConnectionsStore.fromJsonString(rawV2);
+  }
+  final legacy = loadStoredRelayCredentials(storage);
+  final hasRelayTarget =
+      legacy.serverUrl.trim().isNotEmpty ||
+      legacy.clientToken.isNotEmpty ||
+      legacy.casterToken.isNotEmpty ||
+      legacy.iapServiceAccount.isNotEmpty ||
+      legacy.iapKeyFilePath.isNotEmpty ||
+      legacy.tlsCaPath.isNotEmpty;
+  if (!hasRelayTarget) return RelayConnectionsStore.empty;
+  final rawUrl = legacy.serverUrl.trim().isNotEmpty
+      ? legacy.serverUrl.trim()
+      : defaultClientServerUrl;
+  final Uri parsedUri;
+  try {
+    parsedUri = Uri.parse(rawUrl);
+  } on FormatException {
+    return RelayConnectionsStore.empty;
+  }
+  if (!parsedUri.hasScheme || parsedUri.host.isEmpty) {
+    return RelayConnectionsStore.empty;
+  }
+  final migrated = RelayConnectionProfile(
+    id: migratedDefaultRelayConnectionId,
+    name: RelayConnectionProfile.normalizeName(
+      '',
+      fallbackHost: parsedUri.host,
+    ),
+    serverUrl: rawUrl,
+    clientToken: legacy.clientToken,
+    casterToken: legacy.casterToken,
+    iapServiceAccount: legacy.iapServiceAccount,
+    iapKeyFilePath: legacy.iapKeyFilePath,
+    gcloudPath: legacy.gcloudPath,
+    gcloudEnvironment: legacy.gcloudEnvironment,
+    tlsCaPath: legacy.tlsCaPath,
+    autoConnect: !legacy.disabled,
+  );
+  final normalized = RelayConnectionProfile.tryFromJson(migrated.toJson());
+  if (normalized == null) return RelayConnectionsStore.empty;
+  return RelayConnectionsStore(
+    connections: List<RelayConnectionProfile>.unmodifiable([normalized]),
+    defaultShareConnectionId: normalized.isShareCapable ? normalized.id : null,
+  );
+}
+
+/// Writes [store] as `v2` JSON to [storage] (`0600` POSIX file on desktop,
+/// tab-scoped `window.sessionStorage` on Web).
+void saveStoredRelayConnections(
+  SettingsStorage storage,
+  RelayConnectionsStore store,
+) => storage.setItem(ftermRelayConnectionsStorageKey, store.toJsonString());
+
+/// Overwrites legacy `fterm.relay_credentials.v1` with [RelayCredentials.empty].
+void clearLegacyRelayCredentials(SettingsStorage storage) =>
+    saveStoredRelayCredentials(storage, RelayCredentials.empty);
+
+/// [RelayConnectionsPersistence] adapter backed by [SettingsStorage].
+final class SettingsStorageRelayPersistence
+    implements RelayConnectionsPersistence {
+  final SettingsStorage _storage;
+
+  /// Creates a persistence adapter over [_storage].
+  const SettingsStorageRelayPersistence(this._storage);
+
+  @override
+  RelayConnectionsStore load() => loadStoredRelayConnections(_storage);
+
+  @override
+  void save(RelayConnectionsStore store) =>
+      saveStoredRelayConnections(_storage, store);
+
+  @override
+  void clearLegacyCredentials() => clearLegacyRelayCredentials(_storage);
+}
 
 final class _LeafBudget {
   int remaining;
