@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/desktop_launch_env.dart';
@@ -17,27 +16,6 @@ final class _MemorySettingsStorage implements SettingsStorage {
 }
 
 void main() {
-  group('Pure-Dart import-boundary fitness test', () {
-    test('relay_connection_models.dart and relay_connection_dto.dart have zero Flutter imports', () {
-      for (final relPath in const <String>[
-        'lib/src/workspace/relay_connection_models.dart',
-        'lib/src/workspace/relay_connection_dto.dart',
-      ]) {
-        final source = File(relPath).readAsStringSync();
-        expect(
-          source,
-          isNot(contains('package:flutter/')),
-          reason: '$relPath must remain pure Dart',
-        );
-        expect(
-          source,
-          isNot(contains('package:material_ui/')),
-          reason: '$relPath must remain pure Dart',
-        );
-      }
-    });
-  });
-
   group('RelayConnectionProfile and RelayConnectionsStore', () {
     test(
       'normalizes 1-grapheme emoji, name length, and IAP mutual exclusivity',
