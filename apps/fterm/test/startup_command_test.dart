@@ -21,12 +21,12 @@ import 'package:termui_pty/termui_pty.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('CLI -e / --command and --quit-on-exit parsing', () {
-    test('parses -e with no extra args, captures CWD, and stays out of relaunchArgs', () {
+  group('CLI -- <command> and --quit-on-exit parsing', () {
+    test('parses -- <command> with no extra args, captures CWD, and stays out of relaunchArgs', () {
       var cwdReads = 0;
       final cfg = resolveCastLaunchConfig(
         baseUri: Uri.parse('file:///Users/dev/fterm/'),
-        args: const ['-e', 'btop'],
+        args: const ['--', 'btop'],
         environment: const {},
         readCurrentDirectory: () {
           cwdReads++;
@@ -41,11 +41,11 @@ void main() {
       expect(cfg.relaunchArgs, isEmpty);
     });
 
-    test('consumes all trailing arguments verbatim after -e or --command', () {
-      final shortCfg = resolveCastLaunchConfig(
+    test('consumes all trailing arguments verbatim after --', () {
+      final fullCfg = resolveCastLaunchConfig(
         baseUri: Uri.parse('file:///Users/dev/fterm/'),
         args: const [
-          '-e',
+          '--',
           'btop',
           '-p',
           '1',
@@ -59,9 +59,9 @@ void main() {
         environment: const {},
         readCurrentDirectory: () => '/tmp/work',
       );
-      expect(shortCfg.initialCommand, equals('btop'));
+      expect(fullCfg.initialCommand, equals('btop'));
       expect(
-        shortCfg.initialCommandArgs,
+        fullCfg.initialCommandArgs,
         equals(const [
           '-p',
           '1',
@@ -73,49 +73,38 @@ void main() {
           '  spaced  ',
         ]),
       );
-      expect(shortCfg.serverUri, equals(CastLaunchConfig.defaultServerUri));
-      expect(shortCfg.quitOnExit, isFalse);
+      expect(fullCfg.serverUri, equals(CastLaunchConfig.defaultServerUri));
+      expect(fullCfg.quitOnExit, isFalse);
 
-      final longSpaceCfg = resolveCastLaunchConfig(
+      final vimCfg = resolveCastLaunchConfig(
         baseUri: Uri.parse('file:///Users/dev/fterm/'),
-        args: const ['--command', 'vim', 'README.md', '-R'],
+        args: const ['--', 'vim', 'README.md', '-R'],
         environment: const {},
         readCurrentDirectory: () => '/tmp/work',
       );
-      expect(longSpaceCfg.initialCommand, equals('vim'));
-      expect(
-        longSpaceCfg.initialCommandArgs,
-        equals(const ['README.md', '-R']),
-      );
-      expect(longSpaceCfg.initialWorkingDirectory, equals('/tmp/work'));
+      expect(vimCfg.initialCommand, equals('vim'));
+      expect(vimCfg.initialCommandArgs, equals(const ['README.md', '-R']));
+      expect(vimCfg.initialWorkingDirectory, equals('/tmp/work'));
 
-      final longEqualsCfg = resolveCastLaunchConfig(
+      // Positional executable without `--` also stops option parsing cleanly.
+      final positionalCfg = resolveCastLaunchConfig(
         baseUri: Uri.parse('file:///Users/dev/fterm/'),
-        args: const ['--command=htop', '-d', '10'],
+        args: const ['htop', '-d', '10'],
         environment: const {},
         readCurrentDirectory: () => '/tmp/work',
       );
-      expect(longEqualsCfg.initialCommand, equals('htop'));
-      expect(longEqualsCfg.initialCommandArgs, equals(const ['-d', '10']));
-
-      final longEqualsSolo = resolveCastLaunchConfig(
-        baseUri: Uri.parse('file:///Users/dev/fterm/'),
-        args: const ['--command=btop'],
-        environment: const {},
-        readCurrentDirectory: () => '/tmp/work',
-      );
-      expect(longEqualsSolo.initialCommand, equals('btop'));
-      expect(longEqualsSolo.initialCommandArgs, isEmpty);
+      expect(positionalCfg.initialCommand, equals('htop'));
+      expect(positionalCfg.initialCommandArgs, equals(const ['-d', '10']));
     });
 
-    test('parses preceding fterm flags alongside --quit-on-exit and excludes command flags from relaunchArgs', () {
+    test('parses preceding fterm flags alongside --quit-on-exit and excludes command args from relaunchArgs', () {
       final cfg = resolveCastLaunchConfig(
         baseUri: Uri.parse('file:///Users/dev/fterm/'),
         args: const [
           '--scrollback-lines',
           '12000',
           '--quit-on-exit',
-          '-e',
+          '--',
           'btop',
           '-p',
           '1',
@@ -131,10 +120,10 @@ void main() {
       expect(cfg.relaunchArgs, equals(const ['--scrollback-lines', '12000']));
     });
 
-    test('reads Directory.current by default for -e and skips CWD lookup without -e', () {
+    test('reads Directory.current by default for -- <command> and skips CWD lookup without a command', () {
       final defaultPlatformCfg = resolveCastLaunchConfig(
         baseUri: Uri.parse('file:///Users/dev/fterm/'),
-        args: const ['-e', 'btop'],
+        args: const ['--', 'btop'],
       );
       expect(defaultPlatformCfg.initialCommand, equals('btop'));
       expect(
@@ -145,7 +134,7 @@ void main() {
       var cwdReads = 0;
       final normalCfg = resolveCastLaunchConfig(
         baseUri: Uri.parse('file:///Users/dev/fterm/'),
-        args: const ['--', '-e', 'btop'],
+        args: const ['--'],
         environment: const {},
         readCurrentDirectory: () {
           cwdReads++;
@@ -160,49 +149,45 @@ void main() {
 
       final blankCwdCfg = resolveCastLaunchConfig(
         baseUri: Uri.parse('file:///Users/dev/fterm/'),
-        args: const ['-e', 'btop'],
+        args: const ['--', 'btop'],
         environment: const {},
         readCurrentDirectory: () => '   ',
       );
       expect(blankCwdCfg.initialWorkingDirectory, isNull);
     });
 
-    test(
-      'rejects missing/blank commands and invalid --quit-on-exit combinations',
-      () {
-        for (final badArgs in const <List<String>>[
-          <String>['-e'],
-          <String>['--command'],
-          <String>['-e', ''],
-          <String>['-e', '   '],
-          <String>['--command='],
-          <String>['--command=   '],
-          <String>['--quit-on-exit'],
-          <String>['--quit-on-exit', '--', '-e', 'btop'],
-          <String>['--quit-on-exit=true', '-e', 'btop'],
-          <String>['--quit-on-exit=false', '--command', 'btop'],
-        ]) {
-          expect(
-            () => resolveCastLaunchConfig(
-              baseUri: Uri.parse('file:///Users/dev/fterm/'),
-              args: badArgs,
-              environment: const {},
-              readCurrentDirectory: () => '/tmp',
-            ),
-            throwsFormatException,
-            reason: 'Expected FormatException for args: $badArgs',
-          );
-        }
-      },
-    );
+    test('rejects blank commands, removed -e/--command flags, and invalid --quit-on-exit combinations', () {
+      for (final badArgs in const <List<String>>[
+        <String>['-e', 'btop'],
+        <String>['--command', 'btop'],
+        <String>['--command=btop'],
+        <String>['--', ''],
+        <String>['--', '   '],
+        <String>['--quit-on-exit'],
+        <String>['--quit-on-exit', '--'],
+        <String>['--quit-on-exit=true', '--', 'btop'],
+        <String>['--quit-on-exit=false', '--', 'btop'],
+      ]) {
+        expect(
+          () => resolveCastLaunchConfig(
+            baseUri: Uri.parse('file:///Users/dev/fterm/'),
+            args: badArgs,
+            environment: const {},
+            readCurrentDirectory: () => '/tmp',
+          ),
+          throwsFormatException,
+          reason: 'Expected FormatException for args: $badArgs',
+        );
+      }
+    });
   });
 
   group('FtermWorkspaceController startup command & --quit-on-exit', () {
-    test('launches -e command in caller CWD without loginShell and keeps pane open by default; new tabs/splits use default shell', () async {
+    test('launches startup command in caller CWD without loginShell and keeps pane open by default; new tabs/splits use default shell', () async {
       final env = _buildEnv(
         launchConfig: resolveCastLaunchConfig(
           baseUri: Uri.parse('file:///Users/dev/fterm/'),
-          args: const ['-e', 'btop', '-p', '1'],
+          args: const ['--', 'btop', '-p', '1'],
           environment: const {},
           readCurrentDirectory: () => '/home/dev/project',
         ),
@@ -238,12 +223,12 @@ void main() {
       expect(env.driver.openedConfigs[2].loginShell, isTrue);
     });
 
-    test('--quit-on-exit closes the -e tab and requests app exit when it is the last tab', () async {
+    test('--quit-on-exit closes the startup command tab and requests app exit when it is the last tab', () async {
       final exited = Completer<void>();
       final env = _buildEnv(
         launchConfig: resolveCastLaunchConfig(
           baseUri: Uri.parse('file:///Users/dev/fterm/'),
-          args: const ['--quit-on-exit', '--command', 'btop', '-p', '1'],
+          args: const ['--quit-on-exit', '--', 'btop', '-p', '1'],
           environment: const {},
           readCurrentDirectory: () => '/home/dev/project',
         ),
@@ -561,7 +546,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(inFlightEnv.exitCount, equals(0));
 
-      // Case 2: prepareForUpdateSwap runs before the -e pane exits.
+      // Case 2: prepareForUpdateSwap runs before the startup command pane exits.
       final postSwapEnv = _buildEnv(
         launchConfig: CastLaunchConfig(
           promptForConnection: true,
@@ -580,7 +565,7 @@ void main() {
       expect(postSwapEnv.exitCount, equals(0));
     });
 
-    test('--quit-on-exit closes only the -e tab and keeps fterm open when another tab exists', () async {
+    test('--quit-on-exit closes only the startup command tab and keeps fterm open when another tab exists', () async {
       final env = _buildEnv(
         launchConfig: CastLaunchConfig(
           promptForConnection: true,
@@ -595,7 +580,7 @@ void main() {
       final secondTabId = await env.workspace.openLocalShellTab();
       expect(env.workspace.tabs, hasLength(2));
 
-      // Exiting the -e command closes tab 0 but does NOT quit fterm.
+      // Exiting the startup command closes tab 0 but does NOT quit fterm.
       env.driver.backends[0].completeExit(0);
       await _waitForChrome(env.workspace, () => env.workspace.tabs.length == 1);
       await env.driver.hosts[0].onDisposed.timeout(const Duration(seconds: 2));
@@ -603,7 +588,7 @@ void main() {
       expect(env.workspace.tabs.single.tabId, equals(secondTabId));
       expect(env.exitCount, equals(0));
 
-      // Exiting the normal second tab keeps it open (quit-on-exit applies only to -e).
+      // Exiting the normal second tab keeps it open (quit-on-exit applies only to the startup command).
       env.driver.backends[1].completeExit(0);
       await _waitForChrome(
         env.workspace,
@@ -614,7 +599,7 @@ void main() {
       expect(env.exitCount, equals(0));
     });
 
-    test('--quit-on-exit closes only the -e pane when the tab has another split pane', () async {
+    test('--quit-on-exit closes only the startup command pane when the tab has another split pane', () async {
       final env = _buildEnv(
         launchConfig: CastLaunchConfig(
           promptForConnection: true,
@@ -645,29 +630,26 @@ void main() {
       expect(env.exitCount, equals(0));
     });
 
-    test(
-      'manually closing the -e tab before exit does not trigger --quit-on-exit',
-      () async {
-        final env = _buildEnv(
-          launchConfig: CastLaunchConfig(
-            promptForConnection: true,
-            initialCommand: 'btop',
-            initialWorkingDirectory: '/home/dev/project',
-            quitOnExit: true,
-          ),
-        );
-        addTearDown(env.dispose);
+    test('manually closing the startup command tab before exit does not trigger --quit-on-exit', () async {
+      final env = _buildEnv(
+        launchConfig: CastLaunchConfig(
+          promptForConnection: true,
+          initialCommand: 'btop',
+          initialWorkingDirectory: '/home/dev/project',
+          quitOnExit: true,
+        ),
+      );
+      addTearDown(env.dispose);
 
-        await env.workspace.start();
-        await env.workspace.closeTab(0);
-        expect(env.workspace.tabs, isEmpty);
+      await env.workspace.start();
+      await env.workspace.closeTab(0);
+      expect(env.workspace.tabs, isEmpty);
 
-        env.driver.backends.first.completeExit(0);
-        await env.driver.backends.first.exitCode;
-        await Future<void>.delayed(Duration.zero);
-        expect(env.exitCount, equals(0));
-      },
-    );
+      env.driver.backends.first.completeExit(0);
+      await env.driver.backends.first.exitCode;
+      await Future<void>.delayed(Duration.zero);
+      expect(env.exitCount, equals(0));
+    });
 
     test('driver openShell failure reports status banner without quitting when --quit-on-exit is set', () async {
       final env = _buildEnv(
@@ -711,7 +693,7 @@ void main() {
       },
     );
 
-    test('IoLocalHostDriver launches -e zsh without POSIX -l and passes caller CWD while later tabs use loginShell', () async {
+    test('IoLocalHostDriver launches startup command zsh without POSIX -l and passes caller CWD while later tabs use loginShell', () async {
       final spawns =
           <
             ({
@@ -744,7 +726,7 @@ void main() {
       );
       final launchConfig = resolveCastLaunchConfig(
         baseUri: Uri.parse('file:///Users/dev/fterm/'),
-        args: const ['-e', '/bin/zsh'],
+        args: const ['--', '/bin/zsh'],
         environment: const {},
         readCurrentDirectory: () => '/home/dev/project',
       );

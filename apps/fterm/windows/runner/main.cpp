@@ -165,13 +165,12 @@ std::wstring ResolveStartupWindowTitle(
   std::string raw_title;
   for (size_t i = 0; i < arguments.size(); ++i) {
     const std::string& arg = arguments[i];
-    if (arg == "--" || arg == "-e" || arg == "--command" ||
-        arg.rfind("--command=", 0) == 0) {
+    if (arg == "--") {
       break;
     }
     if (arg == "--window-title" && i + 1 < arguments.size()) {
       raw_title = arguments[++i];
-    } else if (arg.size() > kPrefixLen &&
+    } else if (arg.size() >= kPrefixLen &&
                arg.compare(0, kPrefixLen, kPrefix) == 0) {
       raw_title = arg.substr(kPrefixLen);
     }
