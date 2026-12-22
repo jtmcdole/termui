@@ -154,6 +154,9 @@ final class FtermShortcutDispatcher {
     if (_handleEmergencyStopShortcut(event, modifiers)) {
       return .handled;
     }
+    if (workspace.pendingShareTargetCandidates != null) {
+      return _handleShareTargetPickerKey(event);
+    }
     if (workspace.activeOverlay != FtermOverlay.none) {
       return _handleOverlayKeyEvent(event, modifiers) ? .handled : .unhandled;
     }
@@ -164,6 +167,14 @@ final class FtermShortcutDispatcher {
       return .passThrough;
     }
     return _handleWorkspaceShortcut(event, modifiers) ? .handled : .unhandled;
+  }
+
+  HostShortcutResult _handleShareTargetPickerKey(KeyEvent event) {
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      workspace.cancelShareTargetPicker();
+      return .handled;
+    }
+    return .unhandled;
   }
 
   bool _handleWorkspaceShortcut(KeyEvent event, Set<ev.Modifier> modifiers) {
