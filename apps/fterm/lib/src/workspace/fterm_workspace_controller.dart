@@ -438,6 +438,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
   int _bellEventsCount = 0;
   int _audioEventsCount = 0;
   int _titleEventsCount = 0;
+  static const String _visibilityWatchdogSource = 'visibility';
+  static const String _sizeMoveWatchdogSource = 'size_move';
   static const Duration _folderNoticeDuration = Duration(seconds: 4);
 
   String? _statusBanner;
@@ -2850,10 +2852,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       },
     );
     if (!_workspaceVisible) {
-      watchdog.setSuspended(true, source: 'visibility');
+      watchdog.setSuspended(true, source: _visibilityWatchdogSource);
     }
     if (_windowSizeMoveActive) {
-      watchdog.setSuspended(true, source: 'size_move');
+      watchdog.setSuspended(true, source: _sizeMoveWatchdogSource);
     }
     final editor = ShaderEditorPane(
       paneId: paneId,
@@ -6722,28 +6724,41 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _notifyChromeChanged();
   }
 
-  /// Suspends or resumes GPU frame watchdogs across all panes and shader
-  /// editors while the host OS window is inside an interactive move/resize
-  /// loop (for example Win32 `WM_ENTERSIZEMOVE` or macOS live resize) so
-  /// resize stalls cannot trip false Emergency Stops.
+  /// Pauses ambient shader ticks and suspends GPU frame watchdogs across all
+  /// panes and shader editors while the host OS window is inside an
+  /// interactive move/resize loop (for example Win32 `WM_ENTERSIZEMOVE` or
+  /// macOS live resize) so resize stalls cannot trip false Emergency Stops.
   void setWindowSizeMoveActive(bool active) {
     if (_disposed || _windowSizeMoveActive == active) return;
     _windowSizeMoveActive = active;
+    _shaderController.setAmbientTicksPaused(active);
     for (final pane in _panes.values) {
-      pane.gpuFrameWatchdog.setSuspended(active, source: 'size_move');
+      pane.gpuFrameWatchdog.setSuspended(
+        active,
+        source: _sizeMoveWatchdogSource,
+      );
     }
     for (final editor in _editorPanes.values) {
-      editor.gpuFrameWatchdog.setSuspended(active, source: 'size_move');
+      editor.gpuFrameWatchdog.setSuspended(
+        active,
+        source: _sizeMoveWatchdogSource,
+      );
     }
   }
 
   void _syncWatchdogSuspension() {
     final suspended = !_workspaceVisible;
     for (final pane in _panes.values) {
-      pane.gpuFrameWatchdog.setSuspended(suspended, source: 'visibility');
+      pane.gpuFrameWatchdog.setSuspended(
+        suspended,
+        source: _visibilityWatchdogSource,
+      );
     }
     for (final editor in _editorPanes.values) {
-      editor.gpuFrameWatchdog.setSuspended(suspended, source: 'visibility');
+      editor.gpuFrameWatchdog.setSuspended(
+        suspended,
+        source: _visibilityWatchdogSource,
+      );
     }
   }
 
@@ -6991,10 +7006,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       backendKind: _shaderController.backendKind,
     );
     if (!_workspaceVisible) {
-      pane.gpuFrameWatchdog.setSuspended(true, source: 'visibility');
+      pane.gpuFrameWatchdog.setSuspended(
+        true,
+        source: _visibilityWatchdogSource,
+      );
     }
     if (_windowSizeMoveActive) {
-      pane.gpuFrameWatchdog.setSuspended(true, source: 'size_move');
+      pane.gpuFrameWatchdog.setSuspended(true, source: _sizeMoveWatchdogSource);
     }
     return pane;
   }

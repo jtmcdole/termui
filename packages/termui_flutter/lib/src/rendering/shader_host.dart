@@ -181,8 +181,10 @@ final class TerminalShaderHost extends StatefulWidget {
   ///
   /// While resizing, shader passes are bypassed (drawing the scaled last
   /// background shader frame behind crisp [child] text) and [watchdog] is
-  /// suspended so resize stalls cannot trigger false Emergency Stops. Set to
-  /// [Duration.zero] to disable resize bypass.
+  /// suspended so resize stalls cannot trigger false Emergency Stops. Direct
+  /// bypass intentionally avoids toggling `onDirectFallbackChanged` so raw
+  /// RGB24 Kitty images stay on subpixel fallback instead of triggering CPU
+  /// decodes mid-drag. Set to [Duration.zero] to disable resize bypass.
   final Duration resizeDebounce;
 
   /// Wrapped terminal canvas widget.
@@ -351,11 +353,13 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
   @visibleForTesting
   bool get debugIsResizeBypassActive => _resizeBypassActive;
 
-  /// Cached background shader image scaled during resize bypass, if any.
-  @visibleForTesting
-  ui.Image? get debugResizeBackgroundImage => _hasCompiledBackgroundPasses
+  ui.Image? get _currentResizeBackgroundImage => _hasCompiledBackgroundPasses
       ? (_resizeBackgroundSnapshot ?? _backgroundOutputImage)
       : null;
+
+  /// Cached background shader image scaled during resize bypass, if any.
+  @visibleForTesting
+  ui.Image? get debugResizeBackgroundImage => _currentResizeBackgroundImage;
 
   /// Current rendered Canvas-fallback region images, if any.
   @visibleForTesting
@@ -703,6 +707,11 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     if (widget.directLogicalSize case final nextLogical?) {
       _observePhysicalSize(nextLogical, duringPaint: false);
     }
+    if (_resizeBypassActive &&
+        _resizeDebounceTimer == null &&
+        !(widget.controller?.ambientTicksPaused ?? false)) {
+      _exitResizeBypass(callSetState: false);
+    }
   }
 
   Size _computePhysicalSize(Size logicalSize) => logicalSize.isEmpty
@@ -754,7 +763,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     }
     if (!_isDirectModeActive) return;
     if (_directBackend case final DirectBackgroundSnapshotBackend snapBackend) {
-      _resizeBackgroundSnapshot = snapBackend.snapshotDirectBackground(
+      _resizeBackgroundSnapshot = snapBackend.takeDirectBackgroundSnapshot(
         widget.paneKey ?? '',
       );
     }
@@ -780,6 +789,17 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     if (!_resizeBypassActive) return;
     _resizeBypassActive = false;
     _clearResizeBackgroundSnapshot();
+    if (!_isDirectModeActive) {
+      if (_foregroundOutputImage != null) {
+        _replaceForegroundOutputImage(null, notify: false);
+      }
+      if (_fallbackRegionImages.isNotEmpty) {
+        _replaceFallbackRegionImages(
+          const <RenderedShaderRegionImage>[],
+          notify: false,
+        );
+      }
+    }
     widget.watchdog?.setSuspended(false, source: _resizeWatchdogSource);
     _backgroundDirty = true;
     _childCaptureDirty = true;
@@ -1802,7 +1822,10 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     Size physicalSize,
   ) async {
     await _ensureChildCapture(boundary, physicalSize);
-    if (!mounted || !_hasCompiledForegroundPasses || _isDirectModeActive) {
+    if (!mounted ||
+        _resizeBypassActive ||
+        !_hasCompiledForegroundPasses ||
+        _isDirectModeActive) {
       return;
     }
 
@@ -1853,7 +1876,10 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
 
     _childCaptureDirty = false;
     final captured = await boundary.toImage(pixelRatio: _devicePixelRatio);
-    if (!mounted || !_hasCompiledForegroundPasses || _isDirectModeActive) {
+    if (!mounted ||
+        _resizeBypassActive ||
+        !_hasCompiledForegroundPasses ||
+        _isDirectModeActive) {
       captured.dispose();
       return;
     }
@@ -1992,7 +2018,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
       logicalSize.width * _devicePixelRatio,
       logicalSize.height * _devicePixelRatio,
     );
-    if (physicalSize.width <= 0.0 || physicalSize.height <= 0.0) return null;
+    if (physicalSize.isEmpty) return null;
 
     final batch = provider(logicalSize, _devicePixelRatio);
     if (batch == null || batch.hasCanvasOnlyContent) {
@@ -2506,17 +2532,27 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     }
   }
 
+  List<RenderedShaderRegionImage> _visibleRegionImages() => _resizeBypassActive
+      ? const <RenderedShaderRegionImage>[]
+      : _fallbackRegionImages;
+
+  ui.Image? _visibleForegroundImage() =>
+      !_resizeBypassActive && _hasCompiledForegroundPasses
+      ? _foregroundOutputImage
+      : null;
+
+  ui.Image? _renderResizeBypassBackground(Size size) {
+    _recordLogicalSize(size);
+    return _currentResizeBackgroundImage;
+  }
+
   Widget _buildResizeBypassWidget() {
-    final bgImage = _hasCompiledBackgroundPasses
-        ? (_resizeBackgroundSnapshot ?? _backgroundOutputImage)
-        : null;
     final wallpaper = _effectiveWallpaper;
-    final fallbackBgColor =
-        bgImage == null && wallpaper == null && _hasCompiledBackgroundPasses
-        ? Color(widget.backgroundArgb | 0xFF000000)
+    final fallbackBgColor = wallpaper == null && _hasCompiledBackgroundPasses
+        ? Color(widget.backgroundArgb)
         : null;
     final needsBgPainter =
-        bgImage != null ||
+        _currentResizeBackgroundImage != null ||
         wallpaper != null ||
         fallbackBgColor != null ||
         widget.directLogicalSize == null;
@@ -2531,10 +2567,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
                       repaint: _frameNotifier,
                       wallpaper: wallpaper,
                       fallbackBackgroundColor: fallbackBgColor,
-                      renderBackground: (size) {
-                        _recordLogicalSize(size);
-                        return bgImage;
-                      },
+                      renderBackground: _renderResizeBypassBackground,
                     ),
                   ),
                 ),
@@ -2600,9 +2633,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
                     child: CustomPaint(
                       painter: _RegionFallbackOverlayPainter(
                         repaint: _frameNotifier,
-                        imagesProvider: () => _resizeBypassActive
-                            ? const <RenderedShaderRegionImage>[]
-                            : _fallbackRegionImages,
+                        imagesProvider: _visibleRegionImages,
                         underGlyphsOnly: true,
                         onPaintSize: _onRegionFallbackPaint,
                       ),
@@ -2616,9 +2647,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
                     child: CustomPaint(
                       painter: _RegionFallbackOverlayPainter(
                         repaint: _frameNotifier,
-                        imagesProvider: () => _resizeBypassActive
-                            ? const <RenderedShaderRegionImage>[]
-                            : _fallbackRegionImages,
+                        imagesProvider: _visibleRegionImages,
                         underGlyphsOnly: false,
                         onPaintSize: _onRegionFallbackPaint,
                       ),
@@ -2643,10 +2672,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
               child: CustomPaint(
                 painter: _ForegroundShaderPainter(
                   repaint: _frameNotifier,
-                  imageProvider: () =>
-                      !_resizeBypassActive && _hasCompiledForegroundPasses
-                      ? _foregroundOutputImage
-                      : null,
+                  imageProvider: _visibleForegroundImage,
                   backgroundColor: Color(widget.backgroundArgb | 0xFF000000),
                   onPaintSize: _onForegroundPaint,
                 ),

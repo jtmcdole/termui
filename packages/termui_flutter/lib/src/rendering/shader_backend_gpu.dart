@@ -1381,7 +1381,7 @@ final class FlutterGpuShaderBackend
   }
 
   @override
-  ui.Image? snapshotDirectBackground(String paneKey) {
+  ui.Image? takeDirectBackgroundSnapshot(String paneKey) {
     if (_disposed) return null;
     final texture = _directBgPool.take(paneKey);
     if (texture == null) return null;
@@ -2136,18 +2136,23 @@ final class FlutterGpuShaderBackend
         height,
         _createRenderTargetTexture,
       );
-      _submitDirectShaderChain(
-        paneKey: paneKey,
-        passes: backgroundPasses,
-        width: width,
-        height: height,
-        inputTexture: null,
-        wallpaperTexture: wallpaperTexture,
-        fallback: fallback,
-        targetTexture: backgroundTexture,
-        pendingSwaps: pendingSwaps,
-        watchdog: watchdog,
-      );
+      try {
+        _submitDirectShaderChain(
+          paneKey: paneKey,
+          passes: backgroundPasses,
+          width: width,
+          height: height,
+          inputTexture: null,
+          wallpaperTexture: wallpaperTexture,
+          fallback: fallback,
+          targetTexture: backgroundTexture,
+          pendingSwaps: pendingSwaps,
+          watchdog: watchdog,
+        );
+      } on Object {
+        _directBgPool.remove(paneKey);
+        rethrow;
+      }
     } else {
       _directBgPool.remove(paneKey);
     }

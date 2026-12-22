@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -82,22 +83,27 @@ final class _RecordingDirectBackend
     implements DirectTerminalShaderBackend, DirectBackgroundSnapshotBackend {
   final ui.Image Function() outputFactory;
   final ui.Image Function()? bgSnapshotFactory;
+  final Future<ui.Image?> Function(ui.Size physicalSize, ui.Image? inputImage)?
+  asyncPassHandler;
   final List<ui.Size> directPhysicalSizes = <ui.Size>[];
   final List<ui.Size> syncBgPhysicalSizes = <ui.Size>[];
   final List<ui.Size> asyncPassPhysicalSizes = <ui.Size>[];
   final List<String> snapshotPaneKeys = <String>[];
   final bool supportsDirect;
+  final bool supportsSyncBackgroundOverride;
 
   GpuFrameWatchdog? watchdog;
 
   _RecordingDirectBackend({
     required this.outputFactory,
     this.bgSnapshotFactory,
+    this.asyncPassHandler,
     this.supportsDirect = true,
+    this.supportsSyncBackgroundOverride = true,
   });
 
   @override
-  ui.Image? snapshotDirectBackground(String paneKey) {
+  ui.Image? takeDirectBackgroundSnapshot(String paneKey) {
     snapshotPaneKeys.add(paneKey);
     return bgSnapshotFactory?.call();
   }
@@ -109,7 +115,7 @@ final class _RecordingDirectBackend
   bool get supportsCustomGlsl => true;
 
   @override
-  bool get supportsSyncBackground => true;
+  bool get supportsSyncBackground => supportsSyncBackgroundOverride;
 
   @override
   bool get supportsDirectTerminalRender => supportsDirect;
@@ -168,6 +174,10 @@ final class _RecordingDirectBackend
     GpuFrameWatchdog? watchdog,
   }) async {
     asyncPassPhysicalSizes.add(physicalSize);
+    final handler = asyncPassHandler;
+    if (handler != null) {
+      return handler(physicalSize, inputImage);
+    }
     return outputFactory();
   }
 
@@ -757,6 +767,277 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         expect(watchdogB.isSuspended, isTrue);
         await tester.pumpWidget(const SizedBox.shrink());
         expect(watchdogB.isSuspended, isFalse);
+      },
+    );
+
+    testWidgets(
+      'in-flight async background completion during resize bypass does not paint a disposed image, and foreground-only Canvas fallback observes drag resizes',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final firstBgImg = await tester.runAsync(
+          () => _createSolidImage(color: const Color(0xFF104080)),
+        );
+        final secondBgImg = await tester.runAsync(
+          () => _createSolidImage(color: const Color(0xFF804010)),
+        );
+        addTearDown(() {
+          firstBgImg?.dispose();
+          secondBgImg?.dispose();
+        });
+
+        Completer<ui.Image?>? pendingAsyncBg;
+        var asyncCallIndex = 0;
+        final backend = _RecordingDirectBackend(
+          outputFactory: () => firstBgImg!.clone(),
+          supportsDirect: false,
+          supportsSyncBackgroundOverride: false,
+          asyncPassHandler: (_, _) {
+            asyncCallIndex++;
+            if (asyncCallIndex == 1) {
+              return Future<ui.Image?>.value(firstBgImg!.clone());
+            }
+            if (asyncCallIndex == 2) {
+              pendingAsyncBg = Completer<ui.Image?>();
+              return pendingAsyncBg!.future;
+            }
+            return Future<ui.Image?>.value(secondBgImg!.clone());
+          },
+        );
+        final controller = TerminalShaderController(backend: backend);
+        final activity = _TestNotifier();
+        final watchdog = GpuFrameWatchdog();
+        addTearDown(() {
+          watchdog.dispose();
+          controller.dispose();
+          activity.dispose();
+        });
+
+        final bgConfig = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'bg:async.glsl',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: _animatedBgGlsl,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.staticOnly,
+        );
+        await tester.runAsync(() => controller.syncConfig(bgConfig));
+
+        Widget buildAsyncBgHost(Size logicalSize) => Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox.fromSize(
+              size: logicalSize,
+              child: TerminalShaderHost(
+                controller: controller,
+                config: bgConfig,
+                paneKey: 'pane-async-bg',
+                watchdog: watchdog,
+                activityListenable: activity,
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+        );
+
+        // Initial render completes with firstBgImg.
+        await tester.pumpWidget(buildAsyncBgHost(const Size(100, 50)));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        expect(asyncCallIndex, equals(1));
+
+        // Start a second async background pass, then enter resize bypass before
+        // it completes.
+        activity.fire();
+        await tester.pump();
+        expect(pendingAsyncBg, isNotNull);
+
+        await tester.pumpWidget(buildAsyncBgHost(const Size(130, 65)));
+        await tester.pump();
+
+        // Complete the in-flight async background pass mid-bypass: replaces and
+        // disposes the first image without rebuilding the widget.
+        pendingAsyncBg!.complete(secondBgImg!.clone());
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        // Flush pending disposal of the replaced first image, then force
+        // another resize repaint: must read the live image with zero errors.
+        await tester.pumpWidget(buildAsyncBgHost(const Size(150, 75)));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        await tester.pump(const Duration(milliseconds: 160));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        expect(watchdog.isSuspended, isFalse);
+
+        // Foreground-only Canvas fallback with directLogicalSize == null:
+        // verifies frame-0 bypass, continued drag debounce, and stale fg clear
+        // on settle before the post-resize async foreground pass completes.
+        Completer<ui.Image?>? pendingPostResizeFg;
+        final fgBackend = _RecordingDirectBackend(
+          outputFactory: () => secondBgImg.clone(),
+          supportsDirect: false,
+          asyncPassHandler: (physicalSize, _) {
+            if (physicalSize == const Size(140, 70)) {
+              pendingPostResizeFg = Completer<ui.Image?>();
+              return pendingPostResizeFg!.future;
+            }
+            return Future<ui.Image?>.value(secondBgImg.clone());
+          },
+        );
+        final fgController = TerminalShaderController(backend: fgBackend);
+        addTearDown(fgController.dispose);
+        final fgConfig = TerminalShaderConfig(
+          foregroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'fg:only.glsl',
+              stage: TerminalShaderStage.foreground,
+              inlineGlsl: _animatedFgGlsl,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.staticOnly,
+        );
+        await tester.runAsync(() => fgController.syncConfig(fgConfig));
+
+        Widget buildFgOnlyHost(Size logicalSize) => Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox.fromSize(
+              size: logicalSize,
+              child: TerminalShaderHost(
+                key: const ValueKey<String>('fg-only-host'),
+                controller: fgController,
+                config: fgConfig,
+                paneKey: 'pane-fg-only',
+                watchdog: watchdog,
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(buildFgOnlyHost(const Size(100, 50)));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        final fgState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        final fgBeforeDrag = fgBackend.asyncPassPhysicalSizes.length;
+        expect(fgBeforeDrag, greaterThanOrEqualTo(1));
+        expect(fgState.debugForegroundOutputImage, isNotNull);
+
+        // Drag step 1 enters bypass; drag step 2 at +100ms extends debounce.
+        await tester.pumpWidget(buildFgOnlyHost(const Size(120, 60)));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pumpWidget(buildFgOnlyHost(const Size(140, 70)));
+        await tester.pump(const Duration(milliseconds: 100));
+        // Still within 150ms of drag step 2 -> still bypassed!
+        expect(fgState.debugIsResizeBypassActive, isTrue);
+        expect(fgBackend.asyncPassPhysicalSizes.length, equals(fgBeforeDrag));
+
+        // After settling, stale pre-resize foreground image is cleared while
+        // the new async foreground render is still in flight.
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(fgState.debugIsResizeBypassActive, isFalse);
+        expect(fgState.debugForegroundOutputImage, isNull);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        expect(pendingPostResizeFg, isNotNull);
+        expect(fgState.debugForegroundOutputImage, isNull);
+        pendingPostResizeFg!.complete(secondBgImg.clone());
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        expect(fgState.debugForegroundOutputImage, isNotNull);
+        expect(
+          fgBackend.asyncPassPhysicalSizes.last,
+          equals(const Size(140, 70)),
+        );
+      },
+    );
+
+    testWidgets(
+      'swapping controller after deferred debounce expiry exits bypass and unsuspends watchdog',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final atlasImg = await tester.runAsync(_createSolidImage);
+        final outputImg = await tester.runAsync(_createSolidImage);
+        addTearDown(() {
+          atlasImg?.dispose();
+          outputImg?.dispose();
+        });
+
+        final backendA = _RecordingDirectBackend(
+          outputFactory: () => outputImg!.clone(),
+        );
+        final backendB = _RecordingDirectBackend(
+          outputFactory: () => outputImg!.clone(),
+        );
+        final controllerA = TerminalShaderController(backend: backendA);
+        final controllerB = TerminalShaderController(backend: backendB);
+        final watchdog = GpuFrameWatchdog();
+        addTearDown(() {
+          watchdog.dispose();
+          controllerA.dispose();
+          controllerB.dispose();
+        });
+
+        final config = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'bg:swap.glsl',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: _animatedBgGlsl,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.always,
+        );
+        await tester.runAsync(() => controllerA.syncConfig(config));
+        await tester.runAsync(() => controllerB.syncConfig(config));
+        final batch = _createCleanDirectBatch();
+
+        Widget buildHost(TerminalShaderController ctrl, Size logicalSize) =>
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: TerminalShaderHost(
+                  controller: ctrl,
+                  config: config,
+                  paneKey: 'pane-1',
+                  watchdog: watchdog,
+                  atlasImage: atlasImg,
+                  atlasDevicePixelRatio: 1.0,
+                  directLogicalSize: logicalSize,
+                  directTerminalBatchProvider: (_, _) => batch,
+                  child: SizedBox.fromSize(size: logicalSize),
+                ),
+              ),
+            );
+
+        await tester.pumpWidget(buildHost(controllerA, const Size(120, 60)));
+        controllerA.setAmbientTicksPaused(true);
+        await tester.pumpWidget(buildHost(controllerA, const Size(160, 80)));
+
+        // Debounce expires while controllerA is still paused.
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(watchdog.isSuspended, isTrue);
+
+        // Swapping to unpaused controllerB must exit bypass and unsuspend.
+        await tester.pumpWidget(buildHost(controllerB, const Size(160, 80)));
+        final hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(hostState.debugIsResizeBypassActive, isFalse);
+        expect(watchdog.isSuspended, isFalse);
+        expect(backendB.directPhysicalSizes, equals(const [Size(160, 80)]));
       },
     );
   });

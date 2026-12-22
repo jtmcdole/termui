@@ -1169,7 +1169,7 @@ void main() {
     });
 
     test('direct terminal sync render composites background shader cleanly and '
-        'snapshotDirectBackground detaches pure background texture', () async {
+        'takeDirectBackgroundSnapshot detaches pure background texture', () async {
       final tempCache = Directory.systemTemp.createTempSync(
         'termui_gpu_direct_bg_snap_',
       );
@@ -1280,8 +1280,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(directPixels.getUint8(1), closeTo(64, 4));
       expect(directPixels.getUint8(2), closeTo(153, 4));
 
-      // snapshotDirectBackground returns ONLY the pure magenta background shader.
-      final bgSnap = backend.snapshotDirectBackground('direct-bg-snap');
+      // takeDirectBackgroundSnapshot returns ONLY the pure magenta background shader.
+      final bgSnap = backend.takeDirectBackgroundSnapshot('direct-bg-snap');
       expect(bgSnap, isNotNull);
       addTearDown(bgSnap!.dispose);
       expect(bgSnap.width, equals(64));
@@ -1296,7 +1296,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(snapPixels.getUint8(3), equals(255));
 
       // Second snapshot returns null because ownership was detached.
-      expect(backend.snapshotDirectBackground('direct-bg-snap'), isNull);
+      expect(backend.takeDirectBackgroundSnapshot('direct-bg-snap'), isNull);
 
       // Rendering again without background passes leaves no stale bg texture.
       final deadline = Stopwatch()..start();
@@ -1313,7 +1313,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       );
       expect(plainImg, isNotNull);
       addTearDown(plainImg!.dispose);
-      expect(backend.snapshotDirectBackground('direct-bg-snap'), isNull);
+      expect(backend.takeDirectBackgroundSnapshot('direct-bg-snap'), isNull);
     });
 
     Future<

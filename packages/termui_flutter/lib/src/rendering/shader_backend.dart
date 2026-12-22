@@ -444,7 +444,7 @@ abstract interface class DirectBackgroundSnapshotBackend {
   /// Detaches the last rendered background-shader texture for [paneKey] and
   /// returns it as a caller-owned [ui.Image], or `null` if no background
   /// shader output is cached for [paneKey].
-  ui.Image? snapshotDirectBackground(String paneKey);
+  ui.Image? takeDirectBackgroundSnapshot(String paneKey);
 }
 
 /// Captured raw RGBA pixels and dimensions read from a cloned [ui.Image].
