@@ -918,7 +918,6 @@ final class RelayConnectionManager {
 
     late final _ManagedRelayEntry entry;
     final machine = RelayConnectionMachine(
-      initialWebResumeReconciled: false,
       onAuthFailed: (message) => _handleMachineAuthFailed(id, message),
     );
     final uploadCoordinator = FileUploadCoordinator(

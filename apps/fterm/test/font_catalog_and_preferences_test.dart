@@ -1277,7 +1277,7 @@ void main() {
         expect(workspace, isNotNull);
 
         workspace!.openRemoteSessionTab((
-          connectionId: migratedDefaultRelayConnectionId,
+          connectionId: workspace!.relayManager.primaryConnectionId!,
           sessionId: const SessionId('remote-font-test'),
         ));
         await tester.pump();

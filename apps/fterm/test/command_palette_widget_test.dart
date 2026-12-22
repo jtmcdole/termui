@@ -1372,7 +1372,7 @@ void main() {
         final ws = env.workspace;
         const sessionId = SessionId('web-session-1');
         ws.openRemoteSessionTab((
-          connectionId: migratedDefaultRelayConnectionId,
+          connectionId: ws.relayManager.primaryConnectionId!,
           sessionId: sessionId,
         ));
         await tester.pumpAndSettle();

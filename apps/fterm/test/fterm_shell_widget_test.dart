@@ -3130,7 +3130,7 @@ void main() {
         // Open remote tab (Tab 1) -> active tab switches to Tab 1, yet Tab 0
         // keeps its casted badge and Tab 1 displays cyan cloud_outlined.
         workspace!.openRemoteSessionTab((
-          connectionId: migratedDefaultRelayConnectionId,
+          connectionId: workspace!.relayManager.primaryConnectionId!,
           sessionId: const SessionId('remote-box'),
         ));
         await settleCastApp(tester, cycles: 2);

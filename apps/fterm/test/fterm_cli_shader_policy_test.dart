@@ -691,7 +691,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       ws.openRemoteSessionTab((
-        connectionId: migratedDefaultRelayConnectionId,
+        connectionId: ws.relayManager.primaryConnectionId!,
         sessionId: sessionId,
       ));
       final pane = ws.focusedPane!;
@@ -1233,7 +1233,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 20));
 
         ws.openRemoteSessionTab((
-          connectionId: migratedDefaultRelayConnectionId,
+          connectionId: ws.relayManager.primaryConnectionId!,
           sessionId: sessionId,
         ));
         await tester.pump();

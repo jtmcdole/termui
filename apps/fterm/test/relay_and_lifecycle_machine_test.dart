@@ -5,28 +5,19 @@ import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 
 void main() {
   group('RelayConnectionMachine', () {
-    test('starts unconnected with initial webResumeReconciled value', () {
-      final reconciled = RelayConnectionMachine(
-        initialWebResumeReconciled: true,
-      );
-      expect(reconciled.connectionState, ClientConnectionState.unconnected);
-      expect(reconciled.authErrorMessage, isNull);
-      expect(reconciled.webResumeReconciled, isTrue);
-      expect(reconciled.isDisposed, isFalse);
+    test('starts unconnected with clean default state', () {
+      final machine = RelayConnectionMachine();
+      expect(machine.connectionState, ClientConnectionState.unconnected);
+      expect(machine.authErrorMessage, isNull);
+      expect(machine.isDisposed, isFalse);
 
-      final pending = RelayConnectionMachine(initialWebResumeReconciled: false);
-      expect(pending.webResumeReconciled, isFalse);
-
-      reconciled.dispose();
-      pending.dispose();
+      machine.dispose();
     });
 
     test(
       'transitions across recoverable states and clears auth error on auth',
       () {
-        final machine = RelayConnectionMachine(
-          initialWebResumeReconciled: false,
-        );
+        final machine = RelayConnectionMachine();
         addTearDown(machine.dispose);
 
         machine.markConnecting();
@@ -57,9 +48,7 @@ void main() {
     test(
       'unconnected transitions to reconnecting on disconnect and connectFailed',
       () {
-        final onDisconnect = RelayConnectionMachine(
-          initialWebResumeReconciled: true,
-        );
+        final onDisconnect = RelayConnectionMachine();
         addTearDown(onDisconnect.dispose);
         onDisconnect.markDisconnected();
         expect(
@@ -67,9 +56,7 @@ void main() {
           ClientConnectionState.reconnecting,
         );
 
-        final onConnectFailed = RelayConnectionMachine(
-          initialWebResumeReconciled: true,
-        );
+        final onConnectFailed = RelayConnectionMachine();
         addTearDown(onConnectFailed.dispose);
         onConnectFailed.markConnectFailed();
         expect(
@@ -90,7 +77,6 @@ void main() {
           >[];
       late final RelayConnectionMachine machine;
       machine = RelayConnectionMachine(
-        initialWebResumeReconciled: true,
         onAuthFailed: (message) {
           observed.add((
             state: machine.connectionState,
@@ -134,7 +120,7 @@ void main() {
     });
 
     test('recovers from authFailed via connecting, authAccepted, sessionDirectory, and unconnected', () {
-      final machine = RelayConnectionMachine(initialWebResumeReconciled: true);
+      final machine = RelayConnectionMachine();
       addTearDown(machine.dispose);
 
       // Recover via markConnecting -> re-enters recoverable superstate.
@@ -168,26 +154,9 @@ void main() {
       expect(machine.connectionState, ClientConnectionState.reconnecting);
     });
 
-    test(
-      'markWebResumeReconciled and resetWebResumeReconciled toggle flag',
-      () {
-        final machine = RelayConnectionMachine(
-          initialWebResumeReconciled: false,
-        );
-        addTearDown(machine.dispose);
-
-        expect(machine.webResumeReconciled, isFalse);
-        machine.markWebResumeReconciled();
-        expect(machine.webResumeReconciled, isTrue);
-        machine.resetWebResumeReconciled();
-        expect(machine.webResumeReconciled, isFalse);
-      },
-    );
-
     test('post-dispose calls are strict no-ops', () {
       var authFailedCalls = 0;
       final machine = RelayConnectionMachine(
-        initialWebResumeReconciled: false,
         onAuthFailed: (_) => authFailedCalls++,
       );
 
@@ -207,12 +176,9 @@ void main() {
       machine.markAuthFailed('Should be ignored');
       machine.markUnconnected();
       machine.markConnecting();
-      machine.markWebResumeReconciled();
-      machine.resetWebResumeReconciled();
 
       expect(machine.connectionState, ClientConnectionState.connecting);
       expect(machine.authErrorMessage, isNull);
-      expect(machine.webResumeReconciled, isFalse);
       expect(authFailedCalls, 0);
     });
   });
