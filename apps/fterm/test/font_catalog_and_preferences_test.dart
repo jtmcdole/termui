@@ -1276,7 +1276,10 @@ void main() {
         expect(sys.listCalls, equals(0));
         expect(workspace, isNotNull);
 
-        workspace!.openRemoteSessionTab(const SessionId('remote-font-test'));
+        workspace!.openRemoteSessionTab((
+          connectionId: workspace!.relayManager.primaryConnectionId!,
+          sessionId: const SessionId('remote-font-test'),
+        ));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
 

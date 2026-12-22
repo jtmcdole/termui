@@ -25,7 +25,7 @@ import 'package:termui/terminal/event.dart' as ev;
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart'
-    show SessionId, SessionSummary;
+    show SessionSummary;
 import 'package:termui_flutter/termui_flutter.dart';
 
 import '../automation/automation_models.dart';
@@ -177,9 +177,9 @@ final class _NewLocalShellMenuAction extends _NewTabMenuAction {
 }
 
 final class _SpawnRemoteShellMenuAction extends _NewTabMenuAction {
-  final SessionId sessionId;
+  final RemoteSessionRef sessionRef;
 
-  const _SpawnRemoteShellMenuAction(this.sessionId);
+  const _SpawnRemoteShellMenuAction(this.sessionRef);
 }
 
 final class _OpenSessionsPickerMenuAction extends _NewTabMenuAction {
@@ -1426,8 +1426,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                   label: 'Connect Relay',
                   icon: Icons.link,
                   palette: palette,
-                  onPressed: () =>
-                      widget.workspace.setOverlay(FtermOverlay.connect),
+                  onPressed: () => widget.workspace.openSettingsOverlay(
+                    initialSection: .connections,
+                  ),
                 ),
               ],
             ),
@@ -1645,9 +1646,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         LocalShareState.unshared => null,
       };
     }
-    final remoteId = pane.remoteSessionId;
-    if (remoteId != null) {
-      final count = widget.workspace.subscriberCountFor(remoteId);
+    final remoteRef = pane.remoteSessionRef;
+    if (remoteRef != null) {
+      final count = widget.workspace.subscriberCountFor(remoteRef);
       if (count > 1) return '${count}v';
     }
     return null;
@@ -3123,56 +3124,46 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final fg = Color(theme.foreground.argb);
     final chromeBg = _chromeBackground(theme);
     final (icon, color, tooltip) = switch (widget.workspace.connectionState) {
-      ClientConnectionState.authenticated => (
+      .authenticated => (
         Icons.cloud_done_outlined,
         clampShellColorContrast(
           Color(theme.resolveAnsi256(2).argb),
           chromeBg,
           minRatio: 3.0,
         ),
-        'Relay connected — configure (Ctrl+\\ c)',
+        'Relay connected — manage connections (Ctrl+\\ c)',
       ),
-      ClientConnectionState.connecting ||
-      ClientConnectionState.reconnecting => (
+      .connecting || .reconnecting => (
         Icons.cloud_sync_outlined,
         clampShellColorContrast(
           Color(theme.resolveAnsi256(3).argb),
           chromeBg,
           minRatio: 3.0,
         ),
-        switch (widget.workspace.lastConnectErrorSummary) {
-          final summary? => 'Relay connecting — $summary (Ctrl+\\ c)',
-          null => 'Relay connecting — configure (Ctrl+\\ c)',
-        },
+        'Relay connecting — manage connections (Ctrl+\\ c)',
       ),
-      ClientConnectionState.authFailed => (
+      .authFailed => (
         Icons.cloud_off_outlined,
         clampShellColorContrast(
           Color(theme.resolveAnsi256(1).argb),
           chromeBg,
           minRatio: 3.0,
         ),
-        'Relay authentication failed — configure (Ctrl+\\ c)',
+        'Relay authentication failed — manage connections (Ctrl+\\ c)',
       ),
-      ClientConnectionState.unconnected =>
-        widget.workspace.isRelayDisabled
-            ? (
-                Icons.cloud_off_outlined,
-                fg.withValues(alpha: 0.45),
-                'Relay disabled — configure (Ctrl+\\ c)',
-              )
-            : (
-                Icons.cloud_outlined,
-                fg.withValues(alpha: 0.72),
-                'Relay connection settings (Ctrl+\\ c)',
-              ),
+      .unconnected => (
+        Icons.cloud_outlined,
+        fg.withValues(alpha: 0.72),
+        'Manage relay connections (Ctrl+\\ c)',
+      ),
     };
     return _chromeIconButton(
       key: const ValueKey('fterm-connect-button'),
       tooltip: tooltip,
       icon: icon,
       color: color,
-      onTap: () => widget.workspace.setOverlay(FtermOverlay.connect),
+      onTap: () =>
+          widget.workspace.openSettingsOverlay(initialSection: .connections),
     );
   }
 
@@ -3320,8 +3311,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     switch (action) {
       case _NewLocalShellMenuAction():
         unawaited(widget.workspace.openLocalShellTab());
-      case _SpawnRemoteShellMenuAction(:final sessionId):
-        widget.workspace.requestRemoteShellSpawn(sessionId);
+      case _SpawnRemoteShellMenuAction(:final sessionRef):
+        widget.workspace.requestRemoteShellSpawn(sessionRef);
       case _OpenSessionsPickerMenuAction():
         widget.workspace.setOverlay(FtermOverlay.sessionPicker);
     }
@@ -3352,32 +3343,40 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   }
 
   List<PopupMenuEntry<_NewTabMenuAction>> _buildNewTabRemoteMenuItems(
-    SessionSummary? activeRemote,
-    List<SessionSummary> spawnable,
+    RemoteSessionEntry? activeRemote,
+    List<RemoteSessionEntry> spawnable,
   ) {
     if (activeRemote != null) {
-      final label = _remoteSessionLabel(activeRemote);
+      final session = activeRemote.session;
+      final ref = (
+        connectionId: activeRemote.connectionId,
+        sessionId: session.id,
+      );
+      final label = _remoteSessionLabel(session);
       return <PopupMenuEntry<_NewTabMenuAction>>[
         PopupMenuItem<_NewTabMenuAction>(
-          key: ValueKey('new-tab-menu-remote-${activeRemote.id.value}'),
-          value: _SpawnRemoteShellMenuAction(activeRemote.id),
+          key: ValueKey('new-tab-menu-remote-${session.id.value}'),
+          value: _SpawnRemoteShellMenuAction(ref),
           child: Text('New Remote Shell ($label)'),
         ),
       ];
     }
     final labelCounts = <String, int>{};
-    for (final session in spawnable) {
-      final label = _remoteSessionLabel(session);
+    for (final entry in spawnable) {
+      final label = _remoteSessionLabel(entry.session);
       labelCounts[label] = (labelCounts[label] ?? 0) + 1;
     }
     return <PopupMenuEntry<_NewTabMenuAction>>[
-      for (final session in spawnable)
+      for (final entry in spawnable)
         PopupMenuItem<_NewTabMenuAction>(
-          key: ValueKey('new-tab-menu-remote-${session.id.value}'),
-          value: _SpawnRemoteShellMenuAction(session.id),
+          key: ValueKey('new-tab-menu-remote-${entry.session.id.value}'),
+          value: _SpawnRemoteShellMenuAction((
+            connectionId: entry.connectionId,
+            sessionId: entry.session.id,
+          )),
           child: Text(
             'New Remote Shell: '
-            '${_disambiguatedRemoteLabel(session, labelCounts)}',
+            '${_disambiguatedRemoteLabel(entry.session, labelCounts)}',
           ),
         ),
     ];

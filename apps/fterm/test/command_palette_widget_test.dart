@@ -1371,7 +1371,10 @@ void main() {
         );
         final ws = env.workspace;
         const sessionId = SessionId('web-session-1');
-        ws.openRemoteSessionTab(sessionId);
+        ws.openRemoteSessionTab((
+          connectionId: ws.relayManager.primaryConnectionId!,
+          sessionId: sessionId,
+        ));
         await tester.pumpAndSettle();
 
         final pane = ws.focusedPane!;
@@ -1396,7 +1399,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(ws.activeOverlay, FtermOverlay.connect);
+        expect(ws.activeOverlay, FtermOverlay.settings);
+        expect(ws.lastSettingsSection, FtermSettingsSection.connections);
         expect(pane.readSearchHighlights(), isEmpty);
       },
     );

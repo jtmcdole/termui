@@ -2017,12 +2017,13 @@ void _definePersistentIapAndGcloudTests() {
       );
       addTearDown(ws.dispose);
 
+      final savedConn = ws.relayManager.connections.single;
       expect(
-        ws.activeIapServiceAccount,
+        savedConn.profile.iapServiceAccount,
         equals('saved-sa@proj.iam.gserviceaccount.com'),
       );
       expect(
-        ws.activeGcloudPath,
+        savedConn.profile.gcloudPath,
         equals('/Users/codefu/dvelopment/google-cloud-sdk/bin/gcloud'),
       );
 
@@ -2047,79 +2048,95 @@ void _definePersistentIapAndGcloudTests() {
         ),
       );
 
-      // connectRelay rejects ws:// + IAP, invalid SA email, both SA & key, and missing key file without mutating state.
+      // saveConnectionProfile rejects ws:// + IAP, invalid SA email, both SA & key, and missing key file without mutating state.
       await expectLater(
-        () => ws.connectRelay(
-          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
-          clientToken: 't',
-          iapServiceAccount: 'ok@proj.iam.gserviceaccount.com',
-          iapKeyFilePath: '',
+        () => ws.saveConnectionProfile(
+          savedConn.profile.copyWith(
+            serverUrl: 'ws://127.0.0.1:8420/v1/client',
+            clientToken: 't',
+            iapServiceAccount: 'ok@proj.iam.gserviceaccount.com',
+            iapKeyFilePath: '',
+          ),
         ),
         throwsFormatException,
       );
       await expectLater(
-        () => ws.connectRelay(
-          serverUri: Uri.parse('wss://saved-iap.run.app/v1/client'),
-          clientToken: 't',
-          iapServiceAccount: 'bad-email',
-          iapKeyFilePath: '',
+        () => ws.saveConnectionProfile(
+          savedConn.profile.copyWith(
+            serverUrl: 'wss://saved-iap.run.app/v1/client',
+            clientToken: 't',
+            iapServiceAccount: 'bad-email',
+            iapKeyFilePath: '',
+          ),
         ),
         throwsFormatException,
       );
       await expectLater(
-        () => ws.connectRelay(
-          serverUri: Uri.parse('wss://saved-iap.run.app/v1/client'),
-          clientToken: 't',
-          iapServiceAccount: 'ok@proj.iam.gserviceaccount.com',
-          iapKeyFilePath: '/keys/sa.json',
+        () => ws.saveConnectionProfile(
+          savedConn.profile.copyWith(
+            serverUrl: 'wss://saved-iap.run.app/v1/client',
+            clientToken: 't',
+            iapServiceAccount: 'ok@proj.iam.gserviceaccount.com',
+            iapKeyFilePath: '/keys/sa.json',
+          ),
         ),
         throwsFormatException,
       );
       await expectLater(
-        () => ws.connectRelay(
-          serverUri: Uri.parse('wss://saved-iap.run.app/v1/client'),
-          clientToken: 't',
-          iapServiceAccount: '',
-          iapKeyFilePath: '/missing/key.json',
+        () => ws.saveConnectionProfile(
+          savedConn.profile.copyWith(
+            serverUrl: 'wss://saved-iap.run.app/v1/client',
+            clientToken: 't',
+            iapServiceAccount: '',
+            iapKeyFilePath: '/missing/key.json',
+          ),
         ),
         throwsFormatException,
       );
       // Active state remained intact after validation failures.
       expect(
-        ws.activeIapServiceAccount,
+        ws.relayManager.connectionById(savedConn.id)!.profile.iapServiceAccount,
         equals('saved-sa@proj.iam.gserviceaccount.com'),
       );
 
       // Switching to JSON Key File updates active state, transport provider, and persisted credentials.
-      await ws.connectRelay(
-        serverUri: Uri.parse('wss://other.run.app/v1/client'),
-        clientToken: 'viewer-2',
-        casterToken: 'caster-2',
-        iapServiceAccount: '',
-        iapKeyFilePath: '/valid/sa.json',
-        gcloudPath: '',
+      await ws.saveConnectionProfile(
+        savedConn.profile.copyWith(
+          serverUrl: 'wss://other.run.app/v1/client',
+          clientToken: 'viewer-2',
+          casterToken: 'caster-2',
+          iapServiceAccount: '',
+          iapKeyFilePath: '/valid/sa.json',
+          gcloudPath: '',
+        ),
       );
-      expect(ws.activeIapServiceAccount, isEmpty);
-      expect(ws.activeIapKeyFilePath, equals('/valid/sa.json'));
-      expect(ws.activeGcloudPath, isEmpty);
+      final updatedKey = ws.relayManager.connectionById(savedConn.id)!.profile;
+      expect(updatedKey.iapServiceAccount, isEmpty);
+      expect(updatedKey.iapKeyFilePath, equals('/valid/sa.json'));
+      expect(updatedKey.gcloudPath, isEmpty);
       expect(
         await ws.repository.transport.iapTokenProvider!(),
         equals('jwt:/v1/client:/valid/sa.json:auto'),
       );
-      final persistedKey = loadStoredRelayCredentials(storage);
+      final persistedKey = loadStoredRelayConnections(storage)
+          .connections
+          .single;
       expect(persistedKey.iapServiceAccount, isEmpty);
       expect(persistedKey.iapKeyFilePath, equals('/valid/sa.json'));
 
       // Clearing to None removes IAP provider from transport and storage.
-      await ws.connectRelay(
-        serverUri: Uri.parse('wss://other.run.app/v1/client'),
-        clientToken: 'viewer-2',
-        iapServiceAccount: '',
-        iapKeyFilePath: '',
-        gcloudPath: '',
+      await ws.saveConnectionProfile(
+        updatedKey.copyWith(
+          iapServiceAccount: '',
+          iapKeyFilePath: '',
+          gcloudPath: '',
+        ),
       );
       expect(ws.repository.transport.iapTokenProvider, isNull);
-      expect(loadStoredRelayCredentials(storage).iapKeyFilePath, isEmpty);
+      expect(
+        loadStoredRelayConnections(storage).connections.single.iapKeyFilePath,
+        isEmpty,
+      );
 
       // Corrupt/missing saved IAP key file on startup sets statusBanner gracefully instead of throwing.
       final badStorage = _CountingSettingsStorage();
@@ -2154,9 +2171,9 @@ void _definePersistentIapAndGcloudTests() {
     });
 
     testWidgets(
-      'Connect overlay displays auto-detected vs missing gcloud hint, validates IAP, connects with custom gcloudPath, and persists to settings.json',
+      'Settings -> Connections displays auto-detected vs missing gcloud hint, validates IAP, connects with custom gcloudPath, and persists to settings.json',
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(760, 640));
+        await tester.binding.setSurfaceSize(const Size(960, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final tempDir = Directory.systemTemp.createTempSync('fterm_iap_ui_');
@@ -2200,23 +2217,31 @@ void _definePersistentIapAndGcloudTests() {
         );
         await settleCastApp(tester, cycles: 3);
 
-        // Open Connect overlay when gcloud is NOT auto-detected (null).
-        workspace!.setOverlay(FtermOverlay.connect);
+        // Open Settings -> Connections when gcloud is NOT auto-detected (null).
+        workspace!.openSettingsOverlay(initialSection: .connections);
         await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('connections-add-button')));
+        await tester.pump();
+
         expect(
-          find.byKey(const ValueKey('connect-iap-mode-none')),
+          find.byKey(const ValueKey('connections-iap-mode-none')),
           findsOneWidget,
         );
         expect(
-          find.byKey(const ValueKey('connect-iap-mode-sa')),
+          find.byKey(const ValueKey('connections-iap-mode-sa')),
           findsOneWidget,
         );
         expect(
-          find.byKey(const ValueKey('connect-iap-mode-key')),
+          find.byKey(const ValueKey('connections-iap-mode-key')),
           findsOneWidget,
         );
 
-        await tester.tap(find.byKey(const ValueKey('connect-iap-mode-sa')));
+        final saModeFinder = find.byKey(
+          const ValueKey('connections-iap-mode-sa'),
+        );
+        await tester.ensureVisible(saModeFinder);
+        await tester.pump();
+        await tester.tap(saModeFinder);
         await tester.pump();
         expect(
           find.text(
@@ -2230,32 +2255,33 @@ void _definePersistentIapAndGcloudTests() {
         const customGcloud =
             '/Users/codefu/dvelopment/google-cloud-sdk/bin/gcloud';
         await tester.enterText(
-          find.byKey(const ValueKey('connect-url-field')),
+          find.byKey(const ValueKey('connections-url-field')),
           'wss://iap-relay.run.app/v1/client',
         );
         await tester.enterText(
-          find.byKey(const ValueKey('connect-token-field')),
+          find.byKey(const ValueKey('connections-client-token-field')),
           harness.token,
         );
         await tester.enterText(
-          find.byKey(const ValueKey('connect-iap-sa-field')),
+          find.byKey(const ValueKey('connections-iap-sa-field')),
           'viewer@proj.iam.gserviceaccount.com',
         );
         await tester.enterText(
-          find.byKey(const ValueKey('connect-gcloud-path-field')),
+          find.byKey(const ValueKey('connections-gcloud-path-field')),
           customGcloud,
         );
         await tester.pump();
         expect(find.text('Using custom gcloud path'), findsOneWidget);
 
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        final saveConnectBtn = find.byKey(
+          const ValueKey('connections-save-connect-button'),
+        );
+        await tester.ensureVisible(saveConnectBtn);
+        await tester.pump();
+        await tester.tap(saveConnectBtn);
         await settleCastApp(tester, cycles: 5);
         await tester.runAsync(fileStorage.flush);
 
-        expect(
-          find.byKey(const ValueKey('fterm-overlay-connect')),
-          findsNothing,
-        );
         expect(builtCalls, isNotEmpty);
         expect(
           builtCalls.last.sa,
@@ -2263,9 +2289,9 @@ void _definePersistentIapAndGcloudTests() {
         );
         expect(builtCalls.last.gcloud, equals(customGcloud));
 
-        final persisted = loadStoredRelayCredentials(
+        final persisted = loadStoredRelayConnections(
           FileSettingsStorage(settingsFile),
-        );
+        ).connections.single;
         expect(
           persisted.serverUrl,
           equals('wss://iap-relay.run.app/v1/client'),
@@ -2278,12 +2304,16 @@ void _definePersistentIapAndGcloudTests() {
 
         // Verify auto-detected hint appears when gcloudPathProber finds a binary and override is blank.
         probedPath = '/opt/homebrew/bin/gcloud';
-        workspace!.setOverlay(FtermOverlay.connect);
+        workspace!.dismissOverlay();
         await tester.pump();
-        await tester.enterText(
-          find.byKey(const ValueKey('connect-gcloud-path-field')),
-          '',
+        workspace!.openSettingsOverlay(initialSection: .connections);
+        await tester.pump();
+        final gcloudField = find.byKey(
+          const ValueKey('connections-gcloud-path-field'),
         );
+        await tester.ensureVisible(gcloudField);
+        await tester.pump();
+        await tester.enterText(gcloudField, '');
         await tester.pump();
         expect(
           find.text('Auto-detected: /opt/homebrew/bin/gcloud'),
@@ -2407,13 +2437,16 @@ void _definePersistentIapAndGcloudTests() {
       );
       addTearDown(ws.dispose);
 
-      final wssUri = Uri.parse('wss://relay.example.com/v1/client');
-      await ws.connectRelay(
-        serverUri: wssUri,
-        clientToken: 't',
-        iapServiceAccount: '',
-        iapKeyFilePath: '/tmp/key.json',
-        gcloudPath: '',
+      const wssUrl = 'wss://relay.example.com/v1/client';
+      final id = await ws.addConnectionProfile(
+        const RelayConnectionProfile(
+          id: RelayConnectionId(''),
+          name: 'relay',
+          serverUrl: wssUrl,
+          clientToken: 't',
+          iapKeyFilePath: '/tmp/key.json',
+        ),
+        connectNow: true,
       );
       expect(builderInvocations, equals(1));
       expect(
@@ -2421,39 +2454,28 @@ void _definePersistentIapAndGcloudTests() {
         equals('key-jwt-v1'),
       );
 
-      // Second connectRelay with identical keyFilePath must re-invoke builder for key rotation.
-      await ws.connectRelay(
-        serverUri: wssUri,
-        clientToken: 't',
-        iapServiceAccount: '',
-        iapKeyFilePath: '/tmp/key.json',
-        gcloudPath: '',
-      );
+      // Second saveConnectionProfile with identical keyFilePath must re-invoke builder for key rotation.
+      final existing = ws.relayManager.connectionById(id)!.profile;
+      await ws.saveConnectionProfile(existing, reconnect: true);
       expect(builderInvocations, equals(2));
       expect(
         await ws.repository.transport.iapTokenProvider!(),
         equals('key-jwt-v2'),
       );
 
-      // Third connectRelay after key file deletion must fail rather than returning stale cached signer.
+      // Third saveConnectionProfile after key file deletion must fail rather than returning stale cached signer.
       simulateDeleted = true;
       await expectLater(
-        () => ws.connectRelay(
-          serverUri: wssUri,
-          clientToken: 't',
-          iapServiceAccount: '',
-          iapKeyFilePath: '/tmp/key.json',
-          gcloudPath: '',
-        ),
+        () => ws.saveConnectionProfile(existing, reconnect: true),
         throwsFormatException,
       );
       expect(builderInvocations, equals(3));
     });
 
     testWidgets(
-      'L4: Connect overlay resets _submitting state when connectRelay throws non-FormatException',
+      'L4: Settings -> Connections resets _busy state when addConnectionProfile throws non-FormatException',
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(760, 640));
+        await tester.binding.setSurfaceSize(const Size(960, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final harness = AppThreeWayWsHarness();
@@ -2481,37 +2503,43 @@ void _definePersistentIapAndGcloudTests() {
         );
         await settleCastApp(tester, cycles: 3);
 
-        workspace!.setOverlay(FtermOverlay.connect);
+        workspace!.openSettingsOverlay(initialSection: .connections);
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('connections-add-button')));
         await tester.pump();
 
-        await tester.tap(find.byKey(const ValueKey('connect-iap-mode-sa')));
+        final saMode = find.byKey(const ValueKey('connections-iap-mode-sa'));
+        await tester.ensureVisible(saMode);
+        await tester.pump();
+        await tester.tap(saMode);
         await tester.pump();
         await tester.enterText(
-          find.byKey(const ValueKey('connect-url-field')),
+          find.byKey(const ValueKey('connections-url-field')),
           'wss://iap-relay.run.app/v1/client',
         );
         await tester.enterText(
-          find.byKey(const ValueKey('connect-token-field')),
+          find.byKey(const ValueKey('connections-client-token-field')),
           'tok',
         );
         await tester.enterText(
-          find.byKey(const ValueKey('connect-iap-sa-field')),
+          find.byKey(const ValueKey('connections-iap-sa-field')),
           'viewer@proj.iam.gserviceaccount.com',
         );
         await tester.pump();
 
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        final submitFinder = find.byKey(
+          const ValueKey('connections-save-connect-button'),
+        );
+        await tester.ensureVisible(submitFinder);
+        await tester.pump();
+        await tester.tap(submitFinder);
         await tester.pump();
         expect(tester.takeException(), isNull);
 
         final submitButton = tester.widget<BlenderButton>(
-          find.ancestor(
-            of: find.byKey(const ValueKey('connect-submit-button')),
-            matching: find.byType(BlenderButton),
-          ),
+          find.ancestor(of: submitFinder, matching: find.byType(BlenderButton)),
         );
         expect(submitButton.onPressed, isNotNull);
-        expect(find.text('Connect'), findsOneWidget);
         expect(
           find.textContaining('simulated unexpected IAP builder crash'),
           findsOneWidget,
@@ -2523,9 +2551,9 @@ void _definePersistentIapAndGcloudTests() {
     );
 
     testWidgets(
-      'surfaces async relay connect errors (such as gcloud IAP failures) in Connect overlay and clears them on auth',
+      'surfaces async relay connect errors (such as gcloud IAP failures) in Settings -> Connections and clears them on auth',
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(760, 640));
+        await tester.binding.setSurfaceSize(const Size(960, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final harness = AppThreeWayWsHarness();
@@ -2563,14 +2591,14 @@ void _definePersistentIapAndGcloudTests() {
         );
         await settleCastApp(tester, cycles: 4);
 
-        workspace!.setOverlay(FtermOverlay.connect);
+        workspace!.openSettingsOverlay(initialSection: .connections);
         await tester.pump();
         expect(
           find.textContaining('Access was blocked by Context Aware Access.'),
           findsOneWidget,
         );
 
-        // Session Picker and cloud button tooltip also reflect the connect error.
+        // Session Picker also reflects the connect error.
         workspace!.setOverlay(FtermOverlay.sessionPicker);
         await tester.pump();
         expect(
@@ -2579,14 +2607,11 @@ void _definePersistentIapAndGcloudTests() {
         );
 
         shouldFailDial = false;
-        await workspace!.connectRelay(
-          serverUri: Uri.parse('wss://iap-relay.run.app/v1/client'),
-          clientToken: 'tok',
-          persistCredentials: false,
-        );
+        final connId = workspace!.relayManager.connections.single.id;
+        await workspace!.connectConnection(connId);
         await settleCastApp(tester, cycles: 4);
 
-        workspace!.setOverlay(FtermOverlay.connect);
+        workspace!.openSettingsOverlay(initialSection: .connections);
         await tester.pump();
         expect(
           find.textContaining('Access was blocked by Context Aware Access.'),
@@ -2671,13 +2696,16 @@ void _definePersistentIapAndGcloudTests() {
 
       expect(seenEnvs, hasLength(1));
       expect(seenEnvs.single, equals(creds.gcloudEnvironment));
-      expect(ws.activeGcloudEnvironment, equals(creds.gcloudEnvironment));
+      expect(
+        ws.relayManager.connections.single.profile.gcloudEnvironment,
+        equals(creds.gcloudEnvironment),
+      );
     });
 
     testWidgets(
-      'Connect overlay multi-line gcloud Environment box validates, persists, forwards, and restores KEY=VALUE lines',
+      'Settings -> Connections multi-line gcloud Environment box validates, persists, forwards, and restores KEY=VALUE lines',
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(760, 720));
+        await tester.binding.setSurfaceSize(const Size(960, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final tempDir = Directory.systemTemp.createTempSync(
@@ -2716,53 +2744,59 @@ void _definePersistentIapAndGcloudTests() {
         );
         await settleCastApp(tester, cycles: 3);
 
-        workspace!.setOverlay(FtermOverlay.connect);
+        workspace!.openSettingsOverlay(initialSection: .connections);
         await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('connect-iap-mode-sa')));
+        await tester.tap(find.byKey(const ValueKey('connections-add-button')));
+        await tester.pump();
+        final saMode = find.byKey(const ValueKey('connections-iap-mode-sa'));
+        await tester.ensureVisible(saMode);
+        await tester.pump();
+        await tester.tap(saMode);
         await tester.pump();
         await tester.enterText(
-          find.byKey(const ValueKey('connect-url-field')),
+          find.byKey(const ValueKey('connections-url-field')),
           'wss://iap-relay.run.app/v1/client',
         );
         await tester.enterText(
-          find.byKey(const ValueKey('connect-token-field')),
+          find.byKey(const ValueKey('connections-client-token-field')),
           'viewer-tok',
         );
         await tester.enterText(
-          find.byKey(const ValueKey('connect-iap-sa-field')),
+          find.byKey(const ValueKey('connections-iap-sa-field')),
           'viewer@proj.iam.gserviceaccount.com',
         );
 
         // Invalid env line surfaces inline validation error and keeps overlay open.
-        await tester.enterText(
-          find.byKey(const ValueKey('connect-gcloud-env-field')),
-          'MISSING_EQUALS_LINE',
+        final envFieldFinder = find.byKey(
+          const ValueKey('connections-gcloud-env-field'),
         );
+        await tester.ensureVisible(envFieldFinder);
         await tester.pump();
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('connect-submit-button')),
+        await tester.enterText(envFieldFinder, 'MISSING_EQUALS_LINE');
+        await tester.pump();
+        final submitFinder = find.byKey(
+          const ValueKey('connections-save-connect-button'),
         );
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await tester.ensureVisible(submitFinder);
+        await tester.pump();
+        await tester.tap(submitFinder);
         await tester.pump();
         expect(find.textContaining('expected KEY=VALUE'), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('fterm-overlay-connect')),
-          findsOneWidget,
-        );
         expect(builtEnvs, isEmpty);
 
         // Valid multi-line KEY=VALUE entries with comments and `export ` submit and persist.
+        await tester.ensureVisible(envFieldFinder);
+        await tester.pump();
         await tester.enterText(
-          find.byKey(const ValueKey('connect-gcloud-env-field')),
+          envFieldFinder,
           '# Context Aware Access\n'
           'export CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE=true\n'
           'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH="/etc/certificate_config.json"\n',
         );
         await tester.pump();
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('connect-submit-button')),
-        );
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await tester.ensureVisible(submitFinder);
+        await tester.pump();
+        await tester.tap(submitFinder);
         await settleCastApp(tester, cycles: 4);
         await tester.runAsync(fileStorage.flush);
 
@@ -2774,17 +2808,21 @@ void _definePersistentIapAndGcloudTests() {
         expect(builtEnvs, isNotEmpty);
         expect(builtEnvs.last, equals(expectedEnv));
         expect(
-          loadStoredRelayCredentials(FileSettingsStorage(settingsFile))
+          loadStoredRelayConnections(FileSettingsStorage(settingsFile))
+              .connections
+              .single
               .gcloudEnvironment,
           equals(expectedEnv),
         );
 
-        // Re-opening Connect overlay restores the persisted env lines.
-        workspace!.setOverlay(FtermOverlay.connect);
+        // Re-opening Settings -> Connections restores the persisted env lines.
+        workspace!.dismissOverlay();
         await tester.pump();
-        final envField = tester.widget<TextField>(
-          find.byKey(const ValueKey('connect-gcloud-env-field')),
-        );
+        workspace!.openSettingsOverlay(initialSection: .connections);
+        await tester.pump();
+        await tester.ensureVisible(envFieldFinder);
+        await tester.pump();
+        final envField = tester.widget<TextField>(envFieldFinder);
         expect(
           envField.controller!.text,
           contains('CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE=true'),
@@ -2797,27 +2835,24 @@ void _definePersistentIapAndGcloudTests() {
         );
 
         // Leaving invalid text in the hidden Service Account env field does not
-        // block connecting after switching to None, and preserves saved env.
-        await tester.enterText(
-          find.byKey(const ValueKey('connect-gcloud-env-field')),
-          'INVALID_HIDDEN_LINE',
+        // block saving after switching to None, and preserves saved env.
+        await tester.enterText(envFieldFinder, 'INVALID_HIDDEN_LINE');
+        final noneMode = find.byKey(
+          const ValueKey('connections-iap-mode-none'),
         );
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('connect-iap-mode-none')),
-        );
-        await tester.tap(find.byKey(const ValueKey('connect-iap-mode-none')));
+        await tester.ensureVisible(noneMode);
         await tester.pump();
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('connect-submit-button')),
-        );
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await tester.tap(noneMode);
+        await tester.pump();
+        await tester.ensureVisible(submitFinder);
+        await tester.pump();
+        await tester.tap(submitFinder);
         await settleCastApp(tester, cycles: 3);
         await tester.runAsync(fileStorage.flush);
         expect(
-          find.byKey(const ValueKey('fterm-overlay-connect')),
-          findsNothing,
+          workspace!.relayManager.connections.single.profile.gcloudEnvironment,
+          equals(expectedEnv),
         );
-        expect(workspace!.activeGcloudEnvironment, equals(expectedEnv));
 
         await tester.pumpWidget(const SizedBox.shrink());
         await settleCastApp(tester, cycles: 2);
@@ -2896,21 +2931,30 @@ void _definePersistentIapAndGcloudTests() {
       expect(ws.lastConnectErrorSummary, isNull);
 
       // Switching from wss:// (with active SA) to ws:// while passing gcloudEnvironment succeeds.
-      await ws.connectRelay(
-        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
-        clientToken: 'tok',
-        gcloudEnvironment: const {},
-        persistCredentials: false,
+      final connId = ws.relayManager.connections.single.id;
+      await ws.saveConnectionProfile(
+        RelayConnectionProfile(
+          id: connId,
+          name: 'local',
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          clientToken: 'tok',
+          gcloudEnvironment: const <String, String>{},
+        ),
+        reconnect: true,
       );
       expect(ws.activeRelayUri.scheme, equals('ws'));
 
       // Invalid programmatic gcloudEnvironment map throws ArgumentError.
       await expectLater(
-        () => ws.connectRelay(
-          serverUri: Uri.parse('wss://iap-relay.run.app/v1/client'),
-          clientToken: 'tok',
-          gcloudEnvironment: const {'BAD-KEY': 'x'},
-          persistCredentials: false,
+        () => ws.saveConnectionProfile(
+          RelayConnectionProfile(
+            id: connId,
+            name: 'bad-env',
+            serverUrl: 'wss://iap-relay.run.app/v1/client',
+            clientToken: 'tok',
+            gcloudEnvironment: const <String, String>{'BAD-KEY': 'x'},
+          ),
+          reconnect: true,
         ),
         throwsArgumentError,
       );
@@ -3052,9 +3096,9 @@ void _definePersistentIapAndGcloudTests() {
       expect(legacy.disabled, isFalse);
     });
 
-    test('disableRelay persists disabled: true while preserving credentials so next desktop launch does not auto-connect, and enableRelay reconnects', () async {
+    test('per-connection autoConnect: false persists across desktop restarts while connectConnection connects on demand', () async {
       final tmp = Directory.systemTemp.createTempSync(
-        'fterm_disable_restart_test_',
+        'fterm_autoconnect_restart_test_',
       );
       addTearDown(() => tmp.deleteSync(recursive: true));
 
@@ -3074,7 +3118,7 @@ void _definePersistentIapAndGcloudTests() {
       );
       await initialStorage.flush();
 
-      // First launch: saved desktop credentials trigger auto-connect to dead relay.
+      // First launch: migrated v1 profile auto-connects to dead relay.
       final firstAttempts = <Uri>[];
       final firstStorage = FileSettingsStorage(settingsFile);
       final firstRepo = CastClientRepository(
@@ -3110,38 +3154,30 @@ void _definePersistentIapAndGcloudTests() {
         firstWs.connectionState,
         equals(ClientConnectionState.reconnecting),
       );
-      expect(firstWs.relayState, equals(FtermRelayState.active));
-      expect(firstWs.canDisableRelay, isTrue);
-      expect(firstWs.hasSavedRelayConfiguration, isTrue);
-      expect(
-        firstWs.savedRelayServerUrl,
-        equals('ws://127.0.0.1:8420/v1/client'),
-      );
+      expect(firstWs.relayManager.hasActiveConnections, isTrue);
 
-      // Disable relay: stops retries, preserves saved URL/tokens, writes disabled: true.
-      await firstWs.disableRelay();
+      // Save profile with autoConnect: false and disconnect all relays.
+      final conn = firstWs.relayManager.connections.single;
+      await firstWs.saveConnectionProfile(
+        conn.profile.copyWith(autoConnect: false),
+        reconnect: false,
+      );
+      await firstWs.disconnectAllRelays();
+      await firstStorage.flush();
+
       expect(
         firstWs.connectionState,
         equals(ClientConnectionState.unconnected),
       );
-      expect(firstWs.relayState, equals(FtermRelayState.disabled));
-      expect(firstWs.canDisableRelay, isFalse);
-      expect(firstWs.canEnableRelay, isTrue);
-      expect(firstWs.hasSavedRelayConfiguration, isTrue);
-      expect(
-        firstWs.activeRelayUri,
-        equals(Uri.parse('ws://127.0.0.1:8420/v1/client')),
-      );
-      expect(firstWs.activeClientToken, equals('saved-client-token'));
-      expect(firstWs.activeCasterToken, equals('saved-caster-token'));
+      expect(firstWs.relayManager.hasActiveConnections, isFalse);
       expect(firstWs.lastConnectError, isNull);
       expect(firstWs.statusBanner, isNull);
 
-      // settings.json retains saved credentials with disabled: true and siblings.
-      final onDisk = loadStoredRelayCredentials(
+      // settings.json retains saved profile with autoConnect: false and siblings.
+      final onDisk = loadStoredRelayConnections(
         FileSettingsStorage(settingsFile),
-      );
-      expect(onDisk.disabled, isTrue);
+      ).connections.single;
+      expect(onDisk.autoConnect, isFalse);
       expect(onDisk.serverUrl, equals('ws://127.0.0.1:8420/v1/client'));
       expect(onDisk.clientToken, equals('saved-client-token'));
       expect(onDisk.casterToken, equals('saved-caster-token'));
@@ -3179,28 +3215,32 @@ void _definePersistentIapAndGcloudTests() {
         secondWs.connectionState,
         equals(ClientConnectionState.unconnected),
       );
-      expect(secondWs.relayState, equals(FtermRelayState.disabled));
-      expect(secondWs.canEnableRelay, isTrue);
       expect(secondWs.preferences.autoHideSingleTab, isTrue);
       expect(secondWs.tabs, hasLength(1));
 
-      // Re-enabling clears disabled: true on disk and dials the preserved relay.
-      await secondWs.enableRelay();
-      await secondStorage.flush();
+      // Connecting on demand dials the preserved relay, and saving autoConnect: true persists it.
+      final secondConn = secondWs.relayManager.connections.single;
+      await secondWs.connectConnection(secondConn.id);
       expect(
         secondAttempts,
         equals([Uri.parse('ws://127.0.0.1:8420/v1/client')]),
       );
-      expect(secondWs.relayState, equals(FtermRelayState.active));
+      await secondWs.saveConnectionProfile(
+        secondConn.profile.copyWith(autoConnect: true),
+        reconnect: false,
+      );
+      await secondStorage.flush();
       expect(
-        loadStoredRelayCredentials(FileSettingsStorage(settingsFile)).disabled,
-        isFalse,
+        loadStoredRelayConnections(FileSettingsStorage(settingsFile))
+            .connections
+            .single
+            .autoConnect,
+        isTrue,
       );
     });
 
-    test('disableRelay surfaces a statusBanner warning when BatchSettingsStorage records a flush error', () async {
-      final storage = _CountingSettingsStorage()
-        ..lastError = const FileSystemException('Permission denied');
+    test('disconnectAllRelays preserves Settings -> Connections overlay while disconnecting', () async {
+      final storage = _CountingSettingsStorage();
       saveStoredRelayCredentials(
         storage,
         const RelayCredentials(
@@ -3232,13 +3272,16 @@ void _definePersistentIapAndGcloudTests() {
 
       await ws.start();
       await Future<void>.delayed(Duration.zero);
-      ws.setOverlay(.connect);
+      ws.openSettingsOverlay(initialSection: .connections);
 
-      await ws.disableRelay();
+      await ws.disconnectAllRelays();
 
-      expect(ws.statusBanner, contains('Permission denied'));
-      // Connect overlay remains open so the user sees the persistence failure.
-      expect(ws.activeOverlay, equals(FtermOverlay.connect));
+      expect(ws.connectionState, equals(ClientConnectionState.unconnected));
+      expect(ws.activeOverlay, equals(FtermOverlay.settings));
+      expect(
+        ws.activeSettingsSection,
+        equals(FtermSettingsSection.connections),
+      );
     });
   });
 }

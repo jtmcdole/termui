@@ -124,7 +124,6 @@ void main() {
         'settings-meta-mode-auto',
         'settings-f12-toggle',
         'settings-open-about',
-        'settings-open-connect',
         'settings-prefs-menu',
       ]) {
         expect(_k(id), findsOneWidget);

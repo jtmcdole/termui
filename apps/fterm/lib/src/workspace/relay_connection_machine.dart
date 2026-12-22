@@ -23,8 +23,8 @@ enum _RelayConnectionEvent {
   unconnected,
 }
 
-/// Hierarchical state machine tracking relay connection state, fatal auth
-/// errors, and web resume reconciliation for an `fterm` workspace.
+/// Hierarchical state machine tracking relay connection state and fatal auth
+/// errors for a single `fterm` relay connection.
 ///
 /// Non-fatal states ([ClientConnectionState.unconnected],
 /// [ClientConnectionState.connecting], [ClientConnectionState.authenticated],
@@ -41,20 +41,15 @@ final class RelayConnectionMachine {
 
   ClientConnectionState _connectionState = ClientConnectionState.unconnected;
   String? _authErrorMessage;
-  bool _webResumeReconciled;
   bool _disposed = false;
 
   /// Creates and starts a [RelayConnectionMachine] in
   /// [ClientConnectionState.unconnected].
   ///
-  /// [initialWebResumeReconciled] seeds [webResumeReconciled]. When provided,
-  /// `onAuthFailed` is invoked synchronously after [connectionState] and
-  /// [authErrorMessage] have already been updated to reflect the fatal auth
-  /// failure.
-  RelayConnectionMachine({
-    required bool initialWebResumeReconciled,
-    this._onAuthFailed,
-  }) : _webResumeReconciled = initialWebResumeReconciled {
+  /// When provided, `onAuthFailed` is invoked synchronously after
+  /// [connectionState] and [authErrorMessage] have already been updated to
+  /// reflect the fatal auth failure.
+  RelayConnectionMachine({this._onAuthFailed}) {
     final blueprint =
         MachineBlueprint<_RelayConnectionState, _RelayConnectionEvent>(
           name: 'fterm-relay-connection',
@@ -109,9 +104,6 @@ final class RelayConnectionMachine {
   /// Latest fatal authentication error message, cleared upon authentication.
   String? get authErrorMessage => _authErrorMessage;
 
-  /// Whether web workspace resume reconciliation has already completed.
-  bool get webResumeReconciled => _webResumeReconciled;
-
   /// Whether [dispose] has been called on this machine.
   bool get isDisposed => _disposed;
 
@@ -144,19 +136,6 @@ final class RelayConnectionMachine {
   /// Transitions to [ClientConnectionState.unconnected] and clears
   /// [authErrorMessage].
   void markUnconnected() => _dispatch(.unconnected);
-
-  /// Marks web workspace resume reconciliation as completed.
-  void markWebResumeReconciled() {
-    if (_disposed) return;
-    _webResumeReconciled = true;
-  }
-
-  /// Resets web workspace resume reconciliation so a subsequent directory frame
-  /// can reconcile pending tabs.
-  void resetWebResumeReconciled() {
-    if (_disposed) return;
-    _webResumeReconciled = false;
-  }
 
   /// Halts the underlying state machine; all subsequent mutating calls become
   /// strict no-ops.

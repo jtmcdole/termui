@@ -304,6 +304,7 @@ void main() {
           FtermSettingsSection.typography,
           FtermSettingsSection.shaders,
           FtermSettingsSection.keyboard,
+          FtermSettingsSection.connections,
           FtermSettingsSection.system,
         ]) {
           expect(_k('settings-tab-${visible.name}'), findsOneWidget);

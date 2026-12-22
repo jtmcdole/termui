@@ -18,7 +18,7 @@ WorkspaceOverlayMachine _createOverlayMachine() => WorkspaceOverlayMachine(
   onCaptureCommandPaletteSnapshot: _noop,
   onCommitCommandPalettePreview: _noop,
   onRollbackCommandPalettePreview: _noop,
-  onCancelUploadCoordinator: _noop,
+  onCancelUploadCoordinator: (_) {},
 );
 
 void main() {

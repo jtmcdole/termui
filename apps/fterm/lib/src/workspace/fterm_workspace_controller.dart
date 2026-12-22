@@ -7,7 +7,7 @@ import 'dart:ui' as ui show AppExitResponse, AppExitType;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart'
-    show ChangeNotifier, VoidCallback, listEquals, mapEquals;
+    show ChangeNotifier, VoidCallback, listEquals;
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, PlatformException, ServicesBinding;
 import 'package:flutter/widgets.dart' show StringCharacters;
@@ -68,7 +68,8 @@ import '../update/update_view_model.dart';
 import 'cli_shader_state.dart';
 import 'fterm_pane_controller.dart';
 import 'local_host_driver.dart';
-import 'relay_connection_machine.dart';
+import 'relay_connection_manager.dart';
+import 'relay_connection_models.dart';
 import 'shader_guard_machine.dart';
 import 'split_tree_model.dart';
 import 'tab_color_palette.dart';
@@ -77,6 +78,7 @@ import 'workspace_lifecycle_machine.dart';
 import 'workspace_overlay_machine.dart';
 import 'workspace_overlay_types.dart';
 
+export 'relay_connection_models.dart';
 export 'workspace_overlay_types.dart';
 
 typedef _WhatsNewPreviewSnapshot = ({
@@ -94,12 +96,14 @@ typedef _CommandPalettePreviewSnapshot = ({
 });
 
 final class _PendingRemoteSpawn {
+  final RelayConnectionId connectionId;
   final Set<SessionId> baselineSessionIds;
   final SplitAxis? splitAxis;
   final String? targetPaneId;
   final Timer timeoutTimer;
 
   const _PendingRemoteSpawn({
+    required this.connectionId,
     required this.baselineSessionIds,
     required this.timeoutTimer,
     this.splitAxis,
@@ -218,7 +222,7 @@ final class FtermTabState {
   /// Highest relay subscriber count across panes in this tab.
   int viewerCount(
     Map<String, FtermPaneController> panes, {
-    int Function(SessionId id)? remoteSubscriberCount,
+    int Function(RemoteSessionRef ref)? remoteSubscriberCount,
   }) {
     var count = 0;
     for (final id in splitTree.paneIds) {
@@ -226,8 +230,8 @@ final class FtermTabState {
       if (pane == null) continue;
       if (pane.isLocal) {
         count = math.max(count, pane.shareSnapshot.subscriberCount);
-      } else if (pane.remoteSessionId case final sessionId?) {
-        count = math.max(count, remoteSubscriberCount?.call(sessionId) ?? 0);
+      } else if (pane.remoteSessionRef case final ref?) {
+        count = math.max(count, remoteSubscriberCount?.call(ref) ?? 0);
       }
     }
     return count;
@@ -268,23 +272,6 @@ final class FtermTabState {
   }
 }
 
-/// High-level relay lifecycle state surfaced across overlays, chrome badges,
-/// and the Command Palette.
-enum FtermRelayState {
-  /// No relay connection or local pane share is active and no saved relay
-  /// configuration is disabled.
-  unconfigured,
-
-  /// A relay transport connection (`connecting`, `authenticated`,
-  /// `reconnecting`, or `authFailed`) or an outbound local pane share is
-  /// active.
-  active,
-
-  /// Relay connections are explicitly disabled; saved relay settings are
-  /// preserved without auto-connecting on launch.
-  disabled,
-}
-
 /// Top-level workspace coordinator unifying local desktop shells, remote relay
 /// sessions, binary split trees, audio chimes, settings, and modal overlays.
 final class FtermWorkspaceController extends ChangeNotifier {
@@ -293,8 +280,9 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Launch configuration resolved from CLI, env, and URL fragments.
   final CastLaunchConfig launchConfig;
 
-  /// Backing relay client repository.
-  final CastClientRepository repository;
+  /// Pure-Dart multi-relay connection manager owning transports, credentials,
+  /// per-connection upload coordinators, and IAP token caches.
+  late final RelayConnectionManager relayManager;
 
   /// Native desktop shell host driver (or Web stub where unsupported).
   final LocalHostDriver localHostDriver;
@@ -312,8 +300,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final String? Function() _gcloudPathProber;
   final Future<String?> Function() _clipboardReader;
   final Future<void> Function(String text) _clipboardWriter;
-  final Map<String, IapTokenProvider?> _iapProviderCache =
-      <String, IapTokenProvider?>{};
+  final CastClientRepository? _injectedRepository;
+  bool _consumedInjectedRepository = false;
 
   /// Fallback terminal font size (in logical pixels) when preferences omit it.
   final double defaultFontSize;
@@ -332,9 +320,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final Map<String, VoidCallback> _editorListeners = <String, VoidCallback>{};
   final Set<String> _pendingEditorShaderNames = <String>{};
   int _untitledShaderCounter = 0;
-  final List<SessionSummary> _remoteDirectorySessions = [];
-  final Set<SessionId> _ownedSharedSessionIds = {};
-  final Set<SessionId> _dismissedRemoteSessions = {};
+  final Set<RemoteSessionRef> _dismissedRemoteSessions = <RemoteSessionRef>{};
   final Set<String> _togglingSharePaneIds = {};
   final Set<String> _quitOnExitPaneIds = {};
   int _updateSwapGeneration = 0;
@@ -342,15 +328,14 @@ final class FtermWorkspaceController extends ChangeNotifier {
   Future<void>? _activeQuitOnExit;
   final List<_PendingRemoteSpawn> _pendingRemoteSpawns = [];
   WebWorkspaceResumeSnapshot _pendingWebResumeSnapshot;
-  bool _persistWebCredentialsOnAuth = true;
+  bool _webResumeReconciled;
+  List<RelayConnectionId>? _pendingShareTargetCandidates;
+  String? _pendingShareTargetPaneId;
   final _ChromeChangeNotifier _chromeNotifier = _ChromeChangeNotifier();
 
   late final WorkspaceLifecycleMachine _lifecycle;
   late final WorkspaceOverlayMachine _overlayMachine;
   late final ShaderGuardMachine _shaderGuard;
-  late final RelayConnectionMachine _relayConnection;
-
-  late final FileUploadCoordinator _uploadCoordinator;
 
   /// Desktop auto-update ViewModel (fine-grained progress + coarse chrome cues).
   late final UpdateViewModel updateViewModel;
@@ -425,7 +410,6 @@ final class FtermWorkspaceController extends ChangeNotifier {
   CastWorkspaceSettings _workspaceSettings;
   FtermPreferences _preferences;
   int? _sessionScrollbackOverride;
-  RelayCredentials _relayCredentials;
   tui.TerminalBrightness _platformBrightness;
   TerminalColorResolver _colorResolver;
 
@@ -443,29 +427,18 @@ final class FtermWorkspaceController extends ChangeNotifier {
   static const Duration _folderNoticeDuration = Duration(seconds: 4);
 
   String? _statusBanner;
+  int _globalDisconnectEpoch = 0;
   String? _folderStatusNotice;
   bool _folderStatusNoticeIsError = false;
   Timer? _folderNoticeTimer;
   final Set<String> _inFlightFolderOpens = <String>{};
   String? _lastConnectError;
-  Uri _activeRelayUri;
-  String _activeClientToken;
-  String _activeCasterToken;
-  String _activeIapServiceAccount;
-  String _activeIapKeyFilePath;
-  String _activeGcloudPath;
-  String _activeTlsCaPath;
-  Map<String, String> _activeGcloudEnvironment = const <String, String>{};
-  bool _hasRuntimeIapOverride = false;
-  bool _shouldAutoConnectRelay = false;
-  bool _relayDisabled = false;
-  int _relayDisconnectEpoch = 0;
-  int _activeDisableRelayCalls = 0;
 
   /// Creates the workspace coordinator for `fterm`.
   factory FtermWorkspaceController({
     required CastLaunchConfig launchConfig,
-    required CastClientRepository repository,
+    CastClientRepository? repository,
+    RelayRepositoryFactory? relayRepositoryFactory,
     required LocalHostDriver localHostDriver,
     required FtermAudioController audioController,
     required SettingsStorage storage,
@@ -501,7 +474,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
     Set<String> enabledFeatures = const <String>{},
   }) => FtermWorkspaceController._(
     launchConfig: launchConfig,
-    repository: repository,
+    injectedRepository: repository,
+    relayRepositoryFactory: relayRepositoryFactory,
     localHostDriver: localHostDriver,
     audioController: audioController,
     storage: storage,
@@ -512,7 +486,6 @@ final class FtermWorkspaceController extends ChangeNotifier {
       defaultDockPosition: defaultDockPosition,
     ),
     initialPreferences: loadStoredPreferences(storage),
-    initialCredentials: loadStoredRelayCredentials(storage),
     initialWebResumeSnapshot: localHostDriver.isSupported
         ? WebWorkspaceResumeSnapshot.empty
         : loadWebWorkspaceResumeSnapshot(storage),
@@ -549,7 +522,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   FtermWorkspaceController._({
     required this.launchConfig,
-    required this.repository,
+    required CastClientRepository? injectedRepository,
+    required RelayRepositoryFactory? relayRepositoryFactory,
     required this.localHostDriver,
     required this.audioController,
     required SettingsStorage storage,
@@ -557,7 +531,6 @@ final class FtermWorkspaceController extends ChangeNotifier {
     required Set<String> enabledFeatures,
     required CastWorkspaceSettings initialSettings,
     required FtermPreferences initialPreferences,
-    required RelayCredentials initialCredentials,
     required WebWorkspaceResumeSnapshot initialWebResumeSnapshot,
     required tui.TerminalBrightness initialBrightness,
     required this._resizeDebounce,
@@ -592,10 +565,13 @@ final class FtermWorkspaceController extends ChangeNotifier {
        _settingsSaver = ThrottledSettingsSaver(storage),
        _clock = clock ?? const Clock(),
        _pendingWebResumeSnapshot = initialWebResumeSnapshot,
+       _webResumeReconciled =
+           localHostDriver.isSupported || initialWebResumeSnapshot.isEmpty,
        _iapProviderBuilder = iapProviderBuilder ?? buildDesktopIapTokenProvider,
        _gcloudPathProber = gcloudPathProber ?? probeDesktopGcloudExecutable,
        _clipboardReader = clipboardReader ?? _defaultReadHostClipboard,
        _clipboardWriter = clipboardWriter ?? _defaultWriteHostClipboard,
+       _injectedRepository = injectedRepository,
        _ownsTraceRecorder = traceRecorder == null,
        _onRequestExit = onRequestExit ?? _defaultRequestExit,
        _onRelaunchApp = onRelaunchApp ?? _defaultRelaunchApp,
@@ -627,14 +603,6 @@ final class FtermWorkspaceController extends ChangeNotifier {
            automationWindowBridge ?? const UnsupportedAutomationWindowBridge(),
        _lastRestoredWindowGeometry = initialPreferences.lastWindowGeometry
            ?.copyWith(maximized: false),
-       _relayCredentials = initialCredentials,
-       _activeRelayUri = launchConfig.serverUri,
-       _activeClientToken = launchConfig.token,
-       _activeCasterToken = launchConfig.casterToken,
-       _activeIapServiceAccount = launchConfig.iapServiceAccount.trim(),
-       _activeIapKeyFilePath = launchConfig.iapKeyFilePath.trim(),
-       _activeGcloudPath = launchConfig.gcloudPath.trim(),
-       _activeTlsCaPath = launchConfig.tlsCaPath.trim(),
        _colorResolver = _buildColorResolver(
          initialSettings.themeSettings,
          initialBrightness,
@@ -653,7 +621,13 @@ final class FtermWorkspaceController extends ChangeNotifier {
       onCaptureCommandPaletteSnapshot: captureCommandPalettePreviewSnapshot,
       onCommitCommandPalettePreview: _onCommitCommandPalettePreview,
       onRollbackCommandPalettePreview: _rollbackCommandPalettePreview,
-      onCancelUploadCoordinator: () => _uploadCoordinator.cancel(),
+      onCancelUploadCoordinator: (connectionId) {
+        if (connectionId != null) {
+          relayManager.cancelUpload(connectionId);
+        } else {
+          relayManager.cancelAllUploads();
+        }
+      },
     );
     _shaderGuard = ShaderGuardMachine(
       clock: _clock,
@@ -663,32 +637,41 @@ final class FtermWorkspaceController extends ChangeNotifier {
       onResumed: _onShadersResumed,
       onAutoRecoveryExhausted: _notifyChromeChanged,
     );
+    relayManager = RelayConnectionManager(
+      persistence: SettingsStorageRelayPersistence(_storage),
+      repositoryFactory: _buildRepositoryFactory(
+        customFactory: relayRepositoryFactory,
+        injectedRepository: injectedRepository,
+        onConsumeInjected: () => _consumedInjectedRepository = true,
+      ),
+      isDesktopHost: localHostDriver.isSupported,
+      iapProviderBuilder: _iapProviderBuilder,
+      clock: _clock,
+      initialLaunchConfig: launchConfig,
+      maxScrollbackCachedRows: effectiveScrollbackLines,
+      onChanged: _onRelayManagerChanged,
+      onAuthFailed: _onRelayAuthFailed,
+      onDirectoryUpdated: _onRelayDirectoryUpdated,
+      onUploadProgressChanged: (_, _) => _notifyChromeChanged(),
+      onUploadError: _onRelayUploadError,
+      onError: _onRelayManagerError,
+      onProtocolError: _onRelayProtocolError,
+      onDisconnected: _onRelayDisconnected,
+      onConnectError: (id, error) => recordRelayConnectError(error),
+    );
+    _seedLegacyRelayCompatibilityState();
     _syncKittyGpuCacheLimits();
     _syncScrollbackLimits();
-    _relayConnection = RelayConnectionMachine(
-      initialWebResumeReconciled:
-          localHostDriver.isSupported || initialWebResumeSnapshot.isEmpty,
-      onAuthFailed: _onRelayAuthFailed,
-    );
     this.traceRecorder =
         traceRecorder ??
         FtermTraceRecorder(
           readDiagnostics: readShaderBackendDiagnostics,
           readMetadata: _buildTraceSessionMetadata,
         );
-    _hydrateSavedRelaySettings();
     _initShaderSubsystem();
     audioController
       ..setMuted(_preferences.audioMuted)
       ..setVolume(_preferences.audioVolume);
-    _uploadCoordinator = FileUploadCoordinator(
-      repository: repository,
-      onProgressChanged: _notifyChromeChanged,
-      onError: (message) {
-        this.diagnosticLog.record(DiagnosticEventKind.fileUploadFailed);
-        _setStatusBanner(message);
-      },
-    );
     updateViewModel = UpdateViewModel(
       service: updateService ?? createPlatformUpdateService(),
       readPreferences: () => _preferences,
@@ -726,16 +709,112 @@ final class FtermWorkspaceController extends ChangeNotifier {
       storage: _storage,
       backend: automationServerBackend,
     )..addListener(_onAutomationDriverChanged);
-    if (repository.transport.isConnected) {
-      _relayConnection.markConnecting();
+  }
+
+  static RelayRepositoryFactory _buildRepositoryFactory({
+    required RelayRepositoryFactory? customFactory,
+    required CastClientRepository? injectedRepository,
+    required VoidCallback onConsumeInjected,
+  }) {
+    if (customFactory != null) return customFactory;
+    var consumedInjected = false;
+    return ({
+      required CastEndpoint endpoint,
+      required IapTokenProvider? iapTokenProvider,
+      required String? tlsCaPath,
+      required void Function(Object error) onConnectError,
+    }) {
+      if (injectedRepository != null && !consumedInjected) {
+        consumedInjected = true;
+        onConsumeInjected();
+        return injectedRepository;
+      }
+      return CastClientRepository(
+        transport: WsClientTransport(
+          serverUri: endpoint.serverUri,
+          token: endpoint.token,
+          iapTokenProvider: iapTokenProvider,
+          tlsCaPath: tlsCaPath,
+        ),
+        onConnectError: onConnectError,
+      );
+    };
+  }
+
+  void _seedLegacyRelayCompatibilityState() {
+    final legacyV1 = loadStoredRelayCredentials(_storage);
+    if (localHostDriver.isSupported) {
+      final hasLaunchRelayOverride =
+          !launchConfig.promptForConnection ||
+          launchConfig.hasExplicitServerUrl ||
+          launchConfig.serverUri != CastLaunchConfig.defaultServerUri ||
+          launchConfig.token.isNotEmpty ||
+          launchConfig.casterToken.isNotEmpty ||
+          launchConfig.iapServiceAccount.trim().isNotEmpty ||
+          launchConfig.iapKeyFilePath.trim().isNotEmpty ||
+          launchConfig.tlsCaPath.trim().isNotEmpty ||
+          launchConfig.iapTokenProvider != null ||
+          launchConfig.iapTokenProviderFactory != null;
+      if (_injectedRepository != null &&
+          relayManager.connections.isEmpty &&
+          hasLaunchRelayOverride) {
+        final fallbackGcloud = launchConfig.gcloudPath.trim().isNotEmpty
+            ? launchConfig.gcloudPath.trim()
+            : legacyV1.gcloudPath.trim();
+        final fallbackProfile = RelayConnectionProfile(
+          id: const RelayConnectionId('default'),
+          name: RelayConnectionProfile.normalizeName(
+            '',
+            fallbackHost: launchConfig.serverUri.host,
+          ),
+          serverUrl: '${launchConfig.serverUri}',
+          clientToken: launchConfig.token,
+          casterToken: launchConfig.casterToken,
+          iapServiceAccount: launchConfig.iapServiceAccount.trim(),
+          iapKeyFilePath: launchConfig.iapKeyFilePath.trim(),
+          gcloudPath: fallbackGcloud,
+          gcloudEnvironment: legacyV1.gcloudEnvironment,
+          tlsCaPath: launchConfig.tlsCaPath.trim(),
+          autoConnect: !launchConfig.promptForConnection,
+        );
+        relayManager.registerRuntimeConnection(
+          fallbackProfile,
+          source: .cliEphemeral,
+        );
+      }
+      return;
     }
-    clientConnectingEvent.addListener(repository.bus, _onClientConnecting);
-    clientConnectFailedEvent.addListener(
-      repository.bus,
-      _onClientConnectFailed,
-    );
-    clientMessageReceivedEvent.addListener(repository.bus, _onServerMessage);
-    clientDisconnectedEvent.addListener(repository.bus, _onClientDisconnected);
+
+    // Web single-origin hydration: URL-matched token from v2 (or migrated v1).
+    final targetUrl = '${launchConfig.serverUri}';
+    final storedWeb = loadStoredRelayConnections(_storage);
+    final storedMatch =
+        storedWeb.connections.isNotEmpty &&
+            storedWeb.connections.first.serverUrl == targetUrl
+        ? storedWeb.connections.first
+        : null;
+    final hydratedToken = launchConfig.token.isNotEmpty
+        ? launchConfig.token
+        : (storedMatch?.clientToken ?? '');
+    if (_injectedRepository != null || hydratedToken.isNotEmpty) {
+      final webProfile = RelayConnectionProfile(
+        id: RelayConnectionManager.webPrimaryConnectionId,
+        name: RelayConnectionProfile.normalizeName(
+          '',
+          fallbackHost: launchConfig.serverUri.host,
+        ),
+        serverUrl: targetUrl,
+        clientToken: hydratedToken,
+        autoConnect: !launchConfig.promptForConnection,
+      );
+      final id = relayManager.registerRuntimeConnection(
+        webProfile,
+        source: .cliEphemeral,
+      );
+      if (hydratedToken.isNotEmpty) {
+        relayManager.setWebPersistOnAuth(id, persist: true);
+      }
+    }
   }
 
   bool get _disposed => _lifecycle.isDisposed;
@@ -781,92 +860,192 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return legacy.copyWith(id: canonicalId);
   }
 
-  void _hydrateSavedRelaySettings() {
-    if (!localHostDriver.isSupported) {
-      _hydrateWebRelaySettings();
-      return;
+  /// Primary relay client repository (legacy compatibility getter delegating to
+  /// [relayManager] or the test-injected repository).
+  CastClientRepository get repository {
+    final primaryId = relayManager.primaryConnectionId;
+    if (primaryId != null) {
+      final repo = relayManager.repositoryFor(primaryId);
+      if (repo != null) return repo;
     }
-    _hydrateDesktopRelaySettings();
+    if (_injectedRepository case final injected?) return injected;
+    throw StateError('No relay connection repository is initialized.');
   }
 
-  void _hydrateWebRelaySettings() {
-    final savedUrl = _relayCredentials.serverUrl.trim();
-    final matchesSavedUrl =
-        savedUrl.isEmpty || savedUrl == _activeRelayUri.toString();
-    if (_activeClientToken.isEmpty &&
-        _relayCredentials.clientToken.isNotEmpty &&
-        savedUrl == _activeRelayUri.toString()) {
-      _activeClientToken = _relayCredentials.clientToken;
-    }
-    _relayDisabled = _relayCredentials.disabled && matchesSavedUrl;
-    _shouldAutoConnectRelay =
-        !_relayDisabled &&
-        (!launchConfig.promptForConnection || _activeClientToken.isNotEmpty);
+  RelayConnectionSnapshot? get _primaryConnectionSnapshot {
+    final id = relayManager.primaryConnectionId;
+    return id == null ? null : relayManager.connectionById(id);
   }
 
-  void _hydrateDesktopRelaySettings() {
-    if (_activeClientToken.isEmpty &&
-        _relayCredentials.clientToken.isNotEmpty) {
-      _activeClientToken = _relayCredentials.clientToken;
+  /// Active file upload progress for the staged upload connection (or any
+  /// active upload across connections), or `null` when idle.
+  FileUploadProgress? get activeUploadProgress {
+    final stagedId = _overlayMachine.stagedUploadSessionRef?.connectionId;
+    if (stagedId != null) {
+      final progress = relayManager.uploadProgressFor(stagedId);
+      if (progress != null) return progress;
     }
-    if (_activeCasterToken.isEmpty &&
-        _relayCredentials.casterToken.isNotEmpty) {
-      _activeCasterToken = _relayCredentials.casterToken;
+    for (final conn in relayManager.connections) {
+      if (conn.uploadProgress case final progress?) return progress;
     }
-    if (launchConfig.serverUri == CastLaunchConfig.defaultServerUri &&
-        _relayCredentials.serverUrl.trim().isNotEmpty) {
-      try {
-        _activeRelayUri = CastLaunchConfig.parseRelayUri(
-          _relayCredentials.serverUrl,
-        );
-      } on FormatException {
-        // Ignore corrupt stored URL and keep launchConfig fallback.
+    return null;
+  }
+
+  /// Pending candidate relays awaiting user selection after `togglePaneShare`
+  /// resolved [ShareTargetAmbiguous], or `null` when no picker is active.
+  List<RelayConnectionId>? get pendingShareTargetCandidates =>
+      _pendingShareTargetCandidates;
+
+  /// Confirms sharing the pending local pane to [connectionId].
+  Future<bool> confirmShareTarget(RelayConnectionId connectionId) async {
+    final paneId = _pendingShareTargetPaneId;
+    _pendingShareTargetCandidates = null;
+    _pendingShareTargetPaneId = null;
+    _notifyChromeChanged();
+    return togglePaneShare(paneId: paneId, connectionId: connectionId);
+  }
+
+  /// Dismisses any pending ambiguous share-target prompt.
+  void cancelShareTargetPicker() {
+    if (_pendingShareTargetCandidates == null) return;
+    _pendingShareTargetCandidates = null;
+    _pendingShareTargetPaneId = null;
+    _notifyChromeChanged();
+  }
+
+  /// Adds a new saved connection [profile] and optionally connects immediately.
+  Future<RelayConnectionId> addConnectionProfile(
+    RelayConnectionProfile profile, {
+    bool setDefaultShare = false,
+    bool connectNow = true,
+  }) async {
+    if (_disposed) {
+      throw StateError('FtermWorkspaceController has been disposed.');
+    }
+    _statusBanner = null;
+    _lastConnectError = null;
+    return relayManager.addProfile(
+      profile,
+      setDefaultShare: setDefaultShare,
+      connectNow: connectNow,
+    );
+  }
+
+  /// Saves edits to an existing connection [profile], closing stale remote
+  /// panes and stopping matching local shares before reconnecting if
+  /// `serverUrl` changed.
+  Future<ProfileUpdateEffect> saveConnectionProfile(
+    RelayConnectionProfile profile, {
+    bool? setDefaultShare,
+    bool reconnect = true,
+  }) async {
+    if (_disposed) {
+      throw StateError('FtermWorkspaceController has been disposed.');
+    }
+    _statusBanner = null;
+    _lastConnectError = null;
+    final effect = await relayManager.saveProfile(
+      profile,
+      setDefaultShare: setDefaultShare,
+    );
+    if (_disposed) return effect;
+    if (effect == .serverUrlChanged) {
+      if (!localHostDriver.isSupported) {
+        _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
+        _webResumeReconciled = true;
       }
+      _cancelPendingSpawnsForConnection(profile.id);
+      await _closeOpenRemotePanes(connectionId: profile.id);
+      await _stopLocalPaneSharesForConnection(profile.id, <Object>[]);
+      if (!_disposed && reconnect) {
+        await relayManager.connect(profile.id);
+      }
+    } else if ((effect == .requiresReconnect ||
+            profile.iapKeyFilePath.trim().isNotEmpty) &&
+        reconnect) {
+      await relayManager.connect(profile.id);
     }
-    _hydrateSavedIapSettings();
-    if (_activeTlsCaPath.isEmpty &&
-        _relayCredentials.tlsCaPath.trim().isNotEmpty) {
-      _activeTlsCaPath = _relayCredentials.tlsCaPath.trim();
-    }
-    final hasExplicitLaunchTarget = !launchConfig.promptForConnection;
-    _relayDisabled =
-        !hasExplicitLaunchTarget &&
-        _relayCredentials.disabled &&
-        _relayCredentials.hasConfiguration;
-    _shouldAutoConnectRelay =
-        hasExplicitLaunchTarget ||
-        (!_relayDisabled &&
-            (_activeClientToken.isNotEmpty ||
-                _relayCredentials.serverUrl.trim().isNotEmpty));
+    return effect;
   }
 
-  void _hydrateSavedIapSettings() {
-    final hasLaunchIap =
-        _activeIapServiceAccount.isNotEmpty ||
-        _activeIapKeyFilePath.isNotEmpty ||
-        launchConfig.iapTokenProvider != null ||
-        launchConfig.iapTokenProviderFactory != null;
-    if (!hasLaunchIap) {
-      final savedKey = _relayCredentials.iapKeyFilePath.trim();
-      final savedSa = _relayCredentials.iapServiceAccount.trim();
-      // Keep modes mutually exclusive if hand-edited settings.json sets both.
-      if (savedKey.isNotEmpty) {
-        _activeIapKeyFilePath = savedKey;
-        _activeIapServiceAccount = '';
-      } else if (savedSa.isNotEmpty) {
-        _activeIapServiceAccount = savedSa;
-        _activeIapKeyFilePath = '';
+  /// Disconnects, stops matching local shares, closes open remote panes, and
+  /// deletes saved (or runtime) connection [id].
+  Future<void> deleteConnectionProfile(RelayConnectionId id) async {
+    if (_disposed) return;
+    _cancelPendingSpawnsForConnection(id);
+    await relayManager.disconnect(id);
+    if (_disposed) return;
+    await _stopLocalPaneSharesForConnection(id, <Object>[]);
+    await _closeOpenRemotePanes(connectionId: id);
+    if (_disposed) return;
+    await relayManager.removeProfile(id);
+    _notifyChromeChanged();
+  }
+
+  /// Connects or reconnects managed connection [id].
+  Future<void> connectConnection(RelayConnectionId id) async {
+    if (_disposed) return;
+    _statusBanner = null;
+    _lastConnectError = null;
+    await relayManager.connect(id);
+  }
+
+  /// Disconnects managed connection [id] and stops outbound local shares
+  /// targeting it while keeping open remote panes visible.
+  Future<void> disconnectConnection(RelayConnectionId id) async {
+    if (_disposed) return;
+    _cancelPendingSpawnsForConnection(id);
+    final errors = <Object>[];
+    await [
+      _runTeardownStep(() => relayManager.disconnect(id), errors),
+      _stopLocalPaneSharesForConnection(id, errors),
+    ].wait;
+    if (!_disposed && errors.isNotEmpty) {
+      _setStatusBanner('Failed to disconnect relay: ${errors.first}');
+    }
+    _notifyChromeChanged();
+  }
+
+  int _activeDisconnectAllCalls = 0;
+  ClientConnectionState _lastAggregateRelayState = .unconnected;
+
+  /// True while [disconnectAllRelays] is stopping active relays or shares.
+  bool get isDisconnectingRelays => _activeDisconnectAllCalls > 0;
+
+  /// Disconnects every relay connection and stops all active local pane shares.
+  Future<void> disconnectAllRelays() async {
+    if (_disposed) return;
+    _activeDisconnectAllCalls += 1;
+    _notifyChromeChanged();
+    try {
+      _globalDisconnectEpoch += 1;
+      _overlayMachine.cancelFileUpload();
+      _cancelAllPendingRemoteSpawns();
+      final errors = <Object>[];
+      final [disconnectErrors, _] = await [
+        relayManager.disconnectAll(),
+        _stopAllLocalPaneShares(errors),
+      ].wait;
+      errors.addAll(disconnectErrors as List<Object>);
+      if (!_disposed) {
+        if (errors.isNotEmpty) {
+          _setStatusBanner('Failed to disconnect all relays: ${errors.first}');
+        } else {
+          _lastConnectError = null;
+          _statusBanner = null;
+        }
       }
-    }
-    if (_activeGcloudPath.isEmpty &&
-        _relayCredentials.gcloudPath.trim().isNotEmpty) {
-      _activeGcloudPath = _relayCredentials.gcloudPath.trim();
-    }
-    if (_activeGcloudEnvironment.isEmpty &&
-        _relayCredentials.gcloudEnvironment.isNotEmpty) {
-      _activeGcloudEnvironment = _relayCredentials.gcloudEnvironment;
+    } finally {
+      _activeDisconnectAllCalls -= 1;
+      if (!_disposed) _notifyChromeChanged();
     }
   }
+
+  /// Promotes a `cliEphemeral` or `managedLocal` connection into a saved
+  /// profile without dropping its transport.
+  Future<RelayConnectionId> promoteRuntimeConnectionToSaved(
+    RelayConnectionId id,
+  ) => relayManager.promoteRuntimeConnectionToSaved(id);
 
   /// Sub-listenable notified on tab/focus/overlay/theme/settings changes.
   ChangeNotifier get chromeNotifier => _chromeNotifier;
@@ -1151,9 +1330,6 @@ final class FtermWorkspaceController extends ChangeNotifier {
   List<DroppedFileSource> get pendingUploadFiles =>
       _overlayMachine.pendingUploadFiles;
 
-  /// Active multi-file upload coordinator.
-  FileUploadCoordinator get uploadCoordinator => _uploadCoordinator;
-
   /// Current workspace visual and interaction settings.
   CastWorkspaceSettings get workspaceSettings => _workspaceSettings;
 
@@ -1176,62 +1352,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
   ResolvedTerminalFont get resolvedTerminalFont =>
       fontCatalog.resolvedTerminalFont;
 
-  /// Persisted/active relay credentials snapshot.
-  RelayCredentials get relayCredentials => RelayCredentials(
-    serverUrl: _activeRelayUri.toString(),
-    clientToken: _activeClientToken,
-    casterToken: _activeCasterToken,
-    iapServiceAccount: _activeIapServiceAccount,
-    iapKeyFilePath: _activeIapKeyFilePath,
-    gcloudPath: _activeGcloudPath,
-    gcloudEnvironment: _activeGcloudEnvironment,
-    tlsCaPath: _activeTlsCaPath,
-  );
-
-  /// Active relay `/v1/client` URI.
-  Uri get activeRelayUri => _activeRelayUri;
-
-  /// Active viewer bearer token.
-  String get activeClientToken => _activeClientToken;
-
-  /// Active caster bearer token used when publishing local panes.
-  String get activeCasterToken => _activeCasterToken;
-
-  /// Active custom PEM CA certificate path (`''` when unset).
-  String get activeTlsCaPath => _activeTlsCaPath;
-
-  /// Active Cloud Run IAP service account email (`''` when unset).
-  String get activeIapServiceAccount => _activeIapServiceAccount;
-
-  /// Active Cloud Run IAP service account JSON key file path (`''` when unset).
-  String get activeIapKeyFilePath => _activeIapKeyFilePath;
-
-  /// Active custom `gcloud` executable path override (`''` for auto-probing).
-  String get activeGcloudPath => _activeGcloudPath;
-
-  /// Active unmodifiable map of extra environment variables passed to the
-  /// `gcloud` IAP signer.
-  Map<String, String> get activeGcloudEnvironment => _activeGcloudEnvironment;
-
-  /// Whether non-empty relay credentials or a saved relay URL are currently
-  /// persisted in storage (`0600` desktop `settings.json` or Web
-  /// `sessionStorage`).
-  bool get hasSavedRelayConfiguration => _relayCredentials.hasConfiguration;
-
-  /// Persisted relay server URL (`''` when none is saved).
-  String get savedRelayServerUrl => _relayCredentials.serverUrl;
-
-  /// Whether any relay target (saved or active in this session) is configured
-  /// so a disabled relay can be re-enabled directly.
-  bool get hasRelayConfiguration =>
-      _relayCredentials.hasConfiguration ||
-      _activeClientToken.isNotEmpty ||
-      _activeCasterToken.isNotEmpty ||
-      _activeIapServiceAccount.isNotEmpty ||
-      _activeIapKeyFilePath.isNotEmpty ||
-      _activeTlsCaPath.isNotEmpty ||
-      _activeRelayUri != CastLaunchConfig.defaultServerUri ||
-      !localHostDriver.isSupported;
+  /// Active relay `/v1/client` URI (temporary Wave 4B forwarding getter).
+  Uri get activeRelayUri =>
+      _primaryConnectionSnapshot?.profile.parsedServerUri ??
+      launchConfig.serverUri;
 
   /// Whether any local desktop shell pane currently has a live, connecting, or
   /// errored outbound relay share.
@@ -1244,30 +1368,6 @@ final class FtermWorkspaceController extends ChangeNotifier {
     }
     return false;
   }
-
-  /// High-level relay lifecycle state across transport, local shares, and
-  /// persisted disabled preference.
-  FtermRelayState get relayState {
-    if (connectionState != .unconnected || hasActiveLocalShares) {
-      return .active;
-    }
-    if (_relayDisabled) return .disabled;
-    return .unconfigured;
-  }
-
-  /// Whether relay connections are currently disabled.
-  bool get isRelayDisabled => relayState == .disabled;
-
-  /// Whether a [disableRelay] teardown is currently draining.
-  bool get isDisablingRelay => _activeDisableRelayCalls > 0;
-
-  /// Whether an active relay connection or outbound local pane share can be
-  /// disabled.
-  bool get canDisableRelay => relayState == .active;
-
-  /// Whether a disabled relay has a configured target that can be re-enabled
-  /// immediately via [enableRelay].
-  bool get canEnableRelay => relayState == .disabled && hasRelayConfiguration;
 
   /// Probes `PATH` and standard SDK locations for an installed `gcloud`
   /// executable on desktop, returning `null` when unavailable or on Web.
@@ -1620,11 +1720,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
   }
 
   void _requestKeyframesForActiveRemoteSessions() {
-    final requested = <SessionId>{};
+    final requested = <RemoteSessionRef>{};
     for (final pane in _panes.values) {
-      final sessionId = pane.remoteSessionId;
-      if (sessionId == null || !requested.add(sessionId)) continue;
-      repository.requestKeyframe(sessionId);
+      final ref = pane.remoteSessionRef;
+      if (ref == null || !requested.add(ref)) continue;
+      relayManager.requestKeyframe(ref);
     }
   }
 
@@ -1748,19 +1848,22 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return true;
   }
 
-  /// Relay WebSocket connection state.
-  ClientConnectionState get connectionState => _relayConnection.connectionState;
+  /// Aggregate relay WebSocket connection state across managed connections.
+  ClientConnectionState get connectionState =>
+      relayManager.aggregateConnectionState;
 
-  /// Latest authentication rejection message when [connectionState] is `authFailed`.
-  String? get authErrorMessage => _relayConnection.authErrorMessage;
-
-  /// Current relay subscriber count reported for remote [sessionId], or `0`.
-  int subscriberCountFor(SessionId sessionId) {
-    for (final session in _remoteDirectorySessions) {
-      if (session.id == sessionId) return session.subscriberCount;
+  /// Latest authentication rejection message from the primary or failing
+  /// connection.
+  String? get authErrorMessage {
+    for (final conn in relayManager.connections) {
+      if (conn.authErrorMessage case final msg?) return msg;
     }
-    return 0;
+    return null;
   }
+
+  /// Current relay subscriber count reported for remote [ref], or `0`.
+  int subscriberCountFor(RemoteSessionRef ref) =>
+      relayManager.subscriberCountFor(ref);
 
   /// Counts of bell events observed during this session.
   int get bellEventsCount => _bellEventsCount;
@@ -1771,91 +1874,97 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Count of shell title updates observed during this session.
   int get titleEventsCount => _titleEventsCount;
 
-  /// Remote sessions discovered on the relay, excluding sessions currently
-  /// cast by local panes inside this `fterm` process.
-  List<SessionSummary> get availableRemoteSessions => [
-    for (final session in _remoteDirectorySessions)
-      if (!_ownedSharedSessionIds.contains(session.id)) session,
-  ];
+  /// Remote sessions discovered across connected relays, excluding sessions
+  /// currently cast by local panes inside this `fterm` process.
+  List<RemoteSessionEntry> get availableRemoteSessions =>
+      relayManager.availableRemoteSessions;
 
-  /// Remote sessions discovered on the relay (excluding locally shared panes)
+  /// Remote sessions across connected relays (excluding locally shared panes)
   /// that advertise [SessionSummary.allowSpawn].
-  List<SessionSummary> get spawnableRemoteSessions => [
-    for (final session in availableRemoteSessions)
-      if (session.allowSpawn) session,
+  List<RemoteSessionEntry> get spawnableRemoteSessions => <RemoteSessionEntry>[
+    for (final entry in availableRemoteSessions)
+      if (entry.session.allowSpawn) entry,
   ];
 
-  /// Whether [sessionId] is currently advertised by the relay directory with
+  /// Whether [ref] is currently advertised by its relay directory with
   /// [SessionSummary.allowSpawn] enabled.
-  bool canSpawnRemoteSession(SessionId sessionId) {
-    for (final session in _remoteDirectorySessions) {
-      if (session.id == sessionId) return session.allowSpawn;
-    }
-    return false;
-  }
+  bool canSpawnRemoteSession(RemoteSessionRef ref) =>
+      relayManager.canSpawnRemoteSession(ref);
 
   /// Spawnable remote session belonging to the currently active tab (focused
   /// pane first, then any other pane in the active tab), or `null` when the
   /// active tab has no spawnable remote pane.
-  SessionSummary? get activeTabSpawnableRemoteSession {
-    final focused = _findSpawnableRemoteSession(focusedPane?.remoteSessionId);
+  RemoteSessionEntry? get activeTabSpawnableRemoteSession {
+    final focused = _findSpawnableRemoteSession(focusedPane?.remoteSessionRef);
     if (focused != null) return focused;
     final tab = activeTab;
     if (tab == null) return null;
     for (final paneId in tab.splitTree.paneIds) {
       final match = _findSpawnableRemoteSession(
-        _panes[paneId]?.remoteSessionId,
+        _panes[paneId]?.remoteSessionRef,
       );
       if (match != null) return match;
     }
     return null;
   }
 
-  /// Best candidate remote session identifier for a top-level "New Remote
+  /// Best candidate remote session reference for a top-level "New Remote
   /// Shell" action (active tab's spawnable remote session if present, else
   /// first spawnable remote session).
-  SessionId? get primarySpawnableRemoteSessionId {
-    if (activeTabSpawnableRemoteSession case final active?) return active.id;
-    for (final session in availableRemoteSessions) {
-      if (session.allowSpawn) return session.id;
+  RemoteSessionRef? get primarySpawnableRemoteSessionRef {
+    if (activeTabSpawnableRemoteSession case final active?) {
+      return (connectionId: active.connectionId, sessionId: active.session.id);
+    }
+    for (final entry in availableRemoteSessions) {
+      if (entry.session.allowSpawn) {
+        return (connectionId: entry.connectionId, sessionId: entry.session.id);
+      }
     }
     return null;
   }
 
-  SessionSummary? _findSpawnableRemoteSession(SessionId? sessionId) {
-    if (sessionId == null) return null;
-    for (final session in availableRemoteSessions) {
-      if (session.id == sessionId && session.allowSpawn) return session;
+  RemoteSessionEntry? _findSpawnableRemoteSession(RemoteSessionRef? ref) {
+    if (ref == null) return null;
+    for (final entry in availableRemoteSessions) {
+      if (entry.connectionId == ref.connectionId &&
+          entry.session.id == ref.sessionId &&
+          entry.session.allowSpawn) {
+        return entry;
+      }
     }
     return null;
   }
 
   /// Number of in-flight remote shell spawn requests awaiting a newly
-  /// registered session in the relay directory.
+  /// registered session in a relay directory.
   int get pendingRemoteSpawnCount => _pendingRemoteSpawns.length;
 
-  /// Requests the caster owning [sourceSessionId] to spawn a fresh remote shell
-  /// PTY (`SpawnSessionFrame`) into a new top-level tab on arrival.
-  ///
-  /// Returns `true` when the spawn frame was dispatched to the relay.
-  bool requestRemoteShellSpawn(SessionId sourceSessionId) =>
-      _enqueueRemoteShellSpawn(sourceSessionId);
+  /// Requests the caster owning [sourceRef] to spawn a fresh remote shell PTY
+  /// (`SpawnSessionFrame`) into a new top-level tab on arrival.
+  bool requestRemoteShellSpawn(RemoteSessionRef sourceRef) =>
+      _enqueueRemoteShellSpawn(sourceRef);
 
   bool _enqueueRemoteShellSpawn(
-    SessionId sourceSessionId, {
+    RemoteSessionRef sourceRef, {
     ({SplitAxis axis, String targetPaneId})? splitTarget,
   }) {
     if (_disposed ||
-        !repository.requestSpawnSession(
-          sourceSessionId,
+        !relayManager.requestSpawnSession(
+          sourceRef,
           maxScrollbackLines: effectiveScrollbackLines,
         )) {
       return false;
     }
+    final dirSessions =
+        relayManager
+            .connectionById(sourceRef.connectionId)
+            ?.directorySessions ??
+        const <SessionSummary>[];
     late final _PendingRemoteSpawn pending;
     pending = _PendingRemoteSpawn(
-      baselineSessionIds: {
-        for (final session in _remoteDirectorySessions) session.id,
+      connectionId: sourceRef.connectionId,
+      baselineSessionIds: <SessionId>{
+        for (final session in dirSessions) session.id,
       },
       splitAxis: splitTarget?.axis,
       targetPaneId: splitTarget?.targetPaneId,
@@ -1867,10 +1976,16 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return true;
   }
 
-  /// Immutable copy of local self-casted session identifiers currently excluded
-  /// from the Session Picker.
+  /// Immutable copy of local self-casted session identifiers across panes.
   Set<SessionId> get ownedSharedSessionIds =>
-      Set<SessionId>.unmodifiable(_ownedSharedSessionIds);
+      Set<SessionId>.unmodifiable(<SessionId>{
+        for (final pane in _panes.values)
+          if (pane.localHost?.shareSnapshot case LocalShareSnapshot(
+            state: != .unshared,
+            sessionId: final sessionId?,
+          ))
+            sessionId,
+      });
 
   /// Current clock instance.
   Clock get workspaceClock => _clock;
@@ -1910,7 +2025,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
     _latchedPaneAutoShaders.clear();
     _latchedPaneAutoShaderPatterns.clear();
     _tabs.clear();
-    _ownedSharedSessionIds.clear();
+    relayManager.prepareForUpdateSwap();
     _quitOnExitPaneIds.clear();
     _activeTabIndex = 0;
     for (final editor in activeEditors) {
@@ -1946,23 +2061,46 @@ final class FtermWorkspaceController extends ChangeNotifier {
       if (_disposed || _quitOnExitPending || _updateSwapGeneration != swapGen) {
         return;
       }
-      if (_shouldAutoConnectRelay) {
-        _startInitialRelayConnection();
-      }
+      unawaited(_startDesktopAutoConnections());
       _maybeStartLaunchTrace();
       await _maybeStartAutomationDriver();
       return;
     }
-    if (!_shouldAutoConnectRelay) {
-      if (!_relayDisabled) {
-        _setOverlay(.connect);
-      }
+    final webStored = loadStoredRelayConnections(_storage);
+    final webHasToken =
+        launchConfig.token.isNotEmpty ||
+        (webStored.connections.isNotEmpty &&
+            webStored.connections.first.serverUrl ==
+                '${launchConfig.serverUri}' &&
+            webStored.connections.first.clientToken.isNotEmpty);
+    if (launchConfig.promptForConnection && !webHasToken) {
+      openSettingsOverlay(initialSection: .connections);
     } else {
-      _startInitialRelayConnection();
+      unawaited(relayManager.startAutoConnections(launchConfig));
     }
     _syncAutoRemoteTabs();
     _maybeStartLaunchTrace();
     await _maybeStartAutomationDriver();
+  }
+
+  Future<void> _startDesktopAutoConnections() async {
+    try {
+      await relayManager.startAutoConnections(launchConfig);
+      if (_injectedRepository != null &&
+          !launchConfig.promptForConnection &&
+          !launchConfig.hasExplicitServerUrl) {
+        final primaryId = relayManager.primaryConnectionId;
+        if (primaryId != null &&
+            relayManager.connectionById(primaryId)?.connectionState ==
+                .unconnected) {
+          await relayManager.connect(primaryId);
+        }
+      }
+    } on Object catch (error) {
+      if (!_disposed) {
+        _setStatusBanner('Saved Cloud Run IAP config invalid: $error');
+      }
+    }
   }
 
   Future<void> _maybeStartAutomationDriver() async {
@@ -1996,265 +2134,15 @@ final class FtermWorkspaceController extends ChangeNotifier {
     );
   }
 
-  void _startInitialRelayConnection() {
-    final endpointChanged =
-        _activeRelayUri != launchConfig.serverUri ||
-        _activeClientToken != launchConfig.token;
-    final gcloudHydrated =
-        _activeGcloudPath != launchConfig.gcloudPath.trim() ||
-        _activeGcloudEnvironment.isNotEmpty;
-    final startupTlsCaPath =
-        _activeRelayUri.scheme == 'wss' && _activeTlsCaPath.isNotEmpty
-        ? _activeTlsCaPath
-        : null;
-    final tlsCaChanged =
-        _activeTlsCaPath != launchConfig.tlsCaPath.trim() ||
-        startupTlsCaPath != repository.transport.tlsCaPath;
-    IapTokenProvider? startupIap;
-    var replaceIap = false;
-    if (_activeRelayUri.scheme == 'wss' &&
-        (endpointChanged ||
-            gcloudHydrated ||
-            launchConfig.iapTokenProvider == null)) {
-      try {
-        startupIap = resolveIapTokenProviderFor(_activeRelayUri);
-        replaceIap = startupIap != null;
-      } on Object catch (error) {
-        _setStatusBanner('Saved Cloud Run IAP config invalid: $error');
-        return;
-      }
-    }
-    if (endpointChanged || replaceIap || tlsCaChanged) {
-      unawaited(
-        repository.reconnect(
-          (serverUri: _activeRelayUri, token: _activeClientToken),
-          iapTokenProvider: startupIap,
-          replaceIapTokenProvider: replaceIap,
-          tlsCaPath: startupTlsCaPath,
-          replaceTlsCaPath: true,
-        ),
-      );
-      return;
-    }
-    unawaited(repository.connect(retryOnFailure: true));
-  }
-
   /// Resolves an audience-scoped [IapTokenProvider] for [targetUri] (`wss://`
-  /// only) from active runtime/saved IAP settings or startup [launchConfig].
-  IapTokenProvider? resolveIapTokenProviderFor(Uri targetUri) {
-    if (targetUri.scheme != 'wss') return null;
-    final fromLaunch = _tryReuseLaunchIapProvider(targetUri);
-    if (fromLaunch != null) return fromLaunch;
-    if (_activeIapServiceAccount.isEmpty && _activeIapKeyFilePath.isEmpty) {
-      return null;
-    }
-    final serviceAccount = _activeIapServiceAccount.isEmpty
-        ? null
-        : _activeIapServiceAccount;
-    final keyFilePath = _activeIapKeyFilePath.isEmpty
-        ? null
-        : _activeIapKeyFilePath;
-    if (serviceAccount != null &&
-        !TokenAuthenticator.isValidServiceAccountEmail(serviceAccount)) {
-      throw FormatException(
-        'Invalid GCP service account email: "$serviceAccount".',
-      );
-    }
-    final audience = TokenAuthenticator.iapAudienceForWebSocketUri(targetUri);
-    return _iapProviderCache.putIfAbsent(
-      audience,
-      () => _iapProviderBuilder(
-        serverUri: targetUri,
-        serviceAccount: serviceAccount,
-        keyFilePath: keyFilePath,
-        gcloudPath: _activeGcloudPath.isEmpty ? null : _activeGcloudPath,
-        gcloudEnvironment: _activeGcloudEnvironment,
-      ),
-    );
-  }
-
-  IapTokenProvider? _tryReuseLaunchIapProvider(Uri targetUri) {
-    if (_hasRuntimeIapOverride) return null;
-    if (_activeIapServiceAccount != launchConfig.iapServiceAccount.trim() ||
-        _activeIapKeyFilePath != launchConfig.iapKeyFilePath.trim() ||
-        _activeGcloudPath != launchConfig.gcloudPath.trim() ||
-        _activeGcloudEnvironment.isNotEmpty) {
-      return null;
-    }
-    if (launchConfig.iapTokenProviderFactory != null) {
-      return launchConfig.iapTokenProviderFor(targetUri);
-    }
-    if (launchConfig.iapTokenProvider != null &&
-        launchConfig.serverUri.scheme == 'wss' &&
-        TokenAuthenticator.iapAudienceForWebSocketUri(targetUri) ==
-            TokenAuthenticator.iapAudienceForWebSocketUri(
-              launchConfig.serverUri,
-            )) {
-      return launchConfig.iapTokenProvider;
-    }
-    return null;
-  }
-
-  /// Connects or reconnects the relay client repository using explicit credentials
-  /// and optionally persists them to `0600` desktop storage.
-  ///
-  /// Optional IAP and TLS CA parameters use patch semantics: passing `null`
-  /// preserves the active value, while passing an empty string (or empty map
-  /// for [gcloudEnvironment]) clears it. Throws [FormatException] for invalid
-  /// relay IAP or TLS CA combinations and [ArgumentError] for invalid
-  /// [gcloudEnvironment] keys or values.
-  Future<void> connectRelay({
-    required Uri serverUri,
-    required String clientToken,
-    String? casterToken,
-    String? iapServiceAccount,
-    String? iapKeyFilePath,
-    String? gcloudPath,
-    Map<String, String>? gcloudEnvironment,
-    String? tlsCaPath,
-    bool persistCredentials = true,
-  }) async {
-    if (_disposed) return;
-    final iap = _prepareRelayIapUpdate(
-      serverUri: serverUri,
-      iapServiceAccount: iapServiceAccount,
-      iapKeyFilePath: iapKeyFilePath,
-      gcloudPath: gcloudPath,
-      gcloudEnvironment: gcloudEnvironment,
-    );
-    final nextTlsCa = tlsCaPath?.trim() ?? _activeTlsCaPath;
-    _validateRelayTlsCaPath(
-      serverUri: serverUri,
-      explicitTlsCaPath: tlsCaPath,
-      nextTlsCa: nextTlsCa,
-    );
-    _commitRelayIapUpdate(serverUri: serverUri, update: iap);
-    _activeTlsCaPath = nextTlsCa;
-
-    final relayUriChanged = _activeRelayUri != serverUri;
-    _activeRelayUri = serverUri;
-    _activeClientToken = clientToken;
-    if (casterToken != null) {
-      _activeCasterToken = casterToken;
-    }
-    if (relayUriChanged) {
-      _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
-      _relayConnection.markWebResumeReconciled();
-      await _closeOpenRemotePanes();
-      if (_disposed) return;
-    }
-    _cancelAllPendingRemoteSpawns();
-    _relayDisabled = false;
-    _shouldAutoConnectRelay = true;
-    _statusBanner = null;
-    _lastConnectError = null;
-    _applyRelayCredentialPersistence(
-      serverUri: serverUri,
-      clientToken: clientToken,
-      persistCredentials: persistCredentials,
-    );
-    if (_overlayMachine.activeOverlay == .connect) {
-      _overlayMachine.open(.none);
-    }
-    _notifyChromeChanged();
-    await repository.reconnect(
-      (serverUri: serverUri, token: clientToken),
-      iapTokenProvider: iap.provider,
-      replaceIapTokenProvider: true,
-      tlsCaPath: serverUri.scheme == 'wss' && nextTlsCa.isNotEmpty
-          ? nextTlsCa
-          : null,
-      replaceTlsCaPath: true,
-    );
-  }
-
-  /// Disables relay connections, cancels automatic reconnection, aborts
-  /// in-flight uploads and pending remote shell spawns, stops active outbound
-  /// local pane shares, and persists the disabled flag while keeping saved
-  /// relay settings intact so future launches do not auto-connect.
-  Future<void> disableRelay() async {
-    if (_disposed) return;
-    _relayDisconnectEpoch += 1;
-    _activeDisableRelayCalls += 1;
-    _overlayMachine.cancelFileUpload();
-    _cancelAllPendingRemoteSpawns();
-    _shouldAutoConnectRelay = false;
-    _relayDisabled = true;
-    _statusBanner = null;
-    _lastConnectError = null;
-    _remoteDirectorySessions.clear();
-    _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
-    _relayConnection.resetWebResumeReconciled();
-    _relayConnection.markUnconnected();
-    final persistedDisabled = _persistRelayDisabledState(disabled: true);
-    _notifyChromeChanged();
-
-    final errors = <Object>[];
-    try {
-      await Future.wait([
-        _runTeardownStep(repository.disconnect, errors),
-        _stopAllLocalPaneShares(errors),
-        if (persistedDisabled && _storage is BatchSettingsStorage)
-          _flushRelaySettingsStorage(_storage, errors),
-      ]);
-      if (_disposed) return;
-      if (errors.isEmpty) {
-        if (_overlayMachine.activeOverlay == .connect) {
-          _overlayMachine.open(.none);
-        }
-      } else {
-        _setStatusBanner('Failed to fully disable relay: ${errors.first}');
-      }
-    } finally {
-      _activeDisableRelayCalls -= 1;
-      if (!_disposed) {
-        _notifyChromeChanged();
-      }
-    }
-  }
-
-  /// Re-enables a disabled relay connection using the currently configured
-  /// relay URL, tokens, IAP, and TLS CA settings without re-prompting.
-  Future<void> enableRelay() async {
-    if (_disposed || !canEnableRelay) return;
-    await connectRelay(
-      serverUri: _activeRelayUri,
-      clientToken: _activeClientToken,
-      persistCredentials:
-          _relayCredentials.hasConfiguration || !localHostDriver.isSupported,
-    );
-  }
-
-  /// Toggles relay connectivity between [disableRelay] (when active) and
-  /// [enableRelay] (when disabled with a configured target).
-  Future<void> toggleRelayEnabled() async {
-    if (_disposed) return;
-    if (canDisableRelay) {
-      await disableRelay();
-      return;
-    }
-    if (canEnableRelay) {
-      await enableRelay();
-    }
-  }
-
-  bool _persistRelayDisabledState({required bool disabled}) {
-    if (!localHostDriver.isSupported) {
-      final serverUrl = _relayCredentials.serverUrl.isNotEmpty
-          ? _relayCredentials.serverUrl
-          : _activeRelayUri.toString();
-      _relayCredentials = RelayCredentials(
-        serverUrl: serverUrl,
-        clientToken: _relayCredentials.clientToken,
-        disabled: disabled,
-      );
-      saveStoredRelayCredentials(_storage, _relayCredentials);
-      return true;
-    }
-    if (!_relayCredentials.hasConfiguration) return false;
-    _relayCredentials = _relayCredentials.copyWith(disabled: disabled);
-    saveStoredRelayCredentials(_storage, _relayCredentials);
-    return true;
+  /// only) from [connectionId] (or the primary connection when omitted).
+  IapTokenProvider? resolveIapTokenProviderFor(
+    Uri targetUri, {
+    RelayConnectionId? connectionId,
+  }) {
+    final id = connectionId ?? relayManager.primaryConnectionId;
+    if (id == null) return null;
+    return relayManager.resolveIapProviderFor(id, targetUri);
   }
 
   Future<void> _runTeardownStep(
@@ -2268,248 +2156,65 @@ final class FtermWorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<void> _flushRelaySettingsStorage(
-    BatchSettingsStorage batch,
-    List<Object> errors,
-  ) async {
-    try {
-      await batch.flush();
-    } on Object catch (error) {
-      errors.add(error);
-      return;
-    }
-    if (batch.lastError case final error?) {
-      errors.add(error);
-    }
-  }
-
-  Future<void> _closeOpenRemotePanes() async {
+  Future<void> _closeOpenRemotePanes({RelayConnectionId? connectionId}) async {
     final remotePaneIds = <String>[
       for (final pane in _panes.values)
-        if (!pane.isLocal) pane.paneId,
+        if (pane.remoteSessionRef case final ref?
+            when connectionId == null || ref.connectionId == connectionId)
+          pane.paneId,
     ];
     for (final paneId in remotePaneIds) {
       if (_disposed) return;
       await _closePaneInternal(paneId, force: true);
     }
-    _dismissedRemoteSessions.clear();
+    if (connectionId == null) {
+      _dismissedRemoteSessions.clear();
+    } else {
+      _dismissedRemoteSessions.removeWhere(
+        (ref) => ref.connectionId == connectionId,
+      );
+    }
+  }
+
+  Future<void> _stopLocalPaneSharesForConnection(
+    RelayConnectionId connectionId,
+    List<Object> errors,
+  ) async {
+    final panes = <FtermPaneController>[
+      for (final pane in _panes.values)
+        if (pane.shareConnectionId == connectionId &&
+            pane.localHost != null &&
+            pane.localHost!.shareSnapshot.state != .unshared)
+          pane,
+    ];
+    if (panes.isEmpty) return;
+    try {
+      await [
+        for (final pane in panes)
+          _runTeardownStep(() => _stopShareForPane(pane), errors),
+      ].wait;
+    } finally {
+      _syncOwnedShareSessions();
+    }
   }
 
   Future<void> _stopAllLocalPaneShares(List<Object> errors) async {
-    final hosts = <LocalPaneHost>[
+    final panes = <FtermPaneController>[
       for (final pane in _panes.values)
         if (pane.localHost case final host?
             when host.shareSnapshot.state != .unshared)
-          host,
+          pane,
     ];
     try {
-      if (hosts.isNotEmpty) {
-        await Future.wait([
-          for (final host in hosts)
-            _runTeardownStep(() => _stopShareForHost(host), errors),
-        ]);
+      if (panes.isNotEmpty) {
+        await [
+          for (final pane in panes)
+            _runTeardownStep(() => _stopShareForPane(pane), errors),
+        ].wait;
       }
     } finally {
-      final activeSharedIds = <SessionId>{
-        for (final pane in _panes.values)
-          if (pane.localHost?.shareSnapshot case LocalShareSnapshot(
-            state: != .unshared,
-            sessionId: final sessionId?,
-          ))
-            sessionId,
-      };
-      _ownedSharedSessionIds.retainAll(activeSharedIds);
+      _syncOwnedShareSessions();
     }
-  }
-
-  ({
-    bool hasUpdate,
-    bool changed,
-    String serviceAccount,
-    String keyFilePath,
-    String gcloudPath,
-    Map<String, String> gcloudEnvironment,
-    IapTokenProvider? provider,
-  })
-  _prepareRelayIapUpdate({
-    required Uri serverUri,
-    required String? iapServiceAccount,
-    required String? iapKeyFilePath,
-    required String? gcloudPath,
-    required Map<String, String>? gcloudEnvironment,
-  }) {
-    final hasUpdate =
-        iapServiceAccount != null ||
-        iapKeyFilePath != null ||
-        gcloudPath != null ||
-        gcloudEnvironment != null;
-    final nextSa = iapServiceAccount?.trim() ?? _activeIapServiceAccount;
-    final nextKey = iapKeyFilePath?.trim() ?? _activeIapKeyFilePath;
-    final nextGcloud = gcloudPath?.trim() ?? _activeGcloudPath;
-    final nextGcloudEnv = gcloudEnvironment != null
-        ? EnvironmentOverrides.validate(
-            gcloudEnvironment,
-            argumentName: 'gcloudEnvironment',
-          )
-        : _activeGcloudEnvironment;
-    final hasExplicitIapCredentialUpdate =
-        iapServiceAccount != null || iapKeyFilePath != null;
-    if (hasExplicitIapCredentialUpdate ||
-        (hasUpdate && serverUri.scheme == 'wss')) {
-      _validateRelayIapSelection(
-        serverUri: serverUri,
-        serviceAccount: nextSa,
-        keyFilePath: nextKey,
-      );
-    }
-    final changed =
-        nextSa != _activeIapServiceAccount ||
-        nextKey != _activeIapKeyFilePath ||
-        nextGcloud != _activeGcloudPath ||
-        !mapEquals(nextGcloudEnv, _activeGcloudEnvironment);
-    final provider = _buildRelayIapProvider(
-      serverUri: serverUri,
-      hasIapUpdate: hasUpdate,
-      iapChanged: changed,
-      serviceAccount: nextSa,
-      keyFilePath: nextKey,
-      gcloudPath: nextGcloud,
-      gcloudEnvironment: nextGcloudEnv,
-    );
-    return (
-      hasUpdate: hasUpdate,
-      changed: changed,
-      serviceAccount: nextSa,
-      keyFilePath: nextKey,
-      gcloudPath: nextGcloud,
-      gcloudEnvironment: nextGcloudEnv,
-      provider: provider,
-    );
-  }
-
-  void _commitRelayIapUpdate({
-    required Uri serverUri,
-    required ({
-      bool hasUpdate,
-      bool changed,
-      String serviceAccount,
-      String keyFilePath,
-      String gcloudPath,
-      Map<String, String> gcloudEnvironment,
-      IapTokenProvider? provider,
-    })
-    update,
-  }) {
-    if (update.changed || update.keyFilePath.isNotEmpty) {
-      _iapProviderCache.clear();
-    }
-    if (update.hasUpdate) {
-      _hasRuntimeIapOverride = true;
-    }
-    _activeIapServiceAccount = update.serviceAccount;
-    _activeIapKeyFilePath = update.keyFilePath;
-    _activeGcloudPath = update.gcloudPath;
-    _activeGcloudEnvironment = update.gcloudEnvironment;
-    if (update.provider != null && serverUri.scheme == 'wss') {
-      _iapProviderCache[TokenAuthenticator.iapAudienceForWebSocketUri(
-            serverUri,
-          )] =
-          update.provider;
-    }
-  }
-
-  void _applyRelayCredentialPersistence({
-    required Uri serverUri,
-    required String clientToken,
-    required bool persistCredentials,
-  }) {
-    if (!localHostDriver.isSupported) {
-      _persistWebCredentialsOnAuth = persistCredentials;
-      if (_relayCredentials.disabled) {
-        _relayCredentials = _relayCredentials.copyWith(disabled: false);
-        saveStoredRelayCredentials(_storage, _relayCredentials);
-      }
-      return;
-    }
-    if (!persistCredentials) return;
-    _relayCredentials = RelayCredentials(
-      serverUrl: serverUri.toString(),
-      clientToken: clientToken,
-      casterToken: _activeCasterToken,
-      iapServiceAccount: _activeIapServiceAccount,
-      iapKeyFilePath: _activeIapKeyFilePath,
-      gcloudPath: _activeGcloudPath,
-      gcloudEnvironment: _activeGcloudEnvironment,
-      tlsCaPath: _activeTlsCaPath,
-    );
-    saveStoredRelayCredentials(_storage, _relayCredentials);
-  }
-
-  static void _validateRelayTlsCaPath({
-    required Uri serverUri,
-    required String? explicitTlsCaPath,
-    required String nextTlsCa,
-  }) {
-    if (explicitTlsCaPath != null &&
-        nextTlsCa.isNotEmpty &&
-        serverUri.scheme != 'wss') {
-      throw const FormatException(
-        'Custom TLS CA certificate requires a wss:// relay URL.',
-      );
-    }
-  }
-
-  static void _validateRelayIapSelection({
-    required Uri serverUri,
-    required String serviceAccount,
-    required String keyFilePath,
-  }) {
-    if (serviceAccount.isNotEmpty && keyFilePath.isNotEmpty) {
-      throw const FormatException(
-        'Specify either an IAP service account email or a JSON key file, not both.',
-      );
-    }
-    if ((serviceAccount.isNotEmpty || keyFilePath.isNotEmpty) &&
-        serverUri.scheme != 'wss') {
-      throw const FormatException(
-        'Cloud Run IAP authentication requires a wss:// relay URL.',
-      );
-    }
-    if (serviceAccount.isNotEmpty &&
-        !TokenAuthenticator.isValidServiceAccountEmail(serviceAccount)) {
-      throw const FormatException('Invalid GCP service account email.');
-    }
-  }
-
-  IapTokenProvider? _buildRelayIapProvider({
-    required Uri serverUri,
-    required bool hasIapUpdate,
-    required bool iapChanged,
-    required String serviceAccount,
-    required String keyFilePath,
-    required String gcloudPath,
-    required Map<String, String> gcloudEnvironment,
-  }) {
-    if (serverUri.scheme != 'wss') return null;
-    if (!hasIapUpdate) {
-      return resolveIapTokenProviderFor(serverUri);
-    }
-    if (serviceAccount.isEmpty && keyFilePath.isEmpty) {
-      return null;
-    }
-    if (!iapChanged && keyFilePath.isEmpty) {
-      final audience = TokenAuthenticator.iapAudienceForWebSocketUri(serverUri);
-      if (_iapProviderCache.containsKey(audience)) {
-        return _iapProviderCache[audience];
-      }
-    }
-    return _iapProviderBuilder(
-      serverUri: serverUri,
-      serviceAccount: serviceAccount.isEmpty ? null : serviceAccount,
-      keyFilePath: keyFilePath.isEmpty ? null : keyFilePath,
-      gcloudPath: gcloudPath.isEmpty ? null : gcloudPath,
-      gcloudEnvironment: gcloudEnvironment,
-    );
   }
 
   /// Opens a new local shell tab (desktop only).
@@ -2573,23 +2278,23 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return tabId;
   }
 
-  /// Opens or focuses a tab viewing [sessionId] from the relay.
-  String? openRemoteSessionTab(SessionId sessionId) {
+  /// Opens or focuses a tab viewing [ref] from its relay connection.
+  String? openRemoteSessionTab(RemoteSessionRef ref) {
     if (_disposed) return null;
-    _dismissedRemoteSessions.remove(sessionId);
-    final existingIdx = _findTabIndexForSession(sessionId);
+    _dismissedRemoteSessions.remove(ref);
+    final existingIdx = _findTabIndexForSession(ref);
     if (existingIdx >= 0) {
       selectTab(existingIdx);
       _overlayMachine.open(FtermOverlay.none);
       _notifyChromeChanged();
       return _tabs[existingIdx].tabId;
     }
-    final port = repository.openTerminalPort(sessionId);
+    final port = relayManager.openTerminalPort(ref);
     final paneId = _allocatePaneId();
     final pane = _createPaneController(
       paneId: paneId,
       port: port,
-      remoteSessionId: sessionId,
+      remoteSessionRef: ref,
     );
     _panes[paneId] = pane;
     final tabId = _allocateTabId();
@@ -2989,20 +2694,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// Splits the currently focused pane along [axis].
   ///
   /// On Desktop hosts, spawns a new local shell in the new split pane (unless
-  /// [remoteSessionId] is explicitly specified). On Web/viewer hosts, spawns a
-  /// fresh remote shell when [remoteSessionId] is `null` and the focused
-  /// session advertises `allowSpawn`, or mirrors [remoteSessionId] / the
+  /// [remoteSessionRef] is explicitly specified). On Web/viewer hosts, spawns a
+  /// fresh remote shell when [remoteSessionRef] is `null` and the focused
+  /// session advertises `allowSpawn`, or mirrors [remoteSessionRef] / the
   /// focused remote session otherwise.
   Future<String?> splitFocusedPane(
     SplitAxis axis, {
-    SessionId? remoteSessionId,
+    RemoteSessionRef? remoteSessionRef,
     LocalShellConfig? localShellConfig,
   }) async {
     if (_disposed) return null;
     final tab = activeTab;
     if (tab == null) {
       return _openSplitInEmptyWorkspace(
-        remoteSessionId: remoteSessionId,
+        remoteSessionRef: remoteSessionRef,
         localShellConfig: localShellConfig,
       );
     }
@@ -3011,7 +2716,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (_trySpawnRemoteSplit(
       axis: axis,
       targetPaneId: targetPaneId,
-      remoteSessionId: remoteSessionId,
+      remoteSessionRef: remoteSessionRef,
     )) {
       return null;
     }
@@ -3022,7 +2727,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       targetPaneId: targetPaneId,
       newPaneId: newPaneId,
       currentPane: _panes[targetPaneId],
-      remoteSessionId: remoteSessionId,
+      remoteSessionRef: remoteSessionRef,
       localShellConfig: localShellConfig,
     );
     if (newPane == null) return null;
@@ -3043,28 +2748,28 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   bool _trySpawnRemoteSplit({
     required SplitAxis axis,
     required String targetPaneId,
-    required SessionId? remoteSessionId,
+    required RemoteSessionRef? remoteSessionRef,
   }) {
-    if (localHostDriver.isSupported || remoteSessionId != null) return false;
-    final currentRemoteId = _panes[targetPaneId]?.remoteSessionId;
-    if (currentRemoteId == null || !canSpawnRemoteSession(currentRemoteId)) {
+    if (localHostDriver.isSupported || remoteSessionRef != null) return false;
+    final currentRef = _panes[targetPaneId]?.remoteSessionRef;
+    if (currentRef == null || !canSpawnRemoteSession(currentRef)) {
       return false;
     }
     return _enqueueRemoteShellSpawn(
-      currentRemoteId,
+      currentRef,
       splitTarget: (axis: axis, targetPaneId: targetPaneId),
     );
   }
 
   Future<String?> _openSplitInEmptyWorkspace({
-    SessionId? remoteSessionId,
+    RemoteSessionRef? remoteSessionRef,
     LocalShellConfig? localShellConfig,
   }) async {
-    if (localHostDriver.isSupported && remoteSessionId == null) {
+    if (localHostDriver.isSupported && remoteSessionRef == null) {
       return openLocalShellTab(localShellConfig);
     }
-    if (remoteSessionId != null) {
-      return openRemoteSessionTab(remoteSessionId);
+    if (remoteSessionRef != null) {
+      return openRemoteSessionTab(remoteSessionRef);
     }
     return null;
   }
@@ -3074,23 +2779,29 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     required String targetPaneId,
     required String newPaneId,
     required FtermPaneController? currentPane,
-    required SessionId? remoteSessionId,
+    required RemoteSessionRef? remoteSessionRef,
     required LocalShellConfig? localShellConfig,
   }) async {
     final useLocal =
-        remoteSessionId == null &&
+        remoteSessionRef == null &&
         localHostDriver.isSupported &&
         (currentPane?.isLocal ?? true);
     if (!useLocal) {
-      final targetSession =
-          remoteSessionId ??
-          currentPane?.remoteSessionId ??
-          availableRemoteSessions.firstOrNull?.id;
-      if (targetSession == null) return null;
+      final firstAvailable = availableRemoteSessions.firstOrNull;
+      final targetRef =
+          remoteSessionRef ??
+          currentPane?.remoteSessionRef ??
+          (firstAvailable == null
+              ? null
+              : (
+                  connectionId: firstAvailable.connectionId,
+                  sessionId: firstAvailable.session.id,
+                ));
+      if (targetRef == null) return null;
       return _createPaneController(
         paneId: newPaneId,
-        port: repository.openTerminalPort(targetSession),
-        remoteSessionId: targetSession,
+        port: relayManager.openTerminalPort(targetRef),
+        remoteSessionRef: targetRef,
       );
     }
 
@@ -3173,7 +2884,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   static String _scopeKeyForPane(FtermPaneController pane) =>
-      pane.remoteSessionId?.value ?? pane.paneId;
+      switch (pane.remoteSessionRef) {
+        final ref? => '${ref.connectionId.value}:${ref.sessionId.value}',
+        null => pane.paneId,
+      };
 
   void _disposeScopeIfUnused(
     FtermPaneController pane, {
@@ -3194,15 +2908,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _recordClosedPaneMetadata(FtermPaneController? pane) {
     if (pane == null) return;
-    if (pane.shareSnapshot.sessionId case final sharedId?) {
-      _ownedSharedSessionIds.remove(sharedId);
+    if (pane.shareConnectionId != null) {
+      pane.shareConnectionId = null;
+      _syncOwnedShareSessions();
     }
-    if (pane.remoteSessionId case final remoteId?) {
+    if (pane.remoteSessionRef case final ref?) {
       final stillOpenElsewhere = _panes.values.any(
-        (other) => other.remoteSessionId == remoteId,
+        (other) => other.remoteSessionRef == ref,
       );
       if (!stillOpenElsewhere) {
-        _dismissedRemoteSessions.add(remoteId);
+        _dismissedRemoteSessions.add(ref);
       }
     }
   }
@@ -4551,6 +4266,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// unavailable or awaiting relay credentials.
   Future<bool> togglePaneShare({
     String? paneId,
+    RelayConnectionId? connectionId,
     Uri? serverUri,
     String? casterToken,
     CasterTransportOpener? channelOpener,
@@ -4564,43 +4280,51 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       if (pane == null || host == null) return false;
 
       final shareState = host.shareSnapshot.state;
-      final disconnectEpoch = _relayDisconnectEpoch;
       if (shareState == .connecting || shareState == .live) {
-        await _stopShareForHost(host);
+        await _stopShareForPane(pane);
         _notifyChromeChanged();
         return true;
       }
       if (shareState == .error) {
-        await _stopShareForHost(host);
-        if (_disposed || disconnectEpoch != _relayDisconnectEpoch) {
+        final preStopGlobalEpoch = _globalDisconnectEpoch;
+        final priorConnId = pane.shareConnectionId;
+        final preStopConnEpoch = priorConnId == null
+            ? null
+            : relayManager.disconnectEpochFor(priorConnId);
+        await _stopShareForPane(pane);
+        final connEpochChanged =
+            priorConnId != null &&
+            relayManager.disconnectEpochFor(priorConnId) != preStopConnEpoch;
+        if (_disposed ||
+            _globalDisconnectEpoch != preStopGlobalEpoch ||
+            connEpochChanged) {
           return false;
         }
       }
 
-      final resolvedServer =
-          serverUri ?? CastLaunchConfig.deriveCasterServerUri(_activeRelayUri);
-      final resolvedToken =
-          casterToken ??
-          (_activeCasterToken.isNotEmpty
-              ? _activeCasterToken
-              : _relayCredentials.casterToken);
-      if (_requiresCasterTokenPrompt(
+      final target = _tryResolveShareDestination(
+        targetPaneId: targetId,
+        explicitConnectionId: connectionId,
+        explicitServerUri: serverUri,
+        explicitCasterToken: casterToken,
         channelOpener: channelOpener,
-        resolvedToken: resolvedToken,
-        serverUri: resolvedServer,
-      )) {
-        _setStatusBanner('Configure relay caster token before sharing.');
-        _setOverlay(.connect);
-        return false;
-      }
+      );
+      if (target == null) return false;
 
       final tabTitle = _resolveShareTitle(targetId, pane);
-      return await _startShareForHost(
+      return await _startShareForPane(
+        pane: pane,
         host: host,
-        serverUri: resolvedServer,
-        casterToken: resolvedToken,
+        connectionId: target.connectionId,
+        serverUri: target.serverUri,
+        casterToken: target.casterToken,
+        iapTokenProvider: target.iapTokenProvider,
+        tlsCaPath: target.tlsCaPath,
         title: tabTitle,
-        disconnectEpoch: disconnectEpoch,
+        disconnectEpoch: target.connectionId == null
+            ? 0
+            : relayManager.disconnectEpochFor(target.connectionId!),
+        globalDisconnectEpoch: _globalDisconnectEpoch,
         channelOpener: channelOpener,
       );
     } finally {
@@ -4608,52 +4332,230 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
   }
 
-  Future<bool> _startShareForHost({
-    required LocalPaneHost host,
+  ({
+    RelayConnectionId? connectionId,
+    Uri serverUri,
+    String casterToken,
+    IapTokenProvider? iapTokenProvider,
+    String? tlsCaPath,
+  })?
+  _validateShareDestination({
+    required RelayConnectionId? connectionId,
     required Uri serverUri,
     required String casterToken,
+    required IapTokenProvider? iapTokenProvider,
+    required String? tlsCaPath,
+    required CasterTransportOpener? channelOpener,
+  }) {
+    if (_requiresCasterTokenPrompt(
+      channelOpener: channelOpener,
+      resolvedToken: casterToken,
+      serverUri: serverUri,
+    )) {
+      _setStatusBanner('Configure relay caster token before sharing.');
+      openSettingsOverlay(initialSection: .connections);
+      return null;
+    }
+    return (
+      connectionId: connectionId,
+      serverUri: serverUri,
+      casterToken: casterToken,
+      iapTokenProvider: iapTokenProvider,
+      tlsCaPath: tlsCaPath,
+    );
+  }
+
+  ({
+    RelayConnectionId? connectionId,
+    Uri serverUri,
+    String casterToken,
+    IapTokenProvider? iapTokenProvider,
+    String? tlsCaPath,
+  })?
+  _tryResolveShareDestination({
+    required String targetPaneId,
+    required RelayConnectionId? explicitConnectionId,
+    required Uri? explicitServerUri,
+    required String? explicitCasterToken,
+    required CasterTransportOpener? channelOpener,
+  }) {
+    try {
+      return _resolveShareDestination(
+        targetPaneId: targetPaneId,
+        explicitConnectionId: explicitConnectionId,
+        explicitServerUri: explicitServerUri,
+        explicitCasterToken: explicitCasterToken,
+        channelOpener: channelOpener,
+      );
+    } on Object catch (error) {
+      if (!_disposed) {
+        _setStatusBanner('Share failed: $error');
+      }
+      return null;
+    }
+  }
+
+  ({
+    RelayConnectionId? connectionId,
+    Uri serverUri,
+    String casterToken,
+    IapTokenProvider? iapTokenProvider,
+    String? tlsCaPath,
+  })?
+  _resolveShareDestination({
+    required String targetPaneId,
+    required RelayConnectionId? explicitConnectionId,
+    required Uri? explicitServerUri,
+    required String? explicitCasterToken,
+    required CasterTransportOpener? channelOpener,
+  }) {
+    if (explicitServerUri != null) {
+      final connId = explicitConnectionId ?? relayManager.primaryConnectionId;
+      final profile = connId == null
+          ? _primaryConnectionSnapshot?.profile
+          : relayManager.connectionById(connId)?.profile;
+      final tlsCa = profile?.tlsCaPath ?? launchConfig.tlsCaPath.trim();
+      return _validateShareDestination(
+        connectionId: connId,
+        serverUri: explicitServerUri,
+        casterToken:
+            explicitCasterToken ??
+            profile?.casterToken ??
+            launchConfig.casterToken,
+        iapTokenProvider: resolveIapTokenProviderFor(
+          explicitServerUri,
+          connectionId: connId,
+        ),
+        tlsCaPath: explicitServerUri.scheme == 'wss' && tlsCa.isNotEmpty
+            ? tlsCa
+            : null,
+        channelOpener: channelOpener,
+      );
+    }
+
+    final chosenId = _selectShareConnectionId(
+      targetPaneId: targetPaneId,
+      explicitConnectionId: explicitConnectionId,
+    );
+    if (chosenId == null &&
+        explicitConnectionId == null &&
+        _pendingShareTargetPaneId == targetPaneId) {
+      return null;
+    }
+    if (chosenId != null) {
+      final shareCfg = relayManager.shareConfigFor(chosenId);
+      if (shareCfg != null) {
+        return _validateShareDestination(
+          connectionId: chosenId,
+          serverUri: shareCfg.casterServerUri,
+          casterToken: explicitCasterToken ?? shareCfg.casterToken,
+          iapTokenProvider: shareCfg.iapTokenProvider,
+          tlsCaPath: shareCfg.tlsCaPath,
+          channelOpener: channelOpener,
+        );
+      }
+      if (explicitConnectionId != null) return null;
+    }
+
+    final fallbackUri = CastLaunchConfig.deriveCasterServerUri(activeRelayUri);
+    final primaryProfile = _primaryConnectionSnapshot?.profile;
+    final fallbackTlsCa =
+        primaryProfile?.tlsCaPath ?? launchConfig.tlsCaPath.trim();
+    return _validateShareDestination(
+      connectionId: chosenId,
+      serverUri: fallbackUri,
+      casterToken:
+          explicitCasterToken ??
+          primaryProfile?.casterToken ??
+          launchConfig.casterToken,
+      iapTokenProvider: resolveIapTokenProviderFor(fallbackUri),
+      tlsCaPath: fallbackUri.scheme == 'wss' && fallbackTlsCa.isNotEmpty
+          ? fallbackTlsCa
+          : null,
+      channelOpener: channelOpener,
+    );
+  }
+
+  RelayConnectionId? _selectShareConnectionId({
+    required String targetPaneId,
+    required RelayConnectionId? explicitConnectionId,
+  }) {
+    if (explicitConnectionId != null) return explicitConnectionId;
+    switch (relayManager.resolveShareTarget()) {
+      case ShareTargetResolved(:final connectionId):
+        return connectionId;
+      case ShareTargetAmbiguous(:final candidates):
+        _pendingShareTargetPaneId = targetPaneId;
+        _pendingShareTargetCandidates = candidates;
+        _notifyChromeChanged();
+        return null;
+      case ShareTargetUnavailable():
+        return relayManager.primaryConnectionId;
+    }
+  }
+
+  Future<bool> _startShareForPane({
+    required FtermPaneController pane,
+    required LocalPaneHost host,
+    required RelayConnectionId? connectionId,
+    required Uri serverUri,
+    required String casterToken,
+    required IapTokenProvider? iapTokenProvider,
+    required String? tlsCaPath,
     required String title,
     required int disconnectEpoch,
+    required int globalDisconnectEpoch,
     required CasterTransportOpener? channelOpener,
   }) async {
     if (host case final TlsShareConfigurablePaneHost tlsHost) {
-      final tlsCaPath = serverUri.scheme == 'wss' && _activeTlsCaPath.isNotEmpty
-          ? _activeTlsCaPath
-          : null;
       tlsHost.setShareTlsCaPath(tlsCaPath);
     }
     try {
-      final assignedId = await host.startShare(
+      pane.shareConnectionId = connectionId;
+      await host.startShare(
         serverUri: serverUri,
         casterToken: casterToken,
         title: title,
-        iapTokenProvider: resolveIapTokenProviderFor(serverUri),
+        iapTokenProvider: iapTokenProvider,
         channelOpener: channelOpener,
       );
-      if (_disposed || disconnectEpoch != _relayDisconnectEpoch) {
+      final epochChanged =
+          globalDisconnectEpoch != _globalDisconnectEpoch ||
+          (connectionId != null &&
+              disconnectEpoch != relayManager.disconnectEpochFor(connectionId));
+      if (_disposed || epochChanged) {
         if (!_disposed && host.shareSnapshot.state != .unshared) {
-          await _stopShareForHost(host);
+          await _stopShareForPane(pane);
         }
         return false;
       }
-      if (host.shareSnapshot.state == .unshared) return false;
-      _ownedSharedSessionIds.add(assignedId);
+      if (host.shareSnapshot.state == .unshared) {
+        pane.shareConnectionId = null;
+        return false;
+      }
+      _syncOwnedShareSessions();
       _notifyChromeChanged();
       return true;
     } on Object catch (error) {
-      if (!_disposed && disconnectEpoch == _relayDisconnectEpoch) {
+      pane.shareConnectionId = null;
+      final epochMatches =
+          globalDisconnectEpoch == _globalDisconnectEpoch &&
+          (connectionId == null ||
+              disconnectEpoch == relayManager.disconnectEpochFor(connectionId));
+      if (!_disposed && epochMatches) {
         _setStatusBanner('Share failed: $error');
       }
       return false;
     }
   }
 
-  Future<void> _stopShareForHost(LocalPaneHost host) async {
-    final activeId = host.shareSnapshot.sessionId;
-    await host.stopShare();
-    if (activeId != null) {
-      _ownedSharedSessionIds.remove(activeId);
+  Future<void> _stopShareForPane(FtermPaneController pane) async {
+    final host = pane.localHost;
+    pane.shareConnectionId = null;
+    if (host != null) {
+      await host.stopShare();
     }
+    _syncOwnedShareSessions();
   }
 
   static bool _requiresCasterTokenPrompt({
@@ -4663,8 +4565,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }) =>
       channelOpener == null &&
       resolvedToken.isEmpty &&
-      serverUri.host != '127.0.0.1' &&
-      serverUri.host != 'localhost';
+      !RelayConnectionProfile.isLoopbackHost(serverUri.host);
 
   String _resolveShareTitle(String paneId, FtermPaneController pane) {
     final tabIdx = _findTabIndexContainingPane(paneId);
@@ -4720,6 +4621,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       _notifyChromeChanged();
     }
   }
+
+  /// Currently active (or most recently selected) Settings sidebar section.
+  FtermSettingsSection get activeSettingsSection =>
+      _overlayMachine.lastSettingsSection;
 
   /// Returns and clears the most recent section requested via
   /// [openSettingsOverlay], or `null` if none is pending.
@@ -4915,6 +4820,23 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     );
   }
 
+  bool Function()? _overlayDismissInterceptor;
+
+  /// Registers an optional modal dismiss guard invoked by
+  /// [requestDismissOverlay] (e.g. `Escape` while `Settings -> Connections`
+  /// holds unsaved edits). Returning `true` intercepts the dismiss.
+  void setOverlayDismissInterceptor(bool Function()? interceptor) {
+    _overlayDismissInterceptor = interceptor;
+  }
+
+  /// Requests dismissal of the active overlay from a user gesture (`Escape`),
+  /// respecting any registered unsaved-changes interceptor.
+  void requestDismissOverlay() {
+    if (_disposed) return;
+    if (_overlayDismissInterceptor?.call() ?? false) return;
+    dismissOverlay();
+  }
+
   /// Dismisses the transient banner and active modal overlay.
   void dismissOverlay() {
     if (_disposed) return;
@@ -4933,22 +4855,22 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// Stages dropped files onto the active remote pane and opens [FtermOverlay.fileUpload].
   void stageDroppedFiles(List<DroppedFileSource> files) {
     if (_disposed || files.isEmpty) return;
-    final target = focusedPane?.remoteSessionId;
+    final target = focusedPane?.remoteSessionRef;
     if (target == null) {
       _setStatusBanner('Drop uploads target remote shared panes.');
       return;
     }
-    if (_overlayMachine.stageFileUpload(sessionId: target, files: files)) {
+    if (_overlayMachine.stageFileUpload(sessionRef: target, files: files)) {
       _notifyChromeChanged();
     }
   }
 
   /// Uploads staged [pendingUploadFiles] to the remote session pinned at drop time.
   Future<bool> confirmFileUpload() async {
-    final sessionId = _overlayMachine.stagedUploadSessionId;
+    final sessionRef = _overlayMachine.stagedUploadSessionRef;
     final files = _overlayMachine.pendingUploadFiles;
-    if (sessionId == null || files.isEmpty) return false;
-    final ok = await _uploadCoordinator.uploadFiles(sessionId, files);
+    if (sessionRef == null || files.isEmpty) return false;
+    final ok = await relayManager.uploadFiles(sessionRef, files);
     if (ok && !_disposed) {
       _overlayMachine.clearStagedUploadFiles();
       _overlayMachine.open(FtermOverlay.none);
@@ -6306,7 +6228,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _syncScrollbackLimits() {
     final maxLines = effectiveScrollbackLines;
-    repository.setMaxScrollbackCachedRows(maxLines);
+    relayManager.setMaxScrollbackCachedRows(maxLines);
     for (final pane in _panes.values) {
       if (pane.localHost case final ScrollbackConfigurablePaneHost host) {
         host.setMaxScrollbackLines(maxLines);
@@ -6950,7 +6872,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     required String paneId,
     required TerminalPort port,
     LocalPaneHost? localHost,
-    SessionId? remoteSessionId,
+    RemoteSessionRef? remoteSessionRef,
   }) {
     if (port is RemoteTerminalPort) {
       port.clipboardPolicy = _workspaceSettings.osc52Policy;
@@ -6977,7 +6899,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       port: port,
       colorResolver: _colorResolver,
       localHost: localHost,
-      remoteSessionId: remoteSessionId,
+      remoteSessionRef: remoteSessionRef,
       resizeDebounce: _resizeDebounce,
       onBell: _handlePaneBell,
       onAudio: _handlePaneAudio,
@@ -7020,14 +6942,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   bool _isCanonicalEventPane(String paneId) {
     final pane = _panes[paneId];
     if (pane == null) return false;
-    final remoteId = pane.remoteSessionId;
-    if (remoteId == null) return true;
+    final remoteRef = pane.remoteSessionRef;
+    if (remoteRef == null) return true;
     final focused = focusedPane;
-    if (focused != null && focused.remoteSessionId == remoteId) {
+    if (focused != null && focused.remoteSessionRef == remoteRef) {
       return focused.paneId == paneId;
     }
     for (final candidate in _panes.values) {
-      if (candidate.remoteSessionId == remoteId) {
+      if (candidate.remoteSessionRef == remoteRef) {
         return candidate.paneId == paneId;
       }
     }
@@ -7161,11 +7083,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   void _handlePaneExited(String paneId, int exitCode) {
     if (_disposed) return;
     final pane = _panes[paneId];
-    final sharedId = pane?.shareSnapshot.sessionId;
-    if (sharedId != null) {
-      _ownedSharedSessionIds.remove(sharedId);
-    }
     if (pane != null) {
+      if (pane.shareConnectionId != null) {
+        pane.shareConnectionId = null;
+        _syncOwnedShareSessions();
+      }
       _disposeScopeIfUnused(pane, excludingPaneId: paneId, requireLive: true);
     }
     if (_quitOnExitPaneIds.remove(paneId)) {
@@ -7240,11 +7162,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   String? _syncPaneShareOwnershipAndErrors() {
+    _syncOwnedShareSessions();
     String? latestError;
     for (final pane in _panes.values) {
       final snap = pane.localHost?.shareSnapshot;
       if (snap == null) continue;
-      _syncOwnedSharedSessionId(snap);
       final error = snap.errorMessage;
       if (snap.state != LocalShareState.live &&
           error != null &&
@@ -7255,13 +7177,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     return latestError;
   }
 
-  void _syncOwnedSharedSessionId(LocalShareSnapshot snap) {
-    final sessionId = snap.sessionId;
-    if (sessionId == null) return;
-    if (snap.state == LocalShareState.unshared) {
-      _ownedSharedSessionIds.remove(sessionId);
-    } else {
-      _ownedSharedSessionIds.add(sessionId);
+  void _syncOwnedShareSessions() {
+    final byConnection = <RelayConnectionId, Set<SessionId>>{};
+    for (final pane in _panes.values) {
+      final snap = pane.localHost?.shareSnapshot;
+      if (snap == null || snap.state == .unshared) continue;
+      final sessionId = snap.sessionId;
+      final connId = pane.shareConnectionId ?? relayManager.primaryConnectionId;
+      if (sessionId == null || connId == null) continue;
+      (byConnection[connId] ??= <SessionId>{}).add(sessionId);
+    }
+    for (final conn in relayManager.connections) {
+      relayManager.setOwnedShareSessions(
+        conn.id,
+        byConnection[conn.id] ?? const <SessionId>{},
+      );
     }
   }
 
@@ -7290,95 +7220,80 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _notifyChromeChanged();
   }
 
-  void _onClientConnecting(Uri _) {
+  void _onRelayManagerChanged() {
     if (_disposed) return;
-    _relayConnection.markConnecting();
+    final current = relayManager.aggregateConnectionState;
+    final becameAuthenticated =
+        current == .authenticated && _lastAggregateRelayState != .authenticated;
+    _lastAggregateRelayState = current;
+    if (becameAuthenticated) {
+      _lastConnectError = null;
+      _statusBanner = null;
+      if (!localHostDriver.isSupported &&
+          activeOverlay == .settings &&
+          activeSettingsSection == .connections) {
+        dismissOverlay();
+      }
+    }
     _notifyChromeChanged();
   }
 
-  void _onClientConnectFailed(bool _) {
+  void _onRelayDisconnected(RelayConnectionId connectionId) {
     if (_disposed) return;
-    _relayConnection.markConnectFailed();
-    _notifyChromeChanged();
-  }
-
-  void _onClientDisconnected(bool _) {
-    if (_disposed) return;
-    _cancelAllPendingRemoteSpawns();
+    _cancelPendingSpawnsForConnection(connectionId);
     diagnosticLog.record(DiagnosticEventKind.relayDisconnected);
-    _relayConnection.markDisconnected();
-    _notifyChromeChanged();
   }
 
-  void _onServerMessage(CastMessage message) {
+  void _onRelayAuthFailed(RelayConnectionId connectionId, String message) {
     if (_disposed) return;
-    switch (message) {
-      case AuthAcceptedFrame():
-        _handleAuthAccepted();
-      case SessionDirectoryFrame(:final sessions):
-        _handleSessionDirectory(sessions);
-      case FileUploadAckFrame():
-        _uploadCoordinator.handleAckFrame(message);
-      case SessionClosedFrame():
-        _notifyChromeChanged();
-      case ErrorFrame(:final code, :final message):
-        _handleServerErrorFrame(code, message);
-      default:
-        break;
-    }
-  }
-
-  void _handleAuthAccepted() {
-    _relayConnection.markAuthAccepted();
-    _statusBanner = null;
+    diagnosticLog.record(DiagnosticEventKind.relayAuthFailed);
+    _cancelPendingSpawnsForConnection(connectionId);
     _lastConnectError = null;
-    if (!localHostDriver.isSupported &&
-        _persistWebCredentialsOnAuth &&
-        _activeClientToken.isNotEmpty) {
-      _relayCredentials = RelayCredentials(
-        serverUrl: _activeRelayUri.toString(),
-        clientToken: _activeClientToken,
-      );
-      saveStoredRelayCredentials(_storage, _relayCredentials);
-    }
-    _notifyChromeChanged();
-  }
-
-  void _onRelayAuthFailed(String message) {
     _statusBanner = message;
     if (!localHostDriver.isSupported) {
-      _relayCredentials = RelayCredentials.empty;
-      saveStoredRelayCredentials(_storage, RelayCredentials.empty);
-      _overlayMachine.open(FtermOverlay.connect);
+      openSettingsOverlay(initialSection: .connections);
     }
+    _notifyChromeChanged();
   }
 
-  void _handleServerErrorFrame(String code, String message) {
-    if (CastClientRepository.isFatalAuthErrorCode(code)) {
-      diagnosticLog.record(DiagnosticEventKind.relayAuthFailed);
-      _cancelAllPendingRemoteSpawns();
-      _lastConnectError = null;
-      _relayConnection.markAuthFailed(message);
-      _notifyChromeChanged();
-      return;
-    }
-    if (code == 'spawn_rejected' && _pendingRemoteSpawns.isNotEmpty) {
-      _pendingRemoteSpawns.removeAt(0).timeoutTimer.cancel();
+  void _onRelayProtocolError(
+    RelayConnectionId connectionId,
+    String code,
+    String message,
+  ) {
+    if (_disposed) return;
+    if (code == 'spawn_rejected') {
+      final idx = _pendingRemoteSpawns.indexWhere(
+        (p) => p.connectionId == connectionId,
+      );
+      if (idx >= 0) {
+        _pendingRemoteSpawns.removeAt(idx).timeoutTimer.cancel();
+      }
     }
     diagnosticLog.record(DiagnosticEventKind.relayProtocolError);
+  }
+
+  void _onRelayManagerError(RelayConnectionId connectionId, String message) {
+    if (_disposed) return;
     _setStatusBanner(message);
   }
 
-  void _handleSessionDirectory(List<SessionSummary> sessions) {
-    _relayConnection.markSessionDirectoryReceived();
+  void _onRelayUploadError(RelayConnectionId connectionId, String message) {
+    if (_disposed) return;
+    diagnosticLog.record(DiagnosticEventKind.fileUploadFailed);
+    _setStatusBanner(message);
+  }
+
+  void _onRelayDirectoryUpdated(
+    RelayConnectionId connectionId,
+    List<SessionSummary> sessions,
+  ) {
+    if (_disposed) return;
     _lastConnectError = null;
-    _remoteDirectorySessions
-      ..clear()
-      ..addAll(sessions);
-    if (!localHostDriver.isSupported && !_relayConnection.webResumeReconciled) {
-      _reconcileWebWorkspaceResume();
+    if (!localHostDriver.isSupported && !_webResumeReconciled) {
+      _reconcileWebWorkspaceResume(connectionId);
     }
-    _fulfillPendingRemoteSpawns();
+    _fulfillPendingRemoteSpawns(connectionId);
     if (!localHostDriver.isSupported) {
       _syncAutoRemoteTabs();
       _persistWebWorkspaceResumeSnapshot();
@@ -7386,26 +7301,33 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _notifyChromeChanged();
   }
 
-  void _fulfillPendingRemoteSpawns() {
+  void _fulfillPendingRemoteSpawns(RelayConnectionId connectionId) {
     if (_pendingRemoteSpawns.isEmpty) return;
-    for (final session in availableRemoteSessions) {
-      if (_findTabIndexForSession(session.id) >= 0) continue;
+    for (final entry in availableRemoteSessions) {
+      if (entry.connectionId != connectionId) continue;
+      final ref = (
+        connectionId: entry.connectionId,
+        sessionId: entry.session.id,
+      );
+      if (_findTabIndexForSession(ref) >= 0) continue;
       final matchIndex = _pendingRemoteSpawns.indexWhere(
-        (pending) => !pending.baselineSessionIds.contains(session.id),
+        (pending) =>
+            pending.connectionId == connectionId &&
+            !pending.baselineSessionIds.contains(entry.session.id),
       );
       if (matchIndex < 0) continue;
       final pending = _pendingRemoteSpawns.removeAt(matchIndex);
       pending.timeoutTimer.cancel();
-      _attachSpawnedRemoteSession(session.id, pending);
+      _attachSpawnedRemoteSession(ref, pending);
       if (_pendingRemoteSpawns.isEmpty) break;
     }
   }
 
   void _attachSpawnedRemoteSession(
-    SessionId sessionId,
+    RemoteSessionRef ref,
     _PendingRemoteSpawn pending,
   ) {
-    _dismissedRemoteSessions.remove(sessionId);
+    _dismissedRemoteSessions.remove(ref);
     final targetPaneId = pending.targetPaneId;
     final splitAxis = pending.splitAxis;
     if (targetPaneId != null && splitAxis != null) {
@@ -7415,8 +7337,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         final newPaneId = _allocatePaneId();
         final newPane = _createPaneController(
           paneId: newPaneId,
-          port: repository.openTerminalPort(sessionId),
-          remoteSessionId: sessionId,
+          port: relayManager.openTerminalPort(ref),
+          remoteSessionRef: ref,
         );
         _panes[newPaneId] = newPane;
         tab.splitTree = tab.splitTree.splitPane(
@@ -7431,12 +7353,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         return;
       }
     }
-    openRemoteSessionTab(sessionId);
+    openRemoteSessionTab(ref);
   }
 
   void _cancelPendingSpawnsForPane(String paneId) {
     _pendingRemoteSpawns.removeWhere((pending) {
       if (pending.targetPaneId != paneId) return false;
+      pending.timeoutTimer.cancel();
+      return true;
+    });
+  }
+
+  void _cancelPendingSpawnsForConnection(RelayConnectionId connectionId) {
+    _pendingRemoteSpawns.removeWhere((pending) {
+      if (pending.connectionId != connectionId) return false;
       pending.timeoutTimer.cancel();
       return true;
     });
@@ -7449,29 +7379,39 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _pendingRemoteSpawns.clear();
   }
 
-  void _reconcileWebWorkspaceResume() {
-    _relayConnection.markWebResumeReconciled();
+  Set<String> _collectLiveSessionIds(RelayConnectionId connectionId) => {
+    for (final entry in availableRemoteSessions)
+      if (entry.connectionId == connectionId) entry.session.id.value,
+  };
+
+  void _reconcileWebWorkspaceResume(RelayConnectionId connectionId) {
+    _webResumeReconciled = true;
     final snapshot = _pendingWebResumeSnapshot;
     _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
     if (snapshot.isEmpty) return;
     if (snapshot.serverUrl.isNotEmpty &&
-        snapshot.serverUrl != _activeRelayUri.toString()) {
+        snapshot.serverUrl != '$activeRelayUri') {
       return;
     }
 
-    final liveIds = <String>{
-      for (final session in availableRemoteSessions) session.id.value,
-    };
+    final liveIds = _collectLiveSessionIds(connectionId);
     for (final dismissed in snapshot.dismissedSessionIds) {
       if (liveIds.contains(dismissed)) {
-        _dismissedRemoteSessions.add(SessionId(dismissed));
+        _dismissedRemoteSessions.add((
+          connectionId: connectionId,
+          sessionId: SessionId(dismissed),
+        ));
       }
     }
     if (_tabs.isNotEmpty || snapshot.tabs.isEmpty) return;
 
     int? restoredActiveIndex;
     for (var i = 0; i < snapshot.tabs.length; i++) {
-      final tab = _materializeResumeTab(snapshot.tabs[i], liveIds);
+      final tab = _materializeResumeTab(
+        connectionId,
+        snapshot.tabs[i],
+        liveIds,
+      );
       if (tab == null) continue;
       if (i == snapshot.activeTabIndex) {
         restoredActiveIndex = _tabs.length;
@@ -7490,13 +7430,18 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   FtermTabState? _materializeResumeTab(
+    RelayConnectionId connectionId,
     WebTabResumeState savedTab,
     Set<String> liveIds,
   ) {
     final pruned = _pruneResumeNode(savedTab.root, liveIds);
     if (pruned == null) return null;
     final leafPaneIds = <String>[];
-    final rootNode = _buildSplitTreeNodeFromResume(pruned, leafPaneIds);
+    final rootNode = _buildSplitTreeNodeFromResume(
+      connectionId,
+      pruned,
+      leafPaneIds,
+    );
     final focusIdx = _remapFocusedLeafIndex(
       savedTab.sessionIds,
       savedTab.focusedLeafIndex,
@@ -7538,13 +7483,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   SplitTreeNode _buildSplitTreeNodeFromResume(
+    RelayConnectionId connectionId,
     WebResumeSplitNode node,
     List<String> leafPaneIds,
   ) => switch (node) {
-    WebResumePaneLeaf(:final sessionId) => _materializeResumeLeaf(
-      SessionId(sessionId),
-      leafPaneIds,
-    ),
+    WebResumePaneLeaf(:final sessionId) => _materializeResumeLeaf((
+      connectionId: connectionId,
+      sessionId: SessionId(sessionId),
+    ), leafPaneIds),
     WebResumeSplitBranch(
       :final axis,
       :final ratio,
@@ -7555,21 +7501,25 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         splitId: _allocateResumeSplitId(),
         axis: axis,
         ratio: ratio,
-        first: _buildSplitTreeNodeFromResume(first, leafPaneIds),
-        second: _buildSplitTreeNodeFromResume(second, leafPaneIds),
+        first: _buildSplitTreeNodeFromResume(connectionId, first, leafPaneIds),
+        second: _buildSplitTreeNodeFromResume(
+          connectionId,
+          second,
+          leafPaneIds,
+        ),
       ),
   };
 
   PaneLeaf _materializeResumeLeaf(
-    SessionId sessionId,
+    RemoteSessionRef ref,
     List<String> leafPaneIds,
   ) {
-    _dismissedRemoteSessions.remove(sessionId);
+    _dismissedRemoteSessions.remove(ref);
     final paneId = _allocatePaneId();
     _panes[paneId] = _createPaneController(
       paneId: paneId,
-      port: repository.openTerminalPort(sessionId),
-      remoteSessionId: sessionId,
+      port: relayManager.openTerminalPort(ref),
+      remoteSessionRef: ref,
     );
     leafPaneIds.add(paneId);
     return PaneLeaf(paneId);
@@ -7612,9 +7562,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   void _persistWebWorkspaceResumeSnapshot() {
-    if (_disposed ||
-        localHostDriver.isSupported ||
-        !_relayConnection.webResumeReconciled) {
+    if (_disposed || localHostDriver.isSupported || !_webResumeReconciled) {
       return;
     }
     saveWebWorkspaceResumeSnapshot(
@@ -7635,13 +7583,13 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       savedTabs.add(saved);
     }
     return WebWorkspaceResumeSnapshot(
-      serverUrl: _activeRelayUri.toString(),
+      serverUrl: '$activeRelayUri',
       tabs: savedTabs,
       activeTabIndex: savedTabs.isEmpty
           ? 0
           : mappedActiveIndex.clamp(0, savedTabs.length - 1),
-      dismissedSessionIds: {
-        for (final id in _dismissedRemoteSessions) id.value,
+      dismissedSessionIds: <String>{
+        for (final ref in _dismissedRemoteSessions) ref.sessionId.value,
       },
     );
   }
@@ -7651,7 +7599,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (captured == null) return null;
     final leafPaneIds = <String>[
       for (final paneId in tab.splitTree.paneIds)
-        if (_panes[paneId]?.remoteSessionId != null) paneId,
+        if (_panes[paneId]?.remoteSessionRef != null) paneId,
     ];
     final focusIdx = leafPaneIds.indexOf(tab.splitTree.focusedPaneId);
     return WebTabResumeState(
@@ -7667,8 +7615,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   WebResumeSplitNode? _captureResumeNode(SplitTreeNode node) => switch (node) {
-    PaneLeaf(:final paneId) => switch (_panes[paneId]?.remoteSessionId) {
-      final sessionId? => WebResumePaneLeaf(sessionId.value),
+    PaneLeaf(:final paneId) => switch (_panes[paneId]?.remoteSessionRef) {
+      final ref? => WebResumePaneLeaf(ref.sessionId.value),
       null => null,
     },
     SplitNode(:final axis, :final ratio, :final first, :final second) =>
@@ -7681,16 +7629,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   };
 
   void _syncAutoRemoteTabs() {
-    final sessions = availableRemoteSessions;
-    for (final info in sessions) {
-      if (_dismissedRemoteSessions.contains(info.id)) continue;
-      if (_findTabIndexForSession(info.id) >= 0) continue;
-      final port = repository.openTerminalPort(info.id);
+    final entries = availableRemoteSessions;
+    for (final entry in entries) {
+      final ref = (
+        connectionId: entry.connectionId,
+        sessionId: entry.session.id,
+      );
+      if (_dismissedRemoteSessions.contains(ref)) continue;
+      if (_findTabIndexForSession(ref) >= 0) continue;
+      final port = relayManager.openTerminalPort(ref);
       final paneId = _allocatePaneId();
       final pane = _createPaneController(
         paneId: paneId,
         port: port,
-        remoteSessionId: info.id,
+        remoteSessionRef: ref,
       );
       _panes[paneId] = pane;
       final tab = FtermTabState(
@@ -7839,10 +7791,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
   }
 
-  int _findTabIndexForSession(SessionId sessionId) {
+  int _findTabIndexForSession(RemoteSessionRef ref) {
     for (var i = 0; i < _tabs.length; i++) {
       for (final paneId in _tabs[i].splitTree.paneIds) {
-        if (_panes[paneId]?.remoteSessionId == sessionId) {
+        if (_panes[paneId]?.remoteSessionRef == ref) {
           return i;
         }
       }
@@ -7875,7 +7827,6 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   void _disposeStateMachines() {
     _overlayMachine.dispose();
     _shaderGuard.dispose();
-    _relayConnection.dispose();
   }
 
   @override
@@ -7885,17 +7836,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _folderNoticeTimer = null;
     _inFlightFolderOpens.clear();
     _cancelAllPendingRemoteSpawns();
-    _uploadCoordinator.cancel();
-    clientConnectingEvent.removeListener(repository.bus, _onClientConnecting);
-    clientConnectFailedEvent.removeListener(
-      repository.bus,
-      _onClientConnectFailed,
-    );
-    clientMessageReceivedEvent.removeListener(repository.bus, _onServerMessage);
-    clientDisconnectedEvent.removeListener(
-      repository.bus,
-      _onClientDisconnected,
-    );
+    relayManager.cancelAllUploads();
     updateViewModel.dispose();
     aboutViewModel.dispose();
     fontCatalog.dispose();
@@ -7922,16 +7863,18 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _latchedPaneAutoShaders.clear();
     _latchedPaneAutoShaderPatterns.clear();
     _tabs.clear();
-    _ownedSharedSessionIds.clear();
     _quitOnExitPaneIds.clear();
     for (final editor in activeEditors) {
       _disposeEditorPane(editor);
     }
-    await Future.wait([
+    await [
       _disposePanesAndHost(activePanes),
       audioController.dispose(),
-      repository.dispose(),
-    ]);
+      relayManager.dispose(),
+      if (_injectedRepository case final repo?
+          when !_consumedInjectedRepository)
+        repo.dispose(),
+    ].wait;
     _chromeNotifier.dispose();
     super.dispose();
   }

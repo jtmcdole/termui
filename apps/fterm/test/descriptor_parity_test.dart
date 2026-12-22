@@ -477,6 +477,7 @@ void main() {
           .shaders => 'Shaders',
           .keyboard => 'Keyboard',
           .shell => 'Shell',
+          .connections => 'Connections',
           .system => 'System',
           .automation => 'Automation',
           .updates => 'Updates',
@@ -508,7 +509,6 @@ void main() {
           .licenses ||
           .feedback ||
           .fileUpload => null,
-          .connect => 'overlay.connect',
           .sessionPicker => 'workspace.sessions_picker',
           .settings => 'settings.open.interface',
           .stats => 'overlay.stats',

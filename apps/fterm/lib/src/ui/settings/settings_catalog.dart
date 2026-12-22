@@ -208,6 +208,12 @@ abstract final class SettingsCatalog {
       desktopOnly: true,
     ),
     SettingsSectionMeta(
+      section: .connections,
+      label: 'Connections',
+      icon: Icons.cloud_outlined,
+      cluster: 1,
+    ),
+    SettingsSectionMeta(
       section: .system,
       label: 'System',
       icon: Icons.memory_outlined,

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/workspace/fterm_pane_controller.dart';
+import 'package:fterm/src/workspace/relay_connection_models.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
@@ -476,7 +477,10 @@ void main() {
         paneId: 'zwj-pane',
         port: port,
         colorResolver: resolver,
-        remoteSessionId: sessionId,
+        remoteSessionRef: (
+          connectionId: migratedDefaultRelayConnectionId,
+          sessionId: sessionId,
+        ),
       );
 
       // Seed displayBuffer with a different cluster ordering first.

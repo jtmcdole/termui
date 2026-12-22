@@ -3,9 +3,6 @@ enum FtermOverlay {
   /// Workspace terminal grid is unobstructed.
   none,
 
-  /// Relay server URL and bearer credentials connection prompt.
-  connect,
-
   /// Local shell launcher and remote relay session picker.
   sessionPicker,
 
@@ -62,6 +59,9 @@ enum FtermSettingsSection {
 
   /// Desktop-only default shell executable, arguments, and login flag.
   shell,
+
+  /// Multi-relay desktop connection profiles (or single-origin Web relay).
+  connections,
 
   /// Graphics adapter, performance HUD, and terminal sound controls.
   system,

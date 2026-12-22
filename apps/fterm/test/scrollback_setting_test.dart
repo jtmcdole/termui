@@ -718,7 +718,10 @@ void main() {
           await repo.connect();
           await Future<void>.delayed(Duration.zero);
           expect(
-            ws.requestRemoteShellSpawn(const SessionId('remote-1')),
+            ws.requestRemoteShellSpawn((
+              connectionId: ws.relayManager.primaryConnectionId!,
+              sessionId: const SessionId('remote-1'),
+            )),
             isTrue,
           );
           await Future<void>.delayed(Duration.zero);
