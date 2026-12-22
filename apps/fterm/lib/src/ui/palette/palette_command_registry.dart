@@ -5,7 +5,7 @@ import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
     show ThemeAppearanceMode;
 import 'package:termui_cast_protocol/termui_cast_protocol.dart'
-    show SessionId, SessionSummary;
+    show SessionSummary;
 import 'package:termui_flutter/termui_flutter.dart'
     show
         BuiltinShaders,
@@ -948,23 +948,29 @@ List<PaletteItem> _buildRemoteSpawnCommands(PaletteContext ctx) {
         id: 'workspace.new_remote_shell',
         category: 'Workspace',
         title: 'New Remote Shell',
-        subtitle: 'Active tab: ${_remoteSessionDisplayLabel(active)}',
+        subtitle: 'Active tab: ${_remoteSessionDisplayLabel(active.session)}',
         keywords:
             'new tab remote shell pty spawn cast relay '
-            '${active.id.value} ${_remoteSessionDisplayLabel(active)}',
+            '${active.session.id.value} ${_remoteSessionDisplayLabel(active.session)}',
         icon: Icons.add_box_outlined,
-        onExecute: () => ws.requestRemoteShellSpawn(active.id),
+        onExecute: () => ws.requestRemoteShellSpawn((
+          connectionId: active.connectionId,
+          sessionId: active.session.id,
+        )),
       ),
-    for (final session in spawnable)
-      if (active == null || session.id != active.id)
-        _buildRemoteSpawnSessionCommand(ws, session),
+    for (final entry in spawnable)
+      if (active == null ||
+          entry.connectionId != active.connectionId ||
+          entry.session.id != active.session.id)
+        _buildRemoteSpawnSessionCommand(ws, entry),
   ];
 }
 
 PaletteItem _buildRemoteSpawnSessionCommand(
   FtermWorkspaceController ws,
-  SessionSummary session,
+  RemoteSessionEntry entry,
 ) {
+  final session = entry.session;
   final label = _remoteSessionDisplayLabel(session);
   return PaletteItem(
     id: 'workspace.new_remote_shell.${session.id.value}',
@@ -974,7 +980,10 @@ PaletteItem _buildRemoteSpawnSessionCommand(
     keywords:
         'new tab remote shell pty spawn cast relay ${session.id.value} $label',
     icon: Icons.add_box_outlined,
-    onExecute: () => ws.requestRemoteShellSpawn(session.id),
+    onExecute: () => ws.requestRemoteShellSpawn((
+      connectionId: entry.connectionId,
+      sessionId: session.id,
+    )),
   );
 }
 
@@ -985,24 +994,28 @@ String _remoteSessionDisplayLabel(SessionSummary session) {
 
 List<PaletteItem> _buildQuickSwitchRemoteSessions(PaletteContext ctx) {
   final ws = ctx.workspace;
-  final openSessionIds = <SessionId>{
-    for (final pane in ws.panes.values) ?pane.remoteSessionId,
+  final openSessionRefs = <RemoteSessionRef>{
+    for (final pane in ws.panes.values) ?pane.remoteSessionRef,
   };
   return <PaletteItem>[
-    for (final session in ws.availableRemoteSessions)
+    for (final entry in ws.availableRemoteSessions)
       _buildQuickSwitchRemoteItem(
         ws,
-        session,
-        isOpen: openSessionIds.contains(session.id),
+        entry,
+        isOpen: openSessionRefs.contains((
+          connectionId: entry.connectionId,
+          sessionId: entry.session.id,
+        )),
       ),
   ];
 }
 
 PaletteItem _buildQuickSwitchRemoteItem(
   FtermWorkspaceController ws,
-  SessionSummary session, {
+  RemoteSessionEntry entry, {
   required bool isOpen,
 }) {
+  final session = entry.session;
   final displayTitle = _remoteSessionDisplayLabel(session);
   return PaletteItem(
     id: 'switch.remote.${session.id.value}',
@@ -1013,7 +1026,10 @@ PaletteItem _buildQuickSwitchRemoteItem(
     keywords: 'remote relay session ${session.id.value} $displayTitle',
     icon: Icons.cloud_outlined,
     groupLabel: quickSwitchRemoteGroup,
-    onExecute: () => ws.openRemoteSessionTab(session.id),
+    onExecute: () => ws.openRemoteSessionTab((
+      connectionId: entry.connectionId,
+      sessionId: session.id,
+    )),
   );
 }
 

@@ -3,8 +3,8 @@ import 'dart:async' show unawaited;
 import 'package:hierarchical_state_machine/hierarchical_state_machine.dart';
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
     show DroppedFileSource;
-import 'package:termui_cast_protocol/termui_cast_protocol.dart' show SessionId;
 
+import 'relay_connection_models.dart';
 import 'workspace_overlay_types.dart';
 
 enum _OverlayState {
@@ -53,7 +53,8 @@ final class WorkspaceOverlayMachine {
   final void Function() _onCaptureCommandPaletteSnapshot;
   final void Function() _onCommitCommandPalettePreview;
   final void Function() _onRollbackCommandPalettePreview;
-  final void Function() _onCancelUploadCoordinator;
+  final void Function(RelayConnectionId? connectionId)
+  _onCancelUploadCoordinator;
 
   late final Machine<_OverlayState, _OverlayEvent> _machine;
 
@@ -68,7 +69,7 @@ final class WorkspaceOverlayMachine {
   String? _requestedCommandPaletteInput;
   final List<String> _recentCommandIds = <String>[];
   List<DroppedFileSource> _pendingUploadFiles = const <DroppedFileSource>[];
-  SessionId? _stagedUploadSessionId;
+  RemoteSessionRef? _stagedUploadSessionRef;
   bool _commandPalettePreviewCommitted = false;
   bool _disposing = false;
   bool _disposed = false;
@@ -114,8 +115,9 @@ final class WorkspaceOverlayMachine {
   /// Unmodifiable list of files staged for [FtermOverlay.fileUpload].
   List<DroppedFileSource> get pendingUploadFiles => _pendingUploadFiles;
 
-  /// Remote session ID pinned when files were staged for upload, or `null`.
-  SessionId? get stagedUploadSessionId => _stagedUploadSessionId;
+  /// Composite remote session reference pinned when files were staged for
+  /// upload, or `null`.
+  RemoteSessionRef? get stagedUploadSessionRef => _stagedUploadSessionRef;
 
   /// Transitions to [overlay], returning `true` when the active overlay changed.
   ///
@@ -252,15 +254,15 @@ final class WorkspaceOverlayMachine {
     }
   }
 
-  /// Pins [sessionId] and [files] for upload and opens [FtermOverlay.fileUpload].
+  /// Pins [sessionRef] and [files] for upload and opens [FtermOverlay.fileUpload].
   ///
   /// Returns `false` without mutating state when disposed or [files] is empty.
   bool stageFileUpload({
-    required SessionId sessionId,
+    required RemoteSessionRef sessionRef,
     required List<DroppedFileSource> files,
   }) {
     if (_disposed || files.isEmpty) return false;
-    _stagedUploadSessionId = sessionId;
+    _stagedUploadSessionRef = sessionRef;
     _pendingUploadFiles = List<DroppedFileSource>.unmodifiable(files);
     open(FtermOverlay.fileUpload);
     return true;
@@ -445,14 +447,15 @@ final class WorkspaceOverlayMachine {
   }
 
   void _onCancelUpload(_OverlayEvent? _, Object? _) {
+    final connectionId = _stagedUploadSessionRef?.connectionId;
     _clearStagedUploadState();
     _onDisarmLeader();
-    _onCancelUploadCoordinator();
+    _onCancelUploadCoordinator(connectionId);
   }
 
   void _clearStagedUploadState() {
     _pendingUploadFiles = const <DroppedFileSource>[];
-    _stagedUploadSessionId = null;
+    _stagedUploadSessionRef = null;
   }
 
   static GuardFunction<_OverlayEvent?, Object?> _isOverlay(

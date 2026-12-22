@@ -1218,7 +1218,7 @@ void _defineWorkspaceControllerTests() {
       // without auto-opening tabs for remote sessions.
       await _pumpUntil(
         () => workspace.availableRemoteSessions.any(
-          (s) => s.id.value == 'remote-box',
+          (s) => s.session.id.value == 'remote-box',
         ),
       );
       expect(workspace.tabs, hasLength(1));
@@ -1235,11 +1235,11 @@ void _defineWorkspaceControllerTests() {
         () => harness.registry.sessions.any((s) => s.id == sharedId),
       );
       expect(
-        workspace.availableRemoteSessions.map((s) => s.id),
+        workspace.availableRemoteSessions.map((s) => s.session.id),
         isNot(contains(sharedId)),
       );
       expect(
-        workspace.availableRemoteSessions.map((s) => s.id),
+        workspace.availableRemoteSessions.map((s) => s.session.id),
         contains(const SessionId('remote-box')),
       );
 
@@ -1327,7 +1327,7 @@ void _defineWorkspaceControllerTests() {
       await _pumpUntil(() => workspace.tabs.length == 2);
       expect(workspace.activeTabIndex, equals(0));
       expect(
-        workspace.focusedPane!.remoteSessionId,
+        workspace.focusedPane!.remoteSessionRef?.sessionId,
         equals(const SessionId('web-s1')),
       );
     });
@@ -1361,7 +1361,7 @@ void _defineWorkspaceControllerTests() {
       await workspace.start();
       await _pumpUntil(
         () => workspace.availableRemoteSessions.any(
-          (s) => s.id.value == 'twin-sess',
+          (s) => s.session.id.value == 'twin-sess',
         ),
       );
 
@@ -1382,11 +1382,15 @@ void _defineWorkspaceControllerTests() {
       expect(audioEngine.stoppedVoiceIds, contains(localVoice.id));
 
       // Open remote session and split into twin panes on the same SessionId.
-      workspace.openRemoteSessionTab(const SessionId('twin-sess'));
+      const twinRef = (
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: SessionId('twin-sess'),
+      );
+      workspace.openRemoteSessionTab(twinRef);
       final pane1Id = workspace.focusedPane!.paneId;
       final pane2Id = await workspace.splitFocusedPane(
         SplitAxis.vertical,
-        remoteSessionId: const SessionId('twin-sess'),
+        remoteSessionRef: twinRef,
       );
       expect(pane2Id, isNotNull);
       await _pumpUntil(() => workspace.audioEventsCount == 0);
@@ -2589,20 +2593,18 @@ void _defineHardeningRegressionTests() {
       );
       await _pumpUntil(() => silentWs.tabs.length == 1);
       expect(silentWs.activeOverlay, equals(FtermOverlay.none));
-      expect(
-        silentWs.canSpawnRemoteSession(const SessionId('primary-1')),
-        isTrue,
+      const primaryRef = (
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: SessionId('primary-1'),
       );
+      expect(silentWs.canSpawnRemoteSession(primaryRef), isTrue);
 
       // 2. requestRemoteShellSpawn opens and auto-focuses a new tab on SessionDirectoryFrame.
-      expect(
-        silentWs.requestRemoteShellSpawn(const SessionId('primary-1')),
-        isTrue,
-      );
+      expect(silentWs.requestRemoteShellSpawn(primaryRef), isTrue);
       await _pumpUntil(() => silentWs.tabs.length == 2);
       expect(silentWs.activeTabIndex, equals(1));
       expect(
-        silentWs.focusedPane!.remoteSessionId,
+        silentWs.focusedPane!.remoteSessionRef?.sessionId,
         equals(const SessionId('spawned-2')),
       );
       expect(silentWs.pendingRemoteSpawnCount, equals(0));
@@ -2613,11 +2615,11 @@ void _defineHardeningRegressionTests() {
       await _pumpUntil(() => silentWs.tabs[0].splitTree.paneCount == 2);
       final tab0Panes = silentWs.tabs[0].splitTree.paneIds;
       expect(
-        silentWs.paneById(tab0Panes[0])!.remoteSessionId,
+        silentWs.paneById(tab0Panes[0])!.remoteSessionRef?.sessionId,
         equals(const SessionId('primary-1')),
       );
       expect(
-        silentWs.paneById(tab0Panes[1])!.remoteSessionId,
+        silentWs.paneById(tab0Panes[1])!.remoteSessionRef?.sessionId,
         equals(const SessionId('spawned-3')),
       );
       expect(silentWs.activeSplitTree!.focusedPaneId, equals(tab0Panes[1]));
@@ -2670,11 +2672,11 @@ void _defineHardeningRegressionTests() {
       expect(restoredRoot.ratio, closeTo(0.35, 1e-6));
       final restoredPaneIds = restoredTab0.splitTree.paneIds;
       expect(
-        reloadedWs.paneById(restoredPaneIds[0])!.remoteSessionId,
+        reloadedWs.paneById(restoredPaneIds[0])!.remoteSessionRef?.sessionId,
         equals(const SessionId('primary-1')),
       );
       expect(
-        reloadedWs.paneById(restoredPaneIds[1])!.remoteSessionId,
+        reloadedWs.paneById(restoredPaneIds[1])!.remoteSessionRef?.sessionId,
         equals(const SessionId('spawned-3')),
       );
       expect(reloadedWs.activeTabIndex, equals(0));
@@ -2683,12 +2685,13 @@ void _defineHardeningRegressionTests() {
       expect(
         reloadedWs
             .paneById(reloadedWs.tabs[1].splitTree.focusedPaneId)!
-            .remoteSessionId,
+            .remoteSessionRef
+            ?.sessionId,
         equals(const SessionId('brand-new-4')),
       );
       expect(
         reloadedWs.panes.values.any(
-          (p) => p.remoteSessionId == const SessionId('spawned-2'),
+          (p) => p.remoteSessionRef?.sessionId == const SessionId('spawned-2'),
         ),
         isFalse,
       );
@@ -2711,11 +2714,12 @@ void _defineHardeningRegressionTests() {
       expect(reloadedWs.pendingRemoteSpawnCount, equals(0));
 
       // Timeout clears pending spawn entry cleanly.
-      reloadedWs.openRemoteSessionTab(const SessionId('silent-spawn'));
-      expect(
-        reloadedWs.requestRemoteShellSpawn(const SessionId('silent-spawn')),
-        isTrue,
+      const silentSpawnRef = (
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: SessionId('silent-spawn'),
       );
+      reloadedWs.openRemoteSessionTab(silentSpawnRef);
+      expect(reloadedWs.requestRemoteShellSpawn(silentSpawnRef), isTrue);
       expect(reloadedWs.pendingRemoteSpawnCount, equals(1));
       await _pumpUntil(() => reloadedWs.pendingRemoteSpawnCount == 0);
       expect(reloadedWs.pendingRemoteSpawnCount, equals(0));
@@ -3029,7 +3033,7 @@ void _defineHardeningRegressionTests() {
       // Focused pane must remap from original index 1 -> surviving index 0 (live-2, NOT live-3).
       expect(ws.tabs.single.splitTree.paneCount, equals(2));
       expect(
-        ws.focusedPane!.remoteSessionId,
+        ws.focusedPane!.remoteSessionRef?.sessionId,
         equals(const SessionId('live-2')),
       );
       // Contradictory live-2 must be removed from dismissedSessionIds upon materialization.
@@ -3039,8 +3043,16 @@ void _defineHardeningRegressionTests() {
       );
 
       // spawn_rejected pops oldest pending spawn entry one at a time.
-      expect(ws.requestRemoteShellSpawn(const SessionId('live-2')), isTrue);
-      expect(ws.requestRemoteShellSpawn(const SessionId('live-3')), isTrue);
+      const live2Ref = (
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: SessionId('live-2'),
+      );
+      const live3Ref = (
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: SessionId('live-3'),
+      );
+      expect(ws.requestRemoteShellSpawn(live2Ref), isTrue);
+      expect(ws.requestRemoteShellSpawn(live3Ref), isTrue);
       expect(ws.pendingRemoteSpawnCount, equals(2));
       clientMessageReceivedEvent.post(
         repo.bus,
@@ -3054,13 +3066,13 @@ void _defineHardeningRegressionTests() {
       expect(ws.pendingRemoteSpawnCount, equals(0));
 
       // Disconnect clears all pending remote spawns.
-      expect(ws.requestRemoteShellSpawn(const SessionId('live-2')), isTrue);
+      expect(ws.requestRemoteShellSpawn(live2Ref), isTrue);
       expect(ws.pendingRemoteSpawnCount, equals(1));
       clientDisconnectedEvent.post(repo.bus, true);
       expect(ws.pendingRemoteSpawnCount, equals(0));
 
       // Fatal auth error clears all pending remote spawns.
-      expect(ws.requestRemoteShellSpawn(const SessionId('live-2')), isTrue);
+      expect(ws.requestRemoteShellSpawn(live2Ref), isTrue);
       expect(ws.pendingRemoteSpawnCount, equals(1));
       clientMessageReceivedEvent.post(
         repo.bus,
@@ -3076,7 +3088,7 @@ void _defineHardeningRegressionTests() {
       await _pumpUntil(
         () => ws.connectionState == ClientConnectionState.authenticated,
       );
-      expect(ws.requestRemoteShellSpawn(const SessionId('live-2')), isTrue);
+      expect(ws.requestRemoteShellSpawn(live2Ref), isTrue);
       expect(ws.pendingRemoteSpawnCount, equals(1));
       await ws.connectRelay(
         serverUri: Uri.parse('wss://cast.example.com/other/v1/client'),
@@ -3536,10 +3548,13 @@ void _defineHardeningRegressionTests() {
       await _pumpUntil(() => mutedWs.tabs.length == 1);
       await _pumpUntil(
         () => activeWs.availableRemoteSessions.any(
-          (s) => s.id.value == 'wave-e2e',
+          (s) => s.session.id.value == 'wave-e2e',
         ),
       );
-      activeWs.openRemoteSessionTab(const SessionId('wave-e2e'));
+      activeWs.openRemoteSessionTab(const (
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: SessionId('wave-e2e'),
+      ));
       await _pumpUntil(() => activeWs.tabs.length == 2);
       await activeWs.audioController.notifyUserGesture();
 
@@ -3634,7 +3649,10 @@ void _defineHardeningRegressionTests() {
         paneId: 'pane-inc',
         port: port,
         colorResolver: initialResolver,
-        remoteSessionId: sessionId,
+        remoteSessionRef: (
+          connectionId: migratedDefaultRelayConnectionId,
+          sessionId: sessionId,
+        ),
       )..setFocused(true);
       addTearDown(() => pane.dispose(disposePort: false));
 
@@ -3643,7 +3661,10 @@ void _defineHardeningRegressionTests() {
           paneId: 'pane-fresh',
           port: port,
           colorResolver: resolver,
-          remoteSessionId: sessionId,
+          remoteSessionRef: (
+            connectionId: migratedDefaultRelayConnectionId,
+            sessionId: sessionId,
+          ),
         )..setFocused(pane.isFocused);
         final actual = pane.displayBuffer;
         final expected = fresh.displayBuffer;
@@ -4117,7 +4138,10 @@ void _defineHardeningRegressionTests() {
             ws.availableRemoteSessions.isNotEmpty,
       );
 
-      ws.openRemoteSessionTab(const SessionId('secret-relay-a-s1'));
+      ws.openRemoteSessionTab(const (
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: SessionId('secret-relay-a-s1'),
+      ));
       expect(ws.tabs, hasLength(2));
       expect(ws.panes.values.where((p) => !p.isLocal), hasLength(1));
 
@@ -4134,7 +4158,7 @@ void _defineHardeningRegressionTests() {
         () =>
             ws.connectionState == .authenticated &&
             ws.availableRemoteSessions.any(
-              (s) => s.id == const SessionId('relay-b-s1'),
+              (s) => s.session.id == const SessionId('relay-b-s1'),
             ),
       );
 
@@ -4142,7 +4166,9 @@ void _defineHardeningRegressionTests() {
       expect(ws.panes.values.every((p) => p.isLocal), isTrue);
       expect(
         ws.panes.values.where(
-          (p) => p.remoteSessionId == const SessionId('secret-relay-a-s1'),
+          (p) =>
+              p.remoteSessionRef?.sessionId ==
+              const SessionId('secret-relay-a-s1'),
         ),
         isEmpty,
       );
@@ -4182,7 +4208,10 @@ void _defineHardeningRegressionTests() {
       );
 
       // Staged upload closes fileUpload overlay and discards files on disableRelay.
-      ws.openRemoteSessionTab(const SessionId('upload-r1'));
+      ws.openRemoteSessionTab(const (
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: SessionId('upload-r1'),
+      ));
       ws.stageDroppedFiles([
         MemoryDroppedFileSource(
           name: 'secret.txt',
@@ -4582,7 +4611,10 @@ void _defineWave2HardeningTests() {
         paneId: 'wrap-remote-pane',
         port: remotePort,
         colorResolver: resolver,
-        remoteSessionId: remoteId,
+        remoteSessionRef: (
+          connectionId: migratedDefaultRelayConnectionId,
+          sessionId: remoteId,
+        ),
       );
       addTearDown(() => remotePane.dispose(disposePort: false));
 
@@ -4763,7 +4795,7 @@ void _defineWave2HardeningTests() {
         await workspace.start();
         await _pumpUntil(() => workspace.tabs.isNotEmpty);
         expect(
-          workspace.focusedPane?.remoteSessionId,
+          workspace.focusedPane?.remoteSessionRef?.sessionId,
           equals(const SessionId('clip-remote')),
         );
 
@@ -4821,7 +4853,10 @@ void _defineWave2HardeningTests() {
       await workspace.start();
       await _pumpUntil(() => workspace.tabs.isNotEmpty);
       final remotePane = workspace.focusedPane!;
-      expect(remotePane.remoteSessionId, equals(const SessionId('wf-remote')));
+      expect(
+        remotePane.remoteSessionRef?.sessionId,
+        equals(const SessionId('wf-remote')),
+      );
 
       // 1. Backgrounded window -> remote waveform query sends 256 zeros.
       workspace.setWindowFocused(false);
@@ -4909,7 +4944,7 @@ void _defineWave2HardeningTests() {
       await workspace.start();
       await _pumpUntil(() => workspace.tabs.length == 2);
       workspace.selectTab(0);
-      final s1SessionId = workspace.focusedPane!.remoteSessionId!;
+      final s1SessionId = workspace.focusedPane!.remoteSessionRef!.sessionId;
 
       // Stage file on s1, then switch active tab to s2 before confirming/canceling.
       workspace.stageDroppedFiles([
@@ -4923,7 +4958,7 @@ void _defineWave2HardeningTests() {
 
       workspace.selectTab(1);
       expect(
-        workspace.focusedPane!.remoteSessionId,
+        workspace.focusedPane!.remoteSessionRef?.sessionId,
         isNot(equals(s1SessionId)),
       );
 

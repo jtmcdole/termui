@@ -69,6 +69,7 @@ import 'cli_shader_state.dart';
 import 'fterm_pane_controller.dart';
 import 'local_host_driver.dart';
 import 'relay_connection_machine.dart';
+import 'relay_connection_models.dart';
 import 'shader_guard_machine.dart';
 import 'split_tree_model.dart';
 import 'tab_color_palette.dart';
@@ -77,6 +78,7 @@ import 'workspace_lifecycle_machine.dart';
 import 'workspace_overlay_machine.dart';
 import 'workspace_overlay_types.dart';
 
+export 'relay_connection_models.dart';
 export 'workspace_overlay_types.dart';
 
 typedef _WhatsNewPreviewSnapshot = ({
@@ -218,7 +220,7 @@ final class FtermTabState {
   /// Highest relay subscriber count across panes in this tab.
   int viewerCount(
     Map<String, FtermPaneController> panes, {
-    int Function(SessionId id)? remoteSubscriberCount,
+    int Function(RemoteSessionRef ref)? remoteSubscriberCount,
   }) {
     var count = 0;
     for (final id in splitTree.paneIds) {
@@ -226,8 +228,8 @@ final class FtermTabState {
       if (pane == null) continue;
       if (pane.isLocal) {
         count = math.max(count, pane.shareSnapshot.subscriberCount);
-      } else if (pane.remoteSessionId case final sessionId?) {
-        count = math.max(count, remoteSubscriberCount?.call(sessionId) ?? 0);
+      } else if (pane.remoteSessionRef case final ref?) {
+        count = math.max(count, remoteSubscriberCount?.call(ref) ?? 0);
       }
     }
     return count;
@@ -334,7 +336,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
   int _untitledShaderCounter = 0;
   final List<SessionSummary> _remoteDirectorySessions = [];
   final Set<SessionId> _ownedSharedSessionIds = {};
-  final Set<SessionId> _dismissedRemoteSessions = {};
+  final Set<RemoteSessionRef> _dismissedRemoteSessions = <RemoteSessionRef>{};
   final Set<String> _togglingSharePaneIds = {};
   final Set<String> _quitOnExitPaneIds = {};
   int _updateSwapGeneration = 0;
@@ -653,7 +655,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
       onCaptureCommandPaletteSnapshot: captureCommandPalettePreviewSnapshot,
       onCommitCommandPalettePreview: _onCommitCommandPalettePreview,
       onRollbackCommandPalettePreview: _rollbackCommandPalettePreview,
-      onCancelUploadCoordinator: () => _uploadCoordinator.cancel(),
+      onCancelUploadCoordinator: (_) => _uploadCoordinator.cancel(),
     );
     _shaderGuard = ShaderGuardMachine(
       clock: _clock,
@@ -1151,7 +1153,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
   List<DroppedFileSource> get pendingUploadFiles =>
       _overlayMachine.pendingUploadFiles;
 
-  /// Active multi-file upload coordinator.
+  /// Active file upload progress, or `null` when idle.
+  FileUploadProgress? get activeUploadProgress => _uploadCoordinator.progress;
+
+  /// Legacy single-relay upload coordinator getter.
   FileUploadCoordinator get uploadCoordinator => _uploadCoordinator;
 
   /// Current workspace visual and interaction settings.
@@ -1620,11 +1625,11 @@ final class FtermWorkspaceController extends ChangeNotifier {
   }
 
   void _requestKeyframesForActiveRemoteSessions() {
-    final requested = <SessionId>{};
+    final requested = <RemoteSessionRef>{};
     for (final pane in _panes.values) {
-      final sessionId = pane.remoteSessionId;
-      if (sessionId == null || !requested.add(sessionId)) continue;
-      repository.requestKeyframe(sessionId);
+      final ref = pane.remoteSessionRef;
+      if (ref == null || !requested.add(ref)) continue;
+      repository.requestKeyframe(ref.sessionId);
     }
   }
 
@@ -1754,10 +1759,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Latest authentication rejection message when [connectionState] is `authFailed`.
   String? get authErrorMessage => _relayConnection.authErrorMessage;
 
-  /// Current relay subscriber count reported for remote [sessionId], or `0`.
-  int subscriberCountFor(SessionId sessionId) {
+  /// Current relay subscriber count reported for remote [ref], or `0`.
+  int subscriberCountFor(RemoteSessionRef ref) {
     for (final session in _remoteDirectorySessions) {
-      if (session.id == sessionId) return session.subscriberCount;
+      if (session.id == ref.sessionId) return session.subscriberCount;
     }
     return 0;
   }
@@ -1773,23 +1778,24 @@ final class FtermWorkspaceController extends ChangeNotifier {
 
   /// Remote sessions discovered on the relay, excluding sessions currently
   /// cast by local panes inside this `fterm` process.
-  List<SessionSummary> get availableRemoteSessions => [
+  List<RemoteSessionEntry> get availableRemoteSessions => <RemoteSessionEntry>[
     for (final session in _remoteDirectorySessions)
-      if (!_ownedSharedSessionIds.contains(session.id)) session,
+      if (!_ownedSharedSessionIds.contains(session.id))
+        (connectionId: migratedDefaultRelayConnectionId, session: session),
   ];
 
   /// Remote sessions discovered on the relay (excluding locally shared panes)
   /// that advertise [SessionSummary.allowSpawn].
-  List<SessionSummary> get spawnableRemoteSessions => [
-    for (final session in availableRemoteSessions)
-      if (session.allowSpawn) session,
+  List<RemoteSessionEntry> get spawnableRemoteSessions => <RemoteSessionEntry>[
+    for (final entry in availableRemoteSessions)
+      if (entry.session.allowSpawn) entry,
   ];
 
-  /// Whether [sessionId] is currently advertised by the relay directory with
+  /// Whether [ref] is currently advertised by the relay directory with
   /// [SessionSummary.allowSpawn] enabled.
-  bool canSpawnRemoteSession(SessionId sessionId) {
+  bool canSpawnRemoteSession(RemoteSessionRef ref) {
     for (final session in _remoteDirectorySessions) {
-      if (session.id == sessionId) return session.allowSpawn;
+      if (session.id == ref.sessionId) return session.allowSpawn;
     }
     return false;
   }
@@ -1797,35 +1803,47 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// Spawnable remote session belonging to the currently active tab (focused
   /// pane first, then any other pane in the active tab), or `null` when the
   /// active tab has no spawnable remote pane.
-  SessionSummary? get activeTabSpawnableRemoteSession {
-    final focused = _findSpawnableRemoteSession(focusedPane?.remoteSessionId);
+  RemoteSessionEntry? get activeTabSpawnableRemoteSession {
+    final focused = _findSpawnableRemoteSession(focusedPane?.remoteSessionRef);
     if (focused != null) return focused;
     final tab = activeTab;
     if (tab == null) return null;
     for (final paneId in tab.splitTree.paneIds) {
       final match = _findSpawnableRemoteSession(
-        _panes[paneId]?.remoteSessionId,
+        _panes[paneId]?.remoteSessionRef,
       );
       if (match != null) return match;
     }
     return null;
   }
 
-  /// Best candidate remote session identifier for a top-level "New Remote
+  /// Best candidate remote session reference for a top-level "New Remote
   /// Shell" action (active tab's spawnable remote session if present, else
   /// first spawnable remote session).
-  SessionId? get primarySpawnableRemoteSessionId {
-    if (activeTabSpawnableRemoteSession case final active?) return active.id;
-    for (final session in availableRemoteSessions) {
-      if (session.allowSpawn) return session.id;
+  RemoteSessionRef? get primarySpawnableRemoteSessionRef {
+    if (activeTabSpawnableRemoteSession case final active?) {
+      return (connectionId: active.connectionId, sessionId: active.session.id);
+    }
+    for (final entry in availableRemoteSessions) {
+      if (entry.session.allowSpawn) {
+        return (connectionId: entry.connectionId, sessionId: entry.session.id);
+      }
     }
     return null;
   }
 
-  SessionSummary? _findSpawnableRemoteSession(SessionId? sessionId) {
-    if (sessionId == null) return null;
-    for (final session in availableRemoteSessions) {
-      if (session.id == sessionId && session.allowSpawn) return session;
+  /// Legacy session-ID projection of [primarySpawnableRemoteSessionRef].
+  SessionId? get primarySpawnableRemoteSessionId =>
+      primarySpawnableRemoteSessionRef?.sessionId;
+
+  RemoteSessionEntry? _findSpawnableRemoteSession(RemoteSessionRef? ref) {
+    if (ref == null) return null;
+    for (final entry in availableRemoteSessions) {
+      if (entry.connectionId == ref.connectionId &&
+          entry.session.id == ref.sessionId &&
+          entry.session.allowSpawn) {
+        return entry;
+      }
     }
     return null;
   }
@@ -1834,20 +1852,20 @@ final class FtermWorkspaceController extends ChangeNotifier {
   /// registered session in the relay directory.
   int get pendingRemoteSpawnCount => _pendingRemoteSpawns.length;
 
-  /// Requests the caster owning [sourceSessionId] to spawn a fresh remote shell
+  /// Requests the caster owning [sourceRef] to spawn a fresh remote shell
   /// PTY (`SpawnSessionFrame`) into a new top-level tab on arrival.
   ///
   /// Returns `true` when the spawn frame was dispatched to the relay.
-  bool requestRemoteShellSpawn(SessionId sourceSessionId) =>
-      _enqueueRemoteShellSpawn(sourceSessionId);
+  bool requestRemoteShellSpawn(RemoteSessionRef sourceRef) =>
+      _enqueueRemoteShellSpawn(sourceRef);
 
   bool _enqueueRemoteShellSpawn(
-    SessionId sourceSessionId, {
+    RemoteSessionRef sourceRef, {
     ({SplitAxis axis, String targetPaneId})? splitTarget,
   }) {
     if (_disposed ||
         !repository.requestSpawnSession(
-          sourceSessionId,
+          sourceRef.sessionId,
           maxScrollbackLines: effectiveScrollbackLines,
         )) {
       return false;
@@ -2573,23 +2591,23 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return tabId;
   }
 
-  /// Opens or focuses a tab viewing [sessionId] from the relay.
-  String? openRemoteSessionTab(SessionId sessionId) {
+  /// Opens or focuses a tab viewing [ref] from a relay connection.
+  String? openRemoteSessionTab(RemoteSessionRef ref) {
     if (_disposed) return null;
-    _dismissedRemoteSessions.remove(sessionId);
-    final existingIdx = _findTabIndexForSession(sessionId);
+    _dismissedRemoteSessions.remove(ref);
+    final existingIdx = _findTabIndexForSession(ref);
     if (existingIdx >= 0) {
       selectTab(existingIdx);
       _overlayMachine.open(FtermOverlay.none);
       _notifyChromeChanged();
       return _tabs[existingIdx].tabId;
     }
-    final port = repository.openTerminalPort(sessionId);
+    final port = repository.openTerminalPort(ref.sessionId);
     final paneId = _allocatePaneId();
     final pane = _createPaneController(
       paneId: paneId,
       port: port,
-      remoteSessionId: sessionId,
+      remoteSessionRef: ref,
     );
     _panes[paneId] = pane;
     final tabId = _allocateTabId();
@@ -2989,20 +3007,20 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// Splits the currently focused pane along [axis].
   ///
   /// On Desktop hosts, spawns a new local shell in the new split pane (unless
-  /// [remoteSessionId] is explicitly specified). On Web/viewer hosts, spawns a
-  /// fresh remote shell when [remoteSessionId] is `null` and the focused
-  /// session advertises `allowSpawn`, or mirrors [remoteSessionId] / the
+  /// [remoteSessionRef] is explicitly specified). On Web/viewer hosts, spawns a
+  /// fresh remote shell when [remoteSessionRef] is `null` and the focused
+  /// session advertises `allowSpawn`, or mirrors [remoteSessionRef] / the
   /// focused remote session otherwise.
   Future<String?> splitFocusedPane(
     SplitAxis axis, {
-    SessionId? remoteSessionId,
+    RemoteSessionRef? remoteSessionRef,
     LocalShellConfig? localShellConfig,
   }) async {
     if (_disposed) return null;
     final tab = activeTab;
     if (tab == null) {
       return _openSplitInEmptyWorkspace(
-        remoteSessionId: remoteSessionId,
+        remoteSessionRef: remoteSessionRef,
         localShellConfig: localShellConfig,
       );
     }
@@ -3011,7 +3029,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (_trySpawnRemoteSplit(
       axis: axis,
       targetPaneId: targetPaneId,
-      remoteSessionId: remoteSessionId,
+      remoteSessionRef: remoteSessionRef,
     )) {
       return null;
     }
@@ -3022,7 +3040,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       targetPaneId: targetPaneId,
       newPaneId: newPaneId,
       currentPane: _panes[targetPaneId],
-      remoteSessionId: remoteSessionId,
+      remoteSessionRef: remoteSessionRef,
       localShellConfig: localShellConfig,
     );
     if (newPane == null) return null;
@@ -3043,28 +3061,28 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   bool _trySpawnRemoteSplit({
     required SplitAxis axis,
     required String targetPaneId,
-    required SessionId? remoteSessionId,
+    required RemoteSessionRef? remoteSessionRef,
   }) {
-    if (localHostDriver.isSupported || remoteSessionId != null) return false;
-    final currentRemoteId = _panes[targetPaneId]?.remoteSessionId;
-    if (currentRemoteId == null || !canSpawnRemoteSession(currentRemoteId)) {
+    if (localHostDriver.isSupported || remoteSessionRef != null) return false;
+    final currentRemoteRef = _panes[targetPaneId]?.remoteSessionRef;
+    if (currentRemoteRef == null || !canSpawnRemoteSession(currentRemoteRef)) {
       return false;
     }
     return _enqueueRemoteShellSpawn(
-      currentRemoteId,
+      currentRemoteRef,
       splitTarget: (axis: axis, targetPaneId: targetPaneId),
     );
   }
 
   Future<String?> _openSplitInEmptyWorkspace({
-    SessionId? remoteSessionId,
+    RemoteSessionRef? remoteSessionRef,
     LocalShellConfig? localShellConfig,
   }) async {
-    if (localHostDriver.isSupported && remoteSessionId == null) {
+    if (localHostDriver.isSupported && remoteSessionRef == null) {
       return openLocalShellTab(localShellConfig);
     }
-    if (remoteSessionId != null) {
-      return openRemoteSessionTab(remoteSessionId);
+    if (remoteSessionRef != null) {
+      return openRemoteSessionTab(remoteSessionRef);
     }
     return null;
   }
@@ -3074,23 +3092,29 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     required String targetPaneId,
     required String newPaneId,
     required FtermPaneController? currentPane,
-    required SessionId? remoteSessionId,
+    required RemoteSessionRef? remoteSessionRef,
     required LocalShellConfig? localShellConfig,
   }) async {
     final useLocal =
-        remoteSessionId == null &&
+        remoteSessionRef == null &&
         localHostDriver.isSupported &&
         (currentPane?.isLocal ?? true);
     if (!useLocal) {
-      final targetSession =
-          remoteSessionId ??
-          currentPane?.remoteSessionId ??
-          availableRemoteSessions.firstOrNull?.id;
-      if (targetSession == null) return null;
+      final firstEntry = availableRemoteSessions.firstOrNull;
+      final targetRef =
+          remoteSessionRef ??
+          currentPane?.remoteSessionRef ??
+          (firstEntry == null
+              ? null
+              : (
+                  connectionId: firstEntry.connectionId,
+                  sessionId: firstEntry.session.id,
+                ));
+      if (targetRef == null) return null;
       return _createPaneController(
         paneId: newPaneId,
-        port: repository.openTerminalPort(targetSession),
-        remoteSessionId: targetSession,
+        port: repository.openTerminalPort(targetRef.sessionId),
+        remoteSessionRef: targetRef,
       );
     }
 
@@ -3173,7 +3197,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   static String _scopeKeyForPane(FtermPaneController pane) =>
-      pane.remoteSessionId?.value ?? pane.paneId;
+      switch (pane.remoteSessionRef) {
+        final ref? => '${ref.connectionId.value}:${ref.sessionId.value}',
+        null => pane.paneId,
+      };
 
   void _disposeScopeIfUnused(
     FtermPaneController pane, {
@@ -3197,12 +3224,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (pane.shareSnapshot.sessionId case final sharedId?) {
       _ownedSharedSessionIds.remove(sharedId);
     }
-    if (pane.remoteSessionId case final remoteId?) {
+    if (pane.remoteSessionRef case final remoteRef?) {
       final stillOpenElsewhere = _panes.values.any(
-        (other) => other.remoteSessionId == remoteId,
+        (other) => other.remoteSessionRef == remoteRef,
       );
       if (!stillOpenElsewhere) {
-        _dismissedRemoteSessions.add(remoteId);
+        _dismissedRemoteSessions.add(remoteRef);
       }
     }
   }
@@ -4933,22 +4960,25 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// Stages dropped files onto the active remote pane and opens [FtermOverlay.fileUpload].
   void stageDroppedFiles(List<DroppedFileSource> files) {
     if (_disposed || files.isEmpty) return;
-    final target = focusedPane?.remoteSessionId;
+    final target = focusedPane?.remoteSessionRef;
     if (target == null) {
       _setStatusBanner('Drop uploads target remote shared panes.');
       return;
     }
-    if (_overlayMachine.stageFileUpload(sessionId: target, files: files)) {
+    if (_overlayMachine.stageFileUpload(sessionRef: target, files: files)) {
       _notifyChromeChanged();
     }
   }
 
   /// Uploads staged [pendingUploadFiles] to the remote session pinned at drop time.
   Future<bool> confirmFileUpload() async {
-    final sessionId = _overlayMachine.stagedUploadSessionId;
+    final sessionRef = _overlayMachine.stagedUploadSessionRef;
     final files = _overlayMachine.pendingUploadFiles;
-    if (sessionId == null || files.isEmpty) return false;
-    final ok = await _uploadCoordinator.uploadFiles(sessionId, files);
+    if (sessionRef == null || files.isEmpty) return false;
+    final ok = await _uploadCoordinator.uploadFiles(
+      sessionRef.sessionId,
+      files,
+    );
     if (ok && !_disposed) {
       _overlayMachine.clearStagedUploadFiles();
       _overlayMachine.open(FtermOverlay.none);
@@ -6950,7 +6980,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     required String paneId,
     required TerminalPort port,
     LocalPaneHost? localHost,
-    SessionId? remoteSessionId,
+    RemoteSessionRef? remoteSessionRef,
   }) {
     if (port is RemoteTerminalPort) {
       port.clipboardPolicy = _workspaceSettings.osc52Policy;
@@ -6977,7 +7007,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       port: port,
       colorResolver: _colorResolver,
       localHost: localHost,
-      remoteSessionId: remoteSessionId,
+      remoteSessionRef: remoteSessionRef,
       resizeDebounce: _resizeDebounce,
       onBell: _handlePaneBell,
       onAudio: _handlePaneAudio,
@@ -7020,14 +7050,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   bool _isCanonicalEventPane(String paneId) {
     final pane = _panes[paneId];
     if (pane == null) return false;
-    final remoteId = pane.remoteSessionId;
-    if (remoteId == null) return true;
+    final remoteRef = pane.remoteSessionRef;
+    if (remoteRef == null) return true;
     final focused = focusedPane;
-    if (focused != null && focused.remoteSessionId == remoteId) {
+    if (focused != null && focused.remoteSessionRef == remoteRef) {
       return focused.paneId == paneId;
     }
     for (final candidate in _panes.values) {
-      if (candidate.remoteSessionId == remoteId) {
+      if (candidate.remoteSessionRef == remoteRef) {
         return candidate.paneId == paneId;
       }
     }
@@ -7388,24 +7418,28 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _fulfillPendingRemoteSpawns() {
     if (_pendingRemoteSpawns.isEmpty) return;
-    for (final session in availableRemoteSessions) {
-      if (_findTabIndexForSession(session.id) >= 0) continue;
+    for (final entry in availableRemoteSessions) {
+      final ref = (
+        connectionId: entry.connectionId,
+        sessionId: entry.session.id,
+      );
+      if (_findTabIndexForSession(ref) >= 0) continue;
       final matchIndex = _pendingRemoteSpawns.indexWhere(
-        (pending) => !pending.baselineSessionIds.contains(session.id),
+        (pending) => !pending.baselineSessionIds.contains(entry.session.id),
       );
       if (matchIndex < 0) continue;
       final pending = _pendingRemoteSpawns.removeAt(matchIndex);
       pending.timeoutTimer.cancel();
-      _attachSpawnedRemoteSession(session.id, pending);
+      _attachSpawnedRemoteSession(ref, pending);
       if (_pendingRemoteSpawns.isEmpty) break;
     }
   }
 
   void _attachSpawnedRemoteSession(
-    SessionId sessionId,
+    RemoteSessionRef ref,
     _PendingRemoteSpawn pending,
   ) {
-    _dismissedRemoteSessions.remove(sessionId);
+    _dismissedRemoteSessions.remove(ref);
     final targetPaneId = pending.targetPaneId;
     final splitAxis = pending.splitAxis;
     if (targetPaneId != null && splitAxis != null) {
@@ -7415,8 +7449,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         final newPaneId = _allocatePaneId();
         final newPane = _createPaneController(
           paneId: newPaneId,
-          port: repository.openTerminalPort(sessionId),
-          remoteSessionId: sessionId,
+          port: repository.openTerminalPort(ref.sessionId),
+          remoteSessionRef: ref,
         );
         _panes[newPaneId] = newPane;
         tab.splitTree = tab.splitTree.splitPane(
@@ -7431,7 +7465,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         return;
       }
     }
-    openRemoteSessionTab(sessionId);
+    openRemoteSessionTab(ref);
   }
 
   void _cancelPendingSpawnsForPane(String paneId) {
@@ -7460,11 +7494,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
 
     final liveIds = <String>{
-      for (final session in availableRemoteSessions) session.id.value,
+      for (final entry in availableRemoteSessions) entry.session.id.value,
     };
     for (final dismissed in snapshot.dismissedSessionIds) {
       if (liveIds.contains(dismissed)) {
-        _dismissedRemoteSessions.add(SessionId(dismissed));
+        _dismissedRemoteSessions.add((
+          connectionId: migratedDefaultRelayConnectionId,
+          sessionId: SessionId(dismissed),
+        ));
       }
     }
     if (_tabs.isNotEmpty || snapshot.tabs.isEmpty) return;
@@ -7564,12 +7601,16 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     SessionId sessionId,
     List<String> leafPaneIds,
   ) {
-    _dismissedRemoteSessions.remove(sessionId);
+    final ref = (
+      connectionId: migratedDefaultRelayConnectionId,
+      sessionId: sessionId,
+    );
+    _dismissedRemoteSessions.remove(ref);
     final paneId = _allocatePaneId();
     _panes[paneId] = _createPaneController(
       paneId: paneId,
       port: repository.openTerminalPort(sessionId),
-      remoteSessionId: sessionId,
+      remoteSessionRef: ref,
     );
     leafPaneIds.add(paneId);
     return PaneLeaf(paneId);
@@ -7641,7 +7682,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           ? 0
           : mappedActiveIndex.clamp(0, savedTabs.length - 1),
       dismissedSessionIds: {
-        for (final id in _dismissedRemoteSessions) id.value,
+        for (final ref in _dismissedRemoteSessions) ref.sessionId.value,
       },
     );
   }
@@ -7651,7 +7692,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (captured == null) return null;
     final leafPaneIds = <String>[
       for (final paneId in tab.splitTree.paneIds)
-        if (_panes[paneId]?.remoteSessionId != null) paneId,
+        if (_panes[paneId]?.remoteSessionRef != null) paneId,
     ];
     final focusIdx = leafPaneIds.indexOf(tab.splitTree.focusedPaneId);
     return WebTabResumeState(
@@ -7667,8 +7708,8 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   }
 
   WebResumeSplitNode? _captureResumeNode(SplitTreeNode node) => switch (node) {
-    PaneLeaf(:final paneId) => switch (_panes[paneId]?.remoteSessionId) {
-      final sessionId? => WebResumePaneLeaf(sessionId.value),
+    PaneLeaf(:final paneId) => switch (_panes[paneId]?.remoteSessionRef) {
+      final ref? => WebResumePaneLeaf(ref.sessionId.value),
       null => null,
     },
     SplitNode(:final axis, :final ratio, :final first, :final second) =>
@@ -7682,15 +7723,19 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
   void _syncAutoRemoteTabs() {
     final sessions = availableRemoteSessions;
-    for (final info in sessions) {
-      if (_dismissedRemoteSessions.contains(info.id)) continue;
-      if (_findTabIndexForSession(info.id) >= 0) continue;
-      final port = repository.openTerminalPort(info.id);
+    for (final entry in sessions) {
+      final ref = (
+        connectionId: entry.connectionId,
+        sessionId: entry.session.id,
+      );
+      if (_dismissedRemoteSessions.contains(ref)) continue;
+      if (_findTabIndexForSession(ref) >= 0) continue;
+      final port = repository.openTerminalPort(entry.session.id);
       final paneId = _allocatePaneId();
       final pane = _createPaneController(
         paneId: paneId,
         port: port,
-        remoteSessionId: info.id,
+        remoteSessionRef: ref,
       );
       _panes[paneId] = pane;
       final tab = FtermTabState(
@@ -7839,10 +7884,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     }
   }
 
-  int _findTabIndexForSession(SessionId sessionId) {
+  int _findTabIndexForSession(RemoteSessionRef ref) {
     for (var i = 0; i < _tabs.length; i++) {
       for (final paneId in _tabs[i].splitTree.paneIds) {
-        if (_panes[paneId]?.remoteSessionId == sessionId) {
+        if (_panes[paneId]?.remoteSessionRef == ref) {
           return i;
         }
       }

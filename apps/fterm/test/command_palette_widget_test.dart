@@ -1371,7 +1371,10 @@ void main() {
         );
         final ws = env.workspace;
         const sessionId = SessionId('web-session-1');
-        ws.openRemoteSessionTab(sessionId);
+        ws.openRemoteSessionTab((
+          connectionId: migratedDefaultRelayConnectionId,
+          sessionId: sessionId,
+        ));
         await tester.pumpAndSettle();
 
         final pane = ws.focusedPane!;

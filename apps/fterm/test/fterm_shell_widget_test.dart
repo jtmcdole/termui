@@ -1074,7 +1074,7 @@ void main() {
           findsNothing,
         );
         expect(
-          workspace!.focusedPane!.remoteSessionId,
+          workspace!.focusedPane!.remoteSessionRef?.sessionId,
           equals(const SessionId('ui-s1')),
         );
 
@@ -1797,8 +1797,11 @@ void main() {
         ]) {
           if (overlay == FtermOverlay.fileUpload) {
             await tester.runAsync(() async {
-              final remoteId = workspace!.availableRemoteSessions.first.id;
-              workspace!.openRemoteSessionTab(remoteId);
+              final remote = workspace!.availableRemoteSessions.first;
+              workspace!.openRemoteSessionTab((
+                connectionId: remote.connectionId,
+                sessionId: remote.session.id,
+              ));
             });
             await settleCastApp(tester, cycles: 2);
             workspace!.stageDroppedFiles([
@@ -2819,7 +2822,7 @@ void main() {
         );
         expect(workspace!.tabs, hasLength(3));
         expect(
-          workspace!.focusedPane!.remoteSessionId,
+          workspace!.focusedPane!.remoteSessionRef?.sessionId,
           equals(const SessionId('spawned-1')),
         );
 
@@ -2835,7 +2838,7 @@ void main() {
         );
         expect(workspace!.tabs, hasLength(4));
         expect(
-          workspace!.focusedPane!.remoteSessionId,
+          workspace!.focusedPane!.remoteSessionRef?.sessionId,
           equals(const SessionId('spawned-2')),
         );
 
@@ -2948,7 +2951,7 @@ void main() {
         expect(spawnCountA, equals(0));
         expect(spawnCountB, equals(1));
         expect(
-          workspace!.focusedPane!.remoteSessionId,
+          workspace!.focusedPane!.remoteSessionRef?.sessionId,
           equals(const SessionId('spawned-b-1')),
         );
 
@@ -2976,7 +2979,7 @@ void main() {
 
         expect(spawnCountB, equals(2));
         expect(
-          workspace!.focusedPane!.remoteSessionId,
+          workspace!.focusedPane!.remoteSessionRef?.sessionId,
           equals(const SessionId('spawned-b-2')),
         );
 
@@ -2991,7 +2994,7 @@ void main() {
 
         expect(spawnCountB, equals(3));
         expect(
-          workspace!.focusedPane!.remoteSessionId,
+          workspace!.focusedPane!.remoteSessionRef?.sessionId,
           equals(const SessionId('spawned-b-3')),
         );
 
@@ -3006,7 +3009,7 @@ void main() {
 
         expect(spawnCountA, equals(1));
         expect(
-          workspace!.focusedPane!.remoteSessionId,
+          workspace!.focusedPane!.remoteSessionRef?.sessionId,
           equals(const SessionId('spawned-a-1')),
         );
 
@@ -3126,7 +3129,10 @@ void main() {
 
         // Open remote tab (Tab 1) -> active tab switches to Tab 1, yet Tab 0
         // keeps its casted badge and Tab 1 displays cyan cloud_outlined.
-        workspace!.openRemoteSessionTab(const SessionId('remote-box'));
+        workspace!.openRemoteSessionTab((
+          connectionId: migratedDefaultRelayConnectionId,
+          sessionId: const SessionId('remote-box'),
+        ));
         await settleCastApp(tester, cycles: 2);
         final remoteTabId = workspace!.tabs[1].tabId;
 

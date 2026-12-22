@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/settings_storage_io.dart';
 import 'package:fterm/src/workspace/fterm_pane_controller.dart';
+import 'package:fterm/src/workspace/relay_connection_models.dart';
 import 'package:path/path.dart' as p;
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' as tui;
@@ -57,7 +58,10 @@ void main() {
         paneId: 'bench-pane',
         port: port,
         colorResolver: resolver,
-        remoteSessionId: sessionId,
+        remoteSessionRef: (
+          connectionId: migratedDefaultRelayConnectionId,
+          sessionId: sessionId,
+        ),
       )..setFocused(true);
 
       final initBuf = tui.Buffer.blank(cols, rows);

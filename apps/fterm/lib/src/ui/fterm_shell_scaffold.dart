@@ -25,7 +25,7 @@ import 'package:termui/terminal/event.dart' as ev;
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart'
-    show SessionId, SessionSummary;
+    show SessionSummary;
 import 'package:termui_flutter/termui_flutter.dart';
 
 import '../automation/automation_models.dart';
@@ -177,9 +177,9 @@ final class _NewLocalShellMenuAction extends _NewTabMenuAction {
 }
 
 final class _SpawnRemoteShellMenuAction extends _NewTabMenuAction {
-  final SessionId sessionId;
+  final RemoteSessionRef sessionRef;
 
-  const _SpawnRemoteShellMenuAction(this.sessionId);
+  const _SpawnRemoteShellMenuAction(this.sessionRef);
 }
 
 final class _OpenSessionsPickerMenuAction extends _NewTabMenuAction {
@@ -1645,9 +1645,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         LocalShareState.unshared => null,
       };
     }
-    final remoteId = pane.remoteSessionId;
-    if (remoteId != null) {
-      final count = widget.workspace.subscriberCountFor(remoteId);
+    final remoteRef = pane.remoteSessionRef;
+    if (remoteRef != null) {
+      final count = widget.workspace.subscriberCountFor(remoteRef);
       if (count > 1) return '${count}v';
     }
     return null;
@@ -3320,8 +3320,8 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     switch (action) {
       case _NewLocalShellMenuAction():
         unawaited(widget.workspace.openLocalShellTab());
-      case _SpawnRemoteShellMenuAction(:final sessionId):
-        widget.workspace.requestRemoteShellSpawn(sessionId);
+      case _SpawnRemoteShellMenuAction(:final sessionRef):
+        widget.workspace.requestRemoteShellSpawn(sessionRef);
       case _OpenSessionsPickerMenuAction():
         widget.workspace.setOverlay(FtermOverlay.sessionPicker);
     }
@@ -3352,32 +3352,40 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   }
 
   List<PopupMenuEntry<_NewTabMenuAction>> _buildNewTabRemoteMenuItems(
-    SessionSummary? activeRemote,
-    List<SessionSummary> spawnable,
+    RemoteSessionEntry? activeRemote,
+    List<RemoteSessionEntry> spawnable,
   ) {
     if (activeRemote != null) {
-      final label = _remoteSessionLabel(activeRemote);
+      final session = activeRemote.session;
+      final ref = (
+        connectionId: activeRemote.connectionId,
+        sessionId: session.id,
+      );
+      final label = _remoteSessionLabel(session);
       return <PopupMenuEntry<_NewTabMenuAction>>[
         PopupMenuItem<_NewTabMenuAction>(
-          key: ValueKey('new-tab-menu-remote-${activeRemote.id.value}'),
-          value: _SpawnRemoteShellMenuAction(activeRemote.id),
+          key: ValueKey('new-tab-menu-remote-${session.id.value}'),
+          value: _SpawnRemoteShellMenuAction(ref),
           child: Text('New Remote Shell ($label)'),
         ),
       ];
     }
     final labelCounts = <String, int>{};
-    for (final session in spawnable) {
-      final label = _remoteSessionLabel(session);
+    for (final entry in spawnable) {
+      final label = _remoteSessionLabel(entry.session);
       labelCounts[label] = (labelCounts[label] ?? 0) + 1;
     }
     return <PopupMenuEntry<_NewTabMenuAction>>[
-      for (final session in spawnable)
+      for (final entry in spawnable)
         PopupMenuItem<_NewTabMenuAction>(
-          key: ValueKey('new-tab-menu-remote-${session.id.value}'),
-          value: _SpawnRemoteShellMenuAction(session.id),
+          key: ValueKey('new-tab-menu-remote-${entry.session.id.value}'),
+          value: _SpawnRemoteShellMenuAction((
+            connectionId: entry.connectionId,
+            sessionId: entry.session.id,
+          )),
           child: Text(
             'New Remote Shell: '
-            '${_disambiguatedRemoteLabel(session, labelCounts)}',
+            '${_disambiguatedRemoteLabel(entry.session, labelCounts)}',
           ),
         ),
     ];
