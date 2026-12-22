@@ -11,6 +11,7 @@ import '../../file_drop_bridge.dart';
 import '../../workspace/fterm_workspace_controller.dart';
 import '../fterm_overlays.dart';
 import 'fterm_automation_settings_tab.dart';
+import 'fterm_connections_settings_tab.dart';
 import 'fterm_keyboard_settings_tab.dart';
 import 'settings_catalog.dart';
 import 'settings_primitives.dart';
@@ -30,6 +31,9 @@ final class FtermSettingsOverlay extends StatefulWidget {
   /// External URL launcher invoked for release links.
   final UrlOpener onOpenUrl;
 
+  /// Native file picker invoked from `Settings -> Connections` for TLS CA certs.
+  final TlsCaFilePicker onPickTlsCaFile;
+
   /// Whether this host renders in Web mode.
   final bool isWeb;
 
@@ -47,6 +51,7 @@ final class FtermSettingsOverlay extends StatefulWidget {
     required this.palette,
     required this.onOpenUrl,
     required this.isWeb,
+    this.onPickTlsCaFile = pickTlsCaCertificatePath,
     this.platformOverride,
     this.enabledFeatures,
   });
@@ -356,36 +361,57 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
                           onConfirm: _confirmResetToDefaults,
                         ),
                       Expanded(
-                        child: Scrollbar(
-                          controller: _contentScrollCtrl,
-                          thumbVisibility: true,
-                          child: SingleChildScrollView(
-                            controller: _contentScrollCtrl,
-                            padding: const .all(14),
-                            child: isSearching
-                                ? _SettingsSearchResultsBody(
-                                    workspace: workspace,
-                                    palette: palette,
-                                    onOpenUrl: widget.onOpenUrl,
-                                    capabilities: capabilities,
-                                    searchQuery: _searchQuery,
-                                    result: searchResult,
-                                    onClearSearch: _clearSearch,
-                                  )
-                                : _SettingsSectionContent(
-                                    section: activeSection,
-                                    workspace: workspace,
-                                    palette: palette,
-                                    onOpenUrl: widget.onOpenUrl,
-                                    capabilities: capabilities,
-                                    filter: SettingsPanelFilter(
-                                      isPanelExpanded: _isPanelExpanded,
-                                      onTogglePanel: _togglePanel,
-                                      panelAnchorKey: _anchorKeyForPanel,
-                                    ),
+                        child: !isSearching && activeSection == .connections
+                            ? Padding(
+                                padding: const .all(14),
+                                child: FtermConnectionsSettingsTab(
+                                  workspace: workspace,
+                                  palette: palette,
+                                  onPickTlsCaFile: widget.onPickTlsCaFile,
+                                  onSelectSection: _selectSection,
+                                  filter: SettingsPanelFilter(
+                                    isPanelExpanded: _isPanelExpanded,
+                                    onTogglePanel: _togglePanel,
+                                    panelAnchorKey: _anchorKeyForPanel,
                                   ),
-                          ),
-                        ),
+                                ),
+                              )
+                            : Scrollbar(
+                                controller: _contentScrollCtrl,
+                                thumbVisibility: true,
+                                child: SingleChildScrollView(
+                                  controller: _contentScrollCtrl,
+                                  padding: const .all(14),
+                                  child: isSearching
+                                      ? _SettingsSearchResultsBody(
+                                          workspace: workspace,
+                                          palette: palette,
+                                          onOpenUrl: widget.onOpenUrl,
+                                          onPickTlsCaFile:
+                                              widget.onPickTlsCaFile,
+                                          onSelectSection: _selectSection,
+                                          capabilities: capabilities,
+                                          searchQuery: _searchQuery,
+                                          result: searchResult,
+                                          onClearSearch: _clearSearch,
+                                        )
+                                      : _SettingsSectionContent(
+                                          section: activeSection,
+                                          workspace: workspace,
+                                          palette: palette,
+                                          onOpenUrl: widget.onOpenUrl,
+                                          onPickTlsCaFile:
+                                              widget.onPickTlsCaFile,
+                                          onSelectSection: _selectSection,
+                                          capabilities: capabilities,
+                                          filter: SettingsPanelFilter(
+                                            isPanelExpanded: _isPanelExpanded,
+                                            onTogglePanel: _togglePanel,
+                                            panelAnchorKey: _anchorKeyForPanel,
+                                          ),
+                                        ),
+                                ),
+                              ),
                       ),
                     ],
                   ),
@@ -410,6 +436,8 @@ final class _SettingsSectionContent extends StatelessWidget {
   final FtermWorkspaceController workspace;
   final FtermOverlayPalette palette;
   final UrlOpener onOpenUrl;
+  final TlsCaFilePicker onPickTlsCaFile;
+  final ValueChanged<FtermSettingsSection>? onSelectSection;
   final FtermCapabilityContext capabilities;
   final SettingsPanelFilter filter;
 
@@ -418,8 +446,10 @@ final class _SettingsSectionContent extends StatelessWidget {
     required this.workspace,
     required this.palette,
     required this.onOpenUrl,
+    required this.onPickTlsCaFile,
     required this.capabilities,
     required this.filter,
+    this.onSelectSection,
   });
 
   @override
@@ -472,6 +502,13 @@ final class _SettingsSectionContent extends StatelessWidget {
       capabilities: capabilities,
       filter: filter,
     ),
+    .connections => FtermConnectionsSettingsTab(
+      workspace: workspace,
+      palette: palette,
+      filter: filter,
+      onPickTlsCaFile: onPickTlsCaFile,
+      onSelectSection: onSelectSection,
+    ),
     .system => SettingsSystemSection(
       workspace: workspace,
       palette: palette,
@@ -501,6 +538,8 @@ final class _SettingsSearchResultsBody extends StatelessWidget {
   final FtermWorkspaceController workspace;
   final FtermOverlayPalette palette;
   final UrlOpener onOpenUrl;
+  final TlsCaFilePicker onPickTlsCaFile;
+  final ValueChanged<FtermSettingsSection> onSelectSection;
   final FtermCapabilityContext capabilities;
   final String searchQuery;
   final SettingsSearchResult result;
@@ -510,6 +549,8 @@ final class _SettingsSearchResultsBody extends StatelessWidget {
     required this.workspace,
     required this.palette,
     required this.onOpenUrl,
+    required this.onPickTlsCaFile,
+    required this.onSelectSection,
     required this.capabilities,
     required this.searchQuery,
     required this.result,
@@ -564,6 +605,8 @@ final class _SettingsSearchResultsBody extends StatelessWidget {
             workspace: workspace,
             palette: palette,
             onOpenUrl: onOpenUrl,
+            onPickTlsCaFile: onPickTlsCaFile,
+            onSelectSection: onSelectSection,
             capabilities: capabilities,
             filter: SettingsPanelFilter(
               onlyPanelId: match.panelId,
@@ -835,13 +878,6 @@ final class _SettingsFooterBar extends StatelessWidget {
                 onPressed: () => workspace.setOverlay(.about),
                 icon: Icons.info_outline,
                 label: 'About',
-                palette: palette,
-              ),
-              BlenderButton(
-                buttonKey: const ValueKey('settings-open-connect'),
-                onPressed: () => workspace.setOverlay(.connect),
-                icon: Icons.cloud_outlined,
-                label: 'Relay Connection…',
                 palette: palette,
               ),
               BlenderButton(

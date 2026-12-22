@@ -477,6 +477,7 @@ void main() {
           .shaders => 'Shaders',
           .keyboard => 'Keyboard',
           .shell => 'Shell',
+          .connections => 'Connections',
           .system => 'System',
           .automation => 'Automation',
           .updates => 'Updates',
