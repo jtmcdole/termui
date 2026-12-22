@@ -18,19 +18,23 @@ final class _MemorySettingsStorage implements SettingsStorage {
 
 void main() {
   group('Pure-Dart import-boundary fitness test', () {
-    test('relay_connection_models.dart has zero Flutter imports', () {
-      const relPath = 'lib/src/workspace/relay_connection_models.dart';
-      final source = File(relPath).readAsStringSync();
-      expect(
-        source,
-        isNot(contains('package:flutter/')),
-        reason: '$relPath must remain pure Dart',
-      );
-      expect(
-        source,
-        isNot(contains('package:material_ui/')),
-        reason: '$relPath must remain pure Dart',
-      );
+    test('relay_connection_models.dart and relay_connection_dto.dart have zero Flutter imports', () {
+      for (final relPath in const <String>[
+        'lib/src/workspace/relay_connection_models.dart',
+        'lib/src/workspace/relay_connection_dto.dart',
+      ]) {
+        final source = File(relPath).readAsStringSync();
+        expect(
+          source,
+          isNot(contains('package:flutter/')),
+          reason: '$relPath must remain pure Dart',
+        );
+        expect(
+          source,
+          isNot(contains('package:material_ui/')),
+          reason: '$relPath must remain pure Dart',
+        );
+      }
     });
   });
 
@@ -43,8 +47,10 @@ void main() {
           name: '  \x07Prod\nGCP  ',
           emoji: ' \x00🧑‍🔬🎉 ',
           serverUrl: 'https://relay.example.com',
-          iapServiceAccount: 'sa@project.iam.gserviceaccount.com',
-          iapKeyFilePath: '/tmp/key.json',
+          iap: RelayIapConfig(
+            serviceAccount: 'sa@project.iam.gserviceaccount.com',
+            keyFilePath: '/tmp/key.json',
+          ),
         );
         final normalized = raw.normalized();
         expect(normalized.name, equals('ProdGCP'));
@@ -53,15 +59,21 @@ void main() {
           normalized.serverUrl,
           equals('wss://relay.example.com/v1/client'),
         );
-        expect(normalized.iapKeyFilePath, equals('/tmp/key.json'));
-        expect(normalized.iapServiceAccount, isEmpty);
-        expect(RelayConnectionProfile.normalizeEmoji(' \x00\n '), isNull);
+        expect(normalized.iap.keyFilePath, equals('/tmp/key.json'));
+        expect(normalized.iap.serviceAccount, isEmpty);
+        expect(' \x00\n '.normalizedRelayEmoji(), isNull);
+        expect('127.0.0.1'.isLoopbackHost, isTrue);
+        expect('::1'.isLoopbackHost, isTrue);
 
-        final longName = RelayConnectionProfile.normalizeName(
-          'a' * 80,
-          fallbackHost: 'host.local',
+        final longProfile = RelayConnectionProfile(
+          id: const RelayConnectionId('long'),
+          name: 'a' * 80,
+          serverUrl: 'wss://host.local/v1/client',
+        ).normalized();
+        expect(
+          longProfile.name.length,
+          equals(RelayConnectionProfile.maxNameLength),
         );
-        expect(longName.length, equals(RelayConnectionProfile.maxNameLength));
       },
     );
 
@@ -184,7 +196,11 @@ void main() {
         emoji: '🚀',
         serverUrl: 'wss://prod.example/v1/client',
         clientToken: 'tok',
-        gcloudEnvironment: <String, String>{'K': 'V'},
+        iap: RelayIapConfig(
+          serviceAccount: 'sa@proj.iam.gserviceaccount.com',
+          gcloudPath: '/usr/bin/gcloud',
+          gcloudEnvironment: <String, String>{'K': 'V'},
+        ),
       );
       const profileB = RelayConnectionProfile(
         id: RelayConnectionId('p1'),
@@ -192,10 +208,23 @@ void main() {
         emoji: '🚀',
         serverUrl: 'wss://prod.example/v1/client',
         clientToken: 'tok',
-        gcloudEnvironment: <String, String>{'K': 'V'},
+        iap: RelayIapConfig(
+          serviceAccount: 'sa@proj.iam.gserviceaccount.com',
+          gcloudPath: '/usr/bin/gcloud',
+          gcloudEnvironment: <String, String>{'K': 'V'},
+        ),
       );
       expect(profileA, equals(profileB));
       expect(profileA.hashCode, equals(profileB.hashCode));
+
+      // JSON round-trip preserves nested RelayIapConfig via @JsonSerializable DTOs.
+      final roundTripped = RelayConnectionsStore.fromJsonString(
+        const RelayConnectionsStore(
+          connections: <RelayConnectionProfile>[profileA],
+          defaultShareConnectionId: RelayConnectionId('p1'),
+        ).toJsonString(),
+      );
+      expect(roundTripped.connections.single, equals(profileA));
 
       const storeA = RelayConnectionsStore(
         connections: <RelayConnectionProfile>[profileA],

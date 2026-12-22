@@ -1921,24 +1921,26 @@ RelayConnectionsStore loadStoredRelayConnections(SettingsStorage storage) {
   if (!parsedUri.hasScheme || parsedUri.host.isEmpty) {
     return RelayConnectionsStore.empty;
   }
-  final migrated = RelayConnectionProfile(
-    id: migratedDefaultRelayConnectionId,
-    name: RelayConnectionProfile.normalizeName(
-      '',
-      fallbackHost: parsedUri.host,
-    ),
-    serverUrl: rawUrl,
-    clientToken: legacy.clientToken,
-    casterToken: legacy.casterToken,
-    iapServiceAccount: legacy.iapServiceAccount,
-    iapKeyFilePath: legacy.iapKeyFilePath,
-    gcloudPath: legacy.gcloudPath,
-    gcloudEnvironment: legacy.gcloudEnvironment,
-    tlsCaPath: legacy.tlsCaPath,
-    autoConnect: !legacy.disabled,
-  );
-  final normalized = RelayConnectionProfile.tryFromJson(migrated.toJson());
-  if (normalized == null) return RelayConnectionsStore.empty;
+  final RelayConnectionProfile normalized;
+  try {
+    normalized = RelayConnectionProfile(
+      id: migratedDefaultRelayConnectionId,
+      name: '',
+      serverUrl: rawUrl,
+      clientToken: legacy.clientToken,
+      casterToken: legacy.casterToken,
+      iap: RelayIapConfig(
+        serviceAccount: legacy.iapServiceAccount,
+        keyFilePath: legacy.iapKeyFilePath,
+        gcloudPath: legacy.gcloudPath,
+        gcloudEnvironment: legacy.gcloudEnvironment,
+      ),
+      tlsCaPath: legacy.tlsCaPath,
+      autoConnect: !legacy.disabled,
+    ).normalized();
+  } on FormatException {
+    return RelayConnectionsStore.empty;
+  }
   return RelayConnectionsStore(
     connections: List<RelayConnectionProfile>.unmodifiable([normalized]),
     defaultShareConnectionId: normalized.isShareCapable ? normalized.id : null,

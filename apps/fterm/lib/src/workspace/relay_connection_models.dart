@@ -1,10 +1,9 @@
-import 'dart:convert';
-
 import 'package:characters/characters.dart';
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 
 import '../launch_config.dart';
+import 'relay_connection_dto.dart';
 
 /// Opaque, stable identifier for a configured or runtime relay connection.
 extension type const RelayConnectionId(String value) {}
@@ -109,6 +108,123 @@ final RegExp _controlChars = RegExp(
   r'[\x00-\x1F\x7F-\x9F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]',
 );
 
+/// String helpers for relay host checks and single-grapheme tab emojis.
+extension RelayConnectionStringX on String {
+  /// Whether this host string refers to the local loopback interface.
+  bool get isLoopbackHost {
+    final lower = trim().toLowerCase();
+    return lower == '127.0.0.1' || lower == 'localhost' || lower == '::1';
+  }
+
+  /// Strips control characters and truncates this string to at most 1 grapheme
+  /// cluster via `package:characters`, returning `null` when empty.
+  String? normalizedRelayEmoji() {
+    final cleaned = replaceAll(_controlChars, '').trim();
+    if (cleaned.isEmpty) return null;
+    return cleaned.characters.first;
+  }
+}
+
+extension _RelayConnectionNameX on String {
+  /// Strips control characters, trims, and caps this name at
+  /// [RelayConnectionProfile.maxNameLength] graphemes, falling back to
+  /// [fallbackHost] or `'Relay'`.
+  String normalizedRelayName({required String fallbackHost}) {
+    final cleaned = replaceAll(_controlChars, '').trim();
+    if (cleaned.isNotEmpty) {
+      final chars = cleaned.characters;
+      return chars.length <= RelayConnectionProfile.maxNameLength
+          ? cleaned
+          : chars.take(RelayConnectionProfile.maxNameLength).string.trim();
+    }
+    final fallback = fallbackHost.replaceAll(_controlChars, '').trim();
+    return fallback.isNotEmpty ? fallback : 'Relay';
+  }
+}
+
+/// Immutable Cloud Run IAP and `gcloud` authentication configuration for a
+/// desktop `wss://` relay connection.
+final class RelayIapConfig {
+  /// Empty IAP configuration with no overrides.
+  static const RelayIapConfig empty = RelayIapConfig();
+
+  /// Optional Cloud Run IAP service account email (`gcloud` signing mode).
+  final String serviceAccount;
+
+  /// Optional Cloud Run IAP service account JSON key file path.
+  final String keyFilePath;
+
+  /// Optional custom `gcloud` executable path override.
+  final String gcloudPath;
+
+  /// Optional extra environment variables forwarded to `gcloud`.
+  final Map<String, String> gcloudEnvironment;
+
+  /// Creates an immutable [RelayIapConfig].
+  const RelayIapConfig({
+    this.serviceAccount = '',
+    this.keyFilePath = '',
+    this.gcloudPath = '',
+    this.gcloudEnvironment = const <String, String>{},
+  });
+
+  /// Whether all IAP and `gcloud` fields are empty.
+  bool get isEmpty =>
+      serviceAccount.isEmpty &&
+      keyFilePath.isEmpty &&
+      gcloudPath.isEmpty &&
+      gcloudEnvironment.isEmpty;
+
+  /// Whether any IAP or `gcloud` field is populated.
+  bool get isNotEmpty => !isEmpty;
+
+  /// Returns a normalized copy enforcing key-file precedence over service
+  /// account and dropping invalid `gcloud` environment entries.
+  RelayIapConfig normalized() {
+    final trimmedKey = keyFilePath.trim();
+    final trimmedSa = trimmedKey.isNotEmpty ? '' : serviceAccount.trim();
+    return RelayIapConfig(
+      serviceAccount: trimmedSa,
+      keyFilePath: trimmedKey,
+      gcloudPath: gcloudPath.trim(),
+      gcloudEnvironment: sanitizeGcloudEnvironment(gcloudEnvironment),
+    );
+  }
+
+  /// Returns a copy with specified fields replaced.
+  RelayIapConfig copyWith({
+    String? serviceAccount,
+    String? keyFilePath,
+    String? gcloudPath,
+    Map<String, String>? gcloudEnvironment,
+  }) => RelayIapConfig(
+    serviceAccount: serviceAccount ?? this.serviceAccount,
+    keyFilePath: keyFilePath ?? this.keyFilePath,
+    gcloudPath: gcloudPath ?? this.gcloudPath,
+    gcloudEnvironment: gcloudEnvironment ?? this.gcloudEnvironment,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RelayIapConfig &&
+          other.serviceAccount == serviceAccount &&
+          other.keyFilePath == keyFilePath &&
+          other.gcloudPath == gcloudPath &&
+          _stringMapEquals(other.gcloudEnvironment, gcloudEnvironment);
+
+  @override
+  int get hashCode => Object.hash(
+    serviceAccount,
+    keyFilePath,
+    gcloudPath,
+    Object.hashAllUnordered([
+      for (final MapEntry(:key, :value) in gcloudEnvironment.entries)
+        Object.hash(key, value),
+    ]),
+  );
+}
+
 /// Immutable configuration for a single saved or runtime relay connection.
 final class RelayConnectionProfile {
   /// Maximum grapheme length permitted for a connection [name].
@@ -132,17 +248,8 @@ final class RelayConnectionProfile {
   /// Optional caster bearer token used when publishing local shells.
   final String casterToken;
 
-  /// Optional Cloud Run IAP service account email (`gcloud` signing mode).
-  final String iapServiceAccount;
-
-  /// Optional Cloud Run IAP service account JSON key file path.
-  final String iapKeyFilePath;
-
-  /// Optional custom `gcloud` executable path override.
-  final String gcloudPath;
-
-  /// Optional extra environment variables forwarded to `gcloud`.
-  final Map<String, String> gcloudEnvironment;
+  /// Optional Cloud Run IAP and `gcloud` authentication configuration.
+  final RelayIapConfig iap;
 
   /// Optional custom PEM CA certificate path for `wss://` connections.
   final String tlsCaPath;
@@ -158,42 +265,10 @@ final class RelayConnectionProfile {
     required this.serverUrl,
     this.clientToken = '',
     this.casterToken = '',
-    this.iapServiceAccount = '',
-    this.iapKeyFilePath = '',
-    this.gcloudPath = '',
-    this.gcloudEnvironment = const <String, String>{},
+    this.iap = RelayIapConfig.empty,
     this.tlsCaPath = '',
     this.autoConnect = false,
   });
-
-  /// Returns `true` when [host] refers to the local loopback interface.
-  static bool isLoopbackHost(String host) {
-    final lower = host.trim().toLowerCase();
-    return lower == '127.0.0.1' || lower == 'localhost' || lower == '::1';
-  }
-
-  /// Strips control characters and truncates [raw] to at most 1 grapheme
-  /// cluster via `package:characters`, returning `null` when empty.
-  static String? normalizeEmoji(String? raw) {
-    if (raw == null) return null;
-    final cleaned = raw.replaceAll(_controlChars, '').trim();
-    if (cleaned.isEmpty) return null;
-    return cleaned.characters.first;
-  }
-
-  /// Strips control characters, trims, and caps [raw] at [maxNameLength]
-  /// graphemes, falling back to [fallbackHost] or `'Relay'`.
-  static String normalizeName(String raw, {required String fallbackHost}) {
-    final cleaned = raw.replaceAll(_controlChars, '').trim();
-    if (cleaned.isNotEmpty) {
-      final chars = cleaned.characters;
-      return chars.length <= maxNameLength
-          ? cleaned
-          : chars.take(maxNameLength).string.trim();
-    }
-    final fallback = fallbackHost.replaceAll(_controlChars, '').trim();
-    return fallback.isNotEmpty ? fallback : 'Relay';
-  }
 
   /// Parsed [serverUrl] URI, or `null` if malformed.
   Uri? get parsedServerUri => Uri.tryParse(serverUrl);
@@ -203,7 +278,7 @@ final class RelayConnectionProfile {
   bool get isShareCapable {
     if (casterToken.isNotEmpty) return true;
     final uri = parsedServerUri;
-    return uri != null && isLoopbackHost(uri.host);
+    return uri != null && uri.host.isLoopbackHost;
   }
 
   /// Returns a validated, normalized copy of this profile.
@@ -211,78 +286,17 @@ final class RelayConnectionProfile {
   /// Throws [FormatException] when [serverUrl] cannot be parsed as a relay URI.
   RelayConnectionProfile normalized() {
     final parsedUri = CastLaunchConfig.parseRelayUri(serverUrl);
-    final trimmedKey = iapKeyFilePath.trim();
-    final trimmedSa = trimmedKey.isNotEmpty ? '' : iapServiceAccount.trim();
-    final validEnv = _sanitizeEnvironmentMap(gcloudEnvironment);
     return RelayConnectionProfile(
       id: id,
-      name: normalizeName(name, fallbackHost: parsedUri.host),
-      emoji: normalizeEmoji(emoji),
+      name: name.normalizedRelayName(fallbackHost: parsedUri.host),
+      emoji: emoji?.normalizedRelayEmoji(),
       serverUrl: '$parsedUri',
       clientToken: clientToken,
       casterToken: casterToken,
-      iapServiceAccount: trimmedSa,
-      iapKeyFilePath: trimmedKey,
-      gcloudPath: gcloudPath.trim(),
-      gcloudEnvironment: validEnv,
+      iap: iap.normalized(),
       tlsCaPath: tlsCaPath.trim(),
       autoConnect: autoConnect,
     );
-  }
-
-  /// Decodes a [RelayConnectionProfile] from untrusted JSON [raw], returning
-  /// `null` when required fields (`id`, `serverUrl`) are missing or invalid.
-  static RelayConnectionProfile? tryFromJson(Object? raw) {
-    if (raw is! Map<Object?, Object?>) return null;
-    final rawId = _readTrimmedString(raw['id']);
-    final rawUrl = _readTrimmedString(raw['serverUrl']);
-    if (rawId.isEmpty || rawUrl.isEmpty) return null;
-    final Uri parsedUri;
-    try {
-      parsedUri = CastLaunchConfig.parseRelayUri(rawUrl);
-    } on FormatException {
-      return null;
-    }
-    final keyPath = _readTrimmedString(raw['iapKeyFilePath']);
-    final sa = keyPath.isNotEmpty
-        ? ''
-        : _readTrimmedString(raw['iapServiceAccount']);
-    return RelayConnectionProfile(
-      id: RelayConnectionId(rawId),
-      name: normalizeName(
-        _readRawString(raw['name']),
-        fallbackHost: parsedUri.host,
-      ),
-      emoji: normalizeEmoji(_readNullableString(raw['emoji'])),
-      serverUrl: '$parsedUri',
-      clientToken: _readRawString(raw['clientToken']),
-      casterToken: _readRawString(raw['casterToken']),
-      iapServiceAccount: sa,
-      iapKeyFilePath: keyPath,
-      gcloudPath: _readTrimmedString(raw['gcloudPath']),
-      gcloudEnvironment: _decodeEnvironmentMap(raw['gcloudEnvironment']),
-      tlsCaPath: _readTrimmedString(raw['tlsCaPath']),
-      autoConnect: raw['autoConnect'] == true,
-    );
-  }
-
-  /// Serializes this profile as a JSON-compatible map.
-  Map<String, Object?> toJson() {
-    final validEnv = _sanitizeEnvironmentMap(gcloudEnvironment);
-    return <String, Object?>{
-      'id': id.value,
-      'name': name,
-      if (emoji case final value? when value.isNotEmpty) 'emoji': value,
-      'serverUrl': serverUrl,
-      'clientToken': clientToken,
-      'casterToken': casterToken,
-      if (iapServiceAccount.isNotEmpty) 'iapServiceAccount': iapServiceAccount,
-      if (iapKeyFilePath.isNotEmpty) 'iapKeyFilePath': iapKeyFilePath,
-      if (gcloudPath.isNotEmpty) 'gcloudPath': gcloudPath,
-      if (validEnv.isNotEmpty) 'gcloudEnvironment': validEnv,
-      if (tlsCaPath.isNotEmpty) 'tlsCaPath': tlsCaPath,
-      if (autoConnect) 'autoConnect': true,
-    };
   }
 
   /// Returns a copy with specified fields replaced.
@@ -294,10 +308,7 @@ final class RelayConnectionProfile {
     String? serverUrl,
     String? clientToken,
     String? casterToken,
-    String? iapServiceAccount,
-    String? iapKeyFilePath,
-    String? gcloudPath,
-    Map<String, String>? gcloudEnvironment,
+    RelayIapConfig? iap,
     String? tlsCaPath,
     bool? autoConnect,
   }) => RelayConnectionProfile(
@@ -307,42 +318,10 @@ final class RelayConnectionProfile {
     serverUrl: serverUrl ?? this.serverUrl,
     clientToken: clientToken ?? this.clientToken,
     casterToken: casterToken ?? this.casterToken,
-    iapServiceAccount: iapServiceAccount ?? this.iapServiceAccount,
-    iapKeyFilePath: iapKeyFilePath ?? this.iapKeyFilePath,
-    gcloudPath: gcloudPath ?? this.gcloudPath,
-    gcloudEnvironment: gcloudEnvironment ?? this.gcloudEnvironment,
+    iap: iap ?? this.iap,
     tlsCaPath: tlsCaPath ?? this.tlsCaPath,
     autoConnect: autoConnect ?? this.autoConnect,
   );
-
-  static String _readRawString(Object? raw) => raw is String ? raw : '';
-
-  static String? _readNullableString(Object? raw) => raw is String ? raw : null;
-
-  static String _readTrimmedString(Object? raw) =>
-      raw is String ? raw.trim() : '';
-
-  static Map<String, String> _decodeEnvironmentMap(Object? raw) {
-    if (raw is! Map<Object?, Object?> || raw.isEmpty) {
-      return const <String, String>{};
-    }
-    final parsed = <String, String>{};
-    for (final MapEntry(:key, :value) in raw.entries) {
-      if (key is! String || value is! String) continue;
-      if (!EnvironmentOverrides.isValidName(key) ||
-          !EnvironmentOverrides.isValidValue(value)) {
-        continue;
-      }
-      parsed[key] = value;
-    }
-    return parsed.isEmpty
-        ? const <String, String>{}
-        : Map<String, String>.unmodifiable(parsed);
-  }
-
-  static Map<String, String> _sanitizeEnvironmentMap(
-    Map<String, String> source,
-  ) => _decodeEnvironmentMap(source);
 
   @override
   bool operator ==(Object other) =>
@@ -354,10 +333,7 @@ final class RelayConnectionProfile {
           other.serverUrl == serverUrl &&
           other.clientToken == clientToken &&
           other.casterToken == casterToken &&
-          other.iapServiceAccount == iapServiceAccount &&
-          other.iapKeyFilePath == iapKeyFilePath &&
-          other.gcloudPath == gcloudPath &&
-          _stringMapEquals(other.gcloudEnvironment, gcloudEnvironment) &&
+          other.iap == iap &&
           other.tlsCaPath == tlsCaPath &&
           other.autoConnect == autoConnect;
 
@@ -369,13 +345,7 @@ final class RelayConnectionProfile {
     serverUrl,
     clientToken,
     casterToken,
-    iapServiceAccount,
-    iapKeyFilePath,
-    gcloudPath,
-    Object.hashAllUnordered([
-      for (final MapEntry(:key, :value) in gcloudEnvironment.entries)
-        Object.hash(key, value),
-    ]),
+    iap,
     tlsCaPath,
     autoConnect,
   );
@@ -424,71 +394,15 @@ final class RelayConnectionsStore {
     return null;
   }
 
-  /// Decodes a [RelayConnectionsStore] from JSON string [raw], skipping
-  /// malformed entries individually, dropping duplicate IDs (keeping first),
-  /// capping entries at [maxDecodedConnections], and normalizing
-  /// [defaultShareConnectionId] to `null` when missing from surviving entries.
-  factory RelayConnectionsStore.fromJsonString(String? raw) {
-    if (raw == null || raw.trim().isEmpty) return empty;
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(raw);
-    } on FormatException {
-      return empty;
-    }
-    if (decoded is! Map<Object?, Object?>) return empty;
-    final version = _parseSchemaVersion(decoded['schemaVersion']);
-    final parsed = _decodeProfiles(decoded['connections']);
-    final survivingIds = <RelayConnectionId>{
-      for (final profile in parsed) profile.id,
-    };
-    final defaultId = _parseDefaultShareId(
-      decoded['defaultShareConnectionId'],
-      survivingIds,
-    );
-    return RelayConnectionsStore(
-      connections: List<RelayConnectionProfile>.unmodifiable(parsed),
-      defaultShareConnectionId: defaultId,
-      sourceSchemaVersion: version,
-    );
-  }
+  /// Decodes a [RelayConnectionsStore] from JSON string [raw] via
+  /// [RelayConnectionsStoreDto].
+  factory RelayConnectionsStore.fromJsonString(String? raw) =>
+      RelayConnectionsStoreDto.decodeJsonString(raw);
 
-  static int _parseSchemaVersion(Object? raw) => switch (raw) {
-    final num n when n.isFinite && n.toInt() >= 1 => n.toInt(),
-    _ => schemaVersion,
-  };
-
-  static List<RelayConnectionProfile> _decodeProfiles(Object? raw) {
-    if (raw is! List<Object?>) return const <RelayConnectionProfile>[];
-    final seen = <RelayConnectionId>{};
-    final parsed = <RelayConnectionProfile>[];
-    for (final entry in raw) {
-      if (parsed.length >= maxDecodedConnections) break;
-      final profile = RelayConnectionProfile.tryFromJson(entry);
-      if (profile == null || !seen.add(profile.id)) continue;
-      parsed.add(profile);
-    }
-    return parsed;
-  }
-
-  static RelayConnectionId? _parseDefaultShareId(
-    Object? raw,
-    Set<RelayConnectionId> survivingIds,
-  ) {
-    if (raw is! String) return null;
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return null;
-    final id = RelayConnectionId(trimmed);
-    return survivingIds.contains(id) ? id : null;
-  }
-
-  /// Serializes this store as a `v2` JSON string.
-  String toJsonString() => jsonEncode(<String, Object?>{
-    'schemaVersion': schemaVersion,
-    if (defaultShareConnectionId case final id?)
-      'defaultShareConnectionId': id.value,
-    'connections': [for (final profile in connections) profile.toJson()],
-  });
+  /// Serializes this store as a `v2` JSON string via
+  /// [RelayConnectionsStoreDto].
+  String toJsonString() =>
+      RelayConnectionsStoreDto.fromDomain(this).toJsonString();
 
   @override
   bool operator ==(Object other) =>
