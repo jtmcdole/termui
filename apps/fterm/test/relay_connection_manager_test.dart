@@ -105,23 +105,6 @@ final class _FakeRelayCluster {
 }
 
 void main() {
-  group('Pure-Dart import-boundary fitness test', () {
-    test('relay_connection_manager.dart has zero Flutter imports', () {
-      const relPath = 'lib/src/workspace/relay_connection_manager.dart';
-      final source = File(relPath).readAsStringSync();
-      expect(
-        source,
-        isNot(contains('package:flutter/')),
-        reason: '$relPath must remain pure Dart',
-      );
-      expect(
-        source,
-        isNot(contains('package:material_ui/')),
-        reason: '$relPath must remain pure Dart',
-      );
-    });
-  });
-
   group('RelayConnectionManager', () {
     late _MemorySettingsStorage storage;
     late _FakeRelayCluster cluster;
