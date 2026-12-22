@@ -335,9 +335,255 @@ void main() {
     );
 
     testWidgets(
-      'search card skips gcloud probe, FormatException is clean, Save & Reconnect retries authFailed, bare loopback enables default share, and Web URL switch closes old tabs',
+      'clicking Tab Emoji opens searchable Blender emoji picker with categories, OS shortcut hint, selection, and clear',
       (tester) async {
-        // 1. Settings search card must not synchronously probe gcloud.
+        final storage = _MemStorage();
+        final ws = _createWorkspace(storage: storage, isDesktop: true);
+        addTearDown(ws.dispose);
+
+        ws.openSettingsOverlay(initialSection: .connections);
+        await _pumpSettingsOverlay(
+          tester,
+          ws,
+          platformOverride: TargetPlatform.windows,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('connections-add-button')));
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey('connections-emoji-picker-panel')),
+          findsNothing,
+        );
+
+        // Tapping the Tab Emoji text field opens the searchable picker with Windows OS hint.
+        await tester.tap(find.byKey(const ValueKey('connections-emoji-field')));
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-emoji-picker-panel')),
+          findsOneWidget,
+        );
+        expect(find.text('More emojis: Win + .'), findsOneWidget);
+        expectNoMaterialControls(
+          find.byType(FtermSettingsOverlay),
+          context: 'connections emoji picker open',
+        );
+
+        // Search by dev keyword ('docker') filters to the whale emoji.
+        await tester.enterText(
+          find.byKey(const ValueKey('connections-emoji-search-field')),
+          'docker',
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-emoji-option-🐳')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('connections-emoji-option-🍎')),
+          findsNothing,
+        );
+
+        // Empty match surfaces OS emoji picker fallback hint cleanly.
+        await tester.enterText(
+          find.byKey(const ValueKey('connections-emoji-search-field')),
+          'zzz-no-match',
+        );
+        await tester.pump();
+        expect(find.textContaining('No matching emojis'), findsOneWidget);
+
+        // Clear search and filter by Fruit category -> Apple appears.
+        await tester.tap(
+          find.byKey(const ValueKey('connections-emoji-search-clear')),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey('connections-emoji-cat-fruit')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-emoji-option-🍎')),
+          findsOneWidget,
+        );
+
+        // Selecting an emoji populates the field and collapses the picker.
+        await tester.tap(
+          find.byKey(const ValueKey('connections-emoji-option-🍎')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-emoji-picker-panel')),
+          findsNothing,
+        );
+        final emojiField = tester.widget<TextField>(
+          find.byKey(const ValueKey('connections-emoji-field')),
+        );
+        expect(emojiField.controller?.text, equals('🍎'));
+
+        // Re-opening via the emoji button exposes Clear and wipes the emoji.
+        await tester.tap(
+          find.byKey(const ValueKey('connections-emoji-picker-button')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-emoji-clear')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('connections-emoji-clear')));
+        await tester.pump();
+        expect(emojiField.controller?.text, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'guards unsaved connection edits on Done, Escape, sidebar switch, and connection switch with Save / Discard / Keep Editing',
+      (tester) async {
+        final storage = _MemStorage();
+        saveStoredRelayConnections(
+          storage,
+          const RelayConnectionsStore(
+            connections: <RelayConnectionProfile>[
+              RelayConnectionProfile(
+                id: RelayConnectionId('prod'),
+                name: 'Prod',
+                serverUrl: 'wss://prod.example.com/v1/client',
+              ),
+              RelayConnectionProfile(
+                id: RelayConnectionId('staging'),
+                name: 'Staging',
+                serverUrl: 'wss://staging.example.com/v1/client',
+              ),
+            ],
+          ),
+        );
+        final ws = _createWorkspace(storage: storage, isDesktop: true);
+        addTearDown(ws.dispose);
+
+        ws.openSettingsOverlay(initialSection: .connections);
+        await _pumpSettingsOverlay(tester, ws);
+
+        // Unmodified: clicking Done closes Settings immediately without prompting.
+        expect(find.text('Changes save automatically'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('settings-done')));
+        await tester.pump();
+        expect(ws.activeOverlay, equals(FtermOverlay.none));
+
+        // Re-open Connections and edit Name without saving.
+        ws.openSettingsOverlay(initialSection: .connections);
+        await _pumpSettingsOverlay(tester, ws);
+        await tester.enterText(
+          find.byKey(const ValueKey('connections-name-field')),
+          'Prod Edited',
+        );
+        await tester.pump();
+        expect(find.text('Unsaved connection changes'), findsOneWidget);
+
+        // 1. Clicking Done prompts Save / Discard / Keep Editing instead of closing.
+        await tester.tap(find.byKey(const ValueKey('settings-done')));
+        await tester.pump();
+        expect(ws.activeOverlay, equals(FtermOverlay.settings));
+        expect(
+          find.byKey(const ValueKey('connections-unsaved-dialog')),
+          findsOneWidget,
+        );
+        expectNoMaterialControls(
+          find.byType(FtermSettingsOverlay),
+          context: 'connections unsaved banner',
+        );
+
+        // Keep Editing keeps edits intact and stays on Connections.
+        await tester.tap(
+          find.byKey(const ValueKey('connections-unsaved-cancel')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-unsaved-dialog')),
+          findsNothing,
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const ValueKey('connections-name-field')),
+              )
+              .controller
+              ?.text,
+          equals('Prod Edited'),
+        );
+
+        // 2. Escape via requestDismissOverlay also opens the confirmation banner.
+        ws.requestDismissOverlay();
+        await tester.pump();
+        expect(ws.activeOverlay, equals(FtermOverlay.settings));
+        expect(
+          find.byKey(const ValueKey('connections-unsaved-dialog')),
+          findsOneWidget,
+        );
+        // Pressing Escape again dismisses the confirmation banner (Keep Editing).
+        ws.requestDismissOverlay();
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-unsaved-dialog')),
+          findsNothing,
+        );
+
+        // 3. Switching to another connection in the rail while dirty prompts,
+        // and Discard reverts the edit before switching.
+        await tester.tap(
+          find.byKey(const ValueKey('connections-item-staging')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-unsaved-dialog')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('connections-unsaved-discard')),
+        );
+        await tester.pump();
+        expect(
+          ws.relayManager
+              .connectionById(const RelayConnectionId('prod'))!
+              .profile
+              .name,
+          equals('Prod'),
+        );
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const ValueKey('connections-name-field')),
+              )
+              .controller
+              ?.text,
+          equals('Staging'),
+        );
+
+        // 4. Edit Staging and click Done -> Save & Continue persists and closes Settings.
+        await tester.enterText(
+          find.byKey(const ValueKey('connections-name-field')),
+          'Staging Updated',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('settings-done')));
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey('connections-unsaved-save')),
+        );
+        await tester.pump();
+        expect(ws.activeOverlay, equals(FtermOverlay.none));
+        expect(
+          ws.relayManager
+              .connectionById(const RelayConnectionId('staging'))!
+              .profile
+              .name,
+          equals('Staging Updated'),
+        );
+      },
+    );
+
+    testWidgets(
+      'Pass 1 regressions: search card skips gcloud probe, search/sidebar respect dirty guard without locked-tree crash, FormatException is clean, Save & Reconnect retries authFailed, and Web URL switch closes old tabs',
+      (tester) async {
+        // 1. B-L3: Settings search card must not synchronously probe gcloud.
         var gcloudProbes = 0;
         final storage = _MemStorage();
         saveStoredRelayConnections(
@@ -384,7 +630,56 @@ void main() {
         await tester.pump();
         expect(gcloudProbes, equals(1));
 
-        // 2. Validation errors unwrap FormatException cleanly.
+        // 2. B-H1 & B-H2: Dirty Connections + typing in search prompts instead of
+        // silently unmounting and throwing setState-on-locked-tree.
+        await tester.enterText(
+          find.byKey(const ValueKey('connections-name-field')),
+          'Prod Edited',
+        );
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey('settings-search-field')),
+          'font',
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('connections-unsaved-dialog')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('connections-unsaved-cancel')),
+        );
+        await tester.pump();
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const ValueKey('connections-name-field')),
+              )
+              .controller
+              ?.text,
+          equals('Prod Edited'),
+        );
+
+        // Sidebar switch while dirty also prompts, and Discard cleanly unmounts
+        // without throwing setState-on-locked-tree.
+        await tester.tap(find.byKey(const ValueKey('settings-tab-interface')));
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-unsaved-dialog')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('connections-unsaved-discard')),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        // 3. B-L4: Validation errors unwrap FormatException cleanly.
+        await tester.tap(
+          find.byKey(const ValueKey('settings-tab-connections')),
+        );
+        await tester.pump();
         await tester.enterText(
           find.byKey(const ValueKey('connections-url-field')),
           'ftp://invalid-scheme.example',
@@ -395,23 +690,12 @@ void main() {
         expect(find.textContaining('ws://'), findsOneWidget);
         expect(find.textContaining('FormatException:'), findsNothing);
 
-        // 3. Bare loopback host ('localhost:8420') enables Default Share in preview.
-        await tester.tap(find.byKey(const ValueKey('connections-add-button')));
-        await tester.pump();
-        await tester.enterText(
-          find.byKey(const ValueKey('connections-url-field')),
-          'localhost:8420',
-        );
+        // Discard invalid edit before exiting.
+        await tester.tap(find.byKey(const ValueKey('settings-done')));
         await tester.pump();
         await tester.tap(
-          find.byKey(const ValueKey('connections-default-share-checkbox')),
+          find.byKey(const ValueKey('connections-unsaved-discard')),
         );
-        await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('connections-save-button')));
-        await tester.pumpAndSettle();
-        expect(ws.relayManager.defaultShareConnectionId, isNotNull);
-
-        await tester.tap(find.byKey(const ValueKey('settings-done')));
         await tester.pump();
 
         // 4. A-M2: Save & Reconnect retries an authFailed connection even when
@@ -590,6 +874,81 @@ void main() {
         ];
         expect(openIds, contains('sess-b'));
         expect(openIds, isNot(contains('sess-a')));
+      },
+    );
+
+    testWidgets(
+      'Fresh-review regression H1: deleting the last profile while dirty clears controllers and dismisses unsaved banner without resurrecting profile',
+      (tester) async {
+        final storage = _MemStorage();
+        saveStoredRelayConnections(
+          storage,
+          const RelayConnectionsStore(
+            connections: <RelayConnectionProfile>[
+              RelayConnectionProfile(
+                id: RelayConnectionId('sole-prod'),
+                name: 'Sole Prod',
+                serverUrl: 'wss://sole.example/v1/client',
+                clientToken: 'secret-token',
+                autoConnect: false,
+              ),
+            ],
+          ),
+        );
+        final ws = _createWorkspace(storage: storage, isDesktop: true);
+        addTearDown(ws.dispose);
+        ws.openSettingsOverlay(initialSection: .connections);
+        await _pumpSettingsOverlay(tester, ws);
+
+        // Make form dirty and trigger the unsaved-changes banner via Done.
+        await tester.enterText(
+          find.byKey(const ValueKey('connections-name-field')),
+          'Sole Prod Edited',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('settings-done')));
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-unsaved-dialog')),
+          findsOneWidget,
+        );
+
+        // Delete the sole connection while the unsaved banner is open.
+        await tester.tap(
+          find.byKey(const ValueKey('connections-delete-button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(ws.relayManager.connections, isEmpty);
+        expect(
+          find.byKey(const ValueKey('connections-unsaved-dialog')),
+          findsNothing,
+        );
+
+        // Clicking Done now closes Settings directly and never resurrects the deleted profile.
+        await tester.tap(find.byKey(const ValueKey('settings-done')));
+        await tester.pump();
+        expect(ws.activeOverlay, equals(FtermOverlay.none));
+        expect(ws.relayManager.connections, isEmpty);
+
+        // Homeostasis L1: bare loopback host ('localhost:8420') enables Default Share
+        // checkbox immediately in preview before saving.
+        ws.openSettingsOverlay(initialSection: .connections);
+        await _pumpSettingsOverlay(tester, ws);
+        await tester.tap(find.byKey(const ValueKey('connections-add-button')));
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey('connections-url-field')),
+          'localhost:8420',
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey('connections-default-share-checkbox')),
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('connections-save-button')));
+        await tester.pumpAndSettle();
+        expect(ws.relayManager.defaultShareConnectionId, isNotNull);
       },
     );
   });

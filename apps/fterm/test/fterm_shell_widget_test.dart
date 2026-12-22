@@ -1930,6 +1930,14 @@ void main() {
 
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pump();
+        expect(
+          find.byKey(const ValueKey('connections-unsaved-dialog')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('connections-unsaved-discard')),
+        );
+        await tester.pump();
         expect(workspace!.activeOverlay, equals(FtermOverlay.none));
 
         // 2. Rename overlay: Backspace + TextInputAction.done + Tab/Enter on modal button.

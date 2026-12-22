@@ -343,6 +343,9 @@ final class ConnectionLabeledField extends StatelessWidget {
   /// Optional change callback.
   final ValueChanged<String>? onChanged;
 
+  /// Optional tap callback (e.g. opening the inline emoji picker).
+  final VoidCallback? onTap;
+
   /// Creates a [ConnectionLabeledField].
   const ConnectionLabeledField({
     super.key,
@@ -355,6 +358,7 @@ final class ConnectionLabeledField extends StatelessWidget {
     this.hint,
     this.maxLines = 1,
     this.onChanged,
+    this.onTap,
   });
 
   @override
@@ -373,6 +377,7 @@ final class ConnectionLabeledField extends StatelessWidget {
           obscureText: obscureText,
           maxLines: obscureText ? 1 : maxLines,
           onChanged: onChanged,
+          onTap: onTap,
           style: TextStyle(color: p.foreground, fontSize: 12),
           decoration: InputDecoration(
             isDense: true,
