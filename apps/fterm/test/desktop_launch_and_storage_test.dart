@@ -137,7 +137,7 @@ void _defineDesktopLaunchConfigTests() {
       expect(fromEnv.token, equals('env-tok'));
       expect(fromEnv.promptForConnection, isFalse);
 
-      // 3. CLI flags (--server/--url and --token, space and =) override runtime env and ignore OS flags & post-'--' args.
+      // 3. CLI flags (--server/--url and --token, space and =) override runtime env and ignore OS flags & post-'--' command args.
       final fromSpaceCli = resolveCastLaunchConfig(
         baseUri: desktopBase,
         args: const [

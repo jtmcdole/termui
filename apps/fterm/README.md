@@ -116,7 +116,7 @@ fterm -- btop -p 1
 fterm --quit-on-exit -- btop -p 1
 ```
 
-Put all `fterm` flags before `--` (or before the positional executable). Every argument after `--` (or from the first positional argument onward) is forwarded verbatim as the executable and its arguments; use `--` whenever the command or its flags could be confused with `fterm` options (such as `--window-title` on Windows). The process starts in your current working directory without a POSIX login-shell `-l` flag, while any tabs or splits you open later use your configured default shell.
+Put all `fterm` flags before `--` (or before the positional executable). Every argument after `--` is forwarded verbatim as the executable and its arguments; always pass `--` when the child command carries flags that could match `fterm` options or OS launch prefixes (such as `--window-title` on Windows or `-NS*`, `-Apple*`, and `-psn_*` on macOS). The process starts in your current working directory without a POSIX login-shell `-l` flag, while any tabs or splits you open later use your configured default shell.
 
 By default, the pane remains open after the command finishes so you can inspect its output. Add `--quit-on-exit` (which requires a startup command) to close that pane automatically on exit and quit `fterm` when no other panes or tabs remain.
 

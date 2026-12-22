@@ -170,7 +170,7 @@ std::wstring ResolveStartupWindowTitle(
     }
     if (arg == "--window-title" && i + 1 < arguments.size()) {
       raw_title = arguments[++i];
-    } else if (arg.size() > kPrefixLen &&
+    } else if (arg.size() >= kPrefixLen &&
                arg.compare(0, kPrefixLen, kPrefix) == 0) {
       raw_title = arg.substr(kPrefixLen);
     }

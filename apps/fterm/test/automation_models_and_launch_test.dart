@@ -552,7 +552,7 @@ void main() {
           );
         }
 
-        // Arguments after `--` are ignored (including --automation-token).
+        // Arguments after `--` are forwarded as startup command args, not parsed as fterm flags.
         final afterSeparator = resolveCastLaunchConfig(
           baseUri: desktopBase,
           args: const [

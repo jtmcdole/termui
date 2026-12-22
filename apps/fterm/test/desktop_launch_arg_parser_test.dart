@@ -13,6 +13,8 @@ void main() {
       expect(parser.findByNameOrAlias('url')?.name, equals('server'));
       expect(parser.findByNameOrAlias('command'), isNull);
       expect(parser.findByAbbreviation('e'), isNull);
+      expect(parser.options['automation-token'], isNull);
+      expect(parser.findByNameOrAlias('automation-token'), isNull);
 
       for (final optionName in const <String>[
         'server',
@@ -27,7 +29,6 @@ void main() {
         'trace-out',
         'trace-seconds',
         'automation-port',
-        'automation-token',
         'scrollback-lines',
         'window-title',
       ]) {
@@ -98,6 +99,14 @@ void main() {
         valueLessMacFlag.serverUrl,
         equals('wss://relay.example/v1/client'),
       );
+
+      // Trailing valueless -NS* flag at end-of-args is stripped cleanly.
+      final trailingMacFlag = parseDesktopLaunchOverrides(
+        args: const ['-NSDebugMode'],
+      );
+      expect(trailingMacFlag.serverUrl, isNull);
+      expect(trailingMacFlag.initialCommand, isNull);
+      expect(trailingMacFlag.initialCommandArgs, isEmpty);
     });
 
     test(
@@ -141,12 +150,39 @@ void main() {
       },
     );
 
-    test('does not misclassify --token value equal to --automation-token', () {
+    test('rejects unregistered --automation-token before later flags and does not misclassify --token values', () {
       final tokenConsumesRejectedFlag = parseDesktopLaunchOverrides(
         args: const ['--token', '--automation-token'],
       );
       expect(tokenConsumesRejectedFlag.token, equals('--automation-token'));
       expect(tokenConsumesRejectedFlag.hasCliToken, isTrue);
+
+      expect(
+        () => buildDesktopLaunchArgParser().parse(const [
+          '--automation-token',
+          'secret',
+        ]),
+        throwsA(
+          isA<ArgParserException>().having(
+            (e) => e.argumentName,
+            'argumentName',
+            equals('--automation-token'),
+          ),
+        ),
+      );
+
+      expect(
+        () => parseDesktopLaunchOverrides(
+          args: const ['--automation-token', 'secret', '--unknown'],
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('FTERM_AUTOMATION_TOKEN'),
+          ),
+        ),
+      );
     });
 
     test('handles empty-string --token= and --caster-token= env fallback and conflicts', () {
@@ -198,6 +234,7 @@ void main() {
         ['--trace-seconds'],
         ['--automation-port'],
         ['--scrollback-lines'],
+        ['--window-title'],
         ['--trace-seconds=5', '--trace-exit=true'],
         ['--automation-driver=1'],
         ['--automation-allow-pty=0'],

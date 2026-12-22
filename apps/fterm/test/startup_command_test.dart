@@ -546,7 +546,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(inFlightEnv.exitCount, equals(0));
 
-      // Case 2: prepareForUpdateSwap runs before the -e pane exits.
+      // Case 2: prepareForUpdateSwap runs before the startup command pane exits.
       final postSwapEnv = _buildEnv(
         launchConfig: CastLaunchConfig(
           promptForConnection: true,
@@ -565,7 +565,7 @@ void main() {
       expect(postSwapEnv.exitCount, equals(0));
     });
 
-    test('--quit-on-exit closes only the -e tab and keeps fterm open when another tab exists', () async {
+    test('--quit-on-exit closes only the startup command tab and keeps fterm open when another tab exists', () async {
       final env = _buildEnv(
         launchConfig: CastLaunchConfig(
           promptForConnection: true,
@@ -580,7 +580,7 @@ void main() {
       final secondTabId = await env.workspace.openLocalShellTab();
       expect(env.workspace.tabs, hasLength(2));
 
-      // Exiting the -e command closes tab 0 but does NOT quit fterm.
+      // Exiting the startup command closes tab 0 but does NOT quit fterm.
       env.driver.backends[0].completeExit(0);
       await _waitForChrome(env.workspace, () => env.workspace.tabs.length == 1);
       await env.driver.hosts[0].onDisposed.timeout(const Duration(seconds: 2));
@@ -588,7 +588,7 @@ void main() {
       expect(env.workspace.tabs.single.tabId, equals(secondTabId));
       expect(env.exitCount, equals(0));
 
-      // Exiting the normal second tab keeps it open (quit-on-exit applies only to -e).
+      // Exiting the normal second tab keeps it open (quit-on-exit applies only to the startup command).
       env.driver.backends[1].completeExit(0);
       await _waitForChrome(
         env.workspace,
@@ -599,7 +599,7 @@ void main() {
       expect(env.exitCount, equals(0));
     });
 
-    test('--quit-on-exit closes only the -e pane when the tab has another split pane', () async {
+    test('--quit-on-exit closes only the startup command pane when the tab has another split pane', () async {
       final env = _buildEnv(
         launchConfig: CastLaunchConfig(
           promptForConnection: true,
@@ -630,29 +630,26 @@ void main() {
       expect(env.exitCount, equals(0));
     });
 
-    test(
-      'manually closing the -e tab before exit does not trigger --quit-on-exit',
-      () async {
-        final env = _buildEnv(
-          launchConfig: CastLaunchConfig(
-            promptForConnection: true,
-            initialCommand: 'btop',
-            initialWorkingDirectory: '/home/dev/project',
-            quitOnExit: true,
-          ),
-        );
-        addTearDown(env.dispose);
+    test('manually closing the startup command tab before exit does not trigger --quit-on-exit', () async {
+      final env = _buildEnv(
+        launchConfig: CastLaunchConfig(
+          promptForConnection: true,
+          initialCommand: 'btop',
+          initialWorkingDirectory: '/home/dev/project',
+          quitOnExit: true,
+        ),
+      );
+      addTearDown(env.dispose);
 
-        await env.workspace.start();
-        await env.workspace.closeTab(0);
-        expect(env.workspace.tabs, isEmpty);
+      await env.workspace.start();
+      await env.workspace.closeTab(0);
+      expect(env.workspace.tabs, isEmpty);
 
-        env.driver.backends.first.completeExit(0);
-        await env.driver.backends.first.exitCode;
-        await Future<void>.delayed(Duration.zero);
-        expect(env.exitCount, equals(0));
-      },
-    );
+      env.driver.backends.first.completeExit(0);
+      await env.driver.backends.first.exitCode;
+      await Future<void>.delayed(Duration.zero);
+      expect(env.exitCount, equals(0));
+    });
 
     test('driver openShell failure reports status banner without quitting when --quit-on-exit is set', () async {
       final env = _buildEnv(
@@ -696,7 +693,7 @@ void main() {
       },
     );
 
-    test('IoLocalHostDriver launches -e zsh without POSIX -l and passes caller CWD while later tabs use loginShell', () async {
+    test('IoLocalHostDriver launches startup command zsh without POSIX -l and passes caller CWD while later tabs use loginShell', () async {
       final spawns =
           <
             ({

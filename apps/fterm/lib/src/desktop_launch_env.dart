@@ -260,7 +260,6 @@ ArgParser buildDesktopLaunchArgParser() =>
         'automation-port',
         help: 'Loopback TCP port (1..65535) for the HTTP automation driver.',
       )
-      ..addOption('automation-token', hide: true)
       ..addOption(
         'scrollback-lines',
         help:
@@ -808,19 +807,14 @@ const FormatException _automationTokenCliError = FormatException(
 
 ArgResults _parseDesktopLaunchArgs(List<String> args) {
   final parser = buildDesktopLaunchArgParser();
-  final ArgResults results;
   try {
-    results = parser.parse(_stripMacOsLaunchArgs(args));
+    return parser.parse(_stripMacOsLaunchArgs(args));
   } on ArgParserException catch (e) {
     if (e.argumentName == '--automation-token') {
       throw _automationTokenCliError;
     }
     rethrow;
   }
-  if (results.wasParsed('automation-token')) {
-    throw _automationTokenCliError;
-  }
-  return results;
 }
 
 ({String? command, List<String> commandArgs}) _resolveStartupCommand(
