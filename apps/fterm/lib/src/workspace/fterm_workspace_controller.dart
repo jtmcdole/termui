@@ -344,6 +344,8 @@ final class FtermWorkspaceController extends ChangeNotifier {
   final List<_PendingRemoteSpawn> _pendingRemoteSpawns = [];
   WebWorkspaceResumeSnapshot _pendingWebResumeSnapshot;
   bool _webResumeReconciled;
+  List<RelayConnectionId>? _pendingShareTargetCandidates;
+  String? _pendingShareTargetPaneId;
   final _ChromeChangeNotifier _chromeNotifier = _ChromeChangeNotifier();
 
   late final WorkspaceLifecycleMachine _lifecycle;
@@ -900,8 +902,161 @@ final class FtermWorkspaceController extends ChangeNotifier {
     return null;
   }
 
+  /// Pending candidate relays awaiting user selection after `togglePaneShare`
+  /// resolved [ShareTargetAmbiguous], or `null` when no picker is active.
+  List<RelayConnectionId>? get pendingShareTargetCandidates =>
+      _pendingShareTargetCandidates;
+
+  /// Confirms sharing the pending local pane to [connectionId].
+  Future<bool> confirmShareTarget(RelayConnectionId connectionId) async {
+    final paneId = _pendingShareTargetPaneId;
+    _pendingShareTargetCandidates = null;
+    _pendingShareTargetPaneId = null;
+    _notifyChromeChanged();
+    return togglePaneShare(paneId: paneId, connectionId: connectionId);
+  }
+
+  /// Dismisses any pending ambiguous share-target prompt.
+  void cancelShareTargetPicker() {
+    if (_pendingShareTargetCandidates == null) return;
+    _pendingShareTargetCandidates = null;
+    _pendingShareTargetPaneId = null;
+    _notifyChromeChanged();
+  }
+
+  /// Adds a new saved connection [profile] and optionally connects immediately.
+  Future<RelayConnectionId> addConnectionProfile(
+    RelayConnectionProfile profile, {
+    bool setDefaultShare = false,
+    bool connectNow = true,
+  }) async {
+    if (_disposed) {
+      throw StateError('FtermWorkspaceController has been disposed.');
+    }
+    _statusBanner = null;
+    _lastConnectError = null;
+    return relayManager.addProfile(
+      profile,
+      setDefaultShare: setDefaultShare,
+      connectNow: connectNow,
+    );
+  }
+
+  /// Saves edits to an existing connection [profile], closing stale remote
+  /// panes and stopping matching local shares before reconnecting if
+  /// `serverUrl` changed.
+  Future<ProfileUpdateEffect> saveConnectionProfile(
+    RelayConnectionProfile profile, {
+    bool? setDefaultShare,
+    bool reconnect = true,
+  }) async {
+    if (_disposed) {
+      throw StateError('FtermWorkspaceController has been disposed.');
+    }
+    _statusBanner = null;
+    _lastConnectError = null;
+    final effect = await relayManager.saveProfile(
+      profile,
+      setDefaultShare: setDefaultShare,
+    );
+    if (_disposed) return effect;
+    if (effect == .serverUrlChanged) {
+      if (!localHostDriver.isSupported) {
+        _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
+        _webResumeReconciled = true;
+      }
+      _cancelPendingSpawnsForConnection(profile.id);
+      await _closeOpenRemotePanes(connectionId: profile.id);
+      await _stopLocalPaneSharesForConnection(profile.id, <Object>[]);
+      if (!_disposed && reconnect) {
+        await relayManager.connect(profile.id);
+      }
+    } else if ((effect == .requiresReconnect ||
+            profile.iap.keyFilePath.trim().isNotEmpty) &&
+        reconnect) {
+      await relayManager.connect(profile.id);
+    }
+    return effect;
+  }
+
+  /// Disconnects, stops matching local shares, closes open remote panes, and
+  /// deletes saved (or runtime) connection [id].
+  Future<void> deleteConnectionProfile(RelayConnectionId id) async {
+    if (_disposed) return;
+    _cancelPendingSpawnsForConnection(id);
+    await relayManager.disconnect(id);
+    if (_disposed) return;
+    await _stopLocalPaneSharesForConnection(id, <Object>[]);
+    await _closeOpenRemotePanes(connectionId: id);
+    if (_disposed) return;
+    await relayManager.removeProfile(id);
+    _notifyChromeChanged();
+  }
+
+  /// Connects or reconnects managed connection [id].
+  Future<void> connectConnection(RelayConnectionId id) async {
+    if (_disposed) return;
+    _statusBanner = null;
+    _lastConnectError = null;
+    await relayManager.connect(id);
+  }
+
+  /// Disconnects managed connection [id] and stops outbound local shares
+  /// targeting it while keeping open remote panes visible.
+  Future<void> disconnectConnection(RelayConnectionId id) async {
+    if (_disposed) return;
+    _cancelPendingSpawnsForConnection(id);
+    final errors = <Object>[];
+    await [
+      _runTeardownStep(() => relayManager.disconnect(id), errors),
+      _stopLocalPaneSharesForConnection(id, errors),
+    ].wait;
+    if (!_disposed && errors.isNotEmpty) {
+      _setStatusBanner('Failed to disconnect relay: ${errors.first}');
+    }
+    _notifyChromeChanged();
+  }
+
   int _activeDisconnectAllCalls = 0;
   ClientConnectionState _lastAggregateRelayState = .unconnected;
+
+  /// True while [disconnectAllRelays] is stopping active relays or shares.
+  bool get isDisconnectingRelays => _activeDisconnectAllCalls > 0;
+
+  /// Disconnects every relay connection and stops all active local pane shares.
+  Future<void> disconnectAllRelays() async {
+    if (_disposed) return;
+    _activeDisconnectAllCalls += 1;
+    _notifyChromeChanged();
+    try {
+      _globalDisconnectEpoch += 1;
+      _overlayMachine.cancelFileUpload();
+      _cancelAllPendingRemoteSpawns();
+      final errors = <Object>[];
+      final [disconnectErrors, _] = await [
+        relayManager.disconnectAll(),
+        _stopAllLocalPaneShares(errors),
+      ].wait;
+      errors.addAll(disconnectErrors as List<Object>);
+      if (!_disposed) {
+        if (errors.isNotEmpty) {
+          _setStatusBanner('Failed to disconnect all relays: ${errors.first}');
+        } else {
+          _lastConnectError = null;
+          _statusBanner = null;
+        }
+      }
+    } finally {
+      _activeDisconnectAllCalls -= 1;
+      if (!_disposed) _notifyChromeChanged();
+    }
+  }
+
+  /// Promotes a `cliEphemeral` or `managedLocal` connection into a saved
+  /// profile without dropping its transport.
+  Future<RelayConnectionId> promoteRuntimeConnectionToSaved(
+    RelayConnectionId id,
+  ) => relayManager.promoteRuntimeConnectionToSaved(id);
 
   /// Sub-listenable notified on tab/focus/overlay/theme/settings changes.
   ChangeNotifier get chromeNotifier => _chromeNotifier;
@@ -4403,6 +4558,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// unavailable or awaiting relay credentials.
   Future<bool> togglePaneShare({
     String? paneId,
+    RelayConnectionId? connectionId,
     Uri? serverUri,
     String? casterToken,
     CasterTransportOpener? channelOpener,
@@ -4423,50 +4579,210 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       }
       if (shareState == .error) {
         final preStopGlobalEpoch = _globalDisconnectEpoch;
+        final priorConnId = pane.shareConnectionId;
+        final preStopConnEpoch = priorConnId == null
+            ? null
+            : relayManager.disconnectEpochFor(priorConnId);
         await _stopShareForPane(pane);
-        if (_disposed || _globalDisconnectEpoch != preStopGlobalEpoch) {
+        final connEpochChanged =
+            priorConnId != null &&
+            relayManager.disconnectEpochFor(priorConnId) != preStopConnEpoch;
+        if (_disposed ||
+            _globalDisconnectEpoch != preStopGlobalEpoch ||
+            connEpochChanged) {
           return false;
         }
       }
 
-      final primaryId = relayManager.primaryConnectionId;
-      final resolvedUri =
-          serverUri ?? CastLaunchConfig.deriveCasterServerUri(activeRelayUri);
-      final resolvedToken = casterToken ?? activeCasterToken;
-      if (_requiresCasterTokenPrompt(
+      final target = _tryResolveShareDestination(
+        targetPaneId: targetId,
+        explicitConnectionId: connectionId,
+        explicitServerUri: serverUri,
+        explicitCasterToken: casterToken,
         channelOpener: channelOpener,
-        resolvedToken: resolvedToken,
-        serverUri: resolvedUri,
-      )) {
-        _setStatusBanner('Configure relay caster token before sharing.');
-        setOverlay(.connect);
-        return false;
-      }
-      final iapProvider = resolveIapTokenProviderFor(
-        resolvedUri,
-        connectionId: primaryId,
       );
-      final tlsCa = resolvedUri.scheme == 'wss' && activeTlsCaPath.isNotEmpty
-          ? activeTlsCaPath
-          : null;
+      if (target == null) return false;
+
       final tabTitle = _resolveShareTitle(targetId, pane);
       return await _startShareForPane(
         pane: pane,
         host: host,
-        connectionId: primaryId,
-        serverUri: resolvedUri,
-        casterToken: resolvedToken,
-        iapTokenProvider: iapProvider,
-        tlsCaPath: tlsCa,
+        connectionId: target.connectionId,
+        serverUri: target.serverUri,
+        casterToken: target.casterToken,
+        iapTokenProvider: target.iapTokenProvider,
+        tlsCaPath: target.tlsCaPath,
         title: tabTitle,
-        disconnectEpoch: primaryId == null
+        disconnectEpoch: target.connectionId == null
             ? 0
-            : relayManager.disconnectEpochFor(primaryId),
+            : relayManager.disconnectEpochFor(target.connectionId!),
         globalDisconnectEpoch: _globalDisconnectEpoch,
         channelOpener: channelOpener,
       );
     } finally {
       _togglingSharePaneIds.remove(targetId);
+    }
+  }
+
+  ({
+    RelayConnectionId? connectionId,
+    Uri serverUri,
+    String casterToken,
+    IapTokenProvider? iapTokenProvider,
+    String? tlsCaPath,
+  })?
+  _validateShareDestination({
+    required RelayConnectionId? connectionId,
+    required Uri serverUri,
+    required String casterToken,
+    required IapTokenProvider? iapTokenProvider,
+    required String? tlsCaPath,
+    required CasterTransportOpener? channelOpener,
+  }) {
+    if (_requiresCasterTokenPrompt(
+      channelOpener: channelOpener,
+      resolvedToken: casterToken,
+      serverUri: serverUri,
+    )) {
+      _setStatusBanner('Configure relay caster token before sharing.');
+      setOverlay(.connect);
+      return null;
+    }
+    return (
+      connectionId: connectionId,
+      serverUri: serverUri,
+      casterToken: casterToken,
+      iapTokenProvider: iapTokenProvider,
+      tlsCaPath: tlsCaPath,
+    );
+  }
+
+  ({
+    RelayConnectionId? connectionId,
+    Uri serverUri,
+    String casterToken,
+    IapTokenProvider? iapTokenProvider,
+    String? tlsCaPath,
+  })?
+  _tryResolveShareDestination({
+    required String targetPaneId,
+    required RelayConnectionId? explicitConnectionId,
+    required Uri? explicitServerUri,
+    required String? explicitCasterToken,
+    required CasterTransportOpener? channelOpener,
+  }) {
+    try {
+      return _resolveShareDestination(
+        targetPaneId: targetPaneId,
+        explicitConnectionId: explicitConnectionId,
+        explicitServerUri: explicitServerUri,
+        explicitCasterToken: explicitCasterToken,
+        channelOpener: channelOpener,
+      );
+    } on Object catch (error) {
+      if (!_disposed) {
+        _setStatusBanner('Share failed: $error');
+      }
+      return null;
+    }
+  }
+
+  ({
+    RelayConnectionId? connectionId,
+    Uri serverUri,
+    String casterToken,
+    IapTokenProvider? iapTokenProvider,
+    String? tlsCaPath,
+  })?
+  _resolveShareDestination({
+    required String targetPaneId,
+    required RelayConnectionId? explicitConnectionId,
+    required Uri? explicitServerUri,
+    required String? explicitCasterToken,
+    required CasterTransportOpener? channelOpener,
+  }) {
+    if (explicitServerUri != null) {
+      final connId = explicitConnectionId ?? relayManager.primaryConnectionId;
+      final profile = connId == null
+          ? _primaryConnectionSnapshot?.profile
+          : relayManager.connectionById(connId)?.profile;
+      final tlsCa = profile?.tlsCaPath ?? launchConfig.tlsCaPath.trim();
+      return _validateShareDestination(
+        connectionId: connId,
+        serverUri: explicitServerUri,
+        casterToken:
+            explicitCasterToken ??
+            profile?.casterToken ??
+            launchConfig.casterToken,
+        iapTokenProvider: resolveIapTokenProviderFor(
+          explicitServerUri,
+          connectionId: connId,
+        ),
+        tlsCaPath: explicitServerUri.scheme == 'wss' && tlsCa.isNotEmpty
+            ? tlsCa
+            : null,
+        channelOpener: channelOpener,
+      );
+    }
+
+    final chosenId = _selectShareConnectionId(
+      targetPaneId: targetPaneId,
+      explicitConnectionId: explicitConnectionId,
+    );
+    if (chosenId == null &&
+        explicitConnectionId == null &&
+        _pendingShareTargetPaneId == targetPaneId) {
+      return null;
+    }
+    if (chosenId != null) {
+      final shareCfg = relayManager.shareConfigFor(chosenId);
+      if (shareCfg != null) {
+        return _validateShareDestination(
+          connectionId: chosenId,
+          serverUri: shareCfg.casterServerUri,
+          casterToken: explicitCasterToken ?? shareCfg.casterToken,
+          iapTokenProvider: shareCfg.iapTokenProvider,
+          tlsCaPath: shareCfg.tlsCaPath,
+          channelOpener: channelOpener,
+        );
+      }
+      if (explicitConnectionId != null) return null;
+    }
+
+    final fallbackUri = CastLaunchConfig.deriveCasterServerUri(activeRelayUri);
+    final primaryProfile = _primaryConnectionSnapshot?.profile;
+    final fallbackTlsCa =
+        primaryProfile?.tlsCaPath ?? launchConfig.tlsCaPath.trim();
+    return _validateShareDestination(
+      connectionId: chosenId,
+      serverUri: fallbackUri,
+      casterToken:
+          explicitCasterToken ??
+          primaryProfile?.casterToken ??
+          launchConfig.casterToken,
+      iapTokenProvider: resolveIapTokenProviderFor(fallbackUri),
+      tlsCaPath: fallbackUri.scheme == 'wss' && fallbackTlsCa.isNotEmpty
+          ? fallbackTlsCa
+          : null,
+      channelOpener: channelOpener,
+    );
+  }
+
+  RelayConnectionId? _selectShareConnectionId({
+    required String targetPaneId,
+    required RelayConnectionId? explicitConnectionId,
+  }) {
+    if (explicitConnectionId != null) return explicitConnectionId;
+    switch (relayManager.resolveShareTarget()) {
+      case ShareTargetResolved(:final connectionId):
+        return connectionId;
+      case ShareTargetAmbiguous(:final candidates):
+        _pendingShareTargetPaneId = targetPaneId;
+        _pendingShareTargetCandidates = candidates;
+        _notifyChromeChanged();
+        return null;
+      case ShareTargetUnavailable():
+        return relayManager.primaryConnectionId;
     }
   }
 
