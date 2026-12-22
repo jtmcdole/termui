@@ -460,6 +460,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   void _onNativeSizeMoveChanged(bool inSizeMove) {
     _inNativeSizeMove = inSizeMove;
+    widget.workspace.setWindowSizeMoveActive(inSizeMove);
     widget.workspace.shaderController.setAmbientTicksPaused(inSizeMove);
     _windowBoundsDebounceTimer?.cancel();
     _windowBoundsDebounceTimer = null;
@@ -876,6 +877,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     _windowBoundsDebounceTimer?.cancel();
     _windowBoundsDebounceTimer = null;
     _windowChannel.setMethodCallHandler(null);
+    widget.workspace.setWindowSizeMoveActive(false);
     widget.workspace.shaderController.setAmbientTicksPaused(false);
     WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeEarlyKeyEventHandler(_handleEarlyF12Event);

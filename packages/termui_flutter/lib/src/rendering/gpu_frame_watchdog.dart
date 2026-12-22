@@ -257,11 +257,11 @@ final class GpuFrameWatchdog {
   final Map<int, _PendingGpuSubmission> _pendingSubmissions =
       <int, _PendingGpuSubmission>{};
 
+  final Set<String> _suspensionSources = <String>{};
   Timer? _sweepTimer;
   DateTime? _lastSweepAt;
   int _nextSubmissionToken = 1;
   bool _timingsAttached = false;
-  bool _suspended = false;
   bool _disposed = false;
   Duration? _lastRasterDuration;
   DateTime? _lastRasterAt;
@@ -351,24 +351,43 @@ final class GpuFrameWatchdog {
   double? get throttledPresetMaxFps =>
       _presetsThrottled ? defaultThrottledPresetFps : null;
 
+  bool get _suspended => _suspensionSources.isNotEmpty;
+
   /// Whether this watchdog is currently suspended (for example while the host
-  /// window is hidden or backgrounded).
+  /// window is hidden, backgrounded, or resizing).
   bool get isSuspended => _suspended;
 
   /// Whether this watchdog has been disposed.
   bool get isDisposed => _disposed;
 
-  /// Suspends or resumes frame-timing and command-timeout monitoring.
+  /// Suspends or resumes frame-timing and command-timeout monitoring for
+  /// [source] (defaulting to `'default'`).
   ///
-  /// When [suspended] is `true`, cancels in-flight submission timers, resets
-  /// slow-frame streaks, and ignores incoming timing and submission samples so
-  /// OS backgrounding or screen locks cannot trip false shader quarantines.
-  /// When [suspended] transitions back to `false`, refreshes warmup grace
-  /// windows via [resetWarmup] for wake-up frames.
-  void setSuspended(bool suspended) {
-    if (_disposed || _suspended == suspended) return;
-    _suspended = suspended;
+  /// Distinct sources (for example `'visibility'`, `'size_move'`, and per-host
+  /// resize sources) are tracked independently so resuming one source never
+  /// clobbers another active suspension.
+  ///
+  /// When [isSuspended] transitions to `true`, cancels in-flight submission
+  /// timers, resets slow-frame streaks, and ignores incoming timing and
+  /// submission samples so OS backgrounding, screen locks, or window resizes
+  /// cannot trip false shader quarantines. When [isSuspended] transitions back
+  /// to `false`, refreshes warmup grace windows via [resetWarmup] for wake-up
+  /// and post-resize reallocation frames.
+  void setSuspended(bool suspended, {String source = 'default'}) {
+    final normalizedSource = source.trim();
+    if (normalizedSource.isEmpty) {
+      throw ArgumentError.value(source, 'source', 'Must not be blank.');
+    }
+    if (_disposed) return;
+    final wasSuspended = _suspended;
     if (suspended) {
+      _suspensionSources.add(normalizedSource);
+    } else {
+      _suspensionSources.remove(normalizedSource);
+    }
+    final nowSuspended = _suspended;
+    if (wasSuspended == nowSuspended) return;
+    if (nowSuspended) {
       _cancelPendingSubmissions();
       _consecutiveSlowFrames.clear();
       _presetSlowStreak = 0;
@@ -755,6 +774,7 @@ final class GpuFrameWatchdog {
     _disposed = true;
     detachFrameTimingsCallback();
     _cancelPendingSubmissions();
+    _suspensionSources.clear();
     _activeCustomShadersBySource.clear();
     _frameBudgetsBySource.clear();
     _activeCustomShaderIds.clear();

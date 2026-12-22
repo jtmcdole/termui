@@ -336,6 +336,44 @@ void main() {
       },
     );
 
+    test('source-scoped setSuspended isolates visibility, size_move, and resize sources', () {
+      final watchdog = GpuFrameWatchdog(warmupFrameCount: 3);
+      addTearDown(watchdog.dispose);
+      watchdog.setActiveCustomShaders(const <String>[
+        'host:bg',
+      ], source: 'host');
+      for (var i = 0; i < 3; i++) {
+        watchdog.recordShaderFrameDuration(
+          'host:bg',
+          const Duration(milliseconds: 5),
+        );
+      }
+      expect(watchdog.warmupFramesRemainingFor('host:bg'), equals(0));
+
+      expect(
+        () => watchdog.setSuspended(true, source: '   '),
+        throwsArgumentError,
+      );
+
+      watchdog.setSuspended(true, source: 'visibility');
+      watchdog.setSuspended(true, source: 'size_move');
+      watchdog.setSuspended(true, source: 'host_resize:1');
+      expect(watchdog.isSuspended, isTrue);
+
+      // Resuming one source must not clobber remaining active sources.
+      watchdog.setSuspended(false, source: 'host_resize:1');
+      expect(watchdog.isSuspended, isTrue);
+      expect(watchdog.warmupFramesRemainingFor('host:bg'), equals(0));
+
+      watchdog.setSuspended(false, source: 'size_move');
+      expect(watchdog.isSuspended, isTrue);
+
+      // Resuming the final source clears suspension and resets warmup.
+      watchdog.setSuspended(false, source: 'visibility');
+      expect(watchdog.isSuspended, isFalse);
+      expect(watchdog.warmupFramesRemainingFor('host:bg'), equals(3));
+    });
+
     testWidgets(
       'OS sleep / clock-jump gap guard discards stale submissions and resets warmup instead of quarantining',
       (tester) async {

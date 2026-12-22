@@ -928,6 +928,7 @@ void main() {
         );
         await settleCastApp(tester);
         expect(workspace!.shaderController.ambientTicksPaused, isFalse);
+        expect(workspace!.focusedPane!.gpuFrameWatchdog.isSuspended, isFalse);
 
         const codec = StandardMethodCodec();
         await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
@@ -938,7 +939,10 @@ void main() {
           (_) {},
         );
         expect(workspace!.shaderController.ambientTicksPaused, isTrue);
+        expect(workspace!.focusedPane!.gpuFrameWatchdog.isSuspended, isTrue);
 
+        // Visibility hide while in size/move must stay suspended after exit.
+        workspace!.setWorkspaceVisible(false);
         await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
           'fterm/window',
           codec.encodeMethodCall(
@@ -947,6 +951,10 @@ void main() {
           (_) {},
         );
         expect(workspace!.shaderController.ambientTicksPaused, isFalse);
+        expect(workspace!.focusedPane!.gpuFrameWatchdog.isSuspended, isTrue);
+
+        workspace!.setWorkspaceVisible(true);
+        expect(workspace!.focusedPane!.gpuFrameWatchdog.isSuspended, isFalse);
 
         await tester.runAsync(() => workspace!.dispose());
         await tester.pumpWidget(const SizedBox.shrink());

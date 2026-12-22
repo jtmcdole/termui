@@ -911,6 +911,10 @@ final class GpuPaneTexturePool<TTexture extends Object> {
     return created;
   }
 
+  /// Removes and returns the cached texture for [paneKey] without invoking
+  /// [onEvict], or `null` if absent.
+  TTexture? take(Object paneKey) => _entries.remove(paneKey)?.texture;
+
   /// Removes the texture for [paneKey] if present.
   void remove(Object paneKey, {bool invokeOnEvict = true}) {
     final removed = _entries.remove(paneKey);

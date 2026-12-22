@@ -659,9 +659,14 @@ void main() {
 
       pool.remove('p2');
       expect(pool.textureCount, 1);
+      // take() detaches without firing onEvict.
+      expect(pool.take('missing'), isNull);
+      expect(pool.take('p0'), a2);
+      expect(pool.textureCount, 0);
+      expect(evicted, <String>[a1, b1, c1]);
       pool.clear();
       expect(pool.textureCount, 0);
-      expect(evicted, <String>[a1, b1, c1, a2]);
+      expect(evicted, <String>[a1, b1, c1]);
     });
   });
 
@@ -1161,6 +1166,154 @@ void main() {
       final diag = backend.readDiagnostics();
       expect(diag.surfaceCount, 1);
       expect(diag.backingTextureCount, 3);
+    });
+
+    test('direct terminal sync render composites background shader cleanly and '
+        'snapshotDirectBackground detaches pure background texture', () async {
+      final tempCache = Directory.systemTemp.createTempSync(
+        'termui_gpu_direct_bg_snap_',
+      );
+      addTearDown(() => tempCache.deleteSync(recursive: true));
+
+      final compiler = gpu_compiler.ImpellercCompiler(
+        cacheDirectoryPath: tempCache.path,
+      );
+      if (!compiler.isAvailable) {
+        markTestSkipped('impellerc is unavailable');
+        return;
+      }
+      final backend = FlutterGpuShaderBackend.tryCreate(compiler: compiler);
+      if (backend == null) {
+        markTestSkipped('Requires --enable-impeller --enable-flutter-gpu');
+        return;
+      }
+      addTearDown(backend.dispose);
+
+      final atlasImage = await _createSoftwareImage(width: 16, height: 16);
+      addTearDown(atlasImage.dispose);
+      expect(
+        await backend.prepareDirectResources(atlasImage: atlasImage),
+        isTrue,
+      );
+
+      const magentaBgGlsl = '''
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+  fragColor = vec4(0.85, 0.1, 0.4, 1.0);
+}
+''';
+      final bgHandle = await backend.compile('bg:magenta', magentaBgGlsl);
+      addTearDown(bgHandle.dispose);
+
+      // Translucent solid terminal quad (premultiplied RGBA 0.0, 0.2, 0.4, 0.5)
+      // over the magenta background shader.
+      final instanceData = Float32List(GpuAtlasQuadBatch.floatsPerInstance)
+        ..[0] = 0.0
+        ..[1] = 0.0
+        ..[2] = 64.0
+        ..[3] = 64.0
+        ..[8] = 0.0
+        ..[9] = 0.2
+        ..[10] = 0.4
+        ..[11] = 0.5
+        ..[14] = GpuAtlasQuadBatch.modeSolid;
+      final batch = GpuAtlasQuadBatch(
+        instanceData: instanceData,
+        instanceCount: 1,
+        bgEndInstanceIndex: 1,
+        italicStartInstanceIndex: 1,
+        kittyInsertInstanceIndex: 1,
+        generation: 1,
+        defaultBackgroundArgb: 0x800066CC,
+        kittyQuads: const <GpuKittyQuad>[],
+        hasCanvasOnlyContent: false,
+        paneKey: 'direct-bg-snap',
+      );
+      final bgPass = (
+        handle: bgHandle,
+        uniforms: TerminalShaderUniforms.raw(
+          width: 64.0,
+          height: 64.0,
+          timeSeconds: 0.0,
+          deltaSeconds: 0.0,
+          frameIndex: 0,
+          frameRate: 60.0,
+          currentCursorXywh: Float32List(4),
+          previousCursorXywh: Float32List(4),
+          currentCursorArgb: 0xFFFFFFFF,
+          previousCursorArgb: 0xFFFFFFFF,
+          currentCursorStyle: 0,
+          timeCursorChange: 0.0,
+          cursorVisible: true,
+          isFocused: true,
+          timeFocusChange: 0.0,
+          foregroundArgb: 0xFFFFFFFF,
+          backgroundArgb: 0xFF000000,
+          palette256Argb: null,
+          regionRect: const ui.Rect.fromLTWH(0, 0, 64, 64),
+          cellSize: const ui.Size(8, 16),
+          params: Float32List(4),
+          mouseXyzw: Float32List(4),
+          dateYmdSec: Float32List(4),
+          channelResolutions: Float32List(12),
+        ),
+        prevFrameKey: 'direct-bg-snap:bg:magenta',
+      );
+
+      final directImg = backend.renderTerminalFrameSync(
+        backgroundPasses: <ShaderPassInvocation>[bgPass],
+        foregroundPasses: const <ShaderPassInvocation>[],
+        physicalSize: const ui.Size(64, 64),
+        atlasImage: atlasImage,
+        batch: batch,
+      );
+      expect(directImg, isNotNull);
+      addTearDown(directImg!.dispose);
+
+      // Composited direct output blends translucent blue over magenta:
+      // R = 0.0 + 0.85 * 0.5 = 0.425 (~108), G = 0.2 + 0.1 * 0.5 = 0.25 (~64),
+      // B = 0.4 + 0.4 * 0.5 = 0.6 (~153).
+      final directPixels = await directImg.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      expect(directPixels, isNotNull);
+      expect(directPixels!.getUint8(0), closeTo(108, 4));
+      expect(directPixels.getUint8(1), closeTo(64, 4));
+      expect(directPixels.getUint8(2), closeTo(153, 4));
+
+      // snapshotDirectBackground returns ONLY the pure magenta background shader.
+      final bgSnap = backend.snapshotDirectBackground('direct-bg-snap');
+      expect(bgSnap, isNotNull);
+      addTearDown(bgSnap!.dispose);
+      expect(bgSnap.width, equals(64));
+      expect(bgSnap.height, equals(64));
+      final snapPixels = await bgSnap.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      expect(snapPixels, isNotNull);
+      expect(snapPixels!.getUint8(0), closeTo(217, 4));
+      expect(snapPixels.getUint8(1), closeTo(26, 4));
+      expect(snapPixels.getUint8(2), closeTo(102, 4));
+      expect(snapPixels.getUint8(3), equals(255));
+
+      // Second snapshot returns null because ownership was detached.
+      expect(backend.snapshotDirectBackground('direct-bg-snap'), isNull);
+
+      // Rendering again without background passes leaves no stale bg texture.
+      final deadline = Stopwatch()..start();
+      while (backend.readDiagnostics().inFlightFrames > 0 &&
+          deadline.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      final plainImg = backend.renderTerminalFrameSync(
+        backgroundPasses: const <ShaderPassInvocation>[],
+        foregroundPasses: const <ShaderPassInvocation>[],
+        physicalSize: const ui.Size(64, 64),
+        atlasImage: atlasImage,
+        batch: batch,
+      );
+      expect(plainImg, isNotNull);
+      addTearDown(plainImg!.dispose);
+      expect(backend.snapshotDirectBackground('direct-bg-snap'), isNull);
     });
 
     Future<

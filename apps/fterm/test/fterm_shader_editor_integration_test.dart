@@ -730,10 +730,12 @@ void main() {
           findsOneWidget,
         );
 
-        // Unzoom back to split view.
+        // Unzoom back to split view and let resize bypass debounce settle so
+        // the editor watchdog resumes steady-state monitoring.
         await _sendLeaderChord(tester, LogicalKeyboardKey.keyZ);
         await tester.pump();
         expect(ws.activeSplitTree!.isZoomed, isFalse);
+        await tester.pump(const Duration(milliseconds: 160));
 
         // Watchdog warmup ignores initial slow frames; sustained slow frames
         // after warmup escalate to global E-Stop and render the high-contrast
