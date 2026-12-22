@@ -1040,6 +1040,104 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         expect(backendB.directPhysicalSizes, equals(const [Size(160, 80)]));
       },
     );
+
+    testWidgets(
+      'external activity during resize bypass in canvasOnly fallback does not trigger recovery probe or clear scaled background image',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final atlasImg = await tester.runAsync(_createSolidImage);
+        final bgImg = await tester.runAsync(
+          () => _createSolidImage(color: const Color(0xFF408020)),
+        );
+        addTearDown(() {
+          atlasImg?.dispose();
+          bgImg?.dispose();
+        });
+
+        final backend = _RecordingDirectBackend(
+          outputFactory: () => bgImg!.clone(),
+        );
+        final controller = TerminalShaderController(backend: backend);
+        final activity = _TestNotifier();
+        final watchdog = GpuFrameWatchdog();
+        addTearDown(() {
+          watchdog.dispose();
+          controller.dispose();
+          activity.dispose();
+        });
+
+        final config = TerminalShaderConfig(
+          backgroundPasses: <ShaderPassSpec>[
+            ShaderPassSpec(
+              id: 'bg:canvas-only.glsl',
+              stage: TerminalShaderStage.background,
+              inlineGlsl: _animatedBgGlsl,
+            ),
+          ],
+          animationMode: ShaderAnimationMode.staticOnly,
+        );
+        await tester.runAsync(() => controller.syncConfig(config));
+
+        var canvasOnly = true;
+        GpuAtlasQuadBatch batchProvider(Size _, double _) => GpuAtlasQuadBatch(
+          instanceData: Float32List(GpuAtlasQuadBatch.floatsPerInstance),
+          instanceCount: 1,
+          bgEndInstanceIndex: 1,
+          italicStartInstanceIndex: 1,
+          kittyInsertInstanceIndex: 1,
+          generation: 1,
+          defaultBackgroundArgb: 0xFF0D1117,
+          kittyQuads: const <GpuKittyQuad>[],
+          hasCanvasOnlyContent: canvasOnly,
+          paneKey: 'pane-canvas-only',
+        );
+
+        Widget buildHost(Size logicalSize) => Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: TerminalShaderHost(
+              controller: controller,
+              config: config,
+              paneKey: 'pane-canvas-only',
+              watchdog: watchdog,
+              activityListenable: activity,
+              atlasImage: atlasImg,
+              atlasDevicePixelRatio: 1.0,
+              directLogicalSize: logicalSize,
+              directTerminalBatchProvider: batchProvider,
+              child: SizedBox.fromSize(size: logicalSize),
+            ),
+          ),
+        );
+
+        // Initial render enters canvasOnly fallback and paints background image.
+        await tester.pumpWidget(buildHost(const Size(120, 60)));
+        await tester.pump();
+        final hostState = tester.state<TerminalShaderHostState>(
+          find.byType(TerminalShaderHost),
+        );
+        expect(hostState.debugIsDirectModeActive, isFalse);
+        expect(hostState.debugResizeBackgroundImage, isNotNull);
+
+        // Enter resize bypass, flip batch back to direct-eligible, and fire
+        // external activity mid-drag: bypass guard must block recovery probe so
+        // the scaled fallback background image is preserved throughout the drag.
+        await tester.pumpWidget(buildHost(const Size(160, 80)));
+        canvasOnly = false;
+        activity.fire();
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(hostState.debugIsResizeBypassActive, isTrue);
+        expect(hostState.debugIsDirectModeActive, isFalse);
+        expect(hostState.debugResizeBackgroundImage, isNotNull);
+
+        // Settle cleanly.
+        await tester.pump(const Duration(milliseconds: 160));
+        expect(hostState.debugIsResizeBypassActive, isFalse);
+      },
+    );
   });
 }
 
