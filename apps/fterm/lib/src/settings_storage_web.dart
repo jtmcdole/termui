@@ -11,7 +11,12 @@ final class _WebSettingsStorage implements SettingsStorage {
 
   static bool _isSessionScopedKey(String key) =>
       key == ftermRelayCredentialsStorageKey ||
+      key == ftermRelayConnectionsStorageKey ||
       key == ftermWebWorkspaceResumeStorageKey;
+
+  static bool _isCredentialKey(String key) =>
+      key == ftermRelayCredentialsStorageKey ||
+      key == ftermRelayConnectionsStorageKey;
 
   void _purgeLocalStorageKey(String key) {
     try {
@@ -25,7 +30,7 @@ final class _WebSettingsStorage implements SettingsStorage {
   String? getItem(String key) {
     if (key == ftermAutomationConfigStorageKey) return null;
     if (_isSessionScopedKey(key)) {
-      if (key == ftermRelayCredentialsStorageKey) {
+      if (_isCredentialKey(key)) {
         _purgeLocalStorageKey(key);
       }
       try {
@@ -45,7 +50,7 @@ final class _WebSettingsStorage implements SettingsStorage {
   void setItem(String key, String value) {
     if (key == ftermAutomationConfigStorageKey) return;
     if (_isSessionScopedKey(key)) {
-      if (key == ftermRelayCredentialsStorageKey) {
+      if (_isCredentialKey(key)) {
         _purgeLocalStorageKey(key);
       }
       try {

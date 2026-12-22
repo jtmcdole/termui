@@ -612,6 +612,7 @@ CastLaunchConfig resolveCastLaunchConfig({
   }
   return CastLaunchConfig(
     serverUri: baseConfig.serverUri,
+    hasExplicitServerUrl: baseConfig.hasExplicitServerUrl,
     token: baseConfig.token,
     casterToken: baseConfig.casterToken,
     promptForConnection: baseConfig.promptForConnection,

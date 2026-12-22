@@ -8,6 +8,10 @@ final class CastLaunchConfig {
   /// Target `/v1/client` WebSocket URI.
   final Uri serverUri;
 
+  /// Whether [serverUri] was explicitly configured via CLI (`--server`/`--url`),
+  /// `TERMUI_CAST_SERVER_URL`, or `--dart-define=TERMUI_CAST_SERVER_URL`.
+  final bool hasExplicitServerUrl;
+
   /// Bearer viewer token sent in the initial binary `AuthFrame`.
   final String token;
 
@@ -94,6 +98,7 @@ final class CastLaunchConfig {
   /// Creates an explicit launch configuration.
   CastLaunchConfig({
     Uri? serverUri,
+    this.hasExplicitServerUrl = false,
     this.token = '',
     this.casterToken = '',
     this.promptForConnection = false,
@@ -165,6 +170,7 @@ final class CastLaunchConfig {
     if (trimmedServer.isNotEmpty) {
       return CastLaunchConfig(
         serverUri: parseRelayUri(trimmedServer),
+        hasExplicitServerUrl: true,
         token: resolvedToken,
         casterToken: envCasterToken,
         promptForConnection: false,
