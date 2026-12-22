@@ -114,6 +114,7 @@ export 'src/rendering/shader_backend.dart'
     show
         CompiledShaderHandle,
         DiagnosableShaderBackend,
+        DirectBackgroundSnapshotBackend,
         DirectTerminalShaderBackend,
         KittyTextureCacheConfigurableBackend,
         PaneReleasableShaderBackend,

@@ -928,6 +928,7 @@ void main() {
         );
         await settleCastApp(tester);
         expect(workspace!.shaderController.ambientTicksPaused, isFalse);
+        expect(workspace!.focusedPane!.gpuFrameWatchdog.isSuspended, isFalse);
 
         const codec = StandardMethodCodec();
         await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
@@ -938,7 +939,10 @@ void main() {
           (_) {},
         );
         expect(workspace!.shaderController.ambientTicksPaused, isTrue);
+        expect(workspace!.focusedPane!.gpuFrameWatchdog.isSuspended, isTrue);
 
+        // Visibility hide while in size/move must stay suspended after exit.
+        workspace!.setWorkspaceVisible(false);
         await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
           'fterm/window',
           codec.encodeMethodCall(
@@ -947,6 +951,10 @@ void main() {
           (_) {},
         );
         expect(workspace!.shaderController.ambientTicksPaused, isFalse);
+        expect(workspace!.focusedPane!.gpuFrameWatchdog.isSuspended, isTrue);
+
+        workspace!.setWorkspaceVisible(true);
+        expect(workspace!.focusedPane!.gpuFrameWatchdog.isSuspended, isFalse);
 
         await tester.runAsync(() => workspace!.dispose());
         await tester.pumpWidget(const SizedBox.shrink());
@@ -2086,6 +2094,54 @@ void main() {
         });
       }
     }
+
+    testWidgets(
+      'FtermShellScaffold.didUpdateWidget transfers active windowSizeMoveChanged suspension across workspace swaps',
+      (tester) async {
+        await withWorkspace(tester, (wsA, _) async {
+          await withWorkspace(tester, (wsB, _) async {
+            Widget buildShell(FtermWorkspaceController ws) => MaterialApp(
+              home: Scaffold(
+                body: FtermShellScaffold(
+                  workspace: ws,
+                  fontSize: 14.0,
+                  platformOverride: TargetPlatform.windows,
+                  isWebOverride: false,
+                  onOpenUrl: (_) async {},
+                ),
+              ),
+            );
+
+            await tester.pumpWidget(buildShell(wsA));
+            await settleCastApp(tester);
+
+            const codec = StandardMethodCodec();
+            await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+              'fterm/window',
+              codec.encodeMethodCall(
+                const MethodCall('windowSizeMoveChanged', true),
+              ),
+              (_) {},
+            );
+            expect(wsA.shaderController.ambientTicksPaused, isTrue);
+            expect(wsA.focusedPane!.gpuFrameWatchdog.isSuspended, isTrue);
+            expect(wsB.shaderController.ambientTicksPaused, isFalse);
+            expect(wsB.focusedPane!.gpuFrameWatchdog.isSuspended, isFalse);
+
+            // Swap workspace while native size/move is active.
+            await tester.pumpWidget(buildShell(wsB));
+            expect(wsA.shaderController.ambientTicksPaused, isFalse);
+            expect(wsA.focusedPane!.gpuFrameWatchdog.isSuspended, isFalse);
+            expect(wsB.shaderController.ambientTicksPaused, isTrue);
+            expect(wsB.focusedPane!.gpuFrameWatchdog.isSuspended, isTrue);
+
+            await tester.pumpWidget(const SizedBox.shrink());
+            expect(wsB.shaderController.ambientTicksPaused, isFalse);
+            expect(wsB.focusedPane!.gpuFrameWatchdog.isSuspended, isFalse);
+          });
+        });
+      },
+    );
 
     testWidgets(
       'scales terminal fontSize by MediaQuery TextScaler on WSLg and handles Ctrl/Cmd zoom shortcuts without leaking Ctrl+- to PTY',

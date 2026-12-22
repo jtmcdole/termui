@@ -629,6 +629,7 @@ final class _GpuCompiledShaderHandle implements CompiledShaderHandle {
 final class FlutterGpuShaderBackend
     implements
         DirectTerminalShaderBackend,
+        DirectBackgroundSnapshotBackend,
         WatchdogBindableShaderBackend,
         DiagnosableShaderBackend,
         KittyTextureCacheConfigurableBackend,
@@ -772,6 +773,8 @@ final class FlutterGpuShaderBackend
   final GpuPaneTextureRingPool<gpu.Texture> _directRingPool =
       GpuPaneTextureRingPool<gpu.Texture>(maxEntries: 16, ringLength: 3);
   final GpuPaneTexturePool<gpu.Texture> _directScenePool =
+      GpuPaneTexturePool<gpu.Texture>(maxEntries: 16);
+  final GpuPaneTexturePool<gpu.Texture> _directBgPool =
       GpuPaneTexturePool<gpu.Texture>(maxEntries: 16);
   final GpuKeyedPool<(int, int, int), gpu.Texture> _regionOutPool =
       GpuKeyedPool<(int, int, int), gpu.Texture>(maxEntries: 16);
@@ -1039,6 +1042,7 @@ final class FlutterGpuShaderBackend
     _directSurfacePool.remove(paneKey);
     _directRingPool.remove(paneKey);
     _directScenePool.remove(paneKey);
+    _directBgPool.remove(paneKey);
     _cachedStaticLayers.remove(paneKey);
     _paneUploadCaches.remove(paneKey);
     _cachedRegionMasks.removeWhere((key, _) => key.$1 == paneKey);
@@ -1377,6 +1381,18 @@ final class FlutterGpuShaderBackend
   }
 
   @override
+  ui.Image? takeDirectBackgroundSnapshot(String paneKey) {
+    if (_disposed) return null;
+    final texture = _directBgPool.take(paneKey);
+    if (texture == null) return null;
+    try {
+      return texture.asImage();
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
@@ -1392,6 +1408,7 @@ final class FlutterGpuShaderBackend
     _foregroundRingPool.clear();
     _directRingPool.clear();
     _directScenePool.clear();
+    _directBgPool.clear();
     _regionOutPool.clear();
     _scratchPool.clear();
     _pingPongRegistry.clear();
@@ -2111,25 +2128,39 @@ final class FlutterGpuShaderBackend
       pendingSwaps: pendingSwaps,
       watchdog: watchdog,
     );
+    gpu.Texture? backgroundTexture;
     if (backgroundPasses.isNotEmpty) {
-      _submitDirectShaderChain(
-        paneKey: paneKey,
-        passes: backgroundPasses,
-        width: width,
-        height: height,
-        inputTexture: null,
-        wallpaperTexture: wallpaperTexture,
-        fallback: fallback,
-        targetTexture: sceneTarget,
-        pendingSwaps: pendingSwaps,
-        watchdog: watchdog,
+      backgroundTexture = _directBgPool.obtain(
+        paneKey,
+        width,
+        height,
+        _createRenderTargetTexture,
       );
+      try {
+        _submitDirectShaderChain(
+          paneKey: paneKey,
+          passes: backgroundPasses,
+          width: width,
+          height: height,
+          inputTexture: null,
+          wallpaperTexture: wallpaperTexture,
+          fallback: fallback,
+          targetTexture: backgroundTexture,
+          pendingSwaps: pendingSwaps,
+          watchdog: watchdog,
+        );
+      } on Object {
+        _directBgPool.remove(paneKey);
+        rethrow;
+      }
+    } else {
+      _directBgPool.remove(paneKey);
     }
 
     final atlasCmd = _buildDirectSceneCommandBuffer(
       pipeline: pipeline,
       sceneTarget: sceneTarget,
-      hasBackgroundPasses: backgroundPasses.isNotEmpty,
+      backgroundTexture: backgroundTexture,
       hasForegroundPasses: hasForeground,
       width: width,
       height: height,
@@ -2277,7 +2308,7 @@ final class FlutterGpuShaderBackend
   gpu.CommandBuffer _buildDirectSceneCommandBuffer({
     required gpu.RenderPipeline pipeline,
     required gpu.Texture sceneTarget,
-    required bool hasBackgroundPasses,
+    required gpu.Texture? backgroundTexture,
     required bool hasForegroundPasses,
     required int width,
     required int height,
@@ -2293,6 +2324,7 @@ final class FlutterGpuShaderBackend
         ? ShaderPerfTrace.beginSpan('FlutterGpu.buildScene')
         : 0;
     try {
+      final hasBackgroundPasses = backgroundTexture != null;
       final drawCoverWallpaper =
           !hasBackgroundPasses &&
           wallpaperImage != null &&
@@ -2326,7 +2358,7 @@ final class FlutterGpuShaderBackend
           commandBuffer: atlasCmd,
           pipeline: pipeline,
           targetTexture: sceneTarget,
-          hasBackgroundPasses: hasBackgroundPasses,
+          backgroundTexture: backgroundTexture,
           width: width,
           height: height,
           atlasTexture: atlasTexture,
@@ -2340,8 +2372,9 @@ final class FlutterGpuShaderBackend
         commandBuffer: atlasCmd,
         pipeline: pipeline,
         targetTexture: sceneTarget,
+        backgroundTexture: backgroundTexture,
         loadAction: hasBackgroundPasses
-            ? gpu.LoadAction.load
+            ? gpu.LoadAction.dontCare
             : gpu.LoadAction.clear,
         width: width,
         height: height,
@@ -2817,7 +2850,7 @@ final class FlutterGpuShaderBackend
     required gpu.CommandBuffer commandBuffer,
     required gpu.RenderPipeline pipeline,
     required gpu.Texture targetTexture,
-    required bool hasBackgroundPasses,
+    required gpu.Texture? backgroundTexture,
     required int width,
     required int height,
     required gpu.Texture atlasTexture,
@@ -2843,9 +2876,7 @@ final class FlutterGpuShaderBackend
       commandBuffer: commandBuffer,
       pipeline: pipeline,
       targetTexture: targetTexture,
-      loadAction: hasBackgroundPasses
-          ? gpu.LoadAction.load
-          : gpu.LoadAction.dontCare,
+      loadAction: gpu.LoadAction.dontCare,
       width: width,
       height: height,
       unitQuadView: unitQuadView,
@@ -2853,8 +2884,16 @@ final class FlutterGpuShaderBackend
     );
     final samplerSlot = _resolvedDirectAtlasSamplerSlot;
     if (auxView != null) {
-      renderPass.setColorBlendEnable(hasBackgroundPasses);
-      if (hasBackgroundPasses) {
+      renderPass.setColorBlendEnable(false);
+      if (backgroundTexture != null) {
+        _drawAuxSingleQuad(
+          renderPass,
+          auxView,
+          0,
+          samplerSlot,
+          backgroundTexture,
+        );
+        renderPass.setColorBlendEnable(true);
         renderPass.setColorBlendEquation(_premultipliedSrcOver);
       }
       _drawAuxSingleQuad(
@@ -2964,6 +3003,7 @@ final class FlutterGpuShaderBackend
     required gpu.CommandBuffer commandBuffer,
     required gpu.RenderPipeline pipeline,
     required gpu.Texture targetTexture,
+    required gpu.Texture? backgroundTexture,
     required gpu.LoadAction loadAction,
     required int width,
     required int height,
@@ -2986,6 +3026,7 @@ final class FlutterGpuShaderBackend
       bgKittyQuads: batch.bgKittyQuads,
       kittyQuads: batch.kittyQuads,
       renderedRegions: renderedRegions,
+      fullscreenLayerQuadCount: backgroundTexture != null ? 1 : 0,
     );
 
     final renderPass = _beginDirectAtlasRenderPass(
@@ -3002,7 +3043,19 @@ final class FlutterGpuShaderBackend
     final samplerSlot = _resolvedDirectAtlasSamplerSlot;
 
     var auxQuadIndex = 0;
-    if (wallpaperImage != null && wallpaperTexture != null && auxView != null) {
+    if (backgroundTexture != null && auxView != null) {
+      renderPass.setColorBlendEnable(false);
+      _drawAuxSingleQuad(
+        renderPass,
+        auxView,
+        auxQuadIndex,
+        samplerSlot,
+        backgroundTexture,
+      );
+      auxQuadIndex++;
+    } else if (wallpaperImage != null &&
+        wallpaperTexture != null &&
+        auxView != null) {
       renderPass.setColorBlendEnable(false);
       _drawAuxSingleQuad(
         renderPass,

@@ -460,7 +460,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
 
   void _onNativeSizeMoveChanged(bool inSizeMove) {
     _inNativeSizeMove = inSizeMove;
-    widget.workspace.shaderController.setAmbientTicksPaused(inSizeMove);
+    widget.workspace.setWindowSizeMoveActive(inSizeMove);
     _windowBoundsDebounceTimer?.cancel();
     _windowBoundsDebounceTimer = null;
     if (!inSizeMove && !_isWeb) {
@@ -564,6 +564,10 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         _onWorkspaceChromeChanged,
       );
       oldWidget.workspace.fontCatalog.removeListener(_onFontCatalogChanged);
+      if (_inNativeSizeMove) {
+        oldWidget.workspace.setWindowSizeMoveActive(false);
+        widget.workspace.setWindowSizeMoveActive(true);
+      }
       widget.workspace.attachAutomationPointerDispatcher(
         _automationPointerDispatcher,
       );
@@ -876,13 +880,13 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     _windowBoundsDebounceTimer?.cancel();
     _windowBoundsDebounceTimer = null;
     _windowChannel.setMethodCallHandler(null);
-    widget.workspace.shaderController.setAmbientTicksPaused(false);
     WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeEarlyKeyEventHandler(_handleEarlyF12Event);
     _atlasController?.removeListener(_onAtlasChanged);
     widget.workspace.attachAutomationPointerDispatcher(null);
     widget.workspace.chromeNotifier.removeListener(_onWorkspaceChromeChanged);
     widget.workspace.fontCatalog.removeListener(_onFontCatalogChanged);
+    widget.workspace.setWindowSizeMoveActive(false);
     for (final node in _paneFocusNodes.values) {
       node.dispose();
     }

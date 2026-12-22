@@ -1030,6 +1030,56 @@ void main() {
       expect(ws.shadersEmergencyStopped, isFalse);
     });
 
+    test('setWindowSizeMoveActive and setWorkspaceVisible isolate suspension across existing and newly opened terminal and editor panes', () async {
+      final env = _createWorkspace();
+      final ws = env.workspace;
+      addTearDown(ws.dispose);
+      await ws.openLocalShellTab();
+
+      final pane1 = ws.focusedPane!;
+      await ws.openShaderEditorTab();
+      final editor1 = ws.focusedEditorPane!;
+      expect(pane1.gpuFrameWatchdog.isSuspended, isFalse);
+      expect(editor1.gpuFrameWatchdog.isSuspended, isFalse);
+
+      // Size/move suspends existing terminal + editor watchdogs and any new ones.
+      ws.setWindowSizeMoveActive(true);
+      expect(pane1.gpuFrameWatchdog.isSuspended, isTrue);
+      expect(editor1.gpuFrameWatchdog.isSuspended, isTrue);
+
+      await ws.openLocalShellTab();
+      final pane2 = ws.focusedPane!;
+      await ws.openShaderEditorTab();
+      final editor2 = ws.focusedEditorPane!;
+      expect(pane2.gpuFrameWatchdog.isSuspended, isTrue);
+      expect(editor2.gpuFrameWatchdog.isSuspended, isTrue);
+
+      // Hiding workspace while in size/move keeps watchdogs suspended on both
+      // sources, including newly spawned panes/editors.
+      ws.setWorkspaceVisible(false);
+      ws.setWindowSizeMoveActive(false);
+      expect(pane1.gpuFrameWatchdog.isSuspended, isTrue);
+      expect(pane2.gpuFrameWatchdog.isSuspended, isTrue);
+      expect(editor1.gpuFrameWatchdog.isSuspended, isTrue);
+      expect(editor2.gpuFrameWatchdog.isSuspended, isTrue);
+
+      await ws.openLocalShellTab();
+      final pane3 = ws.focusedPane!;
+      await ws.openShaderEditorTab();
+      final editor3 = ws.focusedEditorPane!;
+      expect(pane3.gpuFrameWatchdog.isSuspended, isTrue);
+      expect(editor3.gpuFrameWatchdog.isSuspended, isTrue);
+
+      // Returning to visibility resumes all watchdogs.
+      ws.setWorkspaceVisible(true);
+      expect(pane1.gpuFrameWatchdog.isSuspended, isFalse);
+      expect(pane2.gpuFrameWatchdog.isSuspended, isFalse);
+      expect(pane3.gpuFrameWatchdog.isSuspended, isFalse);
+      expect(editor1.gpuFrameWatchdog.isSuspended, isFalse);
+      expect(editor2.gpuFrameWatchdog.isSuspended, isFalse);
+      expect(editor3.gpuFrameWatchdog.isSuspended, isFalse);
+    });
+
     testWidgets(
       'FtermApp lifecycle suspends watchdogs on hidden, auto-dismisses E-Stop pill on resumed, and keeps pill visible on manual stop or budget exhaustion',
       (tester) async {

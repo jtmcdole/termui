@@ -436,6 +436,17 @@ abstract interface class DirectTerminalShaderBackend
   });
 }
 
+/// Optional capability interface for [DirectTerminalShaderBackend]
+/// implementations that retain the last clean background-shader texture per
+/// pane so [TerminalShaderHost] can snapshot and scale it during resize bypass
+/// without extra shader passes or backing texture reallocations.
+abstract interface class DirectBackgroundSnapshotBackend {
+  /// Detaches the last rendered background-shader texture for [paneKey] and
+  /// returns it as a caller-owned [ui.Image], or `null` if no background
+  /// shader output is cached for [paneKey].
+  ui.Image? takeDirectBackgroundSnapshot(String paneKey);
+}
+
 /// Captured raw RGBA pixels and dimensions read from a cloned [ui.Image].
 final class RgbaImagePixels {
   /// Raw RGBA pixel bytes.
