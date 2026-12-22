@@ -900,5 +900,118 @@ void main() {
       },
       skip: skipLinuxShm,
     );
+
+    test(
+      'macOS openAndUnlinkMacosPosixShm unlinks before reuse, preserves on bounds errors, and closes fd',
+      () {
+        final libc = DynamicLibrary.process();
+        final shmOpen = libc
+            .lookupFunction<
+              Int32 Function(Pointer<Uint8>, Int32, VarArgs<(Uint32,)>),
+              int Function(Pointer<Uint8>, int, int)
+            >('shm_open', isLeaf: true);
+        final shmUnlink = libc
+            .lookupFunction<
+              Int32 Function(Pointer<Uint8>),
+              int Function(Pointer<Uint8>)
+            >('shm_unlink', isLeaf: true);
+        final ftruncate = libc
+            .lookupFunction<
+              Int32 Function(Int32, Int64),
+              int Function(int, int)
+            >('ftruncate', isLeaf: true);
+        final posixWrite = libc
+            .lookupFunction<
+              IntPtr Function(Int32, Pointer<Uint8>, Size),
+              int Function(int, Pointer<Uint8>, int)
+            >('write', isLeaf: true);
+        final posixClose = libc
+            .lookupFunction<Int32 Function(Int32), int Function(int)>(
+              'close',
+              isLeaf: true,
+            );
+        final mallocFn = libc
+            .lookupFunction<
+              Pointer<Uint8> Function(Size),
+              Pointer<Uint8> Function(int)
+            >('malloc', isLeaf: true);
+        final freeFn = libc
+            .lookupFunction<
+              Void Function(Pointer<Uint8>),
+              void Function(Pointer<Uint8>)
+            >('free', isLeaf: true);
+
+        const darwinOrdwrCreatTrunc = 0x0002 | 0x0200 | 0x0400;
+        const mode0600 = 0x180;
+        final shmName = '/termui-m-$pid';
+        final nameBytes = utf8.encode(shmName);
+        final namePtr = mallocFn(nameBytes.length + 1);
+        namePtr.asTypedList(nameBytes.length).setAll(0, nameBytes);
+        namePtr[nameBytes.length] = 0;
+
+        void writeShm(Uint8List bytes) {
+          final fd = shmOpen(namePtr, darwinOrdwrCreatTrunc, mode0600);
+          expect(fd, greaterThanOrEqualTo(0));
+          final buf = mallocFn(bytes.length);
+          try {
+            expect(ftruncate(fd, bytes.length), equals(0));
+            buf.asTypedList(bytes.length).setAll(0, bytes);
+            var written = 0;
+            while (written < bytes.length) {
+              final n = posixWrite(fd, buf + written, bytes.length - written);
+              expect(n, greaterThan(0));
+              written += n;
+            }
+          } finally {
+            freeFn(buf);
+            posixClose(fd);
+          }
+        }
+
+        addTearDown(() {
+          shmUnlink(namePtr);
+          freeFn(namePtr);
+        });
+
+        final frame1 = Uint8List.fromList([10, 20, 30, 40, 50, 60]);
+        final frame2 = Uint8List.fromList([99, 88, 77, 66, 55, 44]);
+        writeShm(frame1);
+
+        // Bounds error must fail without unlinking the shm object.
+        final tooLarge = openAndUnlinkMacosPosixShm(shmName, maxBytes: 4);
+        expect(tooLarge.fd, isNull);
+        expect(tooLarge.error, isA<KittyMediumReadTooLarge>());
+
+        // Pre-open and unlink Frame 1, then immediately reuse the same name for Frame 2.
+        final opened1 = openAndUnlinkPlatformKittyShm(
+          Uint8List.fromList(utf8.encode(shmName)),
+          maxBytes: 64,
+          minBytes: frame1.length,
+        );
+        expect(opened1.error, isNull);
+        expect(opened1.fd, isNotNull);
+
+        writeShm(frame2);
+
+        final res1 = readPreopenedPlatformKittyShm(opened1.fd!, maxBytes: 64);
+        expect(res1, isA<KittyMediumReadOk>());
+        expect((res1 as KittyMediumReadOk).bytes, equals(frame1));
+
+        // Second read on the already-closed descriptor must fail cleanly.
+        expect(
+          readPreopenedMacosShmFd(opened1.fd!, maxBytes: 64),
+          isA<KittyMediumReadInvalid>(),
+        );
+
+        // Frame 2 must still be intact and readable on the reused name.
+        final opened2 = openAndUnlinkMacosPosixShm(shmName, maxBytes: 64);
+        expect(opened2.error, isNull);
+        expect(opened2.fd, isNotNull);
+        final res2 = readPreopenedMacosShmFd(opened2.fd!, maxBytes: 64);
+        expect(res2, isA<KittyMediumReadOk>());
+        expect((res2 as KittyMediumReadOk).bytes, equals(frame2));
+      },
+      skip: !Platform.isMacOS ? 'Requires macOS shm_open' : false,
+    );
   });
 }
