@@ -1747,6 +1747,12 @@ final class KittyApcHandler {
   int? _preopenShmIfNeeded(_PendingUpload pending, Uint8List encodedPathBytes) {
     if (pending.medium != 's') return null;
     final bpp = pending.format == KittyImageData.formatRgb24 ? 3 : 4;
+    if (!pending.compressed &&
+        (pending.width <= 0 ||
+            pending.height <= 0 ||
+            pending.width > (_maxInflatedBytes ~/ bpp) ~/ pending.height)) {
+      throw const _PayloadTooLargeException();
+    }
     final minBytes = pending.compressed
         ? 0
         : pending.width * pending.height * bpp;
