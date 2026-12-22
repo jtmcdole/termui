@@ -671,6 +671,13 @@ final class KittyApcHandler {
   static String _parseMedium(Map<String, String> control) =>
       control['t'] ?? 'd';
 
+  static bool _isMoreDirectChunk(
+    Map<String, String> control, {
+    String? medium,
+  }) =>
+      (medium ?? _parseMedium(control)) == 'd' &&
+      (int.tryParse(control['m'] ?? '0') ?? 0) == 1;
+
   bool _isSupportedMedium(Map<String, String> control) =>
       _isMediumAllowed(_parseMedium(control));
 
@@ -831,9 +838,7 @@ final class KittyApcHandler {
     int quiet,
     _PendingUpload? pendingContinuation,
   ) {
-    final isMore =
-        _parseMedium(control) == 'd' &&
-        (int.tryParse(control['m'] ?? '0') ?? 0) == 1;
+    final isMore = _isMoreDirectChunk(control);
     final explicitId = _parsePositiveId(control['i']);
     final explicitNumber = _parsePositiveId(control['I']);
     final existing = pendingContinuation ?? _resolveActiveContinuation(control);
@@ -1523,8 +1528,7 @@ final class KittyApcHandler {
     String dataPart,
     int quiet,
   ) {
-    final isMore =
-        pending.medium == 'd' && (int.tryParse(control['m'] ?? '0') ?? 0) == 1;
+    final isMore = _isMoreDirectChunk(control, medium: pending.medium);
     if (isMore) {
       _lastActiveUploadId = pending.imageId;
     }

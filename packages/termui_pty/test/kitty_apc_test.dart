@@ -2052,7 +2052,14 @@ void main() {
       );
       addTearDown(vt.dispose);
 
-      // Query with m=1 executes immediately.
+      // Start an anonymous t=d chunked upload so we also guard _handleQuery's
+      // fast path against evicting active uploads on non-direct m=1 queries.
+      final directB64 = base64Encode(const [1, 2, 3, 255]);
+      vt.writeString(
+        '\x1b_Ga=t,t=d,f=32,s=1,v=1,m=1;${directB64.substring(0, 4)}\x1b\\',
+      );
+
+      // Query with m=1 executes immediately without disturbing active uploads.
       vt.writeString(
         '\x1b_Ga=q,t=t,f=32,s=2,v=2,i=51,m=1;'
         '${base64Encode(utf8.encode(queryFile.path))}\x1b\\',
@@ -2060,6 +2067,9 @@ void main() {
       expect(replies, equals(['\x1b_Gi=51;OK\x1b\\']));
       // Query action preserves temp files.
       expect(queryFile.existsSync(), isTrue);
+
+      vt.writeString('\x1b_Gm=0;${directB64.substring(4)}\x1b\\');
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
 
       // Seed root image directly via t=d so we can test a=f with t=t,m=1.
       replies.clear();
