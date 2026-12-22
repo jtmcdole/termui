@@ -569,7 +569,7 @@ void main() {
           'system.check_updates',
           'diagnostics.toggle_trace_recording',
           'overlay.connect',
-          'relay.toggle_disabled',
+          'relay.disconnect_all',
           'overlay.stats',
           'overlay.help',
           'overlay.whats_new',
@@ -824,7 +824,11 @@ void main() {
         expect(traceAction.activeBadgeBuilder!(ws), isNull);
 
         await _requireAction('overlay.connect').execute(ws);
-        expect(ws.activeOverlay, equals(FtermOverlay.connect));
+        expect(ws.activeOverlay, equals(FtermOverlay.settings));
+        expect(
+          ws.consumeRequestedSettingsSection(),
+          equals(FtermSettingsSection.connections),
+        );
         await _requireAction('overlay.stats').execute(ws);
         expect(ws.activeOverlay, equals(FtermOverlay.stats));
         await _requireAction('overlay.help').execute(ws);

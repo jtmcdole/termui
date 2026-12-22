@@ -11,7 +11,6 @@ enum _OverlayState {
   root,
   closed,
   open,
-  connect,
   sessionPicker,
   settings,
   stats,
@@ -344,7 +343,6 @@ final class WorkspaceOverlayMachine {
       .open: _openTransitions(FtermOverlay.values),
     },
     children: [
-      _buildLeafState(.connect, FtermOverlay.connect),
       _buildLeafState(.sessionPicker, FtermOverlay.sessionPicker),
       _buildLeafState(.settings, FtermOverlay.settings),
       _buildLeafState(.stats, FtermOverlay.stats),
@@ -470,7 +468,6 @@ final class WorkspaceOverlayMachine {
   static _OverlayState _stateForOverlay(FtermOverlay overlay) =>
       switch (overlay) {
         FtermOverlay.none => _OverlayState.closed,
-        FtermOverlay.connect => _OverlayState.connect,
         FtermOverlay.sessionPicker => _OverlayState.sessionPicker,
         FtermOverlay.settings => _OverlayState.settings,
         FtermOverlay.stats => _OverlayState.stats,

@@ -509,7 +509,6 @@ void main() {
           .licenses ||
           .feedback ||
           .fileUpload => null,
-          .connect => 'overlay.connect',
           .sessionPicker => 'workspace.sessions_picker',
           .settings => 'settings.open.interface',
           .stats => 'overlay.stats',

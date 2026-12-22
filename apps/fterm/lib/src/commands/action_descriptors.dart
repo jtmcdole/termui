@@ -297,26 +297,24 @@ final List<FtermActionDescriptor> systemAndOverlayActionDescriptors =
       FtermActionDescriptor(
         id: 'overlay.connect',
         category: 'Workspace',
-        title: 'Relay Connection',
-        keywords: 'relay connect server url token credentials iap',
+        title: 'Manage Relay Connections',
+        keywords:
+            'relay connect connections server url token credentials iap '
+            'settings profile',
         icon: Icons.cloud_outlined,
-        execute: (ws) => ws.setOverlay(.connect),
+        execute: (ws) => ws.openSettingsOverlay(initialSection: .connections),
       ),
       FtermActionDescriptor(
-        id: 'relay.toggle_disabled',
+        id: 'relay.disconnect_all',
         category: 'Workspace',
-        title: 'Disable Relay',
-        dynamicTitleBuilder: (ws) =>
-            ws.canEnableRelay ? 'Enable Relay' : 'Disable Relay',
-        subtitleBuilder: _relayToggleSubtitle,
-        activeBadgeBuilder: (ws) =>
-            ws.relayState == .disabled ? 'Disabled' : null,
-        isEnabledBuilder: (ws) => ws.canDisableRelay || ws.canEnableRelay,
-        keywords: 'relay disable enable disconnect reconnect stop offline cancel cast remote',
+        title: 'Disconnect All Relays',
+        subtitleBuilder: _disconnectAllRelaysSubtitle,
+        isEnabledBuilder: (ws) =>
+            ws.relayManager.hasActiveConnections || ws.hasActiveLocalShares,
+        keywords:
+            'relay disconnect all stop offline cancel cast remote connections',
         icon: Icons.cloud_off_outlined,
-        dynamicIconBuilder: (ws) =>
-            ws.canEnableRelay ? Icons.cloud_outlined : Icons.cloud_off_outlined,
-        execute: (ws) => ws.toggleRelayEnabled(),
+        execute: (ws) => ws.disconnectAllRelays(),
       ),
       FtermActionDescriptor(
         id: 'overlay.stats',
@@ -395,15 +393,16 @@ String? _relayShareBadge(FtermPaneController? pane) {
   };
 }
 
-String _relayToggleSubtitle(FtermWorkspaceController ws) {
-  if (ws.relayState == .unconfigured) {
-    return 'No relay configured';
+String _disconnectAllRelaysSubtitle(FtermWorkspaceController ws) {
+  var activeCount = 0;
+  for (final conn in ws.relayManager.connections) {
+    if (conn.connectionState != .unconnected) activeCount += 1;
   }
-  final savedUrl = ws.savedRelayServerUrl.trim();
-  if (ws.relayState == .disabled && savedUrl.isNotEmpty) {
-    return savedUrl;
+  if (activeCount == 0 && !ws.hasActiveLocalShares) {
+    return 'No active relays';
   }
-  return ws.activeRelayUri.toString();
+  if (activeCount == 0) return 'Active local share';
+  return '$activeCount active relay connection(s)';
 }
 
 String _dockLabel(DockPosition pos) => switch (pos) {

@@ -74,7 +74,6 @@ void main() {
         addTearDown(m.dispose);
 
         const leafOverlays = <FtermOverlay>[
-          FtermOverlay.connect,
           FtermOverlay.sessionPicker,
           FtermOverlay.settings,
           FtermOverlay.stats,

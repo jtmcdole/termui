@@ -1399,7 +1399,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(ws.activeOverlay, FtermOverlay.connect);
+        expect(ws.activeOverlay, FtermOverlay.settings);
+        expect(ws.lastSettingsSection, FtermSettingsSection.connections);
         expect(pane.readSearchHighlights(), isEmpty);
       },
     );

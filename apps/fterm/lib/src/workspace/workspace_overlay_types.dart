@@ -3,9 +3,6 @@ enum FtermOverlay {
   /// Workspace terminal grid is unobstructed.
   none,
 
-  /// Relay server URL and bearer credentials connection prompt.
-  connect,
-
   /// Local shell launcher and remote relay session picker.
   sessionPicker,
 

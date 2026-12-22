@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:material_ui/material_ui.dart' show Icons;
 import 'package:path/path.dart' as p;
@@ -129,6 +131,7 @@ List<PaletteItem> buildPaletteCommands(PaletteContext context) {
     ),
     ..._buildTabColorCommands(context),
     ..._buildRemoteSpawnCommands(context),
+    ..._buildRelayConnectionCommands(context),
     ..._buildThemeCommands(context),
     ...projectDescriptorsToPaletteItems(appearanceSettingDescriptors, ws, caps),
     ...projectDescriptorsToPaletteItems(appearanceActionDescriptors, ws, caps),
@@ -942,49 +945,116 @@ List<PaletteItem> _buildRemoteSpawnCommands(PaletteContext ctx) {
   final spawnable = ws.spawnableRemoteSessions;
   if (spawnable.isEmpty) return const <PaletteItem>[];
   final active = ws.activeTabSpawnableRemoteSession;
+  final activeRef = active == null
+      ? null
+      : (connectionId: active.connectionId, sessionId: active.session.id);
+  final activeConnIds = <RelayConnectionId>{
+    for (final entry in ws.availableRemoteSessions) entry.connectionId,
+  };
+  final multiConnection = activeConnIds.length > 1;
   return <PaletteItem>[
-    if (active != null)
+    if (active != null && activeRef != null)
       PaletteItem(
         id: 'workspace.new_remote_shell',
         category: 'Workspace',
         title: 'New Remote Shell',
-        subtitle: 'Active tab: ${_remoteSessionDisplayLabel(active.session)}',
+        subtitle: _formatActiveSpawnSubtitle(
+          ws,
+          active,
+          multiConnection: multiConnection,
+        ),
         keywords:
             'new tab remote shell pty spawn cast relay '
             '${active.session.id.value} ${_remoteSessionDisplayLabel(active.session)}',
         icon: Icons.add_box_outlined,
-        onExecute: () => ws.requestRemoteShellSpawn((
-          connectionId: active.connectionId,
-          sessionId: active.session.id,
-        )),
+        onExecute: () => ws.requestRemoteShellSpawn(activeRef),
       ),
     for (final entry in spawnable)
-      if (active == null ||
-          entry.connectionId != active.connectionId ||
-          entry.session.id != active.session.id)
-        _buildRemoteSpawnSessionCommand(ws, entry),
+      if (activeRef == null ||
+          entry.connectionId != activeRef.connectionId ||
+          entry.session.id != activeRef.sessionId)
+        _buildRemoteSpawnSessionCommand(
+          ws,
+          entry,
+          multiConnection: multiConnection,
+        ),
   ];
+}
+
+String _formatActiveSpawnSubtitle(
+  FtermWorkspaceController ws,
+  RemoteSessionEntry active, {
+  required bool multiConnection,
+}) {
+  final label = _remoteSessionDisplayLabel(active.session);
+  if (!multiConnection) return 'Active tab: $label';
+  final connName =
+      ws.relayManager.connectionById(active.connectionId)?.profile.name ??
+      active.connectionId.value;
+  return 'Active tab: $label ($connName)';
 }
 
 PaletteItem _buildRemoteSpawnSessionCommand(
   FtermWorkspaceController ws,
-  RemoteSessionEntry entry,
-) {
+  RemoteSessionEntry entry, {
+  required bool multiConnection,
+}) {
   final session = entry.session;
+  final ref = (connectionId: entry.connectionId, sessionId: session.id);
   final label = _remoteSessionDisplayLabel(session);
+  final connName =
+      ws.relayManager.connectionById(entry.connectionId)?.profile.name ??
+      entry.connectionId.value;
+  final title = multiConnection
+      ? 'New Remote Shell: $label ($connName)'
+      : 'New Remote Shell: $label';
+  final subtitle = multiConnection
+      ? '$connName • ${session.id.value} • ${session.cols}x${session.rows}'
+      : '${session.id.value} • ${session.cols}x${session.rows}';
   return PaletteItem(
-    id: 'workspace.new_remote_shell.${session.id.value}',
+    id: 'workspace.new_remote_shell.${entry.connectionId.value}:${session.id.value}',
     category: 'Workspace',
-    title: 'New Remote Shell: $label',
-    subtitle: '${session.id.value} • ${session.cols}x${session.rows}',
+    title: title,
+    subtitle: subtitle,
     keywords:
-        'new tab remote shell pty spawn cast relay ${session.id.value} $label',
+        'new tab remote shell pty spawn cast relay ${session.id.value} '
+        '$label $connName',
     icon: Icons.add_box_outlined,
-    onExecute: () => ws.requestRemoteShellSpawn((
-      connectionId: entry.connectionId,
-      sessionId: session.id,
-    )),
+    onExecute: () => ws.requestRemoteShellSpawn(ref),
   );
+}
+
+List<PaletteItem> _buildRelayConnectionCommands(PaletteContext ctx) {
+  final ws = ctx.workspace;
+  final connections = ws.relayManager.connections;
+  if (connections.isEmpty) return const <PaletteItem>[];
+  return <PaletteItem>[
+    for (final conn in connections)
+      if (conn.connectionState == .unconnected)
+        PaletteItem(
+          id: 'relay.connect.${conn.id.value}',
+          category: 'Relay',
+          title: 'Connect Relay: ${conn.profile.name}',
+          subtitle: conn.profile.serverUrl,
+          keywords:
+              'relay connect remote server ${conn.profile.name} '
+              '${conn.profile.serverUrl}',
+          icon: Icons.cloud_outlined,
+          onExecute: () => unawaited(ws.connectConnection(conn.id)),
+        )
+      else
+        PaletteItem(
+          id: 'relay.disconnect.${conn.id.value}',
+          category: 'Relay',
+          title: 'Disconnect Relay: ${conn.profile.name}',
+          subtitle: conn.profile.serverUrl,
+          keywords:
+              'relay disconnect remote server ${conn.profile.name} '
+              '${conn.profile.serverUrl}',
+          icon: Icons.cloud_off_outlined,
+          onExecute: () => unawaited(ws.disconnectConnection(conn.id)),
+        ),
+  ];
 }
 
 String _remoteSessionDisplayLabel(SessionSummary session) {
@@ -994,14 +1064,20 @@ String _remoteSessionDisplayLabel(SessionSummary session) {
 
 List<PaletteItem> _buildQuickSwitchRemoteSessions(PaletteContext ctx) {
   final ws = ctx.workspace;
+  final available = ws.availableRemoteSessions;
   final openSessionRefs = <RemoteSessionRef>{
     for (final pane in ws.panes.values) ?pane.remoteSessionRef,
   };
+  final activeConnIds = <RelayConnectionId>{
+    for (final entry in available) entry.connectionId,
+  };
+  final multiConnection = activeConnIds.length > 1;
   return <PaletteItem>[
-    for (final entry in ws.availableRemoteSessions)
+    for (final entry in available)
       _buildQuickSwitchRemoteItem(
         ws,
         entry,
+        multiConnection: multiConnection,
         isOpen: openSessionRefs.contains((
           connectionId: entry.connectionId,
           sessionId: entry.session.id,
@@ -1013,23 +1089,30 @@ List<PaletteItem> _buildQuickSwitchRemoteSessions(PaletteContext ctx) {
 PaletteItem _buildQuickSwitchRemoteItem(
   FtermWorkspaceController ws,
   RemoteSessionEntry entry, {
+  required bool multiConnection,
   required bool isOpen,
 }) {
   final session = entry.session;
+  final ref = (connectionId: entry.connectionId, sessionId: session.id);
   final displayTitle = _remoteSessionDisplayLabel(session);
+  final connName =
+      ws.relayManager.connectionById(entry.connectionId)?.profile.name ??
+      entry.connectionId.value;
+  final title = multiConnection ? '$displayTitle ($connName)' : displayTitle;
+  final subtitle = multiConnection
+      ? '$connName • ${session.id.value} • ${session.cols}x${session.rows}'
+      : '${session.id.value} • ${session.cols}x${session.rows}';
   return PaletteItem(
-    id: 'switch.remote.${session.id.value}',
+    id: 'switch.remote.${entry.connectionId.value}:${session.id.value}',
     category: 'Remote',
-    title: displayTitle,
-    subtitle: '${session.id.value} • ${session.cols}x${session.rows}',
+    title: title,
+    subtitle: subtitle,
     activeBadge: isOpen ? 'Open' : null,
-    keywords: 'remote relay session ${session.id.value} $displayTitle',
+    keywords:
+        'remote relay session ${session.id.value} $displayTitle $connName',
     icon: Icons.cloud_outlined,
     groupLabel: quickSwitchRemoteGroup,
-    onExecute: () => ws.openRemoteSessionTab((
-      connectionId: entry.connectionId,
-      sessionId: session.id,
-    )),
+    onExecute: () => ws.openRemoteSessionTab(ref),
   );
 }
 
