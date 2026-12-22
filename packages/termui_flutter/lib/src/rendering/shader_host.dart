@@ -179,9 +179,12 @@ final class TerminalShaderHost extends StatefulWidget {
   /// Debounce duration after the last physical size change before resuming
   /// shader passes.
   ///
-  /// While resizing, shader passes are bypassed (drawing the scaled last
-  /// background shader frame behind crisp [child] text) and [watchdog] is
-  /// suspended so resize stalls cannot trigger false Emergency Stops. Direct
+  /// While resizing, shader passes are bypassed and [watchdog] is suspended so
+  /// resize stalls cannot trigger false Emergency Stops. Backends implementing
+  /// [DirectBackgroundSnapshotBackend] (and Canvas-fallback mode) scale the
+  /// last rendered background shader behind crisp [child] text; direct
+  /// backends without snapshot support (such as `WebGl2ShaderBackend`) fall
+  /// back to wallpaper or [backgroundArgb] until the debounce settles. Direct
   /// bypass intentionally avoids toggling `onDirectFallbackChanged` so raw
   /// RGB24 Kitty images stay on subpixel fallback instead of triggering CPU
   /// decodes mid-drag. Set to [Duration.zero] to disable resize bypass.
@@ -707,11 +710,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     if (widget.directLogicalSize case final nextLogical?) {
       _observePhysicalSize(nextLogical, duringPaint: false);
     }
-    if (_resizeBypassActive &&
-        _resizeDebounceTimer == null &&
-        !(widget.controller?.ambientTicksPaused ?? false)) {
-      _exitResizeBypass(callSetState: false);
-    }
+    _maybeExitDeferredResizeBypass(callSetState: false);
   }
 
   Size _computePhysicalSize(Size logicalSize) => logicalSize.isEmpty
@@ -776,11 +775,22 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     _scheduleImageDisposal(snapshot);
   }
 
+  bool get _isResizeReleaseDeferred =>
+      widget.controller?.ambientTicksPaused ?? false;
+
+  void _maybeExitDeferredResizeBypass({required bool callSetState}) {
+    if (!_resizeBypassActive ||
+        _resizeDebounceTimer != null ||
+        _isResizeReleaseDeferred) {
+      return;
+    }
+    _exitResizeBypass(callSetState: callSetState);
+  }
+
   void _onResizeDebounceFired() {
     _resizeDebounceTimer = null;
-    if (!mounted || !_resizeBypassActive) return;
-    if (widget.controller?.ambientTicksPaused ?? false) return;
-    _exitResizeBypass(callSetState: true);
+    if (!mounted) return;
+    _maybeExitDeferredResizeBypass(callSetState: true);
   }
 
   void _exitResizeBypass({required bool callSetState}) {
@@ -985,11 +995,7 @@ final class TerminalShaderHostState extends State<TerminalShaderHost>
     } else if (limitsChanged) {
       _invalidateDirectPriming(clearAtlas: false, clearExternalInputs: false);
     }
-    if (_resizeBypassActive &&
-        _resizeDebounceTimer == null &&
-        !(widget.controller?.ambientTicksPaused ?? false)) {
-      _exitResizeBypass(callSetState: false);
-    }
+    _maybeExitDeferredResizeBypass(callSetState: false);
     if (_directFallbackActive &&
         _canUseDirectTerminalRender &&
         !_directPrepareInFlight &&

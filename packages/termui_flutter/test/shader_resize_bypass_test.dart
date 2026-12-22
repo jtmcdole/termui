@@ -826,21 +826,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         );
         await tester.runAsync(() => controller.syncConfig(bgConfig));
 
+        // Hoist TerminalShaderHost so resizing SizedBox repaints the existing
+        // _BackgroundShaderPainter directly without rebuilding it first.
+        final asyncBgHost = TerminalShaderHost(
+          controller: controller,
+          config: bgConfig,
+          paneKey: 'pane-async-bg',
+          watchdog: watchdog,
+          activityListenable: activity,
+          child: const SizedBox.expand(),
+        );
         Widget buildAsyncBgHost(Size logicalSize) => Directionality(
           textDirection: TextDirection.ltr,
           child: Align(
             alignment: Alignment.topLeft,
-            child: SizedBox.fromSize(
-              size: logicalSize,
-              child: TerminalShaderHost(
-                controller: controller,
-                config: bgConfig,
-                paneKey: 'pane-async-bg',
-                watchdog: watchdog,
-                activityListenable: activity,
-                child: const SizedBox.expand(),
-              ),
-            ),
+            child: SizedBox.fromSize(size: logicalSize, child: asyncBgHost),
           ),
         );
 
