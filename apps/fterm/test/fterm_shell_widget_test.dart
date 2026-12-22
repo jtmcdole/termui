@@ -4,6 +4,7 @@ import 'dart:io' show SocketException, zlib;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
@@ -17,6 +18,7 @@ import 'package:fterm/src/fonts/system_font_service.dart';
 import 'package:fterm/src/fterm_app.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/ui/fterm_shell_scaffold.dart';
+import 'package:fterm/src/ui/remote_connection_chrome.dart';
 import 'package:fterm/src/ui/settings/settings_font_picker.dart';
 import 'package:fterm/src/ui/settings/settings_primitives.dart'
     show BlenderButton;
@@ -297,12 +299,27 @@ void main() {
           find.byKey(const ValueKey('fterm-overlay-sessionPicker')),
           findsOneWidget,
         );
+        final primaryConnId = workspace!.relayManager.primaryConnectionId!;
         expect(
-          find.byKey(ValueKey('picker-session-${sharedId.value}')),
+          find.byKey(
+            ValueKey(
+              buildQualifiedSessionKey('picker-session', (
+                connectionId: primaryConnId,
+                sessionId: sharedId,
+              )),
+            ),
+          ),
           findsNothing,
         );
         expect(
-          find.byKey(const ValueKey('picker-session-remote-1')),
+          find.byKey(
+            ValueKey(
+              buildQualifiedSessionKey('picker-session', (
+                connectionId: primaryConnId,
+                sessionId: const SessionId('remote-1'),
+              )),
+            ),
+          ),
           findsOneWidget,
         );
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -1067,11 +1084,14 @@ void main() {
           find.byKey(const ValueKey('fterm-overlay-sessionPicker')),
           findsOneWidget,
         );
-        expect(
-          find.byKey(const ValueKey('picker-session-ui-s1')),
-          findsOneWidget,
+        final uiSessionKey = ValueKey(
+          buildQualifiedSessionKey('picker-session', (
+            connectionId: workspace!.relayManager.primaryConnectionId!,
+            sessionId: const SessionId('ui-s1'),
+          )),
         );
-        await tester.tap(find.byKey(const ValueKey('picker-session-ui-s1')));
+        expect(find.byKey(uiSessionKey), findsOneWidget);
+        await tester.tap(find.byKey(uiSessionKey));
         await settleCastApp(tester, cycles: 3);
         expect(
           find.byKey(const ValueKey('fterm-overlay-sessionPicker')),
@@ -2811,18 +2831,23 @@ void main() {
           find.byKey(const ValueKey('picker-new-remote-shell')),
           findsOneWidget,
         );
-        expect(
-          find.byKey(const ValueKey('picker-spawn-spawnable-1')),
-          findsOneWidget,
+        final webConnId = workspace!.relayManager.primaryConnectionId!;
+        final spawnableKey = ValueKey(
+          buildQualifiedSessionKey('picker-spawn', (
+            connectionId: webConnId,
+            sessionId: const SessionId('spawnable-1'),
+          )),
         );
-        expect(
-          find.byKey(const ValueKey('picker-spawn-fixed-2')),
-          findsNothing,
+        final fixedKey = ValueKey(
+          buildQualifiedSessionKey('picker-spawn', (
+            connectionId: webConnId,
+            sessionId: const SessionId('fixed-2'),
+          )),
         );
+        expect(find.byKey(spawnableKey), findsOneWidget);
+        expect(find.byKey(fixedKey), findsNothing);
 
-        await tester.tap(
-          find.byKey(const ValueKey('picker-spawn-spawnable-1')),
-        );
+        await tester.tap(find.byKey(spawnableKey));
         await settleCastApp(tester, cycles: 5);
 
         expect(spawnCount, equals(1));
@@ -2931,31 +2956,46 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        final menuConnId = workspace!.relayManager.primaryConnectionId!;
+        final hostAKey = ValueKey(
+          buildQualifiedSessionKey('new-tab-menu-remote', (
+            connectionId: menuConnId,
+            sessionId: const SessionId('host-a'),
+          )),
+        );
+        final hostBKey = ValueKey(
+          buildQualifiedSessionKey('new-tab-menu-remote', (
+            connectionId: menuConnId,
+            sessionId: const SessionId('host-b'),
+          )),
+        );
+        final fixedCKey = ValueKey(
+          buildQualifiedSessionKey('new-tab-menu-remote', (
+            connectionId: menuConnId,
+            sessionId: const SessionId('fixed-c'),
+          )),
+        );
+        final spawnedB1Key = ValueKey(
+          buildQualifiedSessionKey('new-tab-menu-remote', (
+            connectionId: menuConnId,
+            sessionId: const SessionId('spawned-b-1'),
+          )),
+        );
+
         expect(
           find.byKey(const ValueKey('new-tab-menu-local')),
           findsOneWidget,
         );
-        expect(
-          find.byKey(const ValueKey('new-tab-menu-remote-host-a')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('new-tab-menu-remote-host-b')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('new-tab-menu-remote-fixed-c')),
-          findsNothing,
-        );
+        expect(find.byKey(hostAKey), findsOneWidget);
+        expect(find.byKey(hostBKey), findsOneWidget);
+        expect(find.byKey(fixedCKey), findsNothing);
         expect(
           find.byKey(const ValueKey('new-tab-menu-sessions')),
           findsOneWidget,
         );
 
         // Choosing host-b spawns a remote shell on host-b and focuses it.
-        await tester.tap(
-          find.byKey(const ValueKey('new-tab-menu-remote-host-b')),
-        );
+        await tester.tap(find.byKey(hostBKey));
         await settleCastApp(tester, cycles: 5);
 
         expect(spawnCountA, equals(0));
@@ -2973,18 +3013,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(
-          find.byKey(const ValueKey('new-tab-menu-remote-spawned-b-1')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('new-tab-menu-remote-host-a')),
-          findsNothing,
-        );
+        expect(find.byKey(spawnedB1Key), findsOneWidget);
+        expect(find.byKey(hostAKey), findsNothing);
 
-        await tester.tap(
-          find.byKey(const ValueKey('new-tab-menu-remote-spawned-b-1')),
-        );
+        await tester.tap(find.byKey(spawnedB1Key));
         await settleCastApp(tester, cycles: 5);
 
         expect(spawnCountB, equals(2));
@@ -3584,6 +3616,338 @@ void main() {
         await tester.pump();
         expect(workspace!.activeOverlay, equals(FtermOverlay.commandPalette));
         expect(workspace!.recentCommandIds, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'grouped Session Picker isolates duplicate SessionIds, remote tabs render 1-grapheme emoji or cloud icon with hover uptime tooltip',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 680));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final harnessA = AppThreeWayWsHarness();
+        final harnessB = AppThreeWayWsHarness();
+        await tester.runAsync(
+          () => harnessA.startCaster(id: 'shell-1', title: 'prod-zsh'),
+        );
+        await tester.runAsync(
+          () => harnessB.startCaster(id: 'shell-1', title: 'staging-zsh'),
+        );
+
+        var nowUtc = DateTime.utc(2026, 6, 1, 12, 0, 0);
+        final storage = _MemSettings();
+        saveStoredRelayConnections(
+          storage,
+          RelayConnectionsStore(
+            connections: [
+              RelayConnectionProfile(
+                id: const RelayConnectionId('prod'),
+                name: 'Prod GCP',
+                emoji: '🚀',
+                serverUrl: 'wss://prod.example.com/v1/client',
+                clientToken: harnessA.token,
+                autoConnect: true,
+              ),
+              RelayConnectionProfile(
+                id: const RelayConnectionId('staging'),
+                name: 'Staging LAN',
+                serverUrl: 'wss://staging.example.com/v1/client',
+                clientToken: harnessB.token,
+                autoConnect: true,
+              ),
+            ],
+          ),
+        );
+
+        final driver = _WidgetFakeLocalHostDriver(harness: harnessA);
+        final ws = FtermWorkspaceController(
+          launchConfig: CastLaunchConfig(promptForConnection: true),
+          relayRepositoryFactory:
+              ({
+                required endpoint,
+                required iapTokenProvider,
+                required tlsCaPath,
+                required onConnectError,
+              }) => CastClientRepository(
+                transport: WsClientTransport(
+                  serverUri: endpoint.serverUri,
+                  token: endpoint.token,
+                  channelFactory: endpoint.serverUri.host == 'prod.example.com'
+                      ? harnessA.openClientChannel
+                      : harnessB.openClientChannel,
+                ),
+                enableReconnect: false,
+                onConnectError: onConnectError,
+              ),
+          localHostDriver: driver,
+          audioController: FtermAudioController(
+            engineFactory: _WidgetFakeAudioEngine.new,
+          ),
+          storage: storage,
+          clock: Clock(() => nowUtc),
+          resizeDebounce: Duration.zero,
+        );
+        addTearDown(() async {
+          await tester.runAsync(ws.dispose);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.runAsync(harnessA.dispose);
+          await tester.runAsync(harnessB.dispose);
+        });
+
+        await tester.runAsync(ws.start);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FtermShellScaffold(workspace: ws, onOpenUrl: (_) async {}),
+          ),
+        );
+        await settleCastApp(tester, cycles: 6);
+
+        // Open Session Picker -> both groups and duplicate SessionId('shell-1') tiles render cleanly.
+        await tester.tap(find.byKey(const ValueKey('fterm-sessions-button')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('picker-group-prod')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('picker-group-staging')),
+          findsOneWidget,
+        );
+        const prodRef = (
+          connectionId: RelayConnectionId('prod'),
+          sessionId: SessionId('shell-1'),
+        );
+        const stagingRef = (
+          connectionId: RelayConnectionId('staging'),
+          sessionId: SessionId('shell-1'),
+        );
+        final prodTile = find.byKey(
+          ValueKey(buildQualifiedSessionKey('picker-session', prodRef)),
+        );
+        final stagingTile = find.byKey(
+          ValueKey(buildQualifiedSessionKey('picker-session', stagingRef)),
+        );
+        expect(prodTile, findsOneWidget);
+        expect(stagingTile, findsOneWidget);
+
+        // Open Prod remote tab (with emoji 🚀).
+        await tester.tap(prodTile);
+        await settleCastApp(tester, cycles: 3);
+        final prodTabId = ws.activeTab!.tabId;
+
+        // Open Staging remote tab (no emoji -> cloud_outlined fallback).
+        await tester.tap(find.byKey(const ValueKey('fterm-sessions-button')));
+        await tester.pump();
+        await tester.tap(stagingTile);
+        await settleCastApp(tester, cycles: 3);
+        final stagingTabId = ws.activeTab!.tabId;
+        expect(stagingTabId, isNot(equals(prodTabId)));
+
+        // Advance injected clock by 14 minutes and trigger a chrome rebuild so tooltips reflect 'connected 14m'.
+        nowUtc = nowUtc.add(const Duration(minutes: 14));
+        ws.selectTab(0);
+        await tester.pump();
+
+        // Top tab bar: Prod renders 🚀 Text badge; Staging renders cloud_outlined Icon.
+        final prodBadge = tester.widget<Text>(
+          find.byKey(ValueKey('fterm-tab-remote-$prodTabId')),
+        );
+        expect(prodBadge.data, equals('🚀'));
+        final stagingBadge = tester.widget<Icon>(
+          find.byKey(ValueKey('fterm-tab-remote-$stagingTabId')),
+        );
+        expect(stagingBadge.icon, equals(Icons.cloud_outlined));
+
+        final prodTooltip = tester.widget<Tooltip>(
+          find.ancestor(
+            of: find.byKey(ValueKey('fterm-tab-$prodTabId')),
+            matching: find.byType(Tooltip),
+          ),
+        );
+        expect(prodTooltip.message, equals('🚀 Prod GCP · connected 14m'));
+        final stagingTooltip = tester.widget<Tooltip>(
+          find.ancestor(
+            of: find.byKey(ValueKey('fterm-tab-$stagingTabId')),
+            matching: find.byType(Tooltip),
+          ),
+        );
+        expect(stagingTooltip.message, equals('Staging LAN · connected 14m'));
+
+        // Left vertical rail preserves both emoji badge and fallback cloud icon.
+        ws.setDockPosition(DockPosition.left);
+        await tester.pump();
+        expect(
+          tester
+              .widget<Text>(find.byKey(ValueKey('fterm-tab-remote-$prodTabId')))
+              .data,
+          equals('🚀'),
+        );
+        expect(
+          tester
+              .widget<Icon>(
+                find.byKey(ValueKey('fterm-tab-remote-$stagingTabId')),
+              )
+              .icon,
+          equals(Icons.cloud_outlined),
+        );
+
+        // Aggregate cloud button shows authenticated multi-relay icon and summary tooltip.
+        final connectBtnTooltip = tester.widget<Tooltip>(
+          find.ancestor(
+            of: find.byKey(const ValueKey('fterm-connect-button')),
+            matching: find.byType(Tooltip),
+          ),
+        );
+        expect(connectBtnTooltip.message, contains('2/2 relays connected'));
+        expect(connectBtnTooltip.message, contains('Prod GCP'));
+        expect(connectBtnTooltip.message, contains('Staging LAN'));
+      },
+    );
+
+    testWidgets(
+      'ambiguous share-target picker opens via both Share button and Ctrl+\\ b, shares to chosen relay, and cancels via Cancel/Escape',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1024, 680));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final harnessA = AppThreeWayWsHarness();
+        final harnessB = AppThreeWayWsHarness();
+        final storage = _MemSettings();
+        saveStoredRelayConnections(
+          storage,
+          RelayConnectionsStore(
+            connections: [
+              RelayConnectionProfile(
+                id: const RelayConnectionId('relay-a'),
+                name: 'Prod Relay',
+                emoji: '🔥',
+                serverUrl: 'wss://prod.example.com/v1/client',
+                clientToken: harnessA.token,
+                casterToken: 'caster-a',
+                autoConnect: false,
+              ),
+              RelayConnectionProfile(
+                id: const RelayConnectionId('relay-b'),
+                name: 'Local Loopback',
+                serverUrl: 'ws://127.0.0.1:8420/v1/client',
+                autoConnect: false,
+              ),
+            ],
+          ),
+        );
+
+        final driver = _WidgetFakeLocalHostDriver(harness: harnessA);
+        final ws = FtermWorkspaceController(
+          launchConfig: CastLaunchConfig(promptForConnection: true),
+          relayRepositoryFactory:
+              ({
+                required endpoint,
+                required iapTokenProvider,
+                required tlsCaPath,
+                required onConnectError,
+              }) => CastClientRepository(
+                transport: WsClientTransport(
+                  serverUri: endpoint.serverUri,
+                  token: endpoint.token,
+                  channelFactory: harnessA.openClientChannel,
+                ),
+                enableReconnect: false,
+                onConnectError: onConnectError,
+              ),
+          localHostDriver: driver,
+          audioController: FtermAudioController(
+            engineFactory: _WidgetFakeAudioEngine.new,
+          ),
+          storage: storage,
+          resizeDebounce: Duration.zero,
+        );
+        addTearDown(() async {
+          await tester.runAsync(ws.dispose);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.runAsync(harnessA.dispose);
+          await tester.runAsync(harnessB.dispose);
+        });
+
+        await tester.runAsync(ws.start);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FtermShellScaffold(workspace: ws, onOpenUrl: (_) async {}),
+          ),
+        );
+        await settleCastApp(tester, cycles: 3);
+
+        // 1. Trigger via top-bar Share button -> picker opens, ExcludeFocus
+        // blocks focus & F12 cannot leak to PTY; Cancel dismisses it cleanly.
+        ws.setF12ShortcutsEnabled(false);
+        driver.hosts.single.port.inputs.clear();
+        await tester.tap(find.byKey(const ValueKey('fterm-share-toggle')));
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-share-target-picker')),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .widget<ExcludeFocus>(find.byType(ExcludeFocus).first)
+              .excluding,
+          isTrue,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.f12);
+        await tester.pump();
+        expect(driver.hosts.single.port.inputs, isEmpty);
+        expect(
+          find.byKey(const ValueKey('share-target-option-relay-a')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('share-target-option-relay-b')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('share-target-cancel')));
+        await tester.pump();
+        expect(ws.pendingShareTargetCandidates, isNull);
+        expect(
+          tester
+              .widget<ExcludeFocus>(find.byType(ExcludeFocus).first)
+              .excluding,
+          isFalse,
+        );
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-share-target-picker')),
+          findsNothing,
+        );
+
+        // 2. Trigger via Ctrl+\ b chord -> Escape cancels cleanly.
+        await _sendLeaderChord(tester, LogicalKeyboardKey.keyB);
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-share-target-picker')),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(ws.pendingShareTargetCandidates, isNull);
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-share-target-picker')),
+          findsNothing,
+        );
+
+        // 3. Trigger via Ctrl+\ b chord again and choose 'relay-b' -> starts share cleanly.
+        await _sendLeaderChord(tester, LogicalKeyboardKey.keyB);
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey('share-target-option-relay-b')),
+        );
+        await settleCastApp(tester, cycles: 4);
+
+        expect(ws.pendingShareTargetCandidates, isNull);
+        expect(
+          find.byKey(const ValueKey('fterm-overlay-share-target-picker')),
+          findsNothing,
+        );
+        expect(ws.hasActiveLocalShares, isTrue);
+        expect(
+          ws.focusedPane!.shareConnectionId,
+          equals(const RelayConnectionId('relay-b')),
+        );
       },
     );
   });

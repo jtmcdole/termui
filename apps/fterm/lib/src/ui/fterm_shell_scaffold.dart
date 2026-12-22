@@ -46,6 +46,7 @@ import 'fterm_overlays.dart';
 import 'fterm_perf_hud.dart';
 import 'fterm_shortcut_dispatcher.dart';
 import 'linux_window_chrome.dart';
+import 'remote_connection_chrome.dart';
 import 'settings/auto_shader_rule_dialog.dart' show showPinTabShaderDialog;
 import 'settings/settings_primitives.dart'
     show
@@ -579,13 +580,17 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     }
   }
 
+  bool get _hasActiveModal =>
+      widget.workspace.activeOverlay != FtermOverlay.none ||
+      widget.workspace.pendingShareTargetCandidates != null;
+
   Object _computeLayoutSignature({double? resolvedFontSize}) {
     final ws = widget.workspace;
     return Object.hashAll([
       ws.activeTabIndex,
       ws.dockPosition,
       ws.shouldShowTabBar,
-      ws.activeOverlay != FtermOverlay.none,
+      _hasActiveModal,
       ws.activeTerminalTheme,
       ws.workspaceSettings.themeSettings.faintOpacity,
       ws.backgroundOpacity,
@@ -684,7 +689,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   }
 
   void _syncKeyboardFocus() {
-    if (widget.workspace.activeOverlay != FtermOverlay.none) {
+    if (_hasActiveModal) {
       _lastRequestedFocusedPaneId = null;
       _unfocusWorkspacePanes();
       return;
@@ -713,7 +718,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   }
 
   void _applyPostFramePaneFocus(String targetId) {
-    if (!mounted || widget.workspace.activeOverlay != FtermOverlay.none) {
+    if (!mounted || _hasActiveModal) {
       return;
     }
     final node = _paneFocusNodes[targetId];
@@ -780,7 +785,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   }
 
   KeyEventResult _handleEarlyF12Event(KeyEvent event) {
-    if (widget.workspace.activeOverlay != FtermOverlay.none) {
+    if (_hasActiveModal) {
       return KeyEventResult.ignored;
     }
     if (event.logicalKey != LogicalKeyboardKey.f12) {
@@ -1018,10 +1023,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
           child: Stack(
             fit: StackFit.expand,
             children: [
-              ExcludeFocus(
-                excluding: widget.workspace.activeOverlay != FtermOverlay.none,
-                child: workspaceLayout,
-              ),
+              ExcludeFocus(excluding: _hasActiveModal, child: workspaceLayout),
               if (widget.isDraggingOverFiles) _buildDragOverlay(theme),
               if (widget.workspace.showPerfHud)
                 Positioned(
@@ -1987,7 +1989,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     required String tabId,
     required Color background,
     required LocalShareState? shareState,
-    required bool remote,
+    required RemoteTabBadge remoteBadge,
     required bool exited,
     required bool dirtyEditor,
   }) => [
@@ -2018,19 +2020,26 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
           color: _shareBadgeColor(theme, shareState, background: background),
         ),
       ),
-    if (remote)
+    if (remoteBadge.isRemote)
       Padding(
         padding: const EdgeInsets.only(right: 4),
-        child: Icon(
-          Icons.cloud_outlined,
-          key: ValueKey('fterm-tab-remote-$tabId'),
-          size: 12,
-          color: clampShellColorContrast(
-            Color(theme.resolveAnsi256(6).argb),
-            background,
-            minRatio: 3.0,
+        child: switch (remoteBadge.emoji) {
+          final emoji? => Text(
+            emoji,
+            key: ValueKey('fterm-tab-remote-$tabId'),
+            style: const TextStyle(fontSize: 11, height: 1.0),
           ),
-        ),
+          null => Icon(
+            Icons.cloud_outlined,
+            key: ValueKey('fterm-tab-remote-$tabId'),
+            size: 12,
+            color: clampShellColorContrast(
+              Color(theme.resolveAnsi256(6).argb),
+              background,
+              minRatio: 3.0,
+            ),
+          ),
+        },
       ),
     if (exited)
       const Padding(
@@ -2225,7 +2234,17 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final title = tab.resolveTitle(panes, editorPanes: editorPanes);
     final exited = tab.isExited(panes, editorPanes: editorPanes);
     final shareState = tab.shareState(panes);
-    final remote = tab.isRemote(panes);
+    final remoteBadge = resolveRemoteTabBadge(
+      tab,
+      panes,
+      widget.workspace.relayManager,
+    );
+    final remoteTooltip = formatRemoteTabTooltip(
+      tab,
+      panes,
+      widget.workspace.relayManager,
+      widget.workspace.workspaceClock.now(),
+    );
     final dirtyEditor = widget.workspace.tabHasDirtyShaderEditor(tab);
     final tabColorArgb = widget.workspace.resolveTabColor(tab);
     final colors = _resolveTabVisualColors(
@@ -2235,7 +2254,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       tabColorArgb: tabColorArgb,
     );
 
-    final chip = GestureDetector(
+    final rawChip = GestureDetector(
       key: ValueKey('fterm-tab-${tab.tabId}'),
       behavior: HitTestBehavior.opaque,
       onTap: () => _handleTabTap(index, tab.tabId),
@@ -2272,7 +2291,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
               tabId: tab.tabId,
               background: colors.effectiveBackground,
               shareState: shareState,
-              remote: remote,
+              remoteBadge: remoteBadge,
               exited: exited,
               dirtyEditor: dirtyEditor,
             ),
@@ -2309,6 +2328,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         ),
       ),
     );
+    final chip = remoteTooltip == null
+        ? rawChip
+        : Tooltip(message: remoteTooltip, child: rawChip);
 
     return _DraggableTabSlot(
       key: ValueKey('fterm-tab-slot-${tab.tabId}'),
@@ -2343,7 +2365,17 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final title = tab.resolveTitle(panes, editorPanes: editorPanes);
     final exited = tab.isExited(panes, editorPanes: editorPanes);
     final shareState = tab.shareState(panes);
-    final remote = tab.isRemote(panes);
+    final remoteBadge = resolveRemoteTabBadge(
+      tab,
+      panes,
+      widget.workspace.relayManager,
+    );
+    final remoteTooltip = formatRemoteTabTooltip(
+      tab,
+      panes,
+      widget.workspace.relayManager,
+      widget.workspace.workspaceClock.now(),
+    );
     final dirtyEditor = widget.workspace.tabHasDirtyShaderEditor(tab);
     final tabColorArgb = widget.workspace.resolveTabColor(tab);
     final colors = _resolveTabVisualColors(
@@ -2359,7 +2391,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
             minRatio: 3.0,
           )
         : colors.groupStripe;
-    final tile = GestureDetector(
+    final rawTile = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onSecondaryTapDown: (details) =>
           unawaited(_showTabContextMenu(details.globalPosition, index, tab)),
@@ -2382,7 +2414,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                 tabId: tab.tabId,
                 background: colors.effectiveBackground,
                 shareState: shareState,
-                remote: remote,
+                remoteBadge: remoteBadge,
                 exited: exited,
                 dirtyEditor: dirtyEditor,
               ),
@@ -2419,6 +2451,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
         ),
       ),
     );
+    final tile = remoteTooltip == null
+        ? rawTile
+        : Tooltip(message: remoteTooltip, child: rawTile);
 
     return _DraggableTabSlot(
       key: ValueKey('fterm-tab-slot-${tab.tabId}'),
@@ -3121,47 +3156,19 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
   }
 
   Widget _buildConnectActionButton(tui.TerminalColorTheme theme) {
-    final fg = Color(theme.foreground.argb);
     final chromeBg = _chromeBackground(theme);
-    final (icon, color, tooltip) = switch (widget.workspace.connectionState) {
-      .authenticated => (
-        Icons.cloud_done_outlined,
-        clampShellColorContrast(
-          Color(theme.resolveAnsi256(2).argb),
-          chromeBg,
-          minRatio: 3.0,
-        ),
-        'Relay connected — manage connections (Ctrl+\\ c)',
-      ),
-      .connecting || .reconnecting => (
-        Icons.cloud_sync_outlined,
-        clampShellColorContrast(
-          Color(theme.resolveAnsi256(3).argb),
-          chromeBg,
-          minRatio: 3.0,
-        ),
-        'Relay connecting — manage connections (Ctrl+\\ c)',
-      ),
-      .authFailed => (
-        Icons.cloud_off_outlined,
-        clampShellColorContrast(
-          Color(theme.resolveAnsi256(1).argb),
-          chromeBg,
-          minRatio: 3.0,
-        ),
-        'Relay authentication failed — manage connections (Ctrl+\\ c)',
-      ),
-      .unconnected => (
-        Icons.cloud_outlined,
-        fg.withValues(alpha: 0.72),
-        'Manage relay connections (Ctrl+\\ c)',
-      ),
-    };
+    final chrome = resolveAggregateCloudChrome(
+      widget.workspace.relayManager,
+      theme,
+      chromeBg,
+      nowUtc: widget.workspace.workspaceClock.now(),
+      fallbackErrorSummary: widget.workspace.lastConnectErrorSummary,
+    );
     return _chromeIconButton(
       key: const ValueKey('fterm-connect-button'),
-      tooltip: tooltip,
-      icon: icon,
-      color: color,
+      tooltip: chrome.tooltip,
+      icon: chrome.icon,
+      color: chrome.color,
       onTap: () =>
           widget.workspace.openSettingsOverlay(initialSection: .connections),
     );
@@ -3355,12 +3362,16 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       final label = _remoteSessionLabel(session);
       return <PopupMenuEntry<_NewTabMenuAction>>[
         PopupMenuItem<_NewTabMenuAction>(
-          key: ValueKey('new-tab-menu-remote-${session.id.value}'),
+          key: ValueKey(buildQualifiedSessionKey('new-tab-menu-remote', ref)),
           value: _SpawnRemoteShellMenuAction(ref),
           child: Text('New Remote Shell ($label)'),
         ),
       ];
     }
+    final distinctConnections = <RelayConnectionId>{
+      for (final entry in spawnable) entry.connectionId,
+    };
+    final qualifyConnection = distinctConnections.length > 1;
     final labelCounts = <String, int>{};
     for (final entry in spawnable) {
       final label = _remoteSessionLabel(entry.session);
@@ -3369,28 +3380,43 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     return <PopupMenuEntry<_NewTabMenuAction>>[
       for (final entry in spawnable)
         PopupMenuItem<_NewTabMenuAction>(
-          key: ValueKey('new-tab-menu-remote-${entry.session.id.value}'),
+          key: ValueKey(
+            buildQualifiedSessionKey('new-tab-menu-remote', (
+              connectionId: entry.connectionId,
+              sessionId: entry.session.id,
+            )),
+          ),
           value: _SpawnRemoteShellMenuAction((
             connectionId: entry.connectionId,
             sessionId: entry.session.id,
           )),
           child: Text(
             'New Remote Shell: '
-            '${_disambiguatedRemoteLabel(entry.session, labelCounts)}',
+            '${_disambiguatedRemoteLabel(entry, labelCounts, qualifyConnection: qualifyConnection)}',
           ),
         ),
     ];
   }
 
   String _disambiguatedRemoteLabel(
-    SessionSummary session,
-    Map<String, int> labelCounts,
-  ) {
-    final label = _remoteSessionLabel(session);
-    if ((labelCounts[label] ?? 0) > 1 && label != session.id.value) {
-      return '$label (${session.id.value})';
-    }
-    return label;
+    RemoteSessionEntry entry,
+    Map<String, int> labelCounts, {
+    required bool qualifyConnection,
+  }) {
+    final session = entry.session;
+    final baseLabel = _remoteSessionLabel(session);
+    final disambiguated =
+        (labelCounts[baseLabel] ?? 0) > 1 && baseLabel != session.id.value
+        ? '$baseLabel (${session.id.value})'
+        : baseLabel;
+    if (!qualifyConnection) return disambiguated;
+    final connName = widget.workspace.relayManager
+        .connectionById(entry.connectionId)
+        ?.profile
+        .name;
+    return connName != null && connName.isNotEmpty
+        ? '$connName · $disambiguated'
+        : disambiguated;
   }
 
   String _remoteSessionLabel(SessionSummary session) {
