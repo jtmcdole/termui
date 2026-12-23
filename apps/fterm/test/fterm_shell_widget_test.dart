@@ -1080,16 +1080,13 @@ void main() {
 
         workspace!.setOverlay(FtermOverlay.settings);
         await tester.pump();
-        final openConnectBtn = find.byKey(
-          const ValueKey('settings-open-connect'),
+        await tester.tap(
+          find.byKey(const ValueKey('settings-tab-connections')),
         );
-        await tester.ensureVisible(openConnectBtn);
-        await tester.pump();
-        await tester.tap(openConnectBtn);
         await tester.pump();
         expect(
-          find.byKey(const ValueKey('fterm-overlay-connect')),
-          findsOneWidget,
+          workspace!.activeSettingsSection,
+          equals(FtermSettingsSection.connections),
         );
 
         await tester.runAsync(() => workspace!.dispose());

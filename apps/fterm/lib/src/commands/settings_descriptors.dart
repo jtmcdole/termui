@@ -1356,6 +1356,69 @@ final FtermToggleSettingDescriptor _shellLogin = FtermToggleSettingDescriptor(
 );
 
 // ---------------------------------------------------------------------------
+// Relay connections settings
+// ---------------------------------------------------------------------------
+
+const FtermCustomSettingDescriptor _connectionsRelays =
+    FtermCustomSettingDescriptor(
+      id: 'connections-relays',
+      section: .connections,
+      panelId: 'connections-relays',
+      panelTitle: 'Relay Connections',
+      title: 'Saved Relay Connections',
+      keywords:
+          'relay remote connection server url token viewer caster emoji '
+          'auto-connect profile wss ws',
+      paletteExcludedReason:
+          'Multi-field connection profile master-detail editor managed inline '
+          'in Settings -> Connections.',
+    );
+
+const FtermCustomSettingDescriptor _connectionsTlsCa =
+    FtermCustomSettingDescriptor(
+      id: 'connections-tls-ca',
+      section: .connections,
+      panelId: 'connections-relays',
+      panelTitle: 'Relay Connections',
+      title: 'Custom TLS CA Certificate',
+      keywords: 'tls ca certificate pem crt ssl wss relay self-signed',
+      visibility: .desktopOnly,
+      paletteExcludedReason:
+          'Per-connection file path picker managed inline in Settings -> '
+          'Connections.',
+    );
+
+const FtermCustomSettingDescriptor _connectionsIap =
+    FtermCustomSettingDescriptor(
+      id: 'connections-iap',
+      section: .connections,
+      panelId: 'connections-relays',
+      panelTitle: 'Relay Connections',
+      title: 'Cloud Run IAP Authentication',
+      keywords:
+          'iap cloud run gcp service account key file gcloud path environment '
+          'jwt bearer relay',
+      visibility: .desktopOnly,
+      paletteExcludedReason:
+          'Per-connection Cloud Run IAP credentials and gcloud environment '
+          'editor managed inline in Settings -> Connections.',
+    );
+
+const FtermCustomSettingDescriptor _connectionsDefaultShare =
+    FtermCustomSettingDescriptor(
+      id: 'connections-default-share',
+      section: .connections,
+      panelId: 'connections-relays',
+      panelTitle: 'Relay Connections',
+      title: 'Default Share Relay',
+      keywords: 'share cast broadcast default relay target loopback caster',
+      visibility: .desktopOnly,
+      paletteExcludedReason:
+          'Per-connection default share target checkbox managed inline in '
+          'Settings -> Connections.',
+    );
+
+// ---------------------------------------------------------------------------
 // System settings
 // ---------------------------------------------------------------------------
 
@@ -1799,6 +1862,11 @@ final List<FtermDescriptor> allSettingDescriptors =
       _shellExecutable,
       _shellArguments,
       _shellLogin,
+      // Connections
+      _connectionsRelays,
+      _connectionsTlsCa,
+      _connectionsIap,
+      _connectionsDefaultShare,
       // System
       _systemPerfHud,
       _systemGpuDriver,
