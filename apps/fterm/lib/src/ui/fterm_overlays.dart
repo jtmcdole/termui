@@ -16,6 +16,7 @@ import 'fterm_about_overlay.dart';
 import 'fterm_feedback_overlay.dart';
 import 'fterm_thanks_overlay.dart';
 import 'palette/fterm_command_palette_overlay.dart';
+import 'remote_connection_chrome.dart';
 import 'settings/fterm_settings_overlay.dart';
 import 'settings/settings_primitives.dart';
 import 'whats_new_catalog.dart';
@@ -74,12 +75,20 @@ final class FtermOverlayHost extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final shareCandidates = workspace.pendingShareTargetCandidates;
     final overlay = workspace.activeOverlay;
-    if (overlay == FtermOverlay.none) {
+    if (shareCandidates == null && overlay == FtermOverlay.none) {
       return const SizedBox.shrink();
     }
     final theme = workspace.activeTerminalTheme;
     final palette = FtermOverlayPalette.fromTerminalTheme(theme);
+    if (shareCandidates != null) {
+      return _ShareTargetPickerModal(
+        workspace: workspace,
+        palette: palette,
+        candidateIds: shareCandidates,
+      );
+    }
     final (maxWidth, maxHeight) = switch (overlay) {
       FtermOverlay.settings => (820.0, 620.0),
       FtermOverlay.licenses => (680.0, 560.0),
@@ -438,7 +447,8 @@ final class _SessionPickerOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = palette;
-    final remoteSessions = workspace.availableRemoteSessions;
+    final groups = groupRemoteSessionsByConnection(workspace.relayManager);
+    final totalSessions = workspace.availableRemoteSessions.length;
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -454,23 +464,76 @@ final class _SessionPickerOverlay extends StatelessWidget {
           _SessionPickerActions(workspace: workspace, palette: p),
           const SizedBox(height: 12),
           Text(
-            'Remote Relay Sessions (${remoteSessions.length})',
+            'Remote Relay Sessions ($totalSessions)',
             style: TextStyle(color: p.muted, fontSize: 11),
           ),
           const SizedBox(height: 6),
-          if (remoteSessions.isEmpty)
+          if (groups.isEmpty)
             _SessionPickerEmptyState(workspace: workspace, palette: p)
           else
             Flexible(
-              child: ListView.builder(
+              child: ListView(
                 shrinkWrap: true,
-                itemCount: remoteSessions.length,
-                itemBuilder: (_, index) {
-                  final entry = remoteSessions[index];
-                  return _buildSessionTile(entry, p);
-                },
+                children: [
+                  for (final group in groups) ...[
+                    _buildConnectionGroupHeader(group, p),
+                    for (final entry in group.sessions)
+                      _buildSessionTile(entry, p),
+                  ],
+                ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildConnectionGroupHeader(
+    RemoteSessionGroup group,
+    FtermOverlayPalette p,
+  ) {
+    final conn = group.connection;
+    final dotColor = switch (conn.connectionState) {
+      .authenticated => const Color(0xFF4CAF50),
+      .connecting || .reconnecting => p.warning,
+      .authFailed => p.danger,
+      .unconnected => p.muted.withValues(alpha: 0.5),
+    };
+    final host = conn.profile.parsedServerUri?.host ?? conn.profile.serverUrl;
+    return Padding(
+      key: ValueKey('picker-group-${conn.id.value}'),
+      padding: const EdgeInsets.only(top: 4, bottom: 6),
+      child: Row(
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: dotColor, shape: .circle),
+          ),
+          const SizedBox(width: 6),
+          if (conn.profile.emoji case final emoji?) ...[
+            Text(emoji, style: const TextStyle(fontSize: 12)),
+            const SizedBox(width: 5),
+          ] else ...[
+            Icon(Icons.cloud_outlined, size: 13, color: p.muted),
+            const SizedBox(width: 5),
+          ],
+          Expanded(
+            child: Text(
+              '${conn.profile.name} ($host)',
+              maxLines: 1,
+              overflow: .ellipsis,
+              style: TextStyle(
+                color: p.foreground,
+                fontSize: 11,
+                fontWeight: .w600,
+              ),
+            ),
+          ),
+          Text(
+            '${group.sessions.length}',
+            style: TextStyle(color: p.muted, fontSize: 10.5),
+          ),
         ],
       ),
     );
@@ -488,7 +551,7 @@ final class _SessionPickerOverlay extends StatelessWidget {
         borderRadius: BorderRadius.circular(6),
         clipBehavior: Clip.antiAlias,
         child: ListTile(
-          key: ValueKey('picker-session-${session.id.value}'),
+          key: ValueKey(buildQualifiedSessionKey('picker-session', ref)),
           dense: true,
           title: Text(
             session.title,
@@ -504,7 +567,9 @@ final class _SessionPickerOverlay extends StatelessWidget {
             children: [
               if (session.allowSpawn)
                 BlenderIconButton(
-                  buttonKey: ValueKey('picker-spawn-${session.id.value}'),
+                  buttonKey: ValueKey(
+                    buildQualifiedSessionKey('picker-spawn', ref),
+                  ),
                   tooltip: 'New Shell',
                   icon: Icons.add_box_outlined,
                   iconSize: 15,
@@ -548,6 +613,178 @@ final class _SessionPickerOverlay extends StatelessWidget {
                   ),
                 ),
               ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _ShareTargetPickerModal extends StatelessWidget {
+  final FtermWorkspaceController workspace;
+  final FtermOverlayPalette palette;
+  final List<RelayConnectionId> candidateIds;
+
+  const _ShareTargetPickerModal({
+    required this.workspace,
+    required this.palette,
+    required this.candidateIds,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = palette;
+    final candidates = <RelayConnectionSnapshot>[
+      for (final id in candidateIds) ?workspace.relayManager.connectionById(id),
+    ];
+    return _ModalFocusGuard(
+      overlay: FtermOverlay.none,
+      child: Stack(
+        fit: .expand,
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              key: const ValueKey('share-target-scrim'),
+              behavior: .opaque,
+              onTap: workspace.cancelShareTargetPicker,
+              child: const ColoredBox(color: Color(0x99000000)),
+            ),
+          ),
+          Center(
+            child: Padding(
+              padding: const .all(16),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: 420,
+                  maxHeight: 380,
+                ),
+                child: Material(
+                  key: const ValueKey('fterm-overlay-share-target-picker'),
+                  color: p.surface,
+                  elevation: 16,
+                  clipBehavior: .antiAlias,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: .circular(8),
+                    side: BorderSide(color: p.border),
+                  ),
+                  child: Padding(
+                    padding: const .all(16),
+                    child: Column(
+                      mainAxisSize: .min,
+                      crossAxisAlignment: .stretch,
+                      children: [
+                        buildFtermOverlayHeader(
+                          title: 'Share Pane To Relay',
+                          palette: p,
+                          onClose: workspace.cancelShareTargetPicker,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Multiple share-capable relays are configured. '
+                          'Choose a destination relay (or set a default in '
+                          'Settings → Connections):',
+                          style: TextStyle(color: p.muted, fontSize: 11.5),
+                        ),
+                        const SizedBox(height: 12),
+                        Flexible(
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            itemCount: candidates.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: 6),
+                            itemBuilder: (_, index) {
+                              final conn = candidates[index];
+                              return _buildCandidateRow(conn, p);
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          mainAxisAlignment: .end,
+                          children: [
+                            BlenderButton(
+                              buttonKey: const ValueKey('share-target-cancel'),
+                              label: 'Cancel',
+                              variant: .ghost,
+                              palette: p,
+                              onPressed: workspace.cancelShareTargetPicker,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCandidateRow(
+    RelayConnectionSnapshot conn,
+    FtermOverlayPalette p,
+  ) {
+    final host = conn.profile.parsedServerUri?.host ?? conn.profile.serverUrl;
+    final dotColor = switch (conn.connectionState) {
+      .authenticated => const Color(0xFF4CAF50),
+      .connecting || .reconnecting => p.warning,
+      .authFailed => p.danger,
+      .unconnected => p.muted.withValues(alpha: 0.5),
+    };
+    return Material(
+      color: p.surfaceAlt,
+      shape: RoundedRectangleBorder(
+        borderRadius: .circular(6),
+        side: BorderSide(color: p.border),
+      ),
+      clipBehavior: .antiAlias,
+      child: InkWell(
+        key: ValueKey('share-target-option-${conn.id.value}'),
+        onTap: () => unawaited(workspace.confirmShareTarget(conn.id)),
+        child: Padding(
+          padding: const .symmetric(horizontal: 10, vertical: 8),
+          child: Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(color: dotColor, shape: .circle),
+              ),
+              const SizedBox(width: 8),
+              if (conn.profile.emoji case final emoji?)
+                Text(emoji, style: const TextStyle(fontSize: 13))
+              else
+                Icon(Icons.cloud_outlined, size: 14, color: p.muted),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: .start,
+                  mainAxisSize: .min,
+                  children: [
+                    Text(
+                      conn.profile.name,
+                      maxLines: 1,
+                      overflow: .ellipsis,
+                      style: TextStyle(
+                        color: p.foreground,
+                        fontSize: 12,
+                        fontWeight: .w600,
+                      ),
+                    ),
+                    Text(
+                      host,
+                      maxLines: 1,
+                      overflow: .ellipsis,
+                      style: TextStyle(color: p.muted, fontSize: 10.5),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(Icons.cast_connected, size: 14, color: p.accent),
             ],
           ),
         ),
