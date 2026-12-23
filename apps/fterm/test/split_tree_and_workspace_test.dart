@@ -1382,9 +1382,9 @@ void _defineWorkspaceControllerTests() {
       expect(audioEngine.stoppedVoiceIds, contains(localVoice.id));
 
       // Open remote session and split into twin panes on the same SessionId.
-      const twinRef = (
-        connectionId: migratedDefaultRelayConnectionId,
-        sessionId: SessionId('twin-sess'),
+      final twinRef = (
+        connectionId: workspace.relayManager.primaryConnectionId!,
+        sessionId: const SessionId('twin-sess'),
       );
       workspace.openRemoteSessionTab(twinRef);
       final pane1Id = workspace.focusedPane!.paneId;
@@ -2497,16 +2497,18 @@ void _defineHardeningRegressionTests() {
             ClientConnectionState.authenticated,
       );
       expect(
-        webStorage.writes.containsKey(ftermRelayCredentialsStorageKey),
+        webStorage.writes.containsKey(ftermRelayConnectionsStorageKey),
         isTrue,
       );
-      final persistedWebCreds = loadStoredRelayCredentials(webStorage);
+      final persistedWeb = loadStoredRelayConnections(webStorage)
+          .connections
+          .single;
       expect(
-        persistedWebCreds.serverUrl,
+        persistedWeb.serverUrl,
         equals('wss://web.example.com/term/v1/client'),
       );
-      expect(persistedWebCreds.clientToken, equals(harness.token));
-      expect(persistedWebCreds.casterToken, isEmpty);
+      expect(persistedWeb.clientToken, equals(harness.token));
+      expect(persistedWeb.casterToken, isEmpty);
 
       // Reloading on the matching subpath hydrates the saved token without overriding serverUrl.
       final reloadedWebWs = FtermWorkspaceController(
@@ -2593,9 +2595,9 @@ void _defineHardeningRegressionTests() {
       );
       await _pumpUntil(() => silentWs.tabs.length == 1);
       expect(silentWs.activeOverlay, equals(FtermOverlay.none));
-      const primaryRef = (
-        connectionId: migratedDefaultRelayConnectionId,
-        sessionId: SessionId('primary-1'),
+      final primaryRef = (
+        connectionId: silentWs.relayManager.primaryConnectionId!,
+        sessionId: const SessionId('primary-1'),
       );
       expect(silentWs.canSpawnRemoteSession(primaryRef), isTrue);
 
@@ -2714,9 +2716,9 @@ void _defineHardeningRegressionTests() {
       expect(reloadedWs.pendingRemoteSpawnCount, equals(0));
 
       // Timeout clears pending spawn entry cleanly.
-      const silentSpawnRef = (
-        connectionId: migratedDefaultRelayConnectionId,
-        sessionId: SessionId('silent-spawn'),
+      final silentSpawnRef = (
+        connectionId: reloadedWs.relayManager.primaryConnectionId!,
+        sessionId: const SessionId('silent-spawn'),
       );
       reloadedWs.openRemoteSessionTab(silentSpawnRef);
       expect(reloadedWs.requestRemoteShellSpawn(silentSpawnRef), isTrue);
@@ -2768,14 +2770,11 @@ void _defineHardeningRegressionTests() {
       await _pumpUntil(
         () => rejectWs.connectionState == ClientConnectionState.authFailed,
       );
-      expect(
-        loadStoredRelayCredentials(rejectStorage),
-        equals(RelayCredentials.empty),
-      );
+      expect(loadStoredRelayConnections(rejectStorage).connections, isEmpty);
 
       // Entering another bad token does not persist before AuthAcceptedFrame and stays empty.
       final writesBeforeWrongToken =
-          rejectStorage.writeCounts[ftermRelayCredentialsStorageKey] ?? 0;
+          rejectStorage.writeCounts[ftermRelayConnectionsStorageKey] ?? 0;
       await rejectWs.connectRelay(
         serverUri: Uri.parse('wss://cast.example.com/team-a/v1/client'),
         clientToken: 'wrong-token',
@@ -2783,19 +2782,16 @@ void _defineHardeningRegressionTests() {
       await _pumpUntil(
         () => rejectWs.connectionState == ClientConnectionState.authFailed,
       );
-      expect(
-        loadStoredRelayCredentials(rejectStorage),
-        equals(RelayCredentials.empty),
-      );
+      expect(loadStoredRelayConnections(rejectStorage).connections, isEmpty);
       // Only the fatal authFailed clear wrote (no pre-auth optimistic write).
       expect(
-        rejectStorage.writeCounts[ftermRelayCredentialsStorageKey],
+        rejectStorage.writeCounts[ftermRelayConnectionsStorageKey],
         equals(writesBeforeWrongToken + 1),
       );
 
       // persistCredentials: false avoids writing even after AuthAcceptedFrame.
       final writesBeforeNoPersist =
-          rejectStorage.writeCounts[ftermRelayCredentialsStorageKey] ?? 0;
+          rejectStorage.writeCounts[ftermRelayConnectionsStorageKey] ?? 0;
       await rejectWs.connectRelay(
         serverUri: Uri.parse('wss://cast.example.com/team-a/v1/client'),
         clientToken: harness.token,
@@ -2805,7 +2801,7 @@ void _defineHardeningRegressionTests() {
         () => rejectWs.connectionState == ClientConnectionState.authenticated,
       );
       expect(
-        rejectStorage.writeCounts[ftermRelayCredentialsStorageKey],
+        rejectStorage.writeCounts[ftermRelayConnectionsStorageKey],
         equals(writesBeforeNoPersist),
       );
 
@@ -2833,22 +2829,18 @@ void _defineHardeningRegressionTests() {
         resizeDebounce: Duration.zero,
       );
       addTearDown(hashLaunchWs.dispose);
-      expect(
-        loadStoredRelayCredentials(hashStorage),
-        equals(RelayCredentials.empty),
-      );
+      expect(loadStoredRelayConnections(hashStorage).connections, isEmpty);
 
       await hashLaunchWs.start();
       await _pumpUntil(() => hashLaunchWs.tabs.length == 3);
+      final savedHash = loadStoredRelayConnections(hashStorage)
+          .connections
+          .single;
       expect(
-        loadStoredRelayCredentials(hashStorage),
-        equals(
-          RelayCredentials(
-            serverUrl: 'wss://cast.example.com/team-a/v1/client',
-            clientToken: harness.token,
-          ),
-        ),
+        savedHash.serverUrl,
+        equals('wss://cast.example.com/team-a/v1/client'),
       );
+      expect(savedHash.clientToken, equals(harness.token));
 
       // Simulated reload without #token= hydrates token from sessionStorage and connects cleanly.
       final reloadedHashWs = FtermWorkspaceController(
@@ -3043,13 +3035,13 @@ void _defineHardeningRegressionTests() {
       );
 
       // spawn_rejected pops oldest pending spawn entry one at a time.
-      const live2Ref = (
-        connectionId: migratedDefaultRelayConnectionId,
-        sessionId: SessionId('live-2'),
+      final live2Ref = (
+        connectionId: ws.relayManager.primaryConnectionId!,
+        sessionId: const SessionId('live-2'),
       );
-      const live3Ref = (
-        connectionId: migratedDefaultRelayConnectionId,
-        sessionId: SessionId('live-3'),
+      final live3Ref = (
+        connectionId: ws.relayManager.primaryConnectionId!,
+        sessionId: const SessionId('live-3'),
       );
       expect(ws.requestRemoteShellSpawn(live2Ref), isTrue);
       expect(ws.requestRemoteShellSpawn(live3Ref), isTrue);
@@ -3551,9 +3543,9 @@ void _defineHardeningRegressionTests() {
           (s) => s.session.id.value == 'wave-e2e',
         ),
       );
-      activeWs.openRemoteSessionTab(const (
-        connectionId: migratedDefaultRelayConnectionId,
-        sessionId: SessionId('wave-e2e'),
+      activeWs.openRemoteSessionTab((
+        connectionId: activeWs.relayManager.primaryConnectionId!,
+        sessionId: const SessionId('wave-e2e'),
       ));
       await _pumpUntil(() => activeWs.tabs.length == 2);
       await activeWs.audioController.notifyUserGesture();
@@ -4054,7 +4046,10 @@ void _defineHardeningRegressionTests() {
       expect(webWs.relayState, equals(FtermRelayState.disabled));
       expect(webWs.activeRelayUri, equals(webUri));
       expect(webWs.activeClientToken, equals(harness.token));
-      expect(loadStoredRelayCredentials(webStorage).disabled, isTrue);
+      expect(
+        loadStoredRelayConnections(webStorage).connections.single.autoConnect,
+        isFalse,
+      );
 
       // Reloading a Web workspace with disabled: true does not auto-dial or pop Connect.
       final reloadAttempts = <Uri>[];
@@ -4095,7 +4090,10 @@ void _defineHardeningRegressionTests() {
             reloadedWs.tabs.isNotEmpty,
       );
       expect(reloadedWs.relayState, equals(FtermRelayState.active));
-      expect(loadStoredRelayCredentials(webStorage).disabled, isFalse);
+      expect(
+        loadStoredRelayConnections(webStorage).connections.single.autoConnect,
+        isTrue,
+      );
     });
 
     test('connectRelay closes open remote tabs when switching to a different relay URI while preserving local tabs', () async {
@@ -4138,9 +4136,9 @@ void _defineHardeningRegressionTests() {
             ws.availableRemoteSessions.isNotEmpty,
       );
 
-      ws.openRemoteSessionTab(const (
-        connectionId: migratedDefaultRelayConnectionId,
-        sessionId: SessionId('secret-relay-a-s1'),
+      ws.openRemoteSessionTab((
+        connectionId: ws.relayManager.primaryConnectionId!,
+        sessionId: const SessionId('secret-relay-a-s1'),
       ));
       expect(ws.tabs, hasLength(2));
       expect(ws.panes.values.where((p) => !p.isLocal), hasLength(1));
@@ -4208,9 +4206,9 @@ void _defineHardeningRegressionTests() {
       );
 
       // Staged upload closes fileUpload overlay and discards files on disableRelay.
-      ws.openRemoteSessionTab(const (
-        connectionId: migratedDefaultRelayConnectionId,
-        sessionId: SessionId('upload-r1'),
+      ws.openRemoteSessionTab((
+        connectionId: ws.relayManager.primaryConnectionId!,
+        sessionId: const SessionId('upload-r1'),
       ));
       ws.stageDroppedFiles([
         MemoryDroppedFileSource(

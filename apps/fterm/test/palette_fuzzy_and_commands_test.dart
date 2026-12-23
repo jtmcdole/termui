@@ -1678,7 +1678,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       await ws.splitFocusedPane(
         .horizontal,
         remoteSessionRef: (
-          connectionId: migratedDefaultRelayConnectionId,
+          connectionId: ws.relayManager.primaryConnectionId!,
           sessionId: const SessionId('host-b'),
         ),
       );
@@ -1695,7 +1695,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       // Open host-a in its own remote tab: primary command targets host-a
       // and secondary per-session command remains available for host-b.
       ws.openRemoteSessionTab((
-        connectionId: migratedDefaultRelayConnectionId,
+        connectionId: ws.relayManager.primaryConnectionId!,
         sessionId: const SessionId('host-a'),
       ));
       expect(

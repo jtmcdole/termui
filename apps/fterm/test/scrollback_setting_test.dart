@@ -719,7 +719,7 @@ void main() {
           await Future<void>.delayed(Duration.zero);
           expect(
             ws.requestRemoteShellSpawn((
-              connectionId: migratedDefaultRelayConnectionId,
+              connectionId: ws.relayManager.primaryConnectionId!,
               sessionId: const SessionId('remote-1'),
             )),
             isTrue,

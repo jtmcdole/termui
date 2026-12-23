@@ -236,31 +236,33 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
   }
 
   void _initWorkspace() {
-    final transport = WsClientTransport(
-      serverUri: widget.config.serverUri,
-      token: widget.config.token,
-      iapTokenProvider: widget.config.iapTokenProvider,
-      tlsCaPath:
-          widget.config.serverUri.scheme == 'wss' &&
-              widget.config.tlsCaPath.isNotEmpty
-          ? widget.config.tlsCaPath
-          : null,
-      channelFactory: widget.channelFactory,
-    );
     String? lastLoggedError;
-    final repository = CastClientRepository(
-      transport: transport,
-      onConnectError: (error) {
-        final formatted = '$error';
-        if (formatted != lastLoggedError) {
-          lastLoggedError = formatted;
-          logDesktopConnectError(error);
-        }
-        if (mounted) {
-          _workspace.recordRelayConnectError(error);
-        }
-      },
-    );
+    CastClientRepository buildRepository({
+      required CastEndpoint endpoint,
+      required IapTokenProvider? iapTokenProvider,
+      required String? tlsCaPath,
+      required void Function(Object error) onConnectError,
+    }) {
+      final transport = WsClientTransport(
+        serverUri: endpoint.serverUri,
+        token: endpoint.token,
+        iapTokenProvider: iapTokenProvider,
+        tlsCaPath: tlsCaPath,
+        channelFactory: widget.channelFactory,
+      );
+      return CastClientRepository(
+        transport: transport,
+        onConnectError: (error) {
+          final formatted = '$error';
+          if (formatted != lastLoggedError) {
+            lastLoggedError = formatted;
+            logDesktopConnectError(error);
+          }
+          onConnectError(error);
+        },
+      );
+    }
+
     final storage = widget.settingsStorage ?? defaultSettingsStorage;
     final audio =
         widget.audioControllerFactory?.call() ??
@@ -278,7 +280,7 @@ final class _FtermAppState extends State<FtermApp> with WidgetsBindingObserver {
 
     _workspace = FtermWorkspaceController(
       launchConfig: widget.config,
-      repository: repository,
+      relayRepositoryFactory: buildRepository,
       localHostDriver: hostDriver,
       audioController: audio,
       storage: storage,
