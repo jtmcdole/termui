@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fterm/src/workspace/relay_connection_models.dart';
 import 'package:fterm/src/workspace/workspace_overlay_machine.dart';
 import 'package:fterm/src/workspace/workspace_overlay_types.dart';
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
@@ -23,7 +24,7 @@ final class _OverlayHarness {
       onCaptureCommandPaletteSnapshot: () => _record('capturePalette'),
       onCommitCommandPalettePreview: () => _record('commitPalette'),
       onRollbackCommandPalettePreview: () => _record('rollbackPalette'),
-      onCancelUploadCoordinator: () => _record('cancelUpload'),
+      onCancelUploadCoordinator: (_) => _record('cancelUpload'),
     );
   }
 
@@ -54,7 +55,7 @@ void main() {
       expect(m.lastSettingsSection, FtermSettingsSection.interface);
       expect(m.recentCommandIds, isEmpty);
       expect(m.pendingUploadFiles, isEmpty);
-      expect(m.stagedUploadSessionId, isNull);
+      expect(m.stagedUploadSessionRef, isNull);
       expect(m.consumeRequestedSettingsSection(), isNull);
       expect(m.consumeRequestedCommandPaletteInput(), isNull);
       expect(harness.log, isEmpty);
@@ -328,12 +329,15 @@ void main() {
         addTearDown(m.dispose);
 
         final staged = m.stageFileUpload(
-          sessionId: const SessionId('sess-1'),
+          sessionRef: const (
+            connectionId: migratedDefaultRelayConnectionId,
+            sessionId: SessionId('sess-1'),
+          ),
           files: const <DroppedFileSource>[],
         );
         expect(staged, isFalse);
         expect(m.activeOverlay, FtermOverlay.none);
-        expect(m.stagedUploadSessionId, isNull);
+        expect(m.stagedUploadSessionRef, isNull);
         expect(m.pendingUploadFiles, isEmpty);
         expect(harness.log, isEmpty);
       });
@@ -346,7 +350,7 @@ void main() {
           addTearDown(m.dispose);
 
           List<DroppedFileSource>? filesAtCancel;
-          SessionId? sessionAtCancel;
+          RemoteSessionRef? sessionAtCancel;
           FtermOverlay? overlayAtCancel;
           late final WorkspaceOverlayMachine machine;
           machine = WorkspaceOverlayMachine(
@@ -358,31 +362,32 @@ void main() {
             onCaptureCommandPaletteSnapshot: () {},
             onCommitCommandPalettePreview: () {},
             onRollbackCommandPalettePreview: () {},
-            onCancelUploadCoordinator: () {
+            onCancelUploadCoordinator: (_) {
               filesAtCancel = machine.pendingUploadFiles;
-              sessionAtCancel = machine.stagedUploadSessionId;
+              sessionAtCancel = machine.stagedUploadSessionRef;
               overlayAtCancel = machine.activeOverlay;
             },
           );
           addTearDown(machine.dispose);
 
           final mutableFiles = <DroppedFileSource>[_memoryFile('a.bin')];
+          const ref1 = (
+            connectionId: migratedDefaultRelayConnectionId,
+            sessionId: SessionId('sess-1'),
+          );
           expect(
-            machine.stageFileUpload(
-              sessionId: const SessionId('sess-1'),
-              files: mutableFiles,
-            ),
+            machine.stageFileUpload(sessionRef: ref1, files: mutableFiles),
             isTrue,
           );
           mutableFiles.add(_memoryFile('mutated.bin'));
           expect(machine.pendingUploadFiles, hasLength(1));
-          expect(machine.stagedUploadSessionId, const SessionId('sess-1'));
+          expect(machine.stagedUploadSessionRef, ref1);
           expect(machine.activeOverlay, FtermOverlay.fileUpload);
 
           machine.dismiss();
           expect(machine.activeOverlay, FtermOverlay.none);
           expect(machine.pendingUploadFiles, isEmpty);
-          expect(machine.stagedUploadSessionId, isNull);
+          expect(machine.stagedUploadSessionRef, isNull);
           expect(filesAtCancel, isEmpty);
           expect(sessionAtCancel, isNull);
           expect(overlayAtCancel, FtermOverlay.none);
@@ -390,7 +395,10 @@ void main() {
           // Also check harness event order on dismiss from fileUpload.
           expect(
             m.stageFileUpload(
-              sessionId: const SessionId('sess-2'),
+              sessionRef: const (
+                connectionId: migratedDefaultRelayConnectionId,
+                sessionId: SessionId('sess-2'),
+              ),
               files: <DroppedFileSource>[_memoryFile('b.bin')],
             ),
             isTrue,
@@ -409,7 +417,10 @@ void main() {
 
         expect(
           m.stageFileUpload(
-            sessionId: const SessionId('sess-1'),
+            sessionRef: const (
+              connectionId: migratedDefaultRelayConnectionId,
+              sessionId: SessionId('sess-1'),
+            ),
             files: <DroppedFileSource>[_memoryFile('report.pdf')],
           ),
           isTrue,
@@ -419,7 +430,7 @@ void main() {
         m.cancelFileUpload();
         expect(m.activeOverlay, FtermOverlay.none);
         expect(m.pendingUploadFiles, isEmpty);
-        expect(m.stagedUploadSessionId, isNull);
+        expect(m.stagedUploadSessionRef, isNull);
         expect(harness.log, ['disarmLeader', 'cancelUpload']);
         expect(harness.observedOverlays['cancelUpload'], [FtermOverlay.none]);
       });
@@ -432,9 +443,13 @@ void main() {
           addTearDown(m.dispose);
 
           final file = _memoryFile('archive.tar.gz');
+          const uploadRef = (
+            connectionId: migratedDefaultRelayConnectionId,
+            sessionId: SessionId('sess-upload'),
+          );
           expect(
             m.stageFileUpload(
-              sessionId: const SessionId('sess-upload'),
+              sessionRef: uploadRef,
               files: <DroppedFileSource>[file],
             ),
             isTrue,
@@ -443,7 +458,7 @@ void main() {
 
           expect(m.open(FtermOverlay.settings), isTrue);
           expect(m.activeOverlay, FtermOverlay.settings);
-          expect(m.stagedUploadSessionId, const SessionId('sess-upload'));
+          expect(m.stagedUploadSessionRef, uploadRef);
           expect(m.pendingUploadFiles, [file]);
           expect(harness.log, ['disarmLeader']);
           expect(harness.log, isNot(contains('cancelUpload')));
@@ -452,7 +467,7 @@ void main() {
           harness.clearLog();
           m.cancelFileUpload();
           expect(m.activeOverlay, FtermOverlay.settings);
-          expect(m.stagedUploadSessionId, isNull);
+          expect(m.stagedUploadSessionRef, isNull);
           expect(m.pendingUploadFiles, isEmpty);
           expect(harness.log, ['disarmLeader', 'cancelUpload']);
           expect(harness.observedOverlays['cancelUpload'], [
@@ -468,7 +483,10 @@ void main() {
 
         expect(
           m.stageFileUpload(
-            sessionId: const SessionId('sess-ok'),
+            sessionRef: const (
+              connectionId: migratedDefaultRelayConnectionId,
+              sessionId: SessionId('sess-ok'),
+            ),
             files: <DroppedFileSource>[_memoryFile('done.txt')],
           ),
           isTrue,
@@ -476,7 +494,7 @@ void main() {
         harness.clearLog();
 
         m.clearStagedUploadFiles();
-        expect(m.stagedUploadSessionId, isNull);
+        expect(m.stagedUploadSessionRef, isNull);
         expect(m.pendingUploadFiles, isEmpty);
         expect(m.open(FtermOverlay.none), isTrue);
         expect(m.activeOverlay, FtermOverlay.none);
@@ -590,7 +608,10 @@ void main() {
 
           expect(
             m.stageFileUpload(
-              sessionId: const SessionId('sess-dispose'),
+              sessionRef: const (
+                connectionId: migratedDefaultRelayConnectionId,
+                sessionId: SessionId('sess-dispose'),
+              ),
               files: <DroppedFileSource>[_memoryFile('d.bin')],
             ),
             isTrue,
@@ -629,7 +650,10 @@ void main() {
         m.recordRecentCommand('cmd-after');
         expect(
           m.stageFileUpload(
-            sessionId: const SessionId('sess-after'),
+            sessionRef: const (
+              connectionId: migratedDefaultRelayConnectionId,
+              sessionId: SessionId('sess-after'),
+            ),
             files: <DroppedFileSource>[_memoryFile('after.txt')],
           ),
           isFalse,

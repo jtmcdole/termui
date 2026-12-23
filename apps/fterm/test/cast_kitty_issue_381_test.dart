@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/workspace/fterm_pane_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver_io.dart';
+import 'package:fterm/src/workspace/relay_connection_models.dart';
 import 'package:path/path.dart' as p;
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' as tui;
@@ -228,7 +229,10 @@ final class _CastKittyRig {
             theme: tui.TerminalColorTheme.termuiDark,
             settings: const TerminalThemeSettings(),
           ),
-      remoteSessionId: sessionId,
+      remoteSessionRef: (
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: sessionId,
+      ),
       resizeDebounce: Duration.zero,
     )..setFocused(true);
   }
@@ -263,7 +267,10 @@ final class _CastKittyRig {
         theme: tui.TerminalColorTheme.termuiDark,
         settings: const TerminalThemeSettings(),
       ),
-      remoteSessionId: sessionId,
+      remoteSessionRef: (
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: sessionId,
+      ),
       resizeDebounce: Duration.zero,
     )..setFocused(true);
     final viewer = _RemoteViewer(

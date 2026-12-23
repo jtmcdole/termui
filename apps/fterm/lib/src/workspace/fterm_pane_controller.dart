@@ -14,7 +14,6 @@ import 'package:flutter/foundation.dart'
 import 'package:termui/terminal/event.dart' as ev;
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
-import 'package:termui_cast_protocol/termui_cast_protocol.dart' show SessionId;
 import 'package:termui_flutter/termui_flutter.dart'
     show
         CliShaderRegistry,
@@ -29,6 +28,7 @@ import 'package:termui_pty/termui_pty.dart';
 import '../settings_storage.dart';
 import 'cli_shader_state.dart';
 import 'local_host_driver.dart';
+import 'relay_connection_models.dart';
 
 /// Callback notified when a terminal pane receives `BEL`.
 typedef PaneBellCallback = void Function(String paneId);
@@ -101,8 +101,13 @@ final class FtermPaneController {
   /// Local shell host handle when this pane owns a local desktop PTY.
   final LocalPaneHost? localHost;
 
-  /// Relay session identifier when this pane views a remote caster session.
-  final SessionId? remoteSessionId;
+  /// Composite relay connection and session reference when this pane views a
+  /// remote caster session.
+  final RemoteSessionRef? remoteSessionRef;
+
+  /// Relay connection currently receiving this local pane's outbound share, or
+  /// `null` when unshared.
+  RelayConnectionId? shareConnectionId;
 
   final Duration _resizeDebounce;
   final _PaneChangeNotifier _visualNotifier = _PaneChangeNotifier();
@@ -156,7 +161,7 @@ final class FtermPaneController {
     required this.port,
     required this._colorResolver,
     this.localHost,
-    this.remoteSessionId,
+    this.remoteSessionRef,
     this._resizeDebounce = const Duration(milliseconds: 32),
     this._onBell,
     this._onAudio,
@@ -204,7 +209,7 @@ final class FtermPaneController {
 
   String _resolvePaneLabel() {
     if (_shellTitle.isNotEmpty) return _shellTitle;
-    if (remoteSessionId case final id?) return id.value;
+    if (remoteSessionRef case final ref?) return ref.sessionId.value;
     return paneId;
   }
 
@@ -1217,7 +1222,7 @@ final class FtermPaneController {
   }
 
   tui.KittyImageRegistry? _resolveLocalKittyRegistry(tui.Buffer src) {
-    if (remotePort != null || remoteSessionId != null) return null;
+    if (remotePort != null || remoteSessionRef != null) return null;
     if (src.width <= 0 || src.height <= 0) return null;
     final registry = src.lookupKittyRegistry(0, 0);
     return identical(registry, tui.KittyImageRegistry.global) ? null : registry;

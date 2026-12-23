@@ -9,6 +9,7 @@ import 'package:fterm/src/ui/palette/palette_scrollback_jump.dart';
 import 'package:fterm/src/ui/palette/palette_text_search.dart';
 import 'package:fterm/src/workspace/fterm_pane_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver_io.dart';
+import 'package:fterm/src/workspace/relay_connection_models.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
@@ -855,7 +856,12 @@ FtermPaneController _makePane(
   paneId: 'test-pane',
   port: port,
   localHost: localHost,
-  remoteSessionId: remoteSessionId,
+  remoteSessionRef: remoteSessionId == null
+      ? null
+      : (
+          connectionId: migratedDefaultRelayConnectionId,
+          sessionId: remoteSessionId,
+        ),
   colorResolver: TerminalColorResolver(
     theme: tui.TerminalColorTheme.termuiDark,
     settings: const TerminalThemeSettings(),

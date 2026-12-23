@@ -1651,7 +1651,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         equals(const SessionId('host-a')),
       );
       expect(
-        ws.spawnableRemoteSessions.map((s) => s.id),
+        ws.spawnableRemoteSessions.map((s) => s.session.id),
         equals(const <SessionId>[SessionId('host-a'), SessionId('host-b')]),
       );
 
@@ -1677,11 +1677,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       final localPaneId = ws.focusedPaneId!;
       await ws.splitFocusedPane(
         .horizontal,
-        remoteSessionId: const SessionId('host-b'),
+        remoteSessionRef: (
+          connectionId: migratedDefaultRelayConnectionId,
+          sessionId: const SessionId('host-b'),
+        ),
       );
       ws.focusPane(localPaneId);
       expect(
-        ws.activeTabSpawnableRemoteSession?.id,
+        ws.activeTabSpawnableRemoteSession?.session.id,
         equals(const SessionId('host-b')),
       );
       expect(
@@ -1691,9 +1694,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
       // Open host-a in its own remote tab: primary command targets host-a
       // and secondary per-session command remains available for host-b.
-      ws.openRemoteSessionTab(const SessionId('host-a'));
+      ws.openRemoteSessionTab((
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: const SessionId('host-a'),
+      ));
       expect(
-        ws.activeTabSpawnableRemoteSession?.id,
+        ws.activeTabSpawnableRemoteSession?.session.id,
         equals(const SessionId('host-a')),
       );
 

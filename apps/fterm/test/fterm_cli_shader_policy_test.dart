@@ -690,7 +690,10 @@ void main() {
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      ws.openRemoteSessionTab(sessionId);
+      ws.openRemoteSessionTab((
+        connectionId: migratedDefaultRelayConnectionId,
+        sessionId: sessionId,
+      ));
       final pane = ws.focusedPane!;
       expect(pane.isLocal, isFalse);
 
@@ -1229,7 +1232,10 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 20));
 
-        ws.openRemoteSessionTab(sessionId);
+        ws.openRemoteSessionTab((
+          connectionId: migratedDefaultRelayConnectionId,
+          sessionId: sessionId,
+        ));
         await tester.pump();
 
         relay.deliver(

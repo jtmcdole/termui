@@ -1108,8 +1108,8 @@ final class _SessionPickerOverlay extends StatelessWidget {
                 shrinkWrap: true,
                 itemCount: remoteSessions.length,
                 itemBuilder: (_, index) {
-                  final session = remoteSessions[index];
-                  return _buildSessionTile(session, p);
+                  final entry = remoteSessions[index];
+                  return _buildSessionTile(entry, p);
                 },
               ),
             ),
@@ -1118,7 +1118,9 @@ final class _SessionPickerOverlay extends StatelessWidget {
     );
   }
 
-  Widget _buildSessionTile(SessionSummary session, FtermOverlayPalette p) {
+  Widget _buildSessionTile(RemoteSessionEntry entry, FtermOverlayPalette p) {
+    final session = entry.session;
+    final ref = (connectionId: entry.connectionId, sessionId: session.id);
     final subtitle =
         '${session.cols}x${session.rows} • ${session.subscriberCount} viewers';
     return Padding(
@@ -1138,7 +1140,7 @@ final class _SessionPickerOverlay extends StatelessWidget {
             subtitle,
             style: TextStyle(color: p.muted, fontSize: 10),
           ),
-          onTap: () => workspace.openRemoteSessionTab(session.id),
+          onTap: () => workspace.openRemoteSessionTab(ref),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1153,7 +1155,7 @@ final class _SessionPickerOverlay extends StatelessWidget {
                   size: 28,
                   palette: p,
                   onPressed: () {
-                    if (workspace.requestRemoteShellSpawn(session.id)) {
+                    if (workspace.requestRemoteShellSpawn(ref)) {
                       workspace.dismissOverlay();
                     }
                   },
@@ -1169,7 +1171,7 @@ final class _SessionPickerOverlay extends StatelessWidget {
                 onPressed: () => unawaited(
                   workspace.splitFocusedPane(
                     SplitAxis.horizontal,
-                    remoteSessionId: session.id,
+                    remoteSessionRef: ref,
                   ),
                 ),
               ),
@@ -1184,7 +1186,7 @@ final class _SessionPickerOverlay extends StatelessWidget {
                 onPressed: () => unawaited(
                   workspace.splitFocusedPane(
                     SplitAxis.vertical,
-                    remoteSessionId: session.id,
+                    remoteSessionRef: ref,
                   ),
                 ),
               ),
@@ -1204,9 +1206,9 @@ final class _SessionPickerActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final spawnableSessionId = workspace.isDesktopHost
+    final spawnableSessionRef = workspace.isDesktopHost
         ? null
-        : workspace.primarySpawnableRemoteSessionId;
+        : workspace.primarySpawnableRemoteSessionRef;
     final disabling = workspace.isDisablingRelay;
     final disableOnPressed = disabling
         ? null
@@ -1225,7 +1227,7 @@ final class _SessionPickerActions extends StatelessWidget {
             palette: palette,
             onPressed: () => unawaited(workspace.openLocalShellTab()),
           ),
-        if (spawnableSessionId != null)
+        if (spawnableSessionRef != null)
           BlenderButton(
             buttonKey: const ValueKey('picker-new-remote-shell'),
             label: 'New Remote Shell',
@@ -1233,7 +1235,7 @@ final class _SessionPickerActions extends StatelessWidget {
             variant: .primary,
             palette: palette,
             onPressed: () {
-              if (workspace.requestRemoteShellSpawn(spawnableSessionId)) {
+              if (workspace.requestRemoteShellSpawn(spawnableSessionRef)) {
                 workspace.dismissOverlay();
               }
             },
@@ -1860,7 +1862,7 @@ final class _FileUploadOverlay extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = palette;
     final files = workspace.pendingUploadFiles;
-    final progress = workspace.uploadCoordinator.progress;
+    final progress = workspace.activeUploadProgress;
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
