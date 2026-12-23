@@ -77,9 +77,13 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
     ...SettingsCatalog.defaultCollapsedPanels,
   };
   final Map<String, GlobalKey> _panelAnchorKeys = <String, GlobalKey>{};
+  final FtermConnectionsDraftController _connectionsDraft =
+      FtermConnectionsDraftController();
   String? _pendingScrollPanelId;
   String _searchQuery = '';
   bool _confirmingReset = false;
+  VoidCallback? _pendingUnsavedAction;
+  bool _savingUnsavedDraft = false;
   String? _statusFeedback;
   Timer? _statusTimer;
 
@@ -111,23 +115,31 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
     widget.workspace.rememberSettingsSection(_activeSection);
     _scheduleScrollToPanel(widget.workspace.consumeRequestedSettingsPanelId());
     widget.workspace.chromeNotifier.addListener(_onWorkspaceChromeChanged);
+    widget.workspace.setOverlayDismissInterceptor(_interceptEscapeDismiss);
+    _connectionsDraft.addListener(_onConnectionsDraftChanged);
   }
 
   @override
   void didUpdateWidget(FtermSettingsOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.workspace, widget.workspace)) {
+      oldWidget.workspace.setOverlayDismissInterceptor(null);
       oldWidget.workspace.chromeNotifier.removeListener(
         _onWorkspaceChromeChanged,
       );
       widget.workspace.chromeNotifier.addListener(_onWorkspaceChromeChanged);
+      widget.workspace.setOverlayDismissInterceptor(_interceptEscapeDismiss);
     }
     _consumeRequestedSection();
   }
 
   @override
   void dispose() {
+    widget.workspace.setOverlayDismissInterceptor(null);
     widget.workspace.chromeNotifier.removeListener(_onWorkspaceChromeChanged);
+    _connectionsDraft
+      ..removeListener(_onConnectionsDraftChanged)
+      ..dispose();
     _statusTimer?.cancel();
     _searchCtrl.dispose();
     _overlayFocusNode.dispose();
@@ -136,16 +148,87 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
     super.dispose();
   }
 
+  void _onConnectionsDraftChanged() {
+    if (!mounted) return;
+    if (!_connectionsDraft.hasUnsavedChanges && _pendingUnsavedAction != null) {
+      setState(() => _pendingUnsavedAction = null);
+      return;
+    }
+    setState(() {});
+  }
+
+  bool _interceptEscapeDismiss() {
+    if (!mounted) return false;
+    if (_pendingUnsavedAction != null) {
+      setState(() => _pendingUnsavedAction = null);
+      return true;
+    }
+    if (_connectionsDraft.hasUnsavedChanges) {
+      setState(() => _pendingUnsavedAction = widget.workspace.dismissOverlay);
+      return true;
+    }
+    return false;
+  }
+
+  void _runGuardedNavigation(VoidCallback action) {
+    if (_connectionsDraft.hasUnsavedChanges) {
+      setState(() => _pendingUnsavedAction = action);
+      return;
+    }
+    action();
+  }
+
+  Future<void> _confirmSaveUnsavedAndContinue() async {
+    final pending = _pendingUnsavedAction;
+    if (pending == null || _savingUnsavedDraft) return;
+    setState(() => _savingUnsavedDraft = true);
+    final saved = await _connectionsDraft.saveDraft();
+    if (!mounted) return;
+    setState(() {
+      _savingUnsavedDraft = false;
+      _pendingUnsavedAction = null;
+    });
+    if (saved) {
+      pending();
+    }
+  }
+
+  void _discardUnsavedAndContinue() {
+    final pending = _pendingUnsavedAction;
+    _connectionsDraft.discardDraft();
+    setState(() => _pendingUnsavedAction = null);
+    pending?.call();
+  }
+
+  void _applyRequestedSection(
+    FtermSettingsSection resolved,
+    String? requestedPanel,
+  ) {
+    _activeSection = resolved;
+    widget.workspace.rememberSettingsSection(_activeSection);
+    if (_searchQuery.isNotEmpty) {
+      _searchCtrl.clear();
+      _searchQuery = '';
+    }
+    _scheduleScrollToPanel(requestedPanel);
+  }
+
   void _consumeRequestedSection() {
     final requested = widget.workspace.consumeRequestedSettingsSection();
     final requestedPanel = widget.workspace.consumeRequestedSettingsPanelId();
     if (requested != null) {
-      _activeSection = _resolveSection(requested);
-      widget.workspace.rememberSettingsSection(_activeSection);
-      if (_searchQuery.isNotEmpty) {
-        _searchCtrl.clear();
-        _searchQuery = '';
+      final resolved = _resolveSection(requested);
+      if (resolved != _activeSection &&
+          _activeSection == .connections &&
+          _connectionsDraft.hasUnsavedChanges) {
+        _runGuardedNavigation(() {
+          if (!mounted) return;
+          setState(() => _applyRequestedSection(resolved, requestedPanel));
+        });
+        return;
       }
+      _applyRequestedSection(resolved, requestedPanel);
+      return;
     }
     _scheduleScrollToPanel(requestedPanel);
   }
@@ -195,17 +278,39 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
 
   void _selectSection(FtermSettingsSection section) {
     final resolved = _resolveSection(section);
-    widget.workspace.rememberSettingsSection(resolved);
-    setState(() {
-      _activeSection = resolved;
-      if (_searchQuery.isNotEmpty) {
-        _searchCtrl.clear();
-        _searchQuery = '';
+    if (resolved == _activeSection && _searchQuery.isEmpty) return;
+    _runGuardedNavigation(() {
+      if (!mounted) return;
+      widget.workspace.rememberSettingsSection(resolved);
+      setState(() {
+        _activeSection = resolved;
+        if (_searchQuery.isNotEmpty) {
+          _searchCtrl.clear();
+          _searchQuery = '';
+        }
+      });
+      if (_contentScrollCtrl.hasClients) {
+        _contentScrollCtrl.jumpTo(0);
       }
     });
-    if (_contentScrollCtrl.hasClients) {
-      _contentScrollCtrl.jumpTo(0);
+  }
+
+  void _handleSearchChanged(String value) {
+    final willSearch = value.trim().isNotEmpty;
+    if (willSearch &&
+        !_isSearching &&
+        _activeSection == .connections &&
+        _connectionsDraft.hasUnsavedChanges) {
+      _searchCtrl.clear();
+      _runGuardedNavigation(() {
+        if (!mounted) return;
+        _searchCtrl.text = value;
+        _searchCtrl.selection = TextSelection.collapsed(offset: value.length);
+        setState(() => _searchQuery = value);
+      });
+      return;
     }
+    setState(() => _searchQuery = value);
   }
 
   void _clearSearch() {
@@ -321,9 +426,9 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
             searchFocusNode: _searchFocusNode,
             searchQuery: _searchQuery,
             shortcutHint: platform == .macOS ? '⌘F' : 'Ctrl+F',
-            onSearchChanged: (value) => setState(() => _searchQuery = value),
+            onSearchChanged: _handleSearchChanged,
             onClearSearch: _clearSearch,
-            onClose: workspace.dismissOverlay,
+            onClose: () => _runGuardedNavigation(workspace.dismissOverlay),
           ),
           Divider(height: 1, thickness: 1, color: palette.border),
           Expanded(
@@ -351,6 +456,18 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
                   child: Column(
                     crossAxisAlignment: .stretch,
                     children: [
+                      if (_pendingUnsavedAction != null)
+                        _UnsavedConnectionsBanner(
+                          palette: palette,
+                          saving: _savingUnsavedDraft,
+                          onCancel: () {
+                            setState(() => _pendingUnsavedAction = null);
+                            _restoreOverlayFocus();
+                          },
+                          onDiscard: _discardUnsavedAndContinue,
+                          onSave: () =>
+                              unawaited(_confirmSaveUnsavedAndContinue()),
+                        ),
                       if (_confirmingReset)
                         _ResetConfirmBanner(
                           palette: palette,
@@ -369,6 +486,9 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
                                   palette: palette,
                                   onPickTlsCaFile: widget.onPickTlsCaFile,
                                   onSelectSection: _selectSection,
+                                  draftController: _connectionsDraft,
+                                  onGuardAction: _runGuardedNavigation,
+                                  platformOverride: platform,
                                   filter: SettingsPanelFilter(
                                     isPanelExpanded: _isPanelExpanded,
                                     onTogglePanel: _togglePanel,
@@ -424,6 +544,10 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
             workspace: workspace,
             palette: palette,
             statusFeedback: _statusFeedback,
+            hasUnsavedConnections: _connectionsDraft.hasUnsavedChanges,
+            onOpenAbout: () =>
+                _runGuardedNavigation(() => workspace.setOverlay(.about)),
+            onDone: () => _runGuardedNavigation(workspace.dismissOverlay),
           ),
         ],
       ),
@@ -824,15 +948,99 @@ final class _ResetConfirmBanner extends StatelessWidget {
   );
 }
 
+final class _UnsavedConnectionsBanner extends StatelessWidget {
+  final FtermOverlayPalette palette;
+  final bool saving;
+  final VoidCallback onCancel;
+  final VoidCallback onDiscard;
+  final VoidCallback onSave;
+
+  const _UnsavedConnectionsBanner({
+    required this.palette,
+    required this.saving,
+    required this.onCancel,
+    required this.onDiscard,
+    required this.onSave,
+  });
+
+  @override
+  Widget build(BuildContext context) => Container(
+    key: const ValueKey('connections-unsaved-dialog'),
+    padding: const .symmetric(horizontal: 14, vertical: 8),
+    decoration: BoxDecoration(
+      color: palette.warning.withValues(alpha: 0.14),
+      border: Border(
+        bottom: BorderSide(color: palette.warning.withValues(alpha: 0.55)),
+      ),
+    ),
+    child: Wrap(
+      alignment: .spaceBetween,
+      crossAxisAlignment: .center,
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        Row(
+          mainAxisSize: .min,
+          children: [
+            Icon(Icons.warning_amber_rounded, size: 16, color: palette.warning),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                'You have unsaved relay connection changes. '
+                'Would you like to save them before leaving?',
+                style: TextStyle(color: palette.foreground, fontSize: 11.5),
+              ),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: .center,
+          children: [
+            BlenderButton(
+              buttonKey: const ValueKey('connections-unsaved-cancel'),
+              label: 'Keep Editing',
+              variant: .ghost,
+              palette: palette,
+              onPressed: saving ? null : onCancel,
+            ),
+            BlenderButton(
+              buttonKey: const ValueKey('connections-unsaved-discard'),
+              label: 'Discard',
+              variant: .danger,
+              palette: palette,
+              onPressed: saving ? null : onDiscard,
+            ),
+            BlenderButton(
+              buttonKey: const ValueKey('connections-unsaved-save'),
+              label: saving ? 'Saving...' : 'Save & Continue',
+              variant: .primary,
+              palette: palette,
+              onPressed: saving ? null : onSave,
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+}
+
 final class _SettingsFooterBar extends StatelessWidget {
   final FtermWorkspaceController workspace;
   final FtermOverlayPalette palette;
   final String? statusFeedback;
+  final bool hasUnsavedConnections;
+  final VoidCallback onOpenAbout;
+  final VoidCallback onDone;
 
   const _SettingsFooterBar({
     required this.workspace,
     required this.palette,
     required this.statusFeedback,
+    required this.hasUnsavedConnections,
+    required this.onOpenAbout,
+    required this.onDone,
   });
 
   @override
@@ -846,9 +1054,16 @@ final class _SettingsFooterBar extends StatelessWidget {
         ? palette.danger
         : effectiveFeedback != null
         ? palette.accent
+        : hasUnsavedConnections
+        ? palette.warning
         : palette.muted;
+    final feedbackMessage =
+        effectiveFeedback ??
+        (hasUnsavedConnections
+            ? 'Unsaved connection changes'
+            : 'Changes save automatically');
     final feedbackText = Text(
-      effectiveFeedback ?? 'Changes save automatically',
+      feedbackMessage,
       key: const ValueKey('settings-status-feedback'),
       overflow: .ellipsis,
       maxLines: 1,
@@ -875,14 +1090,14 @@ final class _SettingsFooterBar extends StatelessWidget {
             children: [
               BlenderButton(
                 buttonKey: const ValueKey('settings-open-about'),
-                onPressed: () => workspace.setOverlay(.about),
+                onPressed: onOpenAbout,
                 icon: Icons.info_outline,
                 label: 'About',
                 palette: palette,
               ),
               BlenderButton(
                 buttonKey: const ValueKey('settings-done'),
-                onPressed: workspace.dismissOverlay,
+                onPressed: onDone,
                 label: 'Done',
                 variant: .primary,
                 palette: palette,

@@ -328,7 +328,7 @@ final class FtermShortcutDispatcher {
       return true;
     }
     if (event.logicalKey == LogicalKeyboardKey.escape) {
-      workspace.dismissOverlay();
+      workspace.requestDismissOverlay();
       return true;
     }
     if (workspace.activeOverlay == FtermOverlay.commandPalette &&

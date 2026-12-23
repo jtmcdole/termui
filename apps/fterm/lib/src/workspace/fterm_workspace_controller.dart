@@ -4816,6 +4816,23 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     );
   }
 
+  bool Function()? _overlayDismissInterceptor;
+
+  /// Registers an optional modal dismiss guard invoked by
+  /// [requestDismissOverlay] (e.g. `Escape` while `Settings -> Connections`
+  /// holds unsaved edits). Returning `true` intercepts the dismiss.
+  void setOverlayDismissInterceptor(bool Function()? interceptor) {
+    _overlayDismissInterceptor = interceptor;
+  }
+
+  /// Requests dismissal of the active overlay from a user gesture (`Escape`),
+  /// respecting any registered unsaved-changes interceptor.
+  void requestDismissOverlay() {
+    if (_disposed) return;
+    if (_overlayDismissInterceptor?.call() ?? false) return;
+    dismissOverlay();
+  }
+
   /// Dismisses the transient banner and active modal overlay.
   void dismissOverlay() {
     if (_disposed) return;
