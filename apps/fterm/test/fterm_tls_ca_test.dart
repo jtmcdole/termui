@@ -270,7 +270,10 @@ void main() {
           wssWs.repository.transport.tlsCaPath,
           equals('/certs/lan-ca.pem'),
         );
-        expect(wssWs.activeTlsCaPath, equals('/certs/lan-ca.pem'));
+        expect(
+          wssWs.relayManager.connections.single.profile.tlsCaPath,
+          equals('/certs/lan-ca.pem'),
+        );
 
         await tester.pumpWidget(const SizedBox.shrink());
         await settleCastApp(tester);
@@ -294,7 +297,10 @@ void main() {
         );
         await settleCastApp(tester);
         expect(wsWs.repository.transport.tlsCaPath, isNull);
-        expect(wsWs.activeTlsCaPath, equals('/certs/ambient-ca.pem'));
+        expect(
+          wsWs.relayManager.connections.single.profile.tlsCaPath,
+          equals('/certs/ambient-ca.pem'),
+        );
 
         await tester.pumpWidget(const SizedBox.shrink());
         await settleCastApp(tester);
@@ -339,8 +345,8 @@ void main() {
       );
       addTearDown(ws.dispose);
 
-      expect(ws.activeTlsCaPath, equals('/saved/ca.pem'));
-      expect(ws.relayCredentials.tlsCaPath, equals('/saved/ca.pem'));
+      final savedConn = ws.relayManager.connections.single;
+      expect(savedConn.profile.tlsCaPath, equals('/saved/ca.pem'));
 
       await ws.start();
       expect(ws.repository.transport.tlsCaPath, equals('/saved/ca.pem'));
@@ -384,49 +390,67 @@ void main() {
       await plainWs.start();
       expect(await plainWs.togglePaneShare(), isTrue);
 
-      // connectRelay rejects explicit non-empty tlsCaPath on ws:// without mutating state.
+      // saveConnectionProfile rejects explicit non-empty tlsCaPath on ws:// without mutating state.
       await expectLater(
-        () => ws.connectRelay(
-          serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
-          clientToken: 'plain-tok',
-          tlsCaPath: '/bad/ca.pem',
+        () => ws.saveConnectionProfile(
+          savedConn.profile.copyWith(
+            serverUrl: 'ws://127.0.0.1:8420/v1/client',
+            clientToken: 'plain-tok',
+            tlsCaPath: '/bad/ca.pem',
+          ),
         ),
         throwsFormatException,
       );
-      expect(ws.activeTlsCaPath, equals('/saved/ca.pem'));
+      expect(
+        ws.relayManager.connectionById(savedConn.id)!.profile.tlsCaPath,
+        equals('/saved/ca.pem'),
+      );
       expect(
         ws.activeRelayUri,
         equals(Uri.parse('wss://saved.lan:8443/v1/client')),
       );
 
-      // Switching wss:// -> ws:// with tlsCaPath omitted (null) succeeds without crashing,
+      // Switching wss:// -> ws:// with cleared tlsCaPath succeeds without crashing,
       // clears transport.tlsCaPath, and clears host CA before startShare.
-      await ws.connectRelay(
-        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
-        clientToken: 'plain-tok',
+      await ws.saveConnectionProfile(
+        savedConn.profile.copyWith(
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          clientToken: 'plain-tok',
+          tlsCaPath: '',
+        ),
       );
       expect(ws.repository.transport.tlsCaPath, isNull);
-      expect(ws.activeTlsCaPath, equals('/saved/ca.pem'));
       expect(await ws.togglePaneShare(), isTrue);
       expect(host.setCaCalls.last, isNull);
       expect(await ws.togglePaneShare(), isTrue);
 
-      // Switching ws:// -> wss:// with tlsCaPath omitted restores active CA on transport.
-      await ws.connectRelay(
-        serverUri: Uri.parse('wss://saved.lan:8443/v1/client'),
-        clientToken: 'saved-viewer',
+      // Switching ws:// -> wss:// with CA path restores active CA on transport.
+      await ws.saveConnectionProfile(
+        savedConn.profile.copyWith(
+          serverUrl: 'wss://saved.lan:8443/v1/client',
+          clientToken: 'saved-viewer',
+          tlsCaPath: '/saved/ca.pem',
+        ),
       );
       expect(ws.repository.transport.tlsCaPath, equals('/saved/ca.pem'));
 
-      // Explicit empty tlsCaPath clears activeTlsCaPath, transport, and storage.
-      await ws.connectRelay(
-        serverUri: Uri.parse('wss://saved.lan:8443/v1/client'),
-        clientToken: 'saved-viewer',
-        tlsCaPath: '   ',
+      // Explicit empty tlsCaPath clears profile, transport, and storage.
+      await ws.saveConnectionProfile(
+        savedConn.profile.copyWith(
+          serverUrl: 'wss://saved.lan:8443/v1/client',
+          clientToken: 'saved-viewer',
+          tlsCaPath: '',
+        ),
       );
-      expect(ws.activeTlsCaPath, isEmpty);
+      expect(
+        ws.relayManager.connectionById(savedConn.id)!.profile.tlsCaPath,
+        isEmpty,
+      );
       expect(ws.repository.transport.tlsCaPath, isNull);
-      expect(loadStoredRelayCredentials(storage).tlsCaPath, isEmpty);
+      expect(
+        loadStoredRelayConnections(storage).connections.single.tlsCaPath,
+        isEmpty,
+      );
     });
 
     test('IoLocalHostDriver pane host implements TlsShareConfigurablePaneHost and trusts private CA over wss://', () async {
@@ -513,11 +537,11 @@ void main() {
     });
   });
 
-  group('_ConnectOverlay TLS CA field', () {
+  group('Settings -> Connections TLS CA field', () {
     testWidgets(
       'shows pre-populated CA field on desktop, validates ws://, persists on wss://, and hides on Web',
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(760, 720));
+        await tester.binding.setSurfaceSize(const Size(960, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final storage = _InMemorySettingsStorage();
@@ -548,46 +572,57 @@ void main() {
         );
         await settleCastApp(tester);
 
-        desktopWs.setOverlay(FtermOverlay.connect);
+        desktopWs.openSettingsOverlay(initialSection: .connections);
         await tester.pump();
 
         final caFieldFinder = find.byKey(
-          const ValueKey('connect-tls-ca-field'),
+          const ValueKey('connections-tls-ca-field'),
         );
         expect(caFieldFinder, findsOneWidget);
         final caField = tester.widget<TextField>(caFieldFinder);
         expect(caField.controller?.text, equals('/saved/ca.pem'));
 
-        // Switching URL to ws:// while CA is non-empty shows validation error without dismissing overlay.
+        // Switching URL to ws:// while CA is non-empty shows validation error without mutating profile.
         await tester.enterText(
-          find.byKey(const ValueKey('connect-url-field')),
+          find.byKey(const ValueKey('connections-url-field')),
           'ws://127.0.0.1:8420/v1/client',
         );
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        final submitFinder = find.byKey(
+          const ValueKey('connections-save-connect-button'),
+        );
+        await tester.ensureVisible(submitFinder);
+        await tester.pump();
+        await tester.tap(submitFinder);
         await tester.pump();
         expect(
-          find.text('Custom TLS CA certificate requires a wss:// relay URL.'),
+          find.textContaining(
+            'Custom TLS CA certificate requires a wss:// relay URL.',
+          ),
           findsOneWidget,
         );
-        expect(desktopWs.activeOverlay, equals(FtermOverlay.connect));
+        expect(desktopWs.activeOverlay, equals(FtermOverlay.settings));
 
         // Switching back to wss:// with updated CA path connects, updates transport, and persists.
         await tester.enterText(
-          find.byKey(const ValueKey('connect-url-field')),
+          find.byKey(const ValueKey('connections-url-field')),
           'wss://relay2.lan:8443/v1/client',
         );
         await tester.enterText(caFieldFinder, '/updated/ca.pem');
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await tester.ensureVisible(submitFinder);
+        await tester.pump();
+        await tester.tap(submitFinder);
         await settleCastApp(tester);
 
-        expect(desktopWs.activeOverlay, equals(FtermOverlay.none));
-        expect(desktopWs.activeTlsCaPath, equals('/updated/ca.pem'));
+        expect(
+          desktopWs.relayManager.connections.single.profile.tlsCaPath,
+          equals('/updated/ca.pem'),
+        );
         expect(
           desktopWs.repository.transport.tlsCaPath,
           equals('/updated/ca.pem'),
         );
         expect(
-          loadStoredRelayCredentials(storage).tlsCaPath,
+          loadStoredRelayConnections(storage).connections.single.tlsCaPath,
           equals('/updated/ca.pem'),
         );
 
@@ -612,26 +647,28 @@ void main() {
         await settleCastApp(tester);
 
         expect(webWs.isDesktopHost, isFalse);
-        webWs.setOverlay(FtermOverlay.connect);
+        webWs.openSettingsOverlay(initialSection: .connections);
         await tester.pump();
         expect(
-          find.byKey(const ValueKey('connect-tls-ca-field')),
+          find.byKey(const ValueKey('connections-tls-ca-field')),
           findsNothing,
         );
         expect(
-          find.byKey(const ValueKey('connect-tls-ca-browse')),
+          find.byKey(const ValueKey('connections-tls-ca-browse')),
           findsNothing,
         );
 
         await tester.enterText(
-          find.byKey(const ValueKey('connect-url-field')),
+          find.byKey(const ValueKey('connections-url-field')),
           'wss://web-relay.lan/v1/client',
         );
         await tester.enterText(
-          find.byKey(const ValueKey('connect-token-field')),
+          find.byKey(const ValueKey('connections-client-token-field')),
           'web-tok',
         );
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await tester.tap(
+          find.byKey(const ValueKey('connections-save-connect-button')),
+        );
         await settleCastApp(tester);
         expect(webWs.repository.transport.tlsCaPath, isNull);
 
@@ -643,7 +680,7 @@ void main() {
     testWidgets(
       'Browse file picker populates, cancels cleanly, clears, guards re-entry, and surfaces errors',
       (tester) async {
-        await tester.binding.setSurfaceSize(const Size(760, 720));
+        await tester.binding.setSurfaceSize(const Size(960, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final storage = _InMemorySettingsStorage();
@@ -679,17 +716,31 @@ void main() {
         );
         await settleCastApp(tester);
 
-        ws.setOverlay(FtermOverlay.connect);
+        ws.openSettingsOverlay(initialSection: .connections);
         await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('connections-add-button')));
+        await tester.pump();
+        await tester.enterText(
+          find.byKey(const ValueKey('connections-url-field')),
+          'wss://relay.lan:8420/v1/client',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('connections-client-token-field')),
+          'viewer-tok',
+        );
 
         final caFieldFinder = find.byKey(
-          const ValueKey('connect-tls-ca-field'),
+          const ValueKey('connections-tls-ca-field'),
         );
         final browseFinder = find.byKey(
-          const ValueKey('connect-tls-ca-browse'),
+          const ValueKey('connections-tls-ca-browse'),
         );
-        final clearFinder = find.byKey(const ValueKey('connect-tls-ca-clear'));
+        final clearFinder = find.byKey(
+          const ValueKey('connections-tls-ca-clear'),
+        );
 
+        await tester.ensureVisible(browseFinder);
+        await tester.pump();
         expect(browseFinder, findsOneWidget);
         expect(clearFinder, findsNothing);
 
@@ -762,30 +813,37 @@ void main() {
         );
         expect(clearFinder, findsNothing);
 
-        // 7. Pick again and Connect persists the selected CA path.
+        // 7. Pick again and Save & Connect persists the selected CA path.
         nextPickHandler = ({String? initialDirectory}) async =>
             '/picked/persisted-ca.pem';
         await tester.tap(browseFinder);
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        final submitFinder = find.byKey(
+          const ValueKey('connections-save-connect-button'),
+        );
+        await tester.ensureVisible(submitFinder);
+        await tester.pump();
+        await tester.tap(submitFinder);
         await settleCastApp(tester);
 
-        expect(ws.activeOverlay, equals(FtermOverlay.none));
-        expect(ws.activeTlsCaPath, equals('/picked/persisted-ca.pem'));
+        expect(
+          ws.relayManager.connections.single.profile.tlsCaPath,
+          equals('/picked/persisted-ca.pem'),
+        );
         expect(
           ws.repository.transport.tlsCaPath,
           equals('/picked/persisted-ca.pem'),
         );
         expect(
-          loadStoredRelayCredentials(storage).tlsCaPath,
+          loadStoredRelayConnections(storage).connections.single.tlsCaPath,
           equals('/picked/persisted-ca.pem'),
         );
 
         // 8. Unmounting while a picker future is in flight does not throw on late completion.
-        ws.setOverlay(FtermOverlay.connect);
-        await tester.pump();
         final latePick = Completer<String?>();
         nextPickHandler = ({String? initialDirectory}) => latePick.future;
+        await tester.ensureVisible(browseFinder);
+        await tester.pump();
         await tester.tap(browseFinder);
         await tester.pump();
         await tester.pumpWidget(const SizedBox.shrink());

@@ -272,21 +272,6 @@ final class FtermTabState {
   }
 }
 
-/// Lifecycle state of the legacy single-relay compatibility bridge.
-///
-/// Temporary bridge kept for PR 4A while `FtermOverlay.connect` still exists;
-/// removed in PR 4C once `Settings > Connections` replaces the Connect modal.
-enum FtermRelayState {
-  /// No relay profile or launch target is configured.
-  unconfigured,
-
-  /// A relay connection is active or configured to connect.
-  active,
-
-  /// A configured relay was explicitly disabled by the user.
-  disabled,
-}
-
 /// Top-level workspace coordinator unifying local desktop shells, remote relay
 /// sessions, binary split trees, audio chimes, settings, and modal overlays.
 final class FtermWorkspaceController extends ChangeNotifier {
@@ -1363,72 +1348,10 @@ final class FtermWorkspaceController extends ChangeNotifier {
   ResolvedTerminalFont get resolvedTerminalFont =>
       fontCatalog.resolvedTerminalFont;
 
-  bool _legacyRelayDisabled = false;
-  String? _legacyAmbientTlsCaPath;
-
-  RelayConnectionProfile? get _primaryLegacyProfile =>
-      _primaryConnectionSnapshot?.profile;
-
-  /// Persisted or active relay credentials projected from the primary profile.
-  RelayCredentials get relayCredentials {
-    final profile = _primaryLegacyProfile;
-    if (profile == null) return RelayCredentials.empty;
-    return RelayCredentials(
-      serverUrl: profile.serverUrl,
-      clientToken: profile.clientToken,
-      casterToken: profile.casterToken,
-      iapServiceAccount: profile.iap.serviceAccount,
-      iapKeyFilePath: profile.iap.keyFilePath,
-      gcloudPath: profile.iap.gcloudPath,
-      gcloudEnvironment: profile.iap.gcloudEnvironment,
-      tlsCaPath: profile.tlsCaPath,
-      disabled: isRelayDisabled,
-    );
-  }
-
-  /// Active relay `/v1/client` URI.
+  /// Active relay `/v1/client` URI (temporary Wave 4B forwarding getter).
   Uri get activeRelayUri =>
       _primaryConnectionSnapshot?.profile.parsedServerUri ??
       launchConfig.serverUri;
-
-  /// Active viewer token for the legacy Connect modal.
-  String get activeClientToken =>
-      _primaryLegacyProfile?.clientToken ?? launchConfig.token;
-
-  /// Active caster token for the legacy Connect modal.
-  String get activeCasterToken =>
-      _primaryLegacyProfile?.casterToken ?? launchConfig.casterToken;
-
-  /// Active custom TLS CA path for the legacy Connect modal.
-  String get activeTlsCaPath =>
-      _legacyAmbientTlsCaPath ??
-      _primaryLegacyProfile?.tlsCaPath ??
-      launchConfig.tlsCaPath.trim();
-
-  /// Active Cloud Run IAP service account for the legacy Connect modal.
-  String get activeIapServiceAccount =>
-      _primaryLegacyProfile?.iap.serviceAccount ??
-      launchConfig.iapServiceAccount.trim();
-
-  /// Active Cloud Run IAP key file path for the legacy Connect modal.
-  String get activeIapKeyFilePath =>
-      _primaryLegacyProfile?.iap.keyFilePath ??
-      launchConfig.iapKeyFilePath.trim();
-
-  /// Active custom `gcloud` path override for the legacy Connect modal.
-  String get activeGcloudPath =>
-      _primaryLegacyProfile?.iap.gcloudPath ?? launchConfig.gcloudPath.trim();
-
-  /// Active extra `gcloud` environment map for the legacy Connect modal.
-  Map<String, String> get activeGcloudEnvironment =>
-      _primaryLegacyProfile?.iap.gcloudEnvironment ?? const <String, String>{};
-
-  /// Whether any relay configuration is currently present.
-  bool get hasSavedRelayConfiguration =>
-      relayManager.hasSavedProfiles || relayManager.connections.isNotEmpty;
-
-  /// Saved server URL for the legacy Connect modal.
-  String get savedRelayServerUrl => _primaryLegacyProfile?.serverUrl ?? '';
 
   /// Whether any local desktop shell pane currently has a live, connecting, or
   /// errored outbound relay share.
@@ -1441,42 +1364,6 @@ final class FtermWorkspaceController extends ChangeNotifier {
     }
     return false;
   }
-
-  /// Legacy single-relay enabled/disabled/unconfigured state.
-  FtermRelayState get relayState {
-    if (relayManager.hasActiveConnections || hasActiveLocalShares) {
-      return .active;
-    }
-    final profile = _primaryLegacyProfile;
-    if (_legacyRelayDisabled ||
-        (profile != null &&
-            !profile.autoConnect &&
-            (relayManager.hasSavedProfiles || !localHostDriver.isSupported))) {
-      return .disabled;
-    }
-    return relayManager.hasSavedProfiles ? .active : .unconfigured;
-  }
-
-  /// Whether the primary relay is currently disabled.
-  bool get isRelayDisabled => relayState == .disabled;
-
-  /// Whether [disableRelay] is currently stopping relays or shares.
-  bool get isDisablingRelay => _activeDisconnectAllCalls > 0;
-
-  /// Whether the legacy Disable Relay button is actionable.
-  bool get canDisableRelay =>
-      !isDisablingRelay &&
-      (relayManager.hasActiveConnections || hasActiveLocalShares);
-
-  /// Whether the legacy Enable Relay button is actionable.
-  bool get canEnableRelay =>
-      !isDisablingRelay &&
-      isRelayDisabled &&
-      relayManager.primaryConnectionId != null;
-
-  /// Primary spawnable remote session ID for legacy callers.
-  SessionId? get primarySpawnableRemoteSessionId =>
-      primarySpawnableRemoteSessionRef?.sessionId;
 
   /// Probes `PATH` and standard SDK locations for an installed `gcloud`
   /// executable on desktop, returning `null` when unavailable or on Web.
@@ -2183,7 +2070,7 @@ final class FtermWorkspaceController extends ChangeNotifier {
                 '${launchConfig.serverUri}' &&
             webStored.connections.first.clientToken.isNotEmpty);
     if (launchConfig.promptForConnection && !webHasToken) {
-      setOverlay(.connect);
+      openSettingsOverlay(initialSection: .connections);
     } else {
       unawaited(relayManager.startAutoConnections(launchConfig));
     }
@@ -2252,189 +2139,6 @@ final class FtermWorkspaceController extends ChangeNotifier {
     final id = connectionId ?? relayManager.primaryConnectionId;
     if (id == null) return null;
     return relayManager.resolveIapProviderFor(id, targetUri);
-  }
-
-  /// Legacy single-relay connect helper bridging `FtermOverlay.connect` to
-  /// [relayManager] (removed in PR 4C).
-  Future<void> connectRelay({
-    required Uri serverUri,
-    required String clientToken,
-    String? casterToken,
-    String? iapServiceAccount,
-    String? iapKeyFilePath,
-    String? gcloudPath,
-    Map<String, String>? gcloudEnvironment,
-    String? tlsCaPath,
-    bool persistCredentials = true,
-  }) async {
-    if (_disposed) return;
-    final current = _primaryLegacyProfile;
-    final isWss = serverUri.scheme == 'wss';
-    final nextIap = RelayIapConfig(
-      serviceAccount:
-          iapServiceAccount?.trim() ?? (isWss ? activeIapServiceAccount : ''),
-      keyFilePath:
-          iapKeyFilePath?.trim() ?? (isWss ? activeIapKeyFilePath : ''),
-      gcloudPath: gcloudPath?.trim() ?? activeGcloudPath,
-      gcloudEnvironment: gcloudEnvironment ?? activeGcloudEnvironment,
-    );
-    final previousTlsCa = activeTlsCaPath;
-    final nextTlsCa = tlsCaPath?.trim() ?? (isWss ? previousTlsCa : '');
-    if (tlsCaPath != null) {
-      _legacyAmbientTlsCaPath = null;
-    } else if (!isWss && previousTlsCa.isNotEmpty) {
-      _legacyAmbientTlsCaPath = previousTlsCa;
-    } else if (isWss) {
-      _legacyAmbientTlsCaPath = null;
-    }
-    final primaryId = relayManager.primaryConnectionId;
-    final draft = RelayConnectionProfile(
-      id: primaryId ?? const RelayConnectionId(''),
-      name: current?.name ?? '',
-      emoji: current?.emoji,
-      serverUrl: '$serverUri',
-      clientToken: clientToken,
-      casterToken: casterToken ?? activeCasterToken,
-      iap: nextIap,
-      tlsCaPath: nextTlsCa,
-      autoConnect: true,
-    );
-    _legacyRelayDisabled = false;
-    _statusBanner = null;
-    _lastConnectError = null;
-    if (primaryId != null) {
-      final effect = await relayManager.saveProfile(draft);
-      if (!localHostDriver.isSupported) {
-        relayManager.setWebPersistOnAuth(
-          primaryId,
-          persist: persistCredentials,
-        );
-      }
-      if (_disposed) return;
-      if (effect == .serverUrlChanged) {
-        if (!localHostDriver.isSupported) {
-          _pendingWebResumeSnapshot = WebWorkspaceResumeSnapshot.empty;
-          _webResumeReconciled = true;
-        }
-        _cancelPendingSpawnsForConnection(primaryId);
-        await _closeOpenRemotePanes(connectionId: primaryId);
-        await _stopLocalPaneSharesForConnection(primaryId, <Object>[]);
-      }
-      if (!_disposed) await relayManager.connect(primaryId);
-    } else if (persistCredentials) {
-      await relayManager.addProfile(draft, connectNow: true);
-    } else {
-      final runtimeId = relayManager.registerRuntimeConnection(
-        draft,
-        source: .cliEphemeral,
-      );
-      await relayManager.connect(runtimeId);
-    }
-    if (persistCredentials && localHostDriver.isSupported && !_disposed) {
-      saveStoredRelayCredentials(_storage, relayCredentials);
-    }
-    if (!_disposed && activeOverlay == .connect) {
-      dismissOverlay();
-    }
-  }
-
-  /// Legacy single-relay disable helper bridging `FtermOverlay.connect` to
-  /// [relayManager] (removed in PR 4C).
-  Future<void> disableRelay() async {
-    if (_disposed) return;
-    _legacyRelayDisabled = true;
-    final primaryId = relayManager.primaryConnectionId;
-    if (primaryId != null) {
-      final snap = relayManager.connectionById(primaryId);
-      if (snap != null && snap.profile.autoConnect) {
-        await relayManager.saveProfile(
-          snap.profile.copyWith(autoConnect: false),
-        );
-      }
-    }
-    if (localHostDriver.isSupported) {
-      final creds = relayCredentials;
-      saveStoredRelayCredentials(
-        _storage,
-        creds.isEmpty
-            ? RelayCredentials(
-                serverUrl: '$activeRelayUri',
-                clientToken: activeClientToken,
-                casterToken: activeCasterToken,
-                disabled: true,
-              )
-            : RelayCredentials(
-                serverUrl: creds.serverUrl,
-                clientToken: creds.clientToken,
-                casterToken: creds.casterToken,
-                iapServiceAccount: creds.iapServiceAccount,
-                iapKeyFilePath: creds.iapKeyFilePath,
-                gcloudPath: creds.gcloudPath,
-                gcloudEnvironment: creds.gcloudEnvironment,
-                tlsCaPath: creds.tlsCaPath,
-                disabled: true,
-              ),
-      );
-    }
-    _activeDisconnectAllCalls += 1;
-    _notifyChromeChanged();
-    try {
-      _globalDisconnectEpoch += 1;
-      _overlayMachine.cancelFileUpload();
-      _cancelAllPendingRemoteSpawns();
-      final errors = <Object>[];
-      final [disconnectErrors, _] = await [
-        relayManager.disconnectAll(),
-        _stopAllLocalPaneShares(errors),
-      ].wait;
-      errors.addAll(disconnectErrors as List<Object>);
-      if (_storage is BatchSettingsStorage) {
-        await _runTeardownStep(() async {
-          await _storage.flush();
-          if (_storage.lastError case final writeErr?) {
-            errors.add(writeErr);
-          }
-        }, errors);
-      }
-      if (!_disposed) {
-        if (errors.isNotEmpty) {
-          _setStatusBanner('Failed to fully disable relay: ${errors.first}');
-        } else {
-          _lastConnectError = null;
-          _statusBanner = null;
-          if (activeOverlay == .connect) dismissOverlay();
-        }
-      }
-    } finally {
-      _activeDisconnectAllCalls -= 1;
-      if (!_disposed) _notifyChromeChanged();
-    }
-  }
-
-  /// Legacy single-relay re-enable helper (removed in PR 4C).
-  Future<void> enableRelay() async {
-    if (_disposed || !canEnableRelay) return;
-    final primaryId = relayManager.primaryConnectionId;
-    if (primaryId == null) return;
-    _legacyRelayDisabled = false;
-    final snap = relayManager.connectionById(primaryId);
-    if (snap != null && !snap.profile.autoConnect) {
-      await relayManager.saveProfile(snap.profile.copyWith(autoConnect: true));
-    }
-    if (localHostDriver.isSupported) {
-      saveStoredRelayCredentials(_storage, relayCredentials);
-    }
-    await relayManager.connect(primaryId);
-  }
-
-  /// Legacy single-relay enable/disable toggle (removed in PR 4C).
-  Future<void> toggleRelayEnabled() async {
-    if (_disposed) return;
-    if (canDisableRelay) {
-      await disableRelay();
-    } else if (canEnableRelay) {
-      await enableRelay();
-    }
   }
 
   Future<void> _runTeardownStep(
@@ -4645,7 +4349,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       serverUri: serverUri,
     )) {
       _setStatusBanner('Configure relay caster token before sharing.');
-      setOverlay(.connect);
+      openSettingsOverlay(initialSection: .connections);
       return null;
     }
     return (
@@ -7504,7 +7208,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (becameAuthenticated) {
       _lastConnectError = null;
       _statusBanner = null;
-      if (!localHostDriver.isSupported && activeOverlay == .connect) {
+      if (!localHostDriver.isSupported &&
+          activeOverlay == .settings &&
+          activeSettingsSection == .connections) {
         dismissOverlay();
       }
     }
@@ -7524,7 +7230,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     _lastConnectError = null;
     _statusBanner = message;
     if (!localHostDriver.isSupported) {
-      setOverlay(.connect);
+      openSettingsOverlay(initialSection: .connections);
     }
     _notifyChromeChanged();
   }

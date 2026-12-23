@@ -1426,8 +1426,9 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
                   label: 'Connect Relay',
                   icon: Icons.link,
                   palette: palette,
-                  onPressed: () =>
-                      widget.workspace.setOverlay(FtermOverlay.connect),
+                  onPressed: () => widget.workspace.openSettingsOverlay(
+                    initialSection: .connections,
+                  ),
                 ),
               ],
             ),
@@ -3123,56 +3124,46 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     final fg = Color(theme.foreground.argb);
     final chromeBg = _chromeBackground(theme);
     final (icon, color, tooltip) = switch (widget.workspace.connectionState) {
-      ClientConnectionState.authenticated => (
+      .authenticated => (
         Icons.cloud_done_outlined,
         clampShellColorContrast(
           Color(theme.resolveAnsi256(2).argb),
           chromeBg,
           minRatio: 3.0,
         ),
-        'Relay connected — configure (Ctrl+\\ c)',
+        'Relay connected — manage connections (Ctrl+\\ c)',
       ),
-      ClientConnectionState.connecting ||
-      ClientConnectionState.reconnecting => (
+      .connecting || .reconnecting => (
         Icons.cloud_sync_outlined,
         clampShellColorContrast(
           Color(theme.resolveAnsi256(3).argb),
           chromeBg,
           minRatio: 3.0,
         ),
-        switch (widget.workspace.lastConnectErrorSummary) {
-          final summary? => 'Relay connecting — $summary (Ctrl+\\ c)',
-          null => 'Relay connecting — configure (Ctrl+\\ c)',
-        },
+        'Relay connecting — manage connections (Ctrl+\\ c)',
       ),
-      ClientConnectionState.authFailed => (
+      .authFailed => (
         Icons.cloud_off_outlined,
         clampShellColorContrast(
           Color(theme.resolveAnsi256(1).argb),
           chromeBg,
           minRatio: 3.0,
         ),
-        'Relay authentication failed — configure (Ctrl+\\ c)',
+        'Relay authentication failed — manage connections (Ctrl+\\ c)',
       ),
-      ClientConnectionState.unconnected =>
-        widget.workspace.isRelayDisabled
-            ? (
-                Icons.cloud_off_outlined,
-                fg.withValues(alpha: 0.45),
-                'Relay disabled — configure (Ctrl+\\ c)',
-              )
-            : (
-                Icons.cloud_outlined,
-                fg.withValues(alpha: 0.72),
-                'Relay connection settings (Ctrl+\\ c)',
-              ),
+      .unconnected => (
+        Icons.cloud_outlined,
+        fg.withValues(alpha: 0.72),
+        'Manage relay connections (Ctrl+\\ c)',
+      ),
     };
     return _chromeIconButton(
       key: const ValueKey('fterm-connect-button'),
       tooltip: tooltip,
       icon: icon,
       color: color,
-      onTap: () => widget.workspace.setOverlay(FtermOverlay.connect),
+      onTap: () =>
+          widget.workspace.openSettingsOverlay(initialSection: .connections),
     );
   }
 

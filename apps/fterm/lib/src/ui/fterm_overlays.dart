@@ -5,14 +5,11 @@ import 'dart:ui' as ui;
 import 'package:file_selector/file_selector.dart' show XTypeGroup, openFile;
 import 'package:flutter/foundation.dart' show TargetPlatform, listEquals;
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as path;
 import 'package:termui/termui.dart' as tui;
-import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 
 import '../commands/shortcut_catalog.dart';
 import '../file_drop_bridge.dart';
 import '../font_loader.dart';
-import '../launch_config.dart';
 import '../workspace/fterm_workspace_controller.dart';
 import '../workspace/split_tree_model.dart';
 import 'fterm_about_overlay.dart';
@@ -91,7 +88,6 @@ final class FtermOverlayHost extends StatelessWidget {
       FtermOverlay.feedback => (560.0, 620.0),
       FtermOverlay.whatsNew => (580.0, 580.0),
       FtermOverlay.help => (560.0, 620.0),
-      FtermOverlay.connect => (540.0, 620.0),
       FtermOverlay.commandPalette => (620.0, 420.0),
       _ => (520.0, 540.0),
     };
@@ -150,11 +146,6 @@ final class FtermOverlayHost extends StatelessWidget {
                     ),
                     child: switch (overlay) {
                       FtermOverlay.none => const SizedBox.shrink(),
-                      FtermOverlay.connect => _ConnectOverlay(
-                        workspace: workspace,
-                        palette: palette,
-                        onPickTlsCaFile: onPickTlsCaFile,
-                      ),
                       FtermOverlay.sessionPicker => _SessionPickerOverlay(
                         workspace: workspace,
                         palette: palette,
@@ -163,6 +154,7 @@ final class FtermOverlayHost extends StatelessWidget {
                         workspace: workspace,
                         palette: palette,
                         onOpenUrl: onOpenUrl,
+                        onPickTlsCaFile: onPickTlsCaFile,
                         isWeb: isWeb,
                         platformOverride: platformOverride,
                       ),
@@ -437,640 +429,6 @@ Widget buildFtermOverlayHeader({
   );
 }
 
-enum _ConnectIapMode { none, serviceAccount, keyFile }
-
-final class _ConnectTlsCaRow extends StatelessWidget {
-  final FtermOverlayPalette palette;
-  final TextEditingController controller;
-  final bool enabled;
-  final VoidCallback onBrowse;
-  final VoidCallback onSubmit;
-
-  const _ConnectTlsCaRow({
-    required this.palette,
-    required this.controller,
-    required this.enabled,
-    required this.onBrowse,
-    required this.onSubmit,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final p = palette;
-    return Row(
-      children: [
-        Expanded(
-          child: ValueListenableBuilder<TextEditingValue>(
-            valueListenable: controller,
-            builder: (_, value, _) => TextField(
-              key: const ValueKey('connect-tls-ca-field'),
-              controller: controller,
-              decoration: _ConnectOverlayState._inputDeco(
-                'Custom TLS CA Certificate (optional, wss://)',
-                p,
-                hint: 'Select ca.pem...',
-                suffixIcon: value.text.isEmpty
-                    ? null
-                    : Center(
-                        widthFactor: 1,
-                        heightFactor: 1,
-                        child: BlenderIconButton(
-                          buttonKey: const ValueKey('connect-tls-ca-clear'),
-                          tooltip: 'Clear CA certificate path',
-                          size: 24,
-                          iconSize: 14,
-                          icon: Icons.close,
-                          iconColor: p.muted,
-                          variant: .ghost,
-                          palette: p,
-                          onPressed: enabled ? controller.clear : null,
-                        ),
-                      ),
-              ),
-              onSubmitted: (_) => onSubmit(),
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        BlenderButton(
-          buttonKey: const ValueKey('connect-tls-ca-browse'),
-          label: 'Browse',
-          icon: Icons.folder_open,
-          palette: p,
-          onPressed: enabled ? onBrowse : null,
-        ),
-      ],
-    );
-  }
-}
-
-final class _ConnectOverlay extends StatefulWidget {
-  final FtermWorkspaceController workspace;
-  final FtermOverlayPalette palette;
-  final TlsCaFilePicker onPickTlsCaFile;
-
-  const _ConnectOverlay({
-    required this.workspace,
-    required this.palette,
-    required this.onPickTlsCaFile,
-  });
-
-  @override
-  State<_ConnectOverlay> createState() => _ConnectOverlayState();
-}
-
-final class _ConnectOverlayState extends State<_ConnectOverlay> {
-  late final TextEditingController _urlCtrl;
-  late final TextEditingController _clientTokenCtrl;
-  late final TextEditingController _casterTokenCtrl;
-  late final TextEditingController _tlsCaCtrl;
-  late final TextEditingController _iapSaCtrl;
-  late final TextEditingController _iapKeyCtrl;
-  late final TextEditingController _gcloudPathCtrl;
-  late final TextEditingController _gcloudEnvCtrl;
-  late _ConnectIapMode _iapMode;
-  String? _probedGcloudPath;
-  String? _validationError;
-  bool _submitting = false;
-  bool _disabling = false;
-  bool _pickingCaFile = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final ws = widget.workspace;
-    _urlCtrl = TextEditingController(text: ws.activeRelayUri.toString());
-    _clientTokenCtrl = TextEditingController(text: ws.activeClientToken);
-    _casterTokenCtrl = TextEditingController(text: ws.activeCasterToken);
-    _tlsCaCtrl = TextEditingController(text: ws.activeTlsCaPath);
-    _iapSaCtrl = TextEditingController(text: ws.activeIapServiceAccount);
-    _iapKeyCtrl = TextEditingController(text: ws.activeIapKeyFilePath);
-    _gcloudPathCtrl = TextEditingController(text: ws.activeGcloudPath);
-    _gcloudEnvCtrl = TextEditingController(
-      text: EnvironmentOverrides.formatText(ws.activeGcloudEnvironment),
-    );
-    if (ws.activeIapKeyFilePath.isNotEmpty) {
-      _iapMode = _ConnectIapMode.keyFile;
-    } else if (ws.activeIapServiceAccount.isNotEmpty) {
-      _iapMode = _ConnectIapMode.serviceAccount;
-    } else {
-      _iapMode = _ConnectIapMode.none;
-    }
-    if (ws.isDesktopHost) {
-      _probedGcloudPath = ws.probeGcloudExecutable();
-    }
-  }
-
-  @override
-  void dispose() {
-    _urlCtrl.dispose();
-    _clientTokenCtrl.dispose();
-    _casterTokenCtrl.dispose();
-    _tlsCaCtrl.dispose();
-    _iapSaCtrl.dispose();
-    _iapKeyCtrl.dispose();
-    _gcloudPathCtrl.dispose();
-    _gcloudEnvCtrl.dispose();
-    super.dispose();
-  }
-
-  ({
-    String? serviceAccount,
-    String? keyFilePath,
-    String? gcloudPath,
-    Map<String, String>? gcloudEnvironment,
-  })
-  _resolveSubmitIapFields() {
-    if (!widget.workspace.isDesktopHost) {
-      return (
-        serviceAccount: null,
-        keyFilePath: null,
-        gcloudPath: null,
-        gcloudEnvironment: null,
-      );
-    }
-    final gcloudOverride = _gcloudPathCtrl.text.trim();
-    switch (_iapMode) {
-      case _ConnectIapMode.none:
-        return (
-          serviceAccount: '',
-          keyFilePath: '',
-          gcloudPath: gcloudOverride,
-          gcloudEnvironment: null,
-        );
-      case _ConnectIapMode.serviceAccount:
-        final sa = _iapSaCtrl.text.trim();
-        if (sa.isEmpty) {
-          throw const FormatException(
-            'Enter a GCP service account email or select None.',
-          );
-        }
-        final gcloudEnvironment = EnvironmentOverrides.parseText(
-          _gcloudEnvCtrl.text,
-        );
-        return (
-          serviceAccount: sa,
-          keyFilePath: '',
-          gcloudPath: gcloudOverride,
-          gcloudEnvironment: gcloudEnvironment,
-        );
-      case _ConnectIapMode.keyFile:
-        final keyPath = _iapKeyCtrl.text.trim();
-        if (keyPath.isEmpty) {
-          throw const FormatException(
-            'Enter a service account JSON key file path or select None.',
-          );
-        }
-        return (
-          serviceAccount: '',
-          keyFilePath: keyPath,
-          gcloudPath: gcloudOverride,
-          gcloudEnvironment: null,
-        );
-    }
-  }
-
-  static String? _initialTlsCaPickerDirectory(String rawPath) {
-    final trimmed = rawPath.trim();
-    if (trimmed.isEmpty ||
-        trimmed == '~' ||
-        trimmed.startsWith('~/') ||
-        trimmed.startsWith(r'~\')) {
-      return null;
-    }
-    final isWindowsPath =
-        trimmed.contains(r'\') || (trimmed.length >= 2 && trimmed[1] == ':');
-    final ctx = isWindowsPath ? path.windows : path.posix;
-    final dir = ctx.dirname(trimmed);
-    if (dir.isEmpty || dir == '.' || dir == trimmed) return null;
-    return dir;
-  }
-
-  Future<void> _browseTlsCaFile() async {
-    if (_pickingCaFile || _submitting || _disabling) return;
-    setState(() {
-      _pickingCaFile = true;
-      _validationError = null;
-    });
-    try {
-      final picked = await widget.onPickTlsCaFile(
-        initialDirectory: _initialTlsCaPickerDirectory(_tlsCaCtrl.text),
-      );
-      if (!mounted) return;
-      final trimmed = picked?.trim();
-      if (trimmed != null && trimmed.isNotEmpty) {
-        _tlsCaCtrl.value = TextEditingValue(
-          text: trimmed,
-          selection: TextSelection.collapsed(offset: trimmed.length),
-        );
-      }
-    } on Object catch (e) {
-      if (mounted) {
-        setState(() => _validationError = 'Failed to select CA file: $e');
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _pickingCaFile = false);
-      }
-    }
-  }
-
-  Future<void> _submit() async {
-    if (_submitting || _disabling || _pickingCaFile) return;
-    final Uri parsed;
-    final ({
-      String? serviceAccount,
-      String? keyFilePath,
-      String? gcloudPath,
-      Map<String, String>? gcloudEnvironment,
-    })
-    iapFields;
-    try {
-      parsed = CastLaunchConfig.parseRelayUri(_urlCtrl.text);
-      iapFields = _resolveSubmitIapFields();
-    } on FormatException catch (e) {
-      setState(() => _validationError = e.message);
-      return;
-    }
-    setState(() {
-      _validationError = null;
-      _submitting = true;
-    });
-    try {
-      await widget.workspace.connectRelay(
-        serverUri: parsed,
-        clientToken: _clientTokenCtrl.text,
-        casterToken: _casterTokenCtrl.text,
-        iapServiceAccount: iapFields.serviceAccount,
-        iapKeyFilePath: iapFields.keyFilePath,
-        gcloudPath: iapFields.gcloudPath,
-        gcloudEnvironment: iapFields.gcloudEnvironment,
-        tlsCaPath: widget.workspace.isDesktopHost ? _tlsCaCtrl.text : null,
-      );
-    } on FormatException catch (e) {
-      if (mounted) {
-        setState(() => _validationError = e.message);
-      }
-    } on Object catch (e) {
-      if (mounted) {
-        setState(() => _validationError = '$e');
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _submitting = false);
-      }
-    }
-  }
-
-  Future<void> _disableRelay() async {
-    if (_disabling || _pickingCaFile) return;
-    _disabling = true;
-    setState(() => _validationError = null);
-    try {
-      await widget.workspace.disableRelay();
-    } on Object catch (e) {
-      if (mounted) {
-        setState(() => _validationError = '$e');
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _disabling = false);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = widget.palette;
-    final ws = widget.workspace;
-    final statusMsg =
-        _validationError ?? ws.statusBanner ?? ws.lastConnectError;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(14),
-      child: FocusTraversalGroup(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            buildFtermOverlayHeader(
-              title: 'Connect to Relay',
-              palette: p,
-              onClose: _disabling ? null : ws.dismissOverlay,
-            ),
-            if (statusMsg != null) ...[
-              const SizedBox(height: 6),
-              Text(statusMsg, style: TextStyle(color: p.danger, fontSize: 11)),
-            ] else if (ws.isRelayDisabled) ...[
-              const SizedBox(height: 6),
-              Text(
-                'Relay is disabled — connect to re-enable.',
-                key: const ValueKey('connect-relay-disabled-note'),
-                style: TextStyle(color: p.muted, fontSize: 11),
-              ),
-            ],
-            const SizedBox(height: 10),
-            TextField(
-              key: const ValueKey('connect-url-field'),
-              controller: _urlCtrl,
-              autofocus: true,
-              decoration: _inputDeco(
-                'Relay Host or URL (host, https://, ws://, wss://)',
-                p,
-              ),
-              onSubmitted: (_) => unawaited(_submit()),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              key: const ValueKey('connect-token-field'),
-              controller: _clientTokenCtrl,
-              obscureText: true,
-              decoration: _inputDeco('Viewer Bearer Token', p),
-              onSubmitted: (_) => unawaited(_submit()),
-            ),
-            if (ws.isDesktopHost) ...[
-              const SizedBox(height: 8),
-              TextField(
-                key: const ValueKey('connect-caster-token-field'),
-                controller: _casterTokenCtrl,
-                obscureText: true,
-                decoration: _inputDeco(
-                  'Caster Token (optional, for local pane sharing)',
-                  p,
-                ),
-                onSubmitted: (_) => unawaited(_submit()),
-              ),
-              const SizedBox(height: 8),
-              _ConnectTlsCaRow(
-                palette: p,
-                controller: _tlsCaCtrl,
-                enabled: !_submitting && !_disabling && !_pickingCaFile,
-                onBrowse: () => unawaited(_browseTlsCaFile()),
-                onSubmit: () => unawaited(_submit()),
-              ),
-              const SizedBox(height: 10),
-              _ConnectIapSection(
-                palette: p,
-                mode: _iapMode,
-                saController: _iapSaCtrl,
-                keyController: _iapKeyCtrl,
-                gcloudPathController: _gcloudPathCtrl,
-                gcloudEnvController: _gcloudEnvCtrl,
-                probedGcloudPath: _probedGcloudPath,
-                onModeChanged: (next) => setState(() {
-                  _iapMode = next;
-                  _validationError = null;
-                }),
-                onGcloudPathChanged: (_) => setState(() {}),
-                onSubmit: () => unawaited(_submit()),
-              ),
-            ],
-            const SizedBox(height: 10),
-            _ConnectActionButtons(
-              workspace: ws,
-              palette: p,
-              submitting: _submitting,
-              disabling: _disabling,
-              pickingCaFile: _pickingCaFile,
-              onDisableRelay: () => unawaited(_disableRelay()),
-              onSubmit: () => unawaited(_submit()),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  static InputDecoration _inputDeco(
-    String label,
-    FtermOverlayPalette p, {
-    String? hint,
-    Widget? suffixIcon,
-  }) => InputDecoration(
-    labelText: label,
-    hintText: hint,
-    suffixIcon: suffixIcon,
-    suffixIconConstraints: const BoxConstraints.tightFor(width: 32, height: 32),
-    labelStyle: TextStyle(color: p.muted, fontSize: 11),
-    hintStyle: TextStyle(color: p.muted.withValues(alpha: 0.6), fontSize: 11),
-    isDense: true,
-    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-    border: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
-    enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
-  );
-}
-
-final class _ConnectActionButtons extends StatelessWidget {
-  final FtermWorkspaceController workspace;
-  final FtermOverlayPalette palette;
-  final bool submitting;
-  final bool disabling;
-  final bool pickingCaFile;
-  final VoidCallback onDisableRelay;
-  final VoidCallback onSubmit;
-
-  const _ConnectActionButtons({
-    required this.workspace,
-    required this.palette,
-    required this.submitting,
-    required this.disabling,
-    required this.pickingCaFile,
-    required this.onDisableRelay,
-    required this.onSubmit,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final remoteCount = workspace.availableRemoteSessions.length;
-    final showSessionsButton =
-        workspace.connectionState == .authenticated || remoteCount > 0;
-    final showDisableButton = workspace.canDisableRelay || disabling;
-    final disableActionBlocked = disabling || pickingCaFile;
-    final busy = submitting || disableActionBlocked;
-    return Wrap(
-      alignment: WrapAlignment.end,
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        if (showSessionsButton)
-          BlenderButton(
-            buttonKey: const ValueKey('connect-open-sessions'),
-            label: 'Remote Sessions ($remoteCount)',
-            icon: Icons.dns_outlined,
-            palette: palette,
-            onPressed: busy ? null : () => workspace.setOverlay(.sessionPicker),
-          ),
-        if (showDisableButton)
-          BlenderButton(
-            buttonKey: const ValueKey('connect-disable-button'),
-            label: disabling ? 'Disabling...' : 'Disable Relay',
-            icon: Icons.cloud_off_outlined,
-            palette: palette,
-            onPressed: disableActionBlocked ? null : onDisableRelay,
-          ),
-        BlenderButton(
-          label: 'Cancel',
-          variant: .ghost,
-          palette: palette,
-          onPressed: disabling ? null : workspace.dismissOverlay,
-        ),
-        BlenderButton(
-          buttonKey: const ValueKey('connect-submit-button'),
-          label: submitting ? 'Connecting...' : 'Connect',
-          variant: .primary,
-          palette: palette,
-          onPressed: busy ? null : onSubmit,
-        ),
-      ],
-    );
-  }
-}
-
-final class _ConnectIapSection extends StatelessWidget {
-  final FtermOverlayPalette palette;
-  final _ConnectIapMode mode;
-  final TextEditingController saController;
-  final TextEditingController keyController;
-  final TextEditingController gcloudPathController;
-  final TextEditingController gcloudEnvController;
-  final String? probedGcloudPath;
-  final ValueChanged<_ConnectIapMode> onModeChanged;
-  final ValueChanged<String> onGcloudPathChanged;
-  final VoidCallback onSubmit;
-
-  const _ConnectIapSection({
-    required this.palette,
-    required this.mode,
-    required this.saController,
-    required this.keyController,
-    required this.gcloudPathController,
-    required this.gcloudEnvController,
-    required this.probedGcloudPath,
-    required this.onModeChanged,
-    required this.onGcloudPathChanged,
-    required this.onSubmit,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final p = palette;
-    final hasCustomGcloud = gcloudPathController.text.trim().isNotEmpty;
-    final (helperText, helperColor) = _gcloudHelperTextAndColor(
-      hasCustomGcloud: hasCustomGcloud,
-      probedGcloudPath: probedGcloudPath,
-      palette: p,
-    );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text('Cloud Run IAP', style: TextStyle(color: p.muted, fontSize: 11)),
-        const SizedBox(height: 6),
-        BlenderSegmentedControl<_ConnectIapMode>(
-          palette: p,
-          value: mode,
-          onChanged: onModeChanged,
-          options: const [
-            BlenderSegmentedOption(
-              value: .none,
-              label: 'None',
-              key: ValueKey('connect-iap-mode-none'),
-            ),
-            BlenderSegmentedOption(
-              value: .serviceAccount,
-              label: 'Service Account',
-              key: ValueKey('connect-iap-mode-sa'),
-            ),
-            BlenderSegmentedOption(
-              value: .keyFile,
-              label: 'JSON Key File',
-              key: ValueKey('connect-iap-mode-key'),
-            ),
-          ],
-        ),
-        if (mode == _ConnectIapMode.serviceAccount) ...[
-          const SizedBox(height: 8),
-          TextField(
-            key: const ValueKey('connect-iap-sa-field'),
-            controller: saController,
-            decoration: _ConnectOverlayState._inputDeco(
-              'IAP Service Account Email',
-              p,
-              hint: 'name@project.iam.gserviceaccount.com',
-            ),
-            onSubmitted: (_) => onSubmit(),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            key: const ValueKey('connect-gcloud-path-field'),
-            controller: gcloudPathController,
-            decoration: _ConnectOverlayState._inputDeco(
-              'gcloud Path Override (optional)',
-              p,
-              hint: '/path/to/google-cloud-sdk/bin/gcloud',
-            ),
-            onChanged: onGcloudPathChanged,
-            onSubmitted: (_) => onSubmit(),
-          ),
-          if (helperText != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              helperText,
-              key: const ValueKey('connect-gcloud-probe-hint'),
-              style: TextStyle(color: helperColor, fontSize: 10),
-            ),
-          ],
-          const SizedBox(height: 8),
-          TextField(
-            key: const ValueKey('connect-gcloud-env-field'),
-            controller: gcloudEnvController,
-            minLines: 2,
-            maxLines: 5,
-            keyboardType: TextInputType.multiline,
-            decoration: _ConnectOverlayState._inputDeco(
-              'gcloud Environment (optional, KEY=VALUE per line)',
-              p,
-              hint:
-                  'CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE=true\n'
-                  'CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH=/etc/certificate_config.json',
-            ),
-          ),
-        ],
-        if (mode == _ConnectIapMode.keyFile) ...[
-          const SizedBox(height: 8),
-          TextField(
-            key: const ValueKey('connect-iap-key-field'),
-            controller: keyController,
-            decoration: _ConnectOverlayState._inputDeco(
-              'IAP Key File Path',
-              p,
-              hint: '/path/to/service-account.json',
-            ),
-            onSubmitted: (_) => onSubmit(),
-          ),
-        ],
-      ],
-    );
-  }
-
-  static (String?, Color) _gcloudHelperTextAndColor({
-    required bool hasCustomGcloud,
-    required String? probedGcloudPath,
-    required FtermOverlayPalette palette,
-  }) {
-    if (hasCustomGcloud) {
-      return ('Using custom gcloud path', palette.muted);
-    }
-    if (probedGcloudPath != null) {
-      return ('Auto-detected: $probedGcloudPath', palette.muted);
-    }
-    return (
-      'gcloud not found on PATH — enter full path '
-          '(e.g. /Users/.../google-cloud-sdk/bin/gcloud)',
-      palette.warning,
-    );
-  }
-}
-
 final class _SessionPickerOverlay extends StatelessWidget {
   final FtermWorkspaceController workspace;
   final FtermOverlayPalette palette;
@@ -1209,11 +567,9 @@ final class _SessionPickerActions extends StatelessWidget {
     final spawnableSessionRef = workspace.isDesktopHost
         ? null
         : workspace.primarySpawnableRemoteSessionRef;
-    final disabling = workspace.isDisablingRelay;
-    final disableOnPressed = disabling
-        ? null
-        : () => unawaited(workspace.disableRelay());
-    final disableLabel = disabling ? 'Disabling...' : 'Disable Relay';
+    final hasActiveRelays =
+        workspace.relayManager.hasActiveConnections ||
+        workspace.hasActiveLocalShares;
     return Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -1245,23 +601,20 @@ final class _SessionPickerActions extends StatelessWidget {
           label: 'Relay Settings',
           icon: Icons.link,
           palette: palette,
-          onPressed: () => workspace.setOverlay(.connect),
+          onPressed: () =>
+              workspace.openSettingsOverlay(initialSection: .connections),
         ),
-        if (workspace.canDisableRelay || disabling)
+        if (hasActiveRelays)
           BlenderButton(
-            buttonKey: const ValueKey('picker-disable-relay'),
-            label: disableLabel,
+            buttonKey: const ValueKey('picker-disconnect-all'),
+            label: workspace.isDisconnectingRelays
+                ? 'Disconnecting...'
+                : 'Disconnect All',
             icon: Icons.cloud_off_outlined,
             palette: palette,
-            onPressed: disableOnPressed,
-          )
-        else if (workspace.canEnableRelay)
-          BlenderButton(
-            buttonKey: const ValueKey('picker-enable-relay'),
-            label: 'Enable Relay',
-            icon: Icons.cloud_outlined,
-            palette: palette,
-            onPressed: () => unawaited(workspace.enableRelay()),
+            onPressed: workspace.isDisconnectingRelays
+                ? null
+                : () => unawaited(workspace.disconnectAllRelays()),
           ),
       ],
     );
@@ -1280,9 +633,12 @@ final class _SessionPickerEmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = palette;
+    final connections = workspace.relayManager.connections;
     final message = switch (workspace.connectionState) {
       .authenticated =>
-        'Connected to ${workspace.activeRelayUri.host} — no remote sessions active.',
+        connections.length <= 1
+            ? 'Connected to ${workspace.activeRelayUri.host} — no remote sessions active.'
+            : 'Connected to ${connections.length} relays — no remote sessions active.',
       .connecting || .reconnecting => switch (workspace.lastConnectError) {
         final err? => 'Connecting to ${workspace.activeRelayUri.host}...\n$err',
         null => 'Connecting to ${workspace.activeRelayUri.host}...',
@@ -1291,9 +647,9 @@ final class _SessionPickerEmptyState extends StatelessWidget {
         workspace.authErrorMessage ??
             'Relay authentication failed — open Relay Settings.',
       .unconnected =>
-        workspace.isRelayDisabled
-            ? 'Relay is disabled — click Enable Relay or open Relay Settings.'
-            : 'Not connected to a relay — open Relay Settings to connect.',
+        connections.isEmpty
+            ? 'Not connected to a relay — open Relay Settings to connect.'
+            : 'Relays disconnected — open Relay Settings to connect.',
     };
     return Container(
       padding: const EdgeInsets.all(12),
@@ -1315,16 +671,37 @@ final class _StatsOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = palette;
-    final repo = workspace.repository;
+    final connections = workspace.relayManager.connections;
+    var totalRx = 0;
+    var totalTx = 0;
+    for (final conn in connections) {
+      totalRx += conn.totalRxBytes;
+      totalTx += conn.totalTxBytes;
+    }
     final focused = workspace.focusedPane;
+    final focusedConn = focused?.remoteSessionRef == null
+        ? null
+        : workspace.relayManager.connectionById(
+            focused!.remoteSessionRef!.connectionId,
+          );
     final rows = <(String, String)>[
-      ('Relay', workspace.activeRelayUri.toString()),
+      (
+        'Relays',
+        connections.length <= 1
+            ? '${workspace.activeRelayUri}'
+            : '${connections.length} configured (${workspace.connectionState.name})',
+      ),
+      if (focusedConn != null)
+        (
+          'Focused Relay',
+          '${focusedConn.displayName} (${focusedConn.connectionState.name})',
+        ),
       ('Connection', workspace.connectionState.name),
       (
         'Tabs / Panes',
         '${workspace.tabs.length} / ${workspace.activeSplitTree?.paneCount ?? 0}',
       ),
-      ('RX / TX bytes', '${repo.totalRxBytes} / ${repo.totalTxBytes}'),
+      ('RX / TX bytes', '$totalRx / $totalTx'),
       (
         'Bell / Audio / Titles',
         '${workspace.bellEventsCount} / ${workspace.audioEventsCount} / ${workspace.titleEventsCount}',

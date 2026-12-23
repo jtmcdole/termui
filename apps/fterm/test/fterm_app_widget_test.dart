@@ -228,47 +228,59 @@ void _defineMultiPtyAndConnectionOverlayTests() {
         await settleCastApp(tester);
 
         expect(
-          find.byKey(const ValueKey('fterm-overlay-connect')),
+          find.byKey(const ValueKey('fterm-overlay-settings')),
           findsOneWidget,
         );
+        expect(
+          workspace!.activeSettingsSection,
+          equals(FtermSettingsSection.connections),
+        );
 
-        // First submit wrong token -> authFailed re-opens/keeps Connect overlay.
+        // First submit wrong token -> authFailed re-opens/keeps Settings -> Connections.
         await tester.enterText(
-          find.byKey(const ValueKey('connect-token-field')),
+          find.byKey(const ValueKey('connections-client-token-field')),
           'wrong-secret',
         );
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await tester.tap(
+          find.byKey(const ValueKey('connections-save-connect-button')),
+        );
         await settleCastApp(tester, cycles: 5);
         expect(
           workspace!.connectionState,
           equals(ClientConnectionState.authFailed),
         );
         expect(
-          find.byKey(const ValueKey('fterm-overlay-connect')),
+          find.byKey(const ValueKey('fterm-overlay-settings')),
           findsOneWidget,
         );
+        expect(
+          workspace!.activeSettingsSection,
+          equals(FtermSettingsSection.connections),
+        );
 
-        // Escape dismisses Connect modal cleanly.
+        // Escape dismisses Settings modal cleanly.
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pump();
         expect(
-          find.byKey(const ValueKey('fterm-overlay-connect')),
+          find.byKey(const ValueKey('fterm-overlay-settings')),
           findsNothing,
         );
 
-        // Ctrl+\ c -> Relay Settings -> reject ws://https://... inline, then accept https://... -> wss://.../v1/client.
+        // Ctrl+\ c -> Manage Connections -> reject ws://https://... inline, then accept https://... -> wss://.../v1/client.
         await _sendLeaderKey(tester, LogicalKeyboardKey.keyC);
         await tester.pump();
         await tester.tap(find.byKey(const ValueKey('picker-connect-relay')));
         await tester.pump();
         await tester.enterText(
-          find.byKey(const ValueKey('connect-url-field')),
+          find.byKey(const ValueKey('connections-url-field')),
           'ws://https://relay.run.app',
         );
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await tester.tap(
+          find.byKey(const ValueKey('connections-save-connect-button')),
+        );
         await tester.pump();
         expect(
-          find.byKey(const ValueKey('fterm-overlay-connect')),
+          find.byKey(const ValueKey('fterm-overlay-settings')),
           findsOneWidget,
         );
         expect(
@@ -277,14 +289,16 @@ void _defineMultiPtyAndConnectionOverlayTests() {
         );
 
         await tester.enterText(
-          find.byKey(const ValueKey('connect-url-field')),
+          find.byKey(const ValueKey('connections-url-field')),
           'https://relay.run.app/v1/caster',
         );
         await tester.enterText(
-          find.byKey(const ValueKey('connect-token-field')),
+          find.byKey(const ValueKey('connections-client-token-field')),
           harness.token,
         );
-        await tester.tap(find.byKey(const ValueKey('connect-submit-button')));
+        await tester.tap(
+          find.byKey(const ValueKey('connections-save-connect-button')),
+        );
         await settleCastApp(tester, cycles: 6);
 
         expect(

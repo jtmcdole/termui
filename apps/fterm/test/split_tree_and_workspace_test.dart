@@ -2376,7 +2376,11 @@ void _defineHardeningRegressionTests() {
       await nonLoopbackWs.openLocalShellTab();
       final blockedShare = await nonLoopbackWs.togglePaneShare();
       expect(blockedShare, isFalse);
-      expect(nonLoopbackWs.activeOverlay, equals(FtermOverlay.connect));
+      expect(nonLoopbackWs.activeOverlay, equals(FtermOverlay.settings));
+      expect(
+        nonLoopbackWs.activeSettingsSection,
+        equals(FtermSettingsSection.connections),
+      );
       expect(nonLoopbackDriver.hosts.single.startShareCalls, equals(0));
     });
 
@@ -2606,7 +2610,11 @@ void _defineHardeningRegressionTests() {
       await _pumpUntil(
         () => silentWs.connectionState == ClientConnectionState.authFailed,
       );
-      expect(silentWs.activeOverlay, equals(FtermOverlay.connect));
+      expect(silentWs.activeOverlay, equals(FtermOverlay.settings));
+      expect(
+        silentWs.activeSettingsSection,
+        equals(FtermSettingsSection.connections),
+      );
 
       // Entering valid token connects, dismisses Settings -> Connections, and opens primary-1.
       await silentWs.addConnectionProfile(
@@ -4367,10 +4375,10 @@ void _defineHardeningRegressionTests() {
 
       // Teardown errors are isolated into statusBanner rather than throwing.
       secondHost.stopShareError = StateError('teardown failed');
-      ws.setOverlay(.connect);
+      ws.openSettingsOverlay(initialSection: .connections);
       await ws.disconnectAllRelays();
       expect(ws.statusBanner, contains('teardown failed'));
-      expect(ws.activeOverlay, equals(FtermOverlay.connect));
+      expect(ws.activeOverlay, equals(FtermOverlay.settings));
     });
 
     test('disconnectAllRelays aborts in-flight togglePaneShare across startShare and error-recovery awaits', () async {

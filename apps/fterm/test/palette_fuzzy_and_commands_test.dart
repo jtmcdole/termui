@@ -14,6 +14,7 @@ import 'package:fterm/src/ui/palette/palette_models.dart';
 import 'package:fterm/src/update/update_service.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver.dart';
+import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' as tui;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
@@ -1123,7 +1124,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(ws.activeOverlay, equals(FtermOverlay.settings));
 
       await _byId(cmds, 'overlay.connect').onExecute!();
-      expect(ws.activeOverlay, equals(FtermOverlay.connect));
+      expect(ws.activeOverlay, equals(FtermOverlay.settings));
+      expect(
+        ws.consumeRequestedSettingsSection(),
+        equals(FtermSettingsSection.connections),
+      );
       await _byId(cmds, 'overlay.stats').onExecute!();
       expect(ws.activeOverlay, equals(FtermOverlay.stats));
       await _byId(cmds, 'overlay.help').onExecute!();
@@ -1424,18 +1429,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
       await remoteItems.first.onExecute!();
       expect(ws.tabs, hasLength(3));
+      final primaryConnId = ws.relayManager.primaryConnectionId!;
+      final expectedRemoteId = 'switch.remote.${primaryConnId.value}:rem-prod';
       expect(
-        _byId(
-          queryQuickSwitchItems(ctx, ''),
-          'switch.remote.rem-prod',
-        ).activeBadge,
+        _byId(queryQuickSwitchItems(ctx, ''), expectedRemoteId).activeBadge,
         equals('Open'),
       );
 
       // Filtered Quick Switcher query ranks matching items with indices.
       final filtered = queryQuickSwitchItems(ctx, 'prod');
       expect(filtered, isNotEmpty);
-      expect(filtered.first.id, equals('switch.remote.rem-prod'));
+      expect(filtered.first.id, equals(expectedRemoteId));
       expect(filtered.first.matchedTitleIndices, equals(<int>[0, 1, 2, 3]));
       expect(filtered.first.groupLabel, isNull);
     });
@@ -1645,9 +1649,10 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
       // On a local tab: activeTabSpawnableRemoteSession is null; palette
       // lists every spawnable remote session explicitly and excludes fixed-c.
+      final primaryConnId = ws.relayManager.primaryConnectionId!;
       expect(ws.activeTabSpawnableRemoteSession, isNull);
       expect(
-        ws.primarySpawnableRemoteSessionId,
+        ws.primarySpawnableRemoteSessionRef?.sessionId,
         equals(const SessionId('host-a')),
       );
       expect(
@@ -1660,9 +1665,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           .toList();
       expect(
         localTabSpawnItems.map((i) => i.id),
-        equals(const <String>[
-          'workspace.new_remote_shell.host-a',
-          'workspace.new_remote_shell.host-b',
+        equals(<String>[
+          'workspace.new_remote_shell.${primaryConnId.value}:host-a',
+          'workspace.new_remote_shell.${primaryConnId.value}:host-b',
         ]),
       );
       expect(
@@ -1678,7 +1683,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       await ws.splitFocusedPane(
         .horizontal,
         remoteSessionRef: (
-          connectionId: ws.relayManager.primaryConnectionId!,
+          connectionId: primaryConnId,
           sessionId: const SessionId('host-b'),
         ),
       );
@@ -1688,14 +1693,14 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         equals(const SessionId('host-b')),
       );
       expect(
-        ws.primarySpawnableRemoteSessionId,
+        ws.primarySpawnableRemoteSessionRef?.sessionId,
         equals(const SessionId('host-b')),
       );
 
       // Open host-a in its own remote tab: primary command targets host-a
       // and secondary per-session command remains available for host-b.
       ws.openRemoteSessionTab((
-        connectionId: ws.relayManager.primaryConnectionId!,
+        connectionId: primaryConnId,
         sessionId: const SessionId('host-a'),
       ));
       expect(
@@ -1708,9 +1713,9 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           .toList();
       expect(
         remoteTabSpawnItems.map((i) => i.id),
-        equals(const <String>[
+        equals(<String>[
           'workspace.new_remote_shell',
-          'workspace.new_remote_shell.host-b',
+          'workspace.new_remote_shell.${primaryConnId.value}:host-b',
         ]),
       );
       expect(remoteTabSpawnItems[0].title, equals('New Remote Shell'));
@@ -1722,27 +1727,24 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(queryMatches.first.id, equals('workspace.new_remote_shell'));
     });
 
-    test('surfaces relay.toggle_disabled as disabled when unconfigured and toggles Disable/Enable Relay across states', () async {
+    test('surfaces relay.disconnect_all as disabled when idle and disconnects active relays cleanly', () async {
       final storage = _MemStorage();
       final ws = _createWorkspace(storage: storage);
       addTearDown(ws.dispose);
       final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
 
-      // Fresh unconfigured workspace still surfaces Disable Relay as disabled for discoverability.
-      final unconfiguredItem = _byId(
-        buildPaletteCommands(ctx),
-        'relay.toggle_disabled',
-      );
-      expect(unconfiguredItem.title, equals('Disable Relay'));
-      expect(unconfiguredItem.subtitle, equals('No relay configured'));
-      expect(unconfiguredItem.isEnabled, isFalse);
-      expect(unconfiguredItem.onExecute, isNull);
+      // Fresh idle workspace surfaces Disconnect All Relays as disabled.
+      final idleItem = _byId(buildPaletteCommands(ctx), 'relay.disconnect_all');
+      expect(idleItem.title, equals('Disconnect All Relays'));
+      expect(idleItem.subtitle, equals('No active relays'));
+      expect(idleItem.isEnabled, isFalse);
+      expect(idleItem.onExecute, isNull);
       expect(
         queryPaletteCommands(ctx, 'disconnect').map((i) => i.id),
-        contains('relay.toggle_disabled'),
+        contains('relay.disconnect_all'),
       );
 
-      // Active relay (saved credentials + reconnecting): enabled as Disable Relay.
+      // Active relay (saved credentials + reconnecting): enabled as Disconnect All Relays.
       saveStoredRelayCredentials(
         storage,
         const RelayCredentials(
@@ -1759,42 +1761,23 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         platform: .linux,
       );
 
-      final disableItem = _byId(
+      final disconnectItem = _byId(
         buildPaletteCommands(connectedCtx),
-        'relay.toggle_disabled',
+        'relay.disconnect_all',
       );
-      expect(disableItem.title, equals('Disable Relay'));
-      expect(disableItem.subtitle, equals('ws://127.0.0.1:8420/v1/client'));
-      expect(disableItem.activeBadge, isNull);
-      expect(disableItem.isEnabled, isTrue);
+      expect(disconnectItem.title, equals('Disconnect All Relays'));
+      expect(disconnectItem.isEnabled, isTrue);
 
-      // Executing Disable Relay stops reconnecting, preserves credentials with disabled: true,
-      // and flips the palette item to Enable Relay with a Disabled badge.
-      await disableItem.onExecute!();
+      await disconnectItem.onExecute!();
       expect(
         connectedWs.connectionState,
         equals(ClientConnectionState.unconnected),
       );
-      expect(connectedWs.relayState, equals(FtermRelayState.disabled));
-      expect(connectedWs.hasSavedRelayConfiguration, isTrue);
-      expect(loadStoredRelayCredentials(storage).disabled, isTrue);
-
-      final enableItem = _byId(
-        buildPaletteCommands(connectedCtx),
-        'relay.toggle_disabled',
-      );
-      expect(enableItem.title, equals('Enable Relay'));
-      expect(enableItem.activeBadge, equals('Disabled'));
-      expect(enableItem.subtitle, equals('ws://127.0.0.1:8420/v1/client'));
-      expect(enableItem.isEnabled, isTrue);
-
-      // Executing Enable Relay clears disabled: true and resumes connection.
-      await enableItem.onExecute!();
-      expect(connectedWs.isRelayDisabled, isFalse);
-      expect(loadStoredRelayCredentials(storage).disabled, isFalse);
+      expect(connectedWs.relayManager.hasActiveConnections, isFalse);
+      expect(connectedWs.relayManager.hasSavedProfiles, isTrue);
     });
 
-    test('enables relay.toggle_disabled when unconnected with an active local pane share', () async {
+    test('enables relay.disconnect_all when unconnected with an active local pane share', () async {
       final ws = _createWorkspace();
       addTearDown(ws.dispose);
       await ws.openLocalShellTab();
@@ -1805,17 +1788,149 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       expect(shared, isTrue);
       expect(ws.connectionState, equals(ClientConnectionState.unconnected));
       expect(ws.hasActiveLocalShares, isTrue);
-      expect(ws.relayState, equals(FtermRelayState.active));
 
       final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
-      final item = _byId(buildPaletteCommands(ctx), 'relay.toggle_disabled');
-      expect(item.title, equals('Disable Relay'));
+      final item = _byId(buildPaletteCommands(ctx), 'relay.disconnect_all');
+      expect(item.title, equals('Disconnect All Relays'));
       expect(item.isEnabled, isTrue);
-      expect(item.subtitle, equals(ws.activeRelayUri.toString()));
+      expect(item.subtitle, equals('Active local share'));
 
       await item.onExecute!();
       expect(ws.hasActiveLocalShares, isFalse);
-      expect(ws.relayState, equals(FtermRelayState.disabled));
+    });
+
+    test('qualifies duplicate SessionIds across relays and exposes per-connection Connect/Disconnect commands', () async {
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: false),
+        relayRepositoryFactory:
+            ({
+              required CastEndpoint endpoint,
+              required IapTokenProvider? iapTokenProvider,
+              required String? tlsCaPath,
+              required void Function(Object error) onConnectError,
+            }) {
+              WsClientTransport build(
+                CastEndpoint ep, {
+                IapTokenProvider? iapTokenProvider,
+                String? tlsCaPath,
+              }) {
+                final ctrl = StreamChannelController<Uint8List>();
+                return WsClientTransport(
+                  serverUri: ep.serverUri,
+                  token: ep.token,
+                  channelFactory: () async => ctrl.local,
+                );
+              }
+
+              return CastClientRepository(
+                transport: build(endpoint),
+                transportFactory: build,
+                enableReconnect: false,
+              );
+            },
+        localHostDriver: _FakeLocalHostDriver(),
+        audioController: FtermAudioController(engineFactory: null),
+        storage: _MemStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      final connA = await ws.addConnectionProfile(
+        const RelayConnectionProfile(
+          id: RelayConnectionId('prod'),
+          name: 'Prod',
+          serverUrl: 'wss://prod.example/v1/client',
+          clientToken: 't1',
+        ),
+        connectNow: false,
+      );
+      final connB = await ws.addConnectionProfile(
+        const RelayConnectionProfile(
+          id: RelayConnectionId('dev'),
+          name: 'Dev',
+          serverUrl: 'wss://dev.example/v1/client',
+          clientToken: 't2',
+        ),
+        connectNow: false,
+      );
+
+      clientMessageReceivedEvent.post(
+        ws.relayManager.repositoryFor(connA)!.bus,
+        const SessionDirectoryFrame(
+          sessions: <SessionSummary>[
+            SessionSummary(
+              id: SessionId('shell-1'),
+              title: 'zsh',
+              cols: 80,
+              rows: 24,
+              allowSpawn: true,
+            ),
+          ],
+        ),
+      );
+      clientMessageReceivedEvent.post(
+        ws.relayManager.repositoryFor(connB)!.bus,
+        const SessionDirectoryFrame(
+          sessions: <SessionSummary>[
+            SessionSummary(
+              id: SessionId('shell-1'),
+              title: 'zsh',
+              cols: 80,
+              rows: 24,
+              allowSpawn: true,
+            ),
+          ],
+        ),
+      );
+
+      final ctx = PaletteContext(workspace: ws, isWeb: false, platform: .linux);
+      final commands = buildPaletteCommands(ctx);
+      final spawnIds = <String>[
+        for (final item in commands)
+          if (item.id.startsWith('workspace.new_remote_shell.')) item.id,
+      ];
+      expect(
+        spawnIds,
+        equals(const <String>[
+          'workspace.new_remote_shell.prod:shell-1',
+          'workspace.new_remote_shell.dev:shell-1',
+        ]),
+      );
+      expect(
+        _byId(commands, 'workspace.new_remote_shell.prod:shell-1').title,
+        equals('New Remote Shell: zsh (Prod)'),
+      );
+      expect(
+        _byId(commands, 'workspace.new_remote_shell.dev:shell-1').title,
+        equals('New Remote Shell: zsh (Dev)'),
+      );
+      expect(
+        _byId(commands, 'relay.disconnect.prod').title,
+        equals('Disconnect Relay: Prod'),
+      );
+      expect(
+        _byId(commands, 'relay.disconnect.dev').title,
+        equals('Disconnect Relay: Dev'),
+      );
+
+      final quickItems = buildQuickSwitchItems(ctx);
+      final remoteSwitchIds = <String>[
+        for (final item in quickItems)
+          if (item.id.startsWith('switch.remote.')) item.id,
+      ];
+      expect(
+        remoteSwitchIds,
+        equals(const <String>[
+          'switch.remote.prod:shell-1',
+          'switch.remote.dev:shell-1',
+        ]),
+      );
+      expect(
+        quickItems
+            .firstWhere((i) => i.id == 'switch.remote.prod:shell-1')
+            .title,
+        equals('zsh (Prod)'),
+      );
     });
   });
 }
