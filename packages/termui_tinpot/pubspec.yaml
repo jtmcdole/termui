@@ -17,7 +17,7 @@ resolution: workspace
 
 dependencies:
   args: ^2.4.2
-  image: ^4.1.7
+  image: ^4.14.0
   termui: ^0.24.1
 
 dev_dependencies:

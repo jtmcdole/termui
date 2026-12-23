@@ -67,7 +67,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macos-latest runs in the non-blocking macos.yml workflow so macOS
+        # runner queue outages do not stall the required Apps gate.
+        os: [ubuntu-latest, windows-latest]
         suite: [cast, fterm]
         include:
           - os: ubuntu-latest
@@ -146,12 +148,6 @@ jobs:
         shell: bash
         run: |
           extra_args=()
-          # GitHub's macos-latest runners expose 3 vCPUs, so Flutter's default
-          # (vCPUs ~/ 2 = 1) runs all test files serially. Pin to 2 to match
-          # ubuntu-latest/windows-latest while leaving a core for OS overhead.
-          if [ "${RUNNER_OS:-}" = "macOS" ]; then
-            extra_args+=(--concurrency=2)
-          fi
           if [ "${UPDATE_GOLDENS:-false}" = "true" ]; then
             extra_args+=(--update-goldens)
           fi

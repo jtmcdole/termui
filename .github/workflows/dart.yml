@@ -55,7 +55,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macos-latest runs in the non-blocking macos.yml workflow so macOS
+        # runner queue outages do not stall the required Build and Test gate.
+        os: [ubuntu-latest, windows-latest]
         suite: [dart, flutter]
 
     steps:

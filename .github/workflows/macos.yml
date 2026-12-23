@@ -1,0 +1,134 @@
+name: macOS Build and Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  changes:
+    name: Detect macOS Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      packages: ${{ steps.packages.outputs.run }}
+      apps: ${{ steps.apps.outputs.run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Check package-relevant paths
+        id: packages
+        uses: ./.github/actions/detect-changes
+        with:
+          label: macOS Packages CI
+          paths: |
+            pubspec.yaml
+            pubspec.lock
+            analysis_options.yaml
+            .github/actions/detect-changes/
+            .github/actions/setup-soloud/
+            .github/workflows/dart.yml
+            .github/workflows/macos.yml
+            packages/
+
+      - name: Check app-relevant paths
+        id: apps
+        uses: ./.github/actions/detect-changes
+        with:
+          label: macOS Apps CI
+          paths: |
+            pubspec.yaml
+            pubspec.lock
+            analysis_options.yaml
+            .github/actions/detect-changes/
+            .github/actions/setup-soloud/
+            .github/workflows/apps.yml
+            .github/workflows/macos.yml
+            .github/workflows/release-fterm.yml
+            apps/
+            packages/pty2/
+            packages/termui/
+            packages/termui_audio/
+            packages/termui_audio_flutter/
+            packages/termui_flutter/
+            packages/termui_pty/
+            packages/termui_recorder/
+            packages/termui_test/
+
+  macos:
+    name: macOS (packages & apps)
+    needs: changes
+    if: needs.changes.outputs.packages == 'true' || needs.changes.outputs.apps == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          cache: true
+          pub-cache: false
+
+      - name: Install workspace dependencies
+        run: flutter pub get
+
+      - name: Set up SoLoud CMake cache
+        uses: ./.github/actions/setup-soloud
+
+      - name: Test pure Dart packages
+        if: needs.changes.outputs.packages == 'true'
+        run: dart run melos run test:dart --no-select
+
+      - name: Test Flutter packages
+        if: needs.changes.outputs.packages == 'true'
+        run: dart run melos run test:flutter --no-select
+
+      - name: Test termui_cast_protocol
+        if: needs.changes.outputs.apps == 'true'
+        working-directory: apps/termui_cast/protocol
+        run: dart test
+
+      - name: Test termui_cast_server
+        if: needs.changes.outputs.apps == 'true'
+        working-directory: apps/termui_cast/server
+        run: dart test
+
+      - name: Test termui_caster_cli
+        if: needs.changes.outputs.apps == 'true'
+        working-directory: apps/termui_cast/caster_cli
+        run: dart test
+
+      - name: Test termui_cast_client_core
+        if: needs.changes.outputs.apps == 'true'
+        working-directory: apps/termui_cast/client_core
+        run: dart test
+
+      - name: Test fterm
+        if: needs.changes.outputs.apps == 'true'
+        working-directory: apps/fterm
+        # GitHub's macos-latest runners expose 3 vCPUs, so Flutter's default
+        # (vCPUs ~/ 2 = 1) runs all test files serially. Pin to 2 to match
+        # ubuntu-latest/windows-latest while leaving a core for OS overhead.
+        run: flutter test --no-pub --concurrency=2
