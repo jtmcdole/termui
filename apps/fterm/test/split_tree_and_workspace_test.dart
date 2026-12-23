@@ -7,6 +7,7 @@ import 'package:clock/clock.dart';
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
+import 'package:fterm/src/feedback/diagnostic_log.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/settings_storage_io.dart';
@@ -31,6 +32,7 @@ void main() {
   _defineWorkspaceControllerTests();
   _defineHardeningRegressionTests();
   _defineWave2HardeningTests();
+  _defineMultiRelayWorkspaceTests();
 }
 
 void _defineSplitTreeModelTests() {
@@ -1281,10 +1283,15 @@ void _defineWorkspaceControllerTests() {
       expect(audioEngine.lastVoicePan, closeTo(-0.5, 1e-6));
 
       // Saving relay creds writes 0600 POSIX file inside 0700 ~/.config/fterm.
-      await workspace.connectRelay(
-        serverUri: Uri.parse('wss://relay.example.com/v1/client'),
-        clientToken: 'new-client-tok',
-        casterToken: 'new-caster-tok',
+      await workspace.addConnectionProfile(
+        const RelayConnectionProfile(
+          id: RelayConnectionId(''),
+          name: 'Prod Relay',
+          serverUrl: 'wss://relay.example.com/v1/client',
+          clientToken: 'new-client-tok',
+          casterToken: 'new-caster-tok',
+        ),
+        connectNow: false,
       );
       await (storage as BatchSettingsStorage).flush();
       final settingsFile = File(
@@ -1295,7 +1302,7 @@ void _defineWorkspaceControllerTests() {
         expect(settingsFile.statSync().mode & 0x1ff, equals(0x180));
       }
       expect(
-        loadStoredRelayCredentials(storage).clientToken,
+        loadStoredRelayConnections(storage).connections.single.clientToken,
         equals('new-client-tok'),
       );
     });
@@ -2481,15 +2488,24 @@ void _defineHardeningRegressionTests() {
         resizeDebounce: Duration.zero,
       );
       addTearDown(mismatchedWebWs.dispose);
-      expect(mismatchedWebWs.activeClientToken, isEmpty);
+      expect(
+        mismatchedWebWs.relayManager.connections.single.profile.clientToken,
+        isEmpty,
+      );
       expect(
         mismatchedWebWs.activeRelayUri,
         equals(Uri.parse('wss://web.example.com/term/v1/client')),
       );
 
-      await mismatchedWebWs.connectRelay(
-        serverUri: Uri.parse('wss://web.example.com/term/v1/client'),
-        clientToken: harness.token,
+      await mismatchedWebWs.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('web-primary'),
+          name: 'web.example.com',
+          serverUrl: 'wss://web.example.com/term/v1/client',
+          clientToken: harness.token,
+          autoConnect: true,
+        ),
+        connectNow: true,
       );
       await _pumpUntil(
         () =>
@@ -2500,15 +2516,16 @@ void _defineHardeningRegressionTests() {
         webStorage.writes.containsKey(ftermRelayConnectionsStorageKey),
         isTrue,
       );
-      final persistedWeb = loadStoredRelayConnections(webStorage)
-          .connections
-          .single;
+      final persistedWebStore = loadStoredRelayConnections(webStorage);
       expect(
-        persistedWeb.serverUrl,
+        persistedWebStore.connections.single.serverUrl,
         equals('wss://web.example.com/term/v1/client'),
       );
-      expect(persistedWeb.clientToken, equals(harness.token));
-      expect(persistedWeb.casterToken, isEmpty);
+      expect(
+        persistedWebStore.connections.single.clientToken,
+        equals(harness.token),
+      );
+      expect(persistedWebStore.connections.single.casterToken, isEmpty);
 
       // Reloading on the matching subpath hydrates the saved token without overriding serverUrl.
       final reloadedWebWs = FtermWorkspaceController(
@@ -2531,15 +2548,18 @@ void _defineHardeningRegressionTests() {
         resizeDebounce: Duration.zero,
       );
       addTearDown(reloadedWebWs.dispose);
-      expect(reloadedWebWs.activeClientToken, equals(harness.token));
+      expect(
+        reloadedWebWs.relayManager.connections.single.profile.clientToken,
+        equals(harness.token),
+      );
       expect(
         reloadedWebWs.activeRelayUri,
         equals(Uri.parse('wss://web.example.com/term/v1/client')),
       );
     });
 
-    test('Web silent tokenless connect opens Connect overlay on authFailed, remote spawn handles tab/split/close/timeout, and layout resumes across reload', () async {
-      // 1. Web silent tokenless connect falls back to FtermOverlay.connect on authFailed.
+    test('Web silent tokenless connect opens Settings -> Connections on authFailed, remote spawn handles tab/split/close/timeout, and layout resumes across reload', () async {
+      // 1. Web silent tokenless connect falls back to Settings -> Connections on authFailed.
       final harness = AppThreeWayWsHarness();
       addTearDown(harness.dispose);
       final spawnRequests = <String>[];
@@ -2588,10 +2608,16 @@ void _defineHardeningRegressionTests() {
       );
       expect(silentWs.activeOverlay, equals(FtermOverlay.connect));
 
-      // Entering valid token connects, dismisses Connect modal, and opens primary-1.
-      await silentWs.connectRelay(
-        serverUri: Uri.parse('wss://cast.example.com/term/v1/client'),
-        clientToken: harness.token,
+      // Entering valid token connects, dismisses Settings -> Connections, and opens primary-1.
+      await silentWs.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('web-primary'),
+          name: 'cast.example.com',
+          serverUrl: 'wss://cast.example.com/term/v1/client',
+          clientToken: harness.token,
+          autoConnect: true,
+        ),
+        connectNow: true,
       );
       await _pumpUntil(() => silentWs.tabs.length == 1);
       expect(silentWs.activeOverlay, equals(FtermOverlay.none));
@@ -2660,7 +2686,10 @@ void _defineHardeningRegressionTests() {
         remoteSpawnTimeout: const Duration(milliseconds: 60),
       );
       addTearDown(reloadedWs.dispose);
-      expect(reloadedWs.activeClientToken, equals(harness.token));
+      expect(
+        reloadedWs.relayManager.connections.single.profile.clientToken,
+        equals(harness.token),
+      );
 
       await reloadedWs.start();
       await _pumpUntil(() => reloadedWs.tabs.length == 2);
@@ -2716,12 +2745,12 @@ void _defineHardeningRegressionTests() {
       expect(reloadedWs.pendingRemoteSpawnCount, equals(0));
 
       // Timeout clears pending spawn entry cleanly.
-      final silentSpawnRef = (
+      final silentRef = (
         connectionId: reloadedWs.relayManager.primaryConnectionId!,
         sessionId: const SessionId('silent-spawn'),
       );
-      reloadedWs.openRemoteSessionTab(silentSpawnRef);
-      expect(reloadedWs.requestRemoteShellSpawn(silentSpawnRef), isTrue);
+      reloadedWs.openRemoteSessionTab(silentRef);
+      expect(reloadedWs.requestRemoteShellSpawn(silentRef), isTrue);
       expect(reloadedWs.pendingRemoteSpawnCount, equals(1));
       await _pumpUntil(() => reloadedWs.pendingRemoteSpawnCount == 0);
       expect(reloadedWs.pendingRemoteSpawnCount, equals(0));
@@ -2765,44 +2794,54 @@ void _defineHardeningRegressionTests() {
       addTearDown(rejectWs.dispose);
 
       // Hydrated stale token is rejected by server -> sessionStorage cleared.
-      expect(rejectWs.activeClientToken, equals('stale-rotated-token'));
+      expect(
+        rejectWs.relayManager.connections.single.profile.clientToken,
+        equals('stale-rotated-token'),
+      );
       await rejectWs.start();
       await _pumpUntil(
         () => rejectWs.connectionState == ClientConnectionState.authFailed,
       );
       expect(loadStoredRelayConnections(rejectStorage).connections, isEmpty);
+      expect(
+        loadStoredRelayCredentials(rejectStorage),
+        equals(RelayCredentials.empty),
+      );
 
-      // Entering another bad token does not persist before AuthAcceptedFrame and stays empty.
-      final writesBeforeWrongToken =
-          rejectStorage.writeCounts[ftermRelayConnectionsStorageKey] ?? 0;
-      await rejectWs.connectRelay(
-        serverUri: Uri.parse('wss://cast.example.com/team-a/v1/client'),
-        clientToken: 'wrong-token',
+      // Entering another bad token does not persist after AuthFailed and stays empty.
+      await rejectWs.addConnectionProfile(
+        const RelayConnectionProfile(
+          id: RelayConnectionId('web-primary'),
+          name: 'cast.example.com',
+          serverUrl: 'wss://cast.example.com/team-a/v1/client',
+          clientToken: 'wrong-token',
+        ),
+        connectNow: true,
       );
       await _pumpUntil(
         () => rejectWs.connectionState == ClientConnectionState.authFailed,
       );
       expect(loadStoredRelayConnections(rejectStorage).connections, isEmpty);
-      // Only the fatal authFailed clear wrote (no pre-auth optimistic write).
-      expect(
-        rejectStorage.writeCounts[ftermRelayConnectionsStorageKey],
-        equals(writesBeforeWrongToken + 1),
-      );
 
-      // persistCredentials: false avoids writing even after AuthAcceptedFrame.
-      final writesBeforeNoPersist =
-          rejectStorage.writeCounts[ftermRelayConnectionsStorageKey] ?? 0;
-      await rejectWs.connectRelay(
-        serverUri: Uri.parse('wss://cast.example.com/team-a/v1/client'),
-        clientToken: harness.token,
-        persistCredentials: false,
+      // Valid token authenticates and persists in v2 sessionStorage.
+      await rejectWs.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('web-primary'),
+          name: 'cast.example.com',
+          serverUrl: 'wss://cast.example.com/team-a/v1/client',
+          clientToken: harness.token,
+        ),
+        connectNow: true,
       );
       await _pumpUntil(
         () => rejectWs.connectionState == ClientConnectionState.authenticated,
       );
       expect(
-        rejectStorage.writeCounts[ftermRelayConnectionsStorageKey],
-        equals(writesBeforeNoPersist),
+        loadStoredRelayConnections(rejectStorage)
+            .connections
+            .single
+            .clientToken,
+        equals(harness.token),
       );
 
       // 2. Initial #token= launch persists to sessionStorage on AuthAcceptedFrame so reload succeeds.
@@ -2829,18 +2868,21 @@ void _defineHardeningRegressionTests() {
         resizeDebounce: Duration.zero,
       );
       addTearDown(hashLaunchWs.dispose);
-      expect(loadStoredRelayConnections(hashStorage).connections, isEmpty);
+      expect(
+        loadStoredRelayCredentials(hashStorage),
+        equals(RelayCredentials.empty),
+      );
 
       await hashLaunchWs.start();
       await _pumpUntil(() => hashLaunchWs.tabs.length == 3);
-      final savedHash = loadStoredRelayConnections(hashStorage)
+      final persistedHash = loadStoredRelayConnections(hashStorage)
           .connections
           .single;
       expect(
-        savedHash.serverUrl,
+        persistedHash.serverUrl,
         equals('wss://cast.example.com/team-a/v1/client'),
       );
-      expect(savedHash.clientToken, equals(harness.token));
+      expect(persistedHash.clientToken, equals(harness.token));
 
       // Simulated reload without #token= hydrates token from sessionStorage and connects cleanly.
       final reloadedHashWs = FtermWorkspaceController(
@@ -2945,9 +2987,14 @@ void _defineHardeningRegressionTests() {
         resizeDebounce: Duration.zero,
       );
       addTearDown(switchWs.dispose);
-      await switchWs.connectRelay(
-        serverUri: Uri.parse('wss://cast.example.com/team-b/v1/client'),
-        clientToken: harness.token,
+      await switchWs.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('web-primary'),
+          name: 'cast.example.com',
+          serverUrl: 'wss://cast.example.com/team-b/v1/client',
+          clientToken: harness.token,
+        ),
+        connectNow: true,
       );
       await _pumpUntil(() => switchWs.tabs.length == 3);
       expect(switchWs.tabs.first.pinnedTitle, isNull);
@@ -3072,19 +3119,35 @@ void _defineHardeningRegressionTests() {
       );
       expect(ws.pendingRemoteSpawnCount, equals(0));
 
-      // Reconnect via connectRelay clears all pending remote spawns.
-      await ws.connectRelay(
-        serverUri: Uri.parse('wss://cast.example.com/term/v1/client'),
-        clientToken: harness.token,
+      // Reconnect via saveConnectionProfile clears all pending remote spawns.
+      await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('web-primary'),
+          name: 'cast.example.com',
+          serverUrl: 'wss://cast.example.com/term/v1/client',
+          clientToken: harness.token,
+        ),
+        connectNow: true,
       );
       await _pumpUntil(
         () => ws.connectionState == ClientConnectionState.authenticated,
       );
-      expect(ws.requestRemoteShellSpawn(live2Ref), isTrue);
+      expect(
+        ws.requestRemoteShellSpawn((
+          connectionId: ws.relayManager.primaryConnectionId!,
+          sessionId: const SessionId('live-2'),
+        )),
+        isTrue,
+      );
       expect(ws.pendingRemoteSpawnCount, equals(1));
-      await ws.connectRelay(
-        serverUri: Uri.parse('wss://cast.example.com/other/v1/client'),
-        clientToken: harness.token,
+      await ws.saveConnectionProfile(
+        RelayConnectionProfile(
+          id: ws.relayManager.primaryConnectionId!,
+          name: 'cast.example.com',
+          serverUrl: 'wss://cast.example.com/other/v1/client',
+          clientToken: harness.token,
+        ),
+        reconnect: true,
       );
       expect(ws.pendingRemoteSpawnCount, equals(0));
     });
@@ -3922,31 +3985,37 @@ void _defineHardeningRegressionTests() {
 
       await ws.start();
       expect(ws.connectionState, equals(ClientConnectionState.unconnected));
-      expect(ws.relayState, equals(FtermRelayState.unconfigured));
-      expect(ws.canDisableRelay, isFalse);
-      expect(ws.canEnableRelay, isFalse);
-      expect(ws.hasSavedRelayConfiguration, isFalse);
+      expect(ws.relayManager.connections, isEmpty);
+      expect(ws.relayManager.hasActiveConnections, isFalse);
 
       final relayUri = Uri.parse('wss://relay.example.com/v1/client');
-      await ws.connectRelay(
-        serverUri: relayUri,
-        clientToken: harness.token,
-        casterToken: 'caster-secret',
-        iapServiceAccount: 'viewer@proj.iam.gserviceaccount.com',
-        gcloudPath: '/opt/gcloud',
-        gcloudEnvironment: const <String, String>{
-          'HTTPS_PROXY': 'http://127.0.0.1:8080',
-        },
-        tlsCaPath: '/certs/ca.pem',
+      final connId = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId(''),
+          name: 'Prod Relay',
+          serverUrl: '$relayUri',
+          clientToken: harness.token,
+          casterToken: 'caster-secret',
+          iap: const RelayIapConfig(
+            serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
+            gcloudPath: '/opt/gcloud',
+            gcloudEnvironment: <String, String>{
+              'HTTPS_PROXY': 'http://127.0.0.1:8080',
+            },
+          ),
+          tlsCaPath: '/certs/ca.pem',
+          autoConnect: true,
+        ),
+        connectNow: true,
       );
       await _pumpUntil(
         () =>
             ws.connectionState == .authenticated &&
             ws.availableRemoteSessions.isNotEmpty,
       );
-      expect(ws.relayState, equals(FtermRelayState.active));
+      expect(ws.relayManager.hasActiveConnections, isTrue);
 
-      // Share local pane to confirm disableRelay stops active outbound shares too.
+      // Share local pane to confirm disconnectAllRelays stops active outbound shares too.
       final shared = await ws.togglePaneShare(
         serverUri: Uri.parse('ws://127.0.0.1:8420/v1/caster'),
         casterToken: 'caster-secret',
@@ -3955,53 +4024,47 @@ void _defineHardeningRegressionTests() {
       expect(ws.hasActiveLocalShares, isTrue);
       expect(ws.ownedSharedSessionIds, isNotEmpty);
 
-      // Open Connect overlay and disable relay.
-      ws.setOverlay(.connect);
+      // Disconnect all relays while keeping saved profile intact.
       ws.recordRelayConnectError(StateError('transient error'));
-      await ws.disableRelay();
+      await ws.disconnectAllRelays();
 
-      expect(ws.activeOverlay, equals(FtermOverlay.none));
       expect(ws.connectionState, equals(ClientConnectionState.unconnected));
-      expect(ws.relayState, equals(FtermRelayState.disabled));
-      expect(ws.isRelayDisabled, isTrue);
+      expect(ws.relayManager.hasActiveConnections, isFalse);
       expect(ws.hasActiveLocalShares, isFalse);
       expect(ws.ownedSharedSessionIds, isEmpty);
-      expect(ws.canDisableRelay, isFalse);
-      expect(ws.canEnableRelay, isTrue);
       expect(ws.availableRemoteSessions, isEmpty);
       expect(ws.lastConnectError, isNull);
       expect(ws.statusBanner, isNull);
 
-      // Saved credentials remain intact with disabled == true.
-      expect(ws.hasSavedRelayConfiguration, isTrue);
-      expect(ws.activeRelayUri, equals(relayUri));
-      expect(ws.activeClientToken, equals(harness.token));
-      expect(ws.activeCasterToken, equals('caster-secret'));
+      // Saved profile remains intact in manager and storage.
+      final savedProfile = ws.relayManager.connectionById(connId)!.profile;
+      expect(savedProfile.serverUrl, equals('$relayUri'));
+      expect(savedProfile.clientToken, equals(harness.token));
+      expect(savedProfile.casterToken, equals('caster-secret'));
       expect(
-        ws.activeIapServiceAccount,
+        savedProfile.iap.serviceAccount,
         equals('viewer@proj.iam.gserviceaccount.com'),
       );
-      expect(ws.activeTlsCaPath, equals('/certs/ca.pem'));
-      final savedDisabled = loadStoredRelayCredentials(desktopStorage);
-      expect(savedDisabled.disabled, isTrue);
-      expect(savedDisabled.serverUrl, equals(relayUri.toString()));
-      expect(savedDisabled.clientToken, equals(harness.token));
+      expect(savedProfile.tlsCaPath, equals('/certs/ca.pem'));
+      final persisted = loadStoredRelayConnections(desktopStorage)
+          .connections
+          .single;
+      expect(persisted.serverUrl, equals('$relayUri'));
+      expect(persisted.clientToken, equals(harness.token));
 
-      // Re-enabling reconnects using preserved credentials and clears disabled: true.
-      await ws.enableRelay();
+      // Reconnecting via connectConnection restores authenticated state.
+      await ws.connectConnection(connId);
       await _pumpUntil(() => ws.connectionState == .authenticated);
-      expect(ws.relayState, equals(FtermRelayState.active));
-      expect(ws.isRelayDisabled, isFalse);
-      expect(loadStoredRelayCredentials(desktopStorage).disabled, isFalse);
+      expect(ws.relayManager.hasActiveConnections, isTrue);
 
-      // Post-dispose disableRelay is a strict no-op leaving storage intact.
-      final beforeDispose = loadStoredRelayCredentials(desktopStorage);
+      // Post-dispose disconnectAllRelays is a strict no-op leaving storage intact.
+      final beforeDispose = loadStoredRelayConnections(desktopStorage);
       await ws.dispose();
-      await ws.disableRelay();
-      expect(loadStoredRelayCredentials(desktopStorage), equals(beforeDispose));
+      await ws.disconnectAllRelays();
+      expect(loadStoredRelayConnections(desktopStorage), equals(beforeDispose));
     });
 
-    test('Web disableRelay persists disabled state across reload and enableRelay resumes cleanly', () async {
+    test('Web autoConnect: false persists across reload and connectConnection resumes cleanly', () async {
       final harness = AppThreeWayWsHarness();
       addTearDown(harness.dispose);
       await harness.startCaster(id: 'web-disc-r1', title: 'remote-web');
@@ -4041,17 +4104,24 @@ void _defineHardeningRegressionTests() {
         () => webWs.connectionState == .authenticated && webWs.tabs.isNotEmpty,
       );
 
-      await webWs.disableRelay();
+      final webConn = webWs.relayManager.connections.single;
+      await webWs.saveConnectionProfile(
+        webConn.profile.copyWith(autoConnect: false),
+        reconnect: false,
+      );
+      await webWs.disconnectAllRelays();
       expect(webWs.connectionState, equals(ClientConnectionState.unconnected));
-      expect(webWs.relayState, equals(FtermRelayState.disabled));
       expect(webWs.activeRelayUri, equals(webUri));
-      expect(webWs.activeClientToken, equals(harness.token));
+      expect(
+        webWs.relayManager.connections.single.profile.clientToken,
+        equals(harness.token),
+      );
       expect(
         loadStoredRelayConnections(webStorage).connections.single.autoConnect,
         isFalse,
       );
 
-      // Reloading a Web workspace with disabled: true does not auto-dial or pop Connect.
+      // Reloading a Web workspace with autoConnect: false does not auto-dial or pop Settings.
       final reloadAttempts = <Uri>[];
       final reloadRepo = CastClientRepository(
         transport: WsClientTransport(
@@ -4079,24 +4149,25 @@ void _defineHardeningRegressionTests() {
       await reloadedWs.start();
       await Future<void>.delayed(Duration.zero);
       expect(reloadAttempts, isEmpty);
-      expect(reloadedWs.relayState, equals(FtermRelayState.disabled));
+      expect(
+        reloadedWs.connectionState,
+        equals(ClientConnectionState.unconnected),
+      );
       expect(reloadedWs.activeOverlay, equals(FtermOverlay.none));
 
-      // Re-enabling clears disabled: true and connects cleanly.
-      await reloadedWs.enableRelay();
+      // Reconnecting on demand connects cleanly.
+      await reloadedWs.connectConnection(
+        reloadedWs.relayManager.connections.single.id,
+      );
       await _pumpUntil(
         () =>
             reloadedWs.connectionState == .authenticated &&
             reloadedWs.tabs.isNotEmpty,
       );
-      expect(reloadedWs.relayState, equals(FtermRelayState.active));
-      expect(
-        loadStoredRelayConnections(webStorage).connections.single.autoConnect,
-        isTrue,
-      );
+      expect(reloadedWs.relayManager.hasActiveConnections, isTrue);
     });
 
-    test('connectRelay closes open remote tabs when switching to a different relay URI while preserving local tabs', () async {
+    test('saveConnectionProfile closes open remote tabs when switching a profile to a different relay URI while preserving local tabs', () async {
       final harnessA = AppThreeWayWsHarness();
       addTearDown(harnessA.dispose);
       await harnessA.startCaster(id: 'secret-relay-a-s1', title: 'relay-a-box');
@@ -4126,9 +4197,14 @@ void _defineHardeningRegressionTests() {
       addTearDown(ws.dispose);
 
       await ws.start();
-      await ws.connectRelay(
-        serverUri: Uri.parse('ws://127.0.0.1:8421/v1/client'),
-        clientToken: harnessA.token,
+      final connId = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId(''),
+          name: 'Relay A',
+          serverUrl: 'ws://127.0.0.1:8421/v1/client',
+          clientToken: harnessA.token,
+        ),
+        connectNow: true,
       );
       await _pumpUntil(
         () =>
@@ -4137,20 +4213,26 @@ void _defineHardeningRegressionTests() {
       );
 
       ws.openRemoteSessionTab((
-        connectionId: ws.relayManager.primaryConnectionId!,
+        connectionId: connId,
         sessionId: const SessionId('secret-relay-a-s1'),
       ));
       expect(ws.tabs, hasLength(2));
       expect(ws.panes.values.where((p) => !p.isLocal), hasLength(1));
 
-      await ws.disableRelay();
+      await ws.disconnectConnection(connId);
       expect(ws.tabs, hasLength(2));
 
-      // Connect to Relay B: old Relay A remote tab must be closed before dialing Relay B.
+      // Edit profile to Relay B: old Relay A remote tab must be closed before dialing Relay B.
       useRelayB = true;
-      await ws.connectRelay(
-        serverUri: Uri.parse('ws://127.0.0.1:8422/v1/client'),
-        clientToken: harnessB.token,
+      await ws.saveConnectionProfile(
+        ws.relayManager
+            .connectionById(connId)!
+            .profile
+            .copyWith(
+              serverUrl: 'ws://127.0.0.1:8422/v1/client',
+              clientToken: harnessB.token,
+            ),
+        reconnect: true,
       );
       await _pumpUntil(
         () =>
@@ -4172,7 +4254,7 @@ void _defineHardeningRegressionTests() {
       );
     });
 
-    test('disableRelay cancels staged uploads, isolates stopShare failures into statusBanner, and preserves concurrent local shares', () async {
+    test('disconnectAllRelays cancels staged uploads, isolates stopShare failures into statusBanner, and preserves concurrent local shares', () async {
       final harness = AppThreeWayWsHarness();
       addTearDown(harness.dispose);
       await harness.startCaster(id: 'upload-r1', title: 'remote-upload');
@@ -4195,9 +4277,14 @@ void _defineHardeningRegressionTests() {
       addTearDown(ws.dispose);
 
       await ws.start();
-      await ws.connectRelay(
-        serverUri: Uri.parse('ws://127.0.0.1:8420/v1/client'),
-        clientToken: harness.token,
+      final connId = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId(''),
+          name: 'Upload Relay',
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          clientToken: harness.token,
+        ),
+        connectNow: true,
       );
       await _pumpUntil(
         () =>
@@ -4205,9 +4292,9 @@ void _defineHardeningRegressionTests() {
             ws.availableRemoteSessions.isNotEmpty,
       );
 
-      // Staged upload closes fileUpload overlay and discards files on disableRelay.
+      // Staged upload closes fileUpload overlay and discards files on disconnectAllRelays.
       ws.openRemoteSessionTab((
-        connectionId: ws.relayManager.primaryConnectionId!,
+        connectionId: connId,
         sessionId: const SessionId('upload-r1'),
       ));
       ws.stageDroppedFiles([
@@ -4217,13 +4304,13 @@ void _defineHardeningRegressionTests() {
         ),
       ]);
       expect(ws.activeOverlay, equals(FtermOverlay.fileUpload));
-      await ws.disableRelay();
+      await ws.disconnectAllRelays();
       expect(ws.activeOverlay, equals(FtermOverlay.none));
       expect(ws.pendingUploadFiles, isEmpty);
       expect(await ws.confirmFileUpload(), isFalse);
 
-      // Stage files, switch to Session Picker, then disable: picker stays open.
-      await ws.enableRelay();
+      // Stage files, switch to Session Picker, then disconnect all: picker stays open.
+      await ws.connectConnection(connId);
       await _pumpUntil(() => ws.connectionState == .authenticated);
       ws.stageDroppedFiles([
         MemoryDroppedFileSource(
@@ -4232,11 +4319,11 @@ void _defineHardeningRegressionTests() {
         ),
       ]);
       ws.setOverlay(.sessionPicker);
-      await ws.disableRelay();
+      await ws.disconnectAllRelays();
       expect(ws.activeOverlay, equals(FtermOverlay.sessionPicker));
       expect(ws.pendingUploadFiles, isEmpty);
 
-      // Concurrent share start while disableRelay awaits an earlier host stopShareGate:
+      // Concurrent share start while disconnectAllRelays awaits an earlier host stopShareGate:
       // firstHost remains active until stopGate completes, and secondShareId stays tracked.
       ws.dismissOverlay();
       await ws.openLocalShellTab();
@@ -4255,10 +4342,10 @@ void _defineHardeningRegressionTests() {
 
       final stopGate = Completer<void>();
       firstHost.stopShareGate = stopGate;
-      final disableFuture = ws.disableRelay();
+      final disconnectFuture = ws.disconnectAllRelays();
       await Future<void>.delayed(Duration.zero);
 
-      expect(ws.isDisablingRelay, isTrue);
+      expect(ws.isDisconnectingRelays, isTrue);
       expect(ws.hasActiveLocalShares, isTrue);
 
       // While firstHost.stopShare() is draining, share the second local tab.
@@ -4272,21 +4359,21 @@ void _defineHardeningRegressionTests() {
       );
       final secondShareId = secondHost.shareSnapshot.sessionId!;
       stopGate.complete();
-      await disableFuture;
+      await disconnectFuture;
 
-      expect(ws.isDisablingRelay, isFalse);
+      expect(ws.isDisconnectingRelays, isFalse);
       expect(ws.ownedSharedSessionIds, isNot(contains(firstShareId)));
       expect(ws.ownedSharedSessionIds, contains(secondShareId));
 
       // Teardown errors are isolated into statusBanner rather than throwing.
       secondHost.stopShareError = StateError('teardown failed');
       ws.setOverlay(.connect);
-      await ws.disableRelay();
+      await ws.disconnectAllRelays();
       expect(ws.statusBanner, contains('teardown failed'));
       expect(ws.activeOverlay, equals(FtermOverlay.connect));
     });
 
-    test('disableRelay aborts in-flight togglePaneShare across startShare and error-recovery awaits', () async {
+    test('disconnectAllRelays aborts in-flight togglePaneShare across startShare and error-recovery awaits', () async {
       final harness = AppThreeWayWsHarness();
       addTearDown(harness.dispose);
       final driver = _FakeLocalHostDriver(harness: harness);
@@ -4309,7 +4396,7 @@ void _defineHardeningRegressionTests() {
       await ws.start();
       final host = driver.hosts.single;
 
-      // Case 1: disableRelay arrives while togglePaneShare awaits startShare().
+      // Case 1: disconnectAllRelays arrives while togglePaneShare awaits startShare().
       final startGate = Completer<void>();
       host.startShareGate = startGate;
       final shareFuture = ws.togglePaneShare(
@@ -4319,14 +4406,14 @@ void _defineHardeningRegressionTests() {
       await Future<void>.delayed(Duration.zero);
       expect(host.shareSnapshot.state, equals(LocalShareState.connecting));
 
-      await ws.disableRelay();
+      await ws.disconnectAllRelays();
       startGate.complete();
 
       expect(await shareFuture, isFalse);
       expect(ws.ownedSharedSessionIds, isEmpty);
       expect(host.shareSnapshot.state, equals(LocalShareState.unshared));
 
-      // Case 2: disableRelay arrives while togglePaneShare awaits _stopShareForHost on an errored share.
+      // Case 2: disconnectAllRelays arrives while togglePaneShare awaits _stopShareForHost on an errored share.
       final stopGate = Completer<void>();
       host.setShareSnapshotForTest(
         const LocalShareSnapshot(
@@ -4343,9 +4430,9 @@ void _defineHardeningRegressionTests() {
       );
       await Future<void>.delayed(Duration.zero);
 
-      final disableFuture = ws.disableRelay();
+      final disconnectFuture = ws.disconnectAllRelays();
       stopGate.complete();
-      await disableFuture;
+      await disconnectFuture;
 
       expect(await retryShareFuture, isFalse);
       expect(host.startShareCalls, equals(callsBefore));
@@ -5347,13 +5434,28 @@ void _defineWave2HardeningTests() {
   });
 }
 
+final class _ThrowingDroppedFileSource implements DroppedFileSource {
+  @override
+  final String name;
+  @override
+  final int size;
+  @override
+  bool get isDirectory => false;
+
+  const _ThrowingDroppedFileSource({required this.name, required this.size});
+
+  @override
+  Future<Uint8List> readSlice(int start, int end) =>
+      Future<Uint8List>.error(StateError('disk read failed'));
+}
+
 final class _GateableLocalHostDriver implements LocalHostDriver {
   final AppThreeWayWsHarness harness;
-  final Completer<void> startGate;
+  Completer<void>? startGate;
   final List<_GateableLocalPaneHost> hosts = [];
   final List<LocalShellConfig> openedConfigs = [];
 
-  _GateableLocalHostDriver({required this.harness, required this.startGate});
+  _GateableLocalHostDriver({required this.harness, this.startGate});
 
   @override
   bool get isSupported => true;
@@ -5364,7 +5466,7 @@ final class _GateableLocalHostDriver implements LocalHostDriver {
     final host = _GateableLocalPaneHost(
       id: 'gated-${hosts.length + 1}',
       harness: harness,
-      startGate: startGate,
+      readGate: () => startGate,
     );
     hosts.add(host);
     return host;
@@ -5382,7 +5484,7 @@ final class _GateableLocalPaneHost implements LocalPaneHost {
   @override
   final String id;
   final AppThreeWayWsHarness harness;
-  final Completer<void> startGate;
+  final Completer<void>? Function() readGate;
   @override
   final _MemoryTerminalPort port = _MemoryTerminalPort();
   final Completer<int> _exitCode = Completer<int>();
@@ -5394,7 +5496,7 @@ final class _GateableLocalPaneHost implements LocalPaneHost {
   _GateableLocalPaneHost({
     required this.id,
     required this.harness,
-    required this.startGate,
+    required this.readGate,
   });
 
   @override
@@ -5416,7 +5518,10 @@ final class _GateableLocalPaneHost implements LocalPaneHost {
     CasterTransportOpener? channelOpener,
   }) async {
     startShareCalls += 1;
-    await startGate.future;
+    final gate = readGate();
+    if (gate != null) {
+      await gate.future;
+    }
     final assigned = SessionId('gated-$id');
     _snapshot = LocalShareSnapshot(
       state: LocalShareState.live,
@@ -5448,4 +5553,561 @@ final class _GateableLocalPaneHost implements LocalPaneHost {
   void completeExit(int code) {
     if (!_exitCode.isCompleted) _exitCode.complete(code);
   }
+}
+
+void _defineMultiRelayWorkspaceTests() {
+  group('Multi-relay workspace integration', () {
+    test('isolates duplicate SessionId across two relays for tabs, panes, and audio scopes', () async {
+      final harnessA = AppThreeWayWsHarness();
+      final harnessB = AppThreeWayWsHarness();
+      addTearDown(harnessA.dispose);
+      addTearDown(harnessB.dispose);
+
+      final ptyA = await harnessA.startCaster(id: 'shell-1', title: 'prod');
+      final ptyB = await harnessB.startCaster(id: 'shell-1', title: 'dev');
+
+      final audioEngine = _FakeAudioEngine();
+      final audio = FtermAudioController(
+        engineFactory: () => audioEngine,
+        requireUserGesture: false,
+      );
+      final driver = _FakeLocalHostDriver(harness: harnessA);
+      final storage = _InMemorySettingsStorage();
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: false),
+        relayRepositoryFactory:
+            ({
+              required CastEndpoint endpoint,
+              required IapTokenProvider? iapTokenProvider,
+              required String? tlsCaPath,
+              required void Function(Object error) onConnectError,
+            }) {
+              WsClientTransport buildTransport(
+                CastEndpoint ep, {
+                IapTokenProvider? iapTokenProvider,
+                String? tlsCaPath,
+              }) {
+                final target = ep.serverUri.host == 'relay-a.test'
+                    ? harnessA
+                    : harnessB;
+                return WsClientTransport(
+                  serverUri: ep.serverUri,
+                  token: ep.token,
+                  channelFactory: target.openClientChannel,
+                );
+              }
+
+              return CastClientRepository(
+                transport: buildTransport(endpoint),
+                transportFactory: buildTransport,
+                enableReconnect: false,
+              );
+            },
+        localHostDriver: driver,
+        audioController: audio,
+        storage: storage,
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      final connA = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('conn-a'),
+          name: 'Prod',
+          serverUrl: 'wss://relay-a.test/v1/client',
+          clientToken: harnessA.token,
+        ),
+      );
+      final connB = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('conn-b'),
+          name: 'Dev',
+          serverUrl: 'wss://relay-b.test/v1/client',
+          clientToken: harnessB.token,
+        ),
+      );
+
+      await _pumpUntil(() => ws.availableRemoteSessions.length == 2);
+
+      final refA = (connectionId: connA, sessionId: const SessionId('shell-1'));
+      final refB = (connectionId: connB, sessionId: const SessionId('shell-1'));
+      ws.openRemoteSessionTab(refA);
+      final tabAIndex = ws.activeTabIndex;
+      ws.openRemoteSessionTab(refB);
+      final tabBIndex = ws.activeTabIndex;
+
+      expect(tabBIndex, isNot(equals(tabAIndex)));
+      expect(ws.tabs, hasLength(3));
+      expect(
+        ws
+            .paneById(ws.tabs[tabAIndex].splitTree.focusedPaneId)!
+            .remoteSessionRef,
+        equals(refA),
+      );
+      expect(
+        ws
+            .paneById(ws.tabs[tabBIndex].splitTree.focusedPaneId)!
+            .remoteSessionRef,
+        equals(refB),
+      );
+
+      await _pumpUntil(
+        () =>
+            harnessA.registry.sessions.first.subscriberCount == 1 &&
+            harnessB.registry.sessions.first.subscriberCount == 1,
+      );
+
+      // Audio emitted by connA and connB with identical clipId stay isolated.
+      ptyA.emitRawAnsi('\x1b_Aa=clip,i=5,fmt=wav,l=1,m=0;BAUG\x1b\\');
+      await _pumpUntil(() => audioEngine.playedVoices.length == 1);
+      final voiceA = audioEngine.playedVoices.last;
+
+      ptyB.emitRawAnsi('\x1b_Aa=clip,i=5,fmt=wav,l=1,m=0;BAUG\x1b\\');
+      await _pumpUntil(() => audioEngine.playedVoices.length == 2);
+      final voiceB = audioEngine.playedVoices.last;
+      expect(voiceA.id, isNot(equals(voiceB.id)));
+
+      // Closing connA tab stops voiceA only; voiceB stays active.
+      await ws.closeTab(tabAIndex);
+      expect(audioEngine.stoppedVoiceIds, contains(voiceA.id));
+      expect(audioEngine.stoppedVoiceIds, isNot(contains(voiceB.id)));
+    });
+
+    test('saveConnectionProfile closes panes on serverUrlChanged before reconnecting and preserves sibling relays', () async {
+      final harnessA = AppThreeWayWsHarness();
+      final harnessB = AppThreeWayWsHarness();
+      final harnessC = AppThreeWayWsHarness();
+      addTearDown(harnessA.dispose);
+      addTearDown(harnessB.dispose);
+      addTearDown(harnessC.dispose);
+
+      await harnessA.startCaster(id: 'box-a', title: 'alpha');
+      await harnessB.startCaster(id: 'box-b', title: 'beta');
+      await harnessC.startCaster(id: 'box-c', title: 'gamma');
+
+      final connectEvents = <String>[];
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: false),
+        relayRepositoryFactory:
+            ({
+              required CastEndpoint endpoint,
+              required IapTokenProvider? iapTokenProvider,
+              required String? tlsCaPath,
+              required void Function(Object error) onConnectError,
+            }) {
+              WsClientTransport buildTransport(
+                CastEndpoint ep, {
+                IapTokenProvider? iapTokenProvider,
+                String? tlsCaPath,
+              }) {
+                final target = switch (ep.serverUri.host) {
+                  'relay-a.test' => harnessA,
+                  'relay-b.test' => harnessB,
+                  _ => harnessC,
+                };
+                return WsClientTransport(
+                  serverUri: ep.serverUri,
+                  token: ep.token,
+                  channelFactory: () {
+                    connectEvents.add(ep.serverUri.host);
+                    return target.openClientChannel();
+                  },
+                );
+              }
+
+              return CastClientRepository(
+                transport: buildTransport(endpoint),
+                transportFactory: buildTransport,
+                enableReconnect: false,
+              );
+            },
+        localHostDriver: _FakeLocalHostDriver(harness: harnessA),
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      final connA = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('conn-a'),
+          name: 'Alpha',
+          serverUrl: 'wss://relay-a.test/v1/client',
+          clientToken: harnessA.token,
+        ),
+      );
+      final connB = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('conn-b'),
+          name: 'Beta',
+          serverUrl: 'wss://relay-b.test/v1/client',
+          clientToken: harnessB.token,
+        ),
+      );
+      await _pumpUntil(() => ws.availableRemoteSessions.length == 2);
+
+      ws.openRemoteSessionTab((
+        connectionId: connA,
+        sessionId: const SessionId('box-a'),
+      ));
+      ws.openRemoteSessionTab((
+        connectionId: connB,
+        sessionId: const SessionId('box-b'),
+      ));
+      expect(ws.tabs, hasLength(3));
+
+      // Change connA URL to relay-c.test with reconnectNow: true.
+      final connAPaneId = ws.tabs[1].splitTree.focusedPaneId;
+      var paneClosedBeforeDialC = false;
+      final effect = await ws.saveConnectionProfile(
+        RelayConnectionProfile(
+          id: connA,
+          name: 'Gamma',
+          serverUrl: 'wss://relay-c.test/v1/client',
+          clientToken: harnessC.token,
+        ),
+        reconnect: true,
+      );
+      paneClosedBeforeDialC = ws.paneById(connAPaneId) == null;
+      expect(effect, equals(ProfileUpdateEffect.serverUrlChanged));
+      expect(paneClosedBeforeDialC, isTrue);
+      expect(connectEvents.last, equals('relay-c.test'));
+      // Sibling connB pane remains open!
+      expect(
+        ws.panes.values.any((p) => p.remoteSessionRef?.connectionId == connB),
+        isTrue,
+      );
+      expect(
+        ws.panes.values.any((p) => p.remoteSessionRef?.connectionId == connA),
+        isFalse,
+      );
+    });
+
+    test('togglePaneShare handles ambiguous targets, disconnectEpoch cancellation, and prepareForUpdateSwap', () async {
+      final harnessA = AppThreeWayWsHarness();
+      final harnessB = AppThreeWayWsHarness();
+      addTearDown(harnessA.dispose);
+      addTearDown(harnessB.dispose);
+
+      final shareGate = Completer<void>();
+      final driver = _GateableLocalHostDriver(
+        harness: harnessA,
+        startGate: shareGate,
+      );
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: false),
+        relayRepositoryFactory:
+            ({
+              required CastEndpoint endpoint,
+              required IapTokenProvider? iapTokenProvider,
+              required String? tlsCaPath,
+              required void Function(Object error) onConnectError,
+            }) {
+              WsClientTransport buildTransport(
+                CastEndpoint ep, {
+                IapTokenProvider? iapTokenProvider,
+                String? tlsCaPath,
+              }) {
+                final target = ep.serverUri.host == '127.0.0.1'
+                    ? harnessA
+                    : harnessB;
+                return WsClientTransport(
+                  serverUri: ep.serverUri,
+                  token: ep.token,
+                  channelFactory: target.openClientChannel,
+                );
+              }
+
+              return CastClientRepository(
+                transport: buildTransport(endpoint),
+                transportFactory: buildTransport,
+                enableReconnect: false,
+              );
+            },
+        localHostDriver: driver,
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      final connA = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('local-a'),
+          name: 'Local A',
+          serverUrl: 'ws://127.0.0.1:8420/v1/client',
+          clientToken: harnessA.token,
+        ),
+      );
+      final connB = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('remote-b'),
+          name: 'Remote B',
+          serverUrl: 'wss://relay-b.test/v1/client',
+          clientToken: harnessB.token,
+          casterToken: harnessB.token,
+        ),
+      );
+
+      // Two share-capable relays without a default triggers pending picker.
+      final ambiguousResult = await ws.togglePaneShare();
+      expect(ambiguousResult, isFalse);
+      expect(ws.pendingShareTargetCandidates, equals([connA, connB]));
+      ws.cancelShareTargetPicker();
+      expect(ws.pendingShareTargetCandidates, isNull);
+
+      // Selecting connA starts share, then disconnecting connA while gated
+      // bumps disconnectEpoch so the late share resolves to unshared.
+      final shareFuture = ws.togglePaneShare(connectionId: connA);
+      await _pumpUntil(() => driver.hosts.single.startShareCalls == 1);
+      await ws.disconnectConnection(connA);
+      shareGate.complete();
+      expect(await shareFuture, isFalse);
+      expect(
+        ws.focusedPane!.shareSnapshot.state,
+        equals(LocalShareState.unshared),
+      );
+      expect(ws.focusedPane!.shareConnectionId, isNull);
+
+      // prepareForUpdateSwap disconnects all relays and closes local hosts.
+      await ws.prepareForUpdateSwap();
+      expect(ws.relayManager.hasActiveConnections, isFalse);
+    });
+
+    test('Pass 1 regressions: upload error banner persists while authenticated, disconnectConnection isolates sibling shares, deleteConnectionProfile cancels in-flight share, IPv6 ::1 shares tokenlessly, and dispose closes unconsumed injected repo', () async {
+      // 1. B-M1: Unconsumed injected repository is disposed when workspace disposes.
+      final unusedRepo = CastClientRepository(
+        transport: WsClientTransport(
+          serverUri: Uri.parse('wss://unused.test/v1/client'),
+          channelFactory: () async => throw StateError('never dialed'),
+        ),
+        enableReconnect: false,
+      );
+      final unusedWs = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: true),
+        repository: unusedRepo,
+        localHostDriver: _StubOnlyLocalHostDriver(),
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      await unusedWs.dispose();
+      expect(await unusedRepo.bellFrames.isEmpty, isTrue);
+
+      // 2. A-H2, A-H3, A-H4, A-M1: Multi-relay isolation & IPv6 ::1 sharing.
+      final harnessA = AppThreeWayWsHarness();
+      final harnessB = AppThreeWayWsHarness();
+      final harnessIpv6 = AppThreeWayWsHarness();
+      addTearDown(harnessA.dispose);
+      addTearDown(harnessB.dispose);
+      addTearDown(harnessIpv6.dispose);
+      await harnessA.startCaster(id: 'upload-target', title: 'Upload Target');
+
+      var shareGate = Completer<void>();
+      final driver = _GateableLocalHostDriver(
+        harness: harnessB,
+        startGate: shareGate,
+      );
+      final ws = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: false),
+        relayRepositoryFactory:
+            ({
+              required CastEndpoint endpoint,
+              required IapTokenProvider? iapTokenProvider,
+              required String? tlsCaPath,
+              required void Function(Object error) onConnectError,
+            }) {
+              WsClientTransport buildTransport(
+                CastEndpoint ep, {
+                IapTokenProvider? iapTokenProvider,
+                String? tlsCaPath,
+              }) {
+                final target = switch (ep.serverUri.host) {
+                  'relay-a.test' => harnessA,
+                  '::1' => harnessIpv6,
+                  _ => harnessB,
+                };
+                return WsClientTransport(
+                  serverUri: ep.serverUri,
+                  token: ep.token,
+                  channelFactory: target.openClientChannel,
+                );
+              }
+
+              return CastClientRepository(
+                transport: buildTransport(endpoint),
+                transportFactory: buildTransport,
+                enableReconnect: false,
+              );
+            },
+        localHostDriver: driver,
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: _InMemorySettingsStorage(),
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(ws.dispose);
+
+      await ws.start();
+      final connA = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('relay-a'),
+          name: 'Relay A',
+          serverUrl: 'wss://relay-a.test/v1/client',
+          clientToken: harnessA.token,
+          casterToken: harnessA.token,
+        ),
+      );
+      final connB = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('relay-b'),
+          name: 'Relay B',
+          serverUrl: 'wss://relay-b.test/v1/client',
+          clientToken: harnessB.token,
+          casterToken: harnessB.token,
+        ),
+      );
+      await _pumpUntil(
+        () =>
+            ws.relayManager.connectionById(connA)?.connectionState ==
+                ClientConnectionState.authenticated &&
+            ws.relayManager.connectionById(connB)?.connectionState ==
+                ClientConnectionState.authenticated &&
+            ws.availableRemoteSessions.any(
+              (s) =>
+                  s.connectionId == connA &&
+                  s.session.id.value == 'upload-target',
+            ),
+      );
+
+      // A-H2: Upload failure banner must survive subsequent authenticated manager updates
+      // and record DiagnosticEventKind.fileUploadFailed.
+      final uploadRef = (
+        connectionId: connA,
+        sessionId: const SessionId('upload-target'),
+      );
+      ws.openRemoteSessionTab(uploadRef);
+      ws.stageDroppedFiles(const [
+        _ThrowingDroppedFileSource(name: 'boom.txt', size: 4),
+      ]);
+      await ws.confirmFileUpload();
+      expect(ws.statusBanner, contains('boom.txt'));
+      expect(
+        ws.diagnosticLog.entries.any(
+          (e) => e.kind == DiagnosticEventKind.fileUploadFailed,
+        ),
+        isTrue,
+      );
+
+      // Dismiss upload overlay and switch back to local tab for share tests.
+      ws.cancelFileUpload();
+      ws.selectTab(0);
+
+      // A-H3: Disconnecting connA while connB share is starting must NOT abort connB's share.
+      final siblingShareFuture = ws.togglePaneShare(connectionId: connB);
+      await _pumpUntil(() => driver.hosts.single.startShareCalls == 1);
+      await ws.disconnectConnection(connA);
+      shareGate.complete();
+      expect(await siblingShareFuture, isTrue);
+      expect(ws.focusedPane!.shareSnapshot.state, equals(LocalShareState.live));
+      expect(ws.focusedPane!.shareConnectionId, equals(connB));
+
+      // Stop share on connB and prepare a fresh gate for deleteConnectionProfile test.
+      await ws.togglePaneShare();
+      expect(
+        ws.focusedPane!.shareSnapshot.state,
+        equals(LocalShareState.unshared),
+      );
+
+      // A-H4: Deleting connB while a share to connB is starting cancels the share
+      // because disconnectEpochFor(connB) becomes -1 != 0.
+      final deleteGate = Completer<void>();
+      driver.startGate = deleteGate;
+      final deleteShareFuture = ws.togglePaneShare(connectionId: connB);
+      await _pumpUntil(() => driver.hosts.single.startShareCalls == 2);
+      await ws.deleteConnectionProfile(connB);
+      deleteGate.complete();
+      expect(await deleteShareFuture, isFalse);
+      expect(
+        ws.focusedPane!.shareSnapshot.state,
+        equals(LocalShareState.unshared),
+      );
+      expect(ws.focusedPane!.shareConnectionId, isNull);
+
+      // A-M1: Tokenless IPv6 ::1 loopback shares without opening Settings.
+      final connIpv6 = await ws.addConnectionProfile(
+        RelayConnectionProfile(
+          id: const RelayConnectionId('ipv6-local'),
+          name: 'IPv6 Local',
+          serverUrl: 'ws://[::1]:8420/v1/client',
+          clientToken: harnessIpv6.token,
+        ),
+      );
+      driver.startGate = null;
+      final ipv6ShareOk = await ws.togglePaneShare(connectionId: connIpv6);
+      expect(ipv6ShareOk, isTrue);
+      expect(ws.activeOverlay, equals(FtermOverlay.none));
+      expect(ws.focusedPane!.shareConnectionId, equals(connIpv6));
+
+      // Homeostasis M1: togglePaneShare catches missing/unreadable IAP key file
+      // resolution errors via statusBanner instead of throwing uncaught.
+      await ws.togglePaneShare();
+      final missingIapStorage = _InMemorySettingsStorage();
+      saveStoredRelayConnections(
+        missingIapStorage,
+        const RelayConnectionsStore(
+          connections: <RelayConnectionProfile>[
+            RelayConnectionProfile(
+              id: RelayConnectionId('corp-missing-key'),
+              name: 'Corp IAP',
+              serverUrl: 'wss://corp.run.app/v1/client',
+              clientToken: 'viewer-tok',
+              casterToken: 'caster-tok',
+              iap: RelayIapConfig(
+                keyFilePath: '/nonexistent/missing_sa_key.json',
+              ),
+              autoConnect: false,
+            ),
+          ],
+        ),
+      );
+      final missingKeyWs = FtermWorkspaceController(
+        launchConfig: CastLaunchConfig(promptForConnection: false),
+        relayRepositoryFactory:
+            ({
+              required CastEndpoint endpoint,
+              required IapTokenProvider? iapTokenProvider,
+              required String? tlsCaPath,
+              required void Function(Object error) onConnectError,
+            }) => CastClientRepository(
+              transport: WsClientTransport(
+                serverUri: endpoint.serverUri,
+                token: endpoint.token,
+                channelFactory: harnessA.openClientChannel,
+              ),
+              enableReconnect: false,
+            ),
+        localHostDriver: _GateableLocalHostDriver(harness: harnessA),
+        audioController: FtermAudioController(
+          engineFactory: _FakeAudioEngine.new,
+        ),
+        storage: missingIapStorage,
+        resizeDebounce: Duration.zero,
+      );
+      addTearDown(missingKeyWs.dispose);
+      await missingKeyWs.start();
+      expect(await missingKeyWs.togglePaneShare(), isFalse);
+      expect(missingKeyWs.statusBanner, contains('Share failed:'));
+    });
+  });
 }
