@@ -40,6 +40,16 @@ enum FtermOverlay {
   commandPalette,
 }
 
+/// Requested transfer modal mode when opening [FtermOverlay.settings] from
+/// the Command Palette or Settings actions menu.
+enum SettingsTransferMode {
+  /// Open the Export Settings & Shaders bundle modal.
+  exportBundle,
+
+  /// Open the Import Settings & Shaders bundle modal.
+  importBundle,
+}
+
 /// Sidebar section selected inside [FtermOverlay.settings].
 enum FtermSettingsSection {
   /// Tab bar placement, auto-hide, clipboard, and selection behavior.
