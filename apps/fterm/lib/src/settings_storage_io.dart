@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-
-import 'package:path/path.dart' as p;
+import 'dart:typed_data';
 
 import 'desktop_config_path_io.dart';
+import 'private_file_io.dart';
 import 'settings_storage.dart';
 
 /// Default platform [SettingsStorage] on `dart:io` hosts.
@@ -76,7 +76,6 @@ String? resolveLegacyDesktopSettingsFilePath({
 /// the current user once on directory creation.
 final class FileSettingsStorage implements BatchSettingsStorage {
   static const JsonEncoder _prettyEncoder = JsonEncoder.withIndent('  ');
-  static int _tempCounter = 0;
 
   /// Backing `settings.json` file on disk.
   final File file;
@@ -169,128 +168,28 @@ final class FileSettingsStorage implements BatchSettingsStorage {
   }
 
   Future<void> _writePayloadAsync(String payload) async {
-    await _ensurePrivateParentDirAsync();
-    if (await _isSymlinkAsync(file.path)) {
-      throw FileSystemException(
-        'Refusing to overwrite symlinked settings file',
-        file.path,
-      );
-    }
-    final tempFile = await _createPrivateTempFileAsync();
-    try {
-      await tempFile.writeAsString(payload, flush: true);
-      if (await _isSymlinkAsync(file.path)) {
-        throw FileSystemException(
-          'Refusing to overwrite symlinked settings file',
-          file.path,
-        );
-      }
-      await tempFile.rename(file.path);
-    } catch (_) {
-      await _deleteQuietlyAsync(tempFile);
-      rethrow;
-    }
-  }
-
-  Future<void> _ensurePrivateParentDirAsync() async {
-    final parent = file.parent;
     final parentType = await FileSystemEntity.type(
-      parent.path,
+      file.parent.path,
       followLinks: false,
     );
     if (parentType == .link) {
       _dirSecured = false;
       throw FileSystemException(
         'Refusing to use symlinked settings directory',
-        parent.path,
+        file.parent.path,
       );
     }
-    if (_dirSecured && parentType == .directory) return;
-
-    if (parentType == .notFound) {
-      await parent.create(recursive: true);
-      if (_isWindows) {
-        await _restrictWindowsDirAclOnceAsync(parent.path);
-      } else if (!Platform.isWindows) {
-        await _chmodStrictAsync(parent.path, '0700');
-      }
-    } else if (!_isWindows &&
-        !Platform.isWindows &&
-        ((await parent.stat()).mode & 0x1FF) != 0x1C0) {
-      await _chmodStrictAsync(parent.path, '0700');
-    }
+    final secureParent = !_dirSecured || parentType != .directory;
+    await writePrivateFileAtomicallyIo(
+      file,
+      Uint8List.fromList(utf8.encode(payload)),
+      restrictPermissions: !_isWindows,
+      secureParentDirectory: secureParent,
+      environment: _environmentOverride,
+      isWindows: _isWindows,
+    );
     _dirSecured = true;
   }
-
-  Future<File> _createPrivateTempFileAsync() async {
-    final parentPath = file.parent.path;
-    final prefix = '.${p.basename(file.path)}.tmp.$pid';
-    while (true) {
-      final id = ++_tempCounter;
-      final candidate = File(p.join(parentPath, '$prefix.$id'));
-      if (await _isSymlinkAsync(candidate.path)) {
-        throw FileSystemException(
-          'Refusing to write symlinked temp settings file',
-          candidate.path,
-        );
-      }
-      try {
-        await candidate.create(exclusive: true);
-      } on PathExistsException {
-        continue;
-      }
-      if (!_isWindows && !Platform.isWindows) {
-        try {
-          await _chmodStrictAsync(candidate.path, '0600');
-        } catch (_) {
-          await _deleteQuietlyAsync(candidate);
-          rethrow;
-        }
-      }
-      return candidate;
-    }
-  }
-
-  Future<void> _chmodStrictAsync(String path, String mode) async {
-    final result = await Process.run('chmod', [mode, path]);
-    if (result.exitCode != 0) {
-      throw FileSystemException('chmod $mode failed (${result.stderr})', path);
-    }
-  }
-
-  Future<void> _restrictWindowsDirAclOnceAsync(String dirPath) async {
-    final env = _environmentOverride ?? Platform.environment;
-    final user = env['USERNAME']?.trim();
-    if (user == null || user.isEmpty) return;
-    final domain = env['USERDOMAIN']?.trim();
-    final principal = (domain != null && domain.isNotEmpty)
-        ? '$domain\\$user'
-        : user;
-    try {
-      await Process.run('icacls', [
-        dirPath,
-        '/inheritance:r',
-        '/grant:r',
-        '$principal:(OI)(CI)F',
-      ]);
-    } on Object {
-      // Best-effort ACL restriction on hosts without icacls on PATH.
-    }
-  }
-
-  Future<void> _deleteQuietlyAsync(File target) async {
-    try {
-      if (await FileSystemEntity.type(target.path, followLinks: false) !=
-          .notFound) {
-        await target.delete();
-      }
-    } on Object {
-      // Best-effort cleanup of abandoned temp file.
-    }
-  }
-
-  static Future<bool> _isSymlinkAsync(String path) async =>
-      await FileSystemEntity.type(path, followLinks: false) == .link;
 
   static bool _isSymlinkSync(String path) =>
       FileSystemEntity.typeSync(path, followLinks: false) == .link;
