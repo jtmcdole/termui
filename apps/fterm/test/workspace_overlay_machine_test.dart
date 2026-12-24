@@ -308,6 +308,24 @@ void main() {
         expect(harness.log, isEmpty);
       });
 
+      test(
+        'openSettings records and consumes requestedSettingsTransferMode',
+        () {
+          final harness = _OverlayHarness();
+          final m = harness.machine;
+          addTearDown(m.dispose);
+
+          expect(m.consumeRequestedSettingsTransferMode(), isNull);
+          expect(m.openSettings(transferMode: .exportBundle), isTrue);
+          expect(m.activeOverlay, FtermOverlay.settings);
+          expect(
+            m.consumeRequestedSettingsTransferMode(),
+            equals(SettingsTransferMode.exportBundle),
+          );
+          expect(m.consumeRequestedSettingsTransferMode(), isNull);
+        },
+      );
+
       test('explicit rollbackCommandPalettePreview invokes callback outside palette', () {
         final harness = _OverlayHarness();
         final m = harness.machine;

@@ -1233,6 +1233,12 @@ enum SettingsPrefsMenuAction {
   /// Re-read settings from persistent storage.
   reloadFromStorage,
 
+  /// Open the Export Settings & Shaders bundle modal.
+  exportBundle,
+
+  /// Open the Import Settings & Shaders bundle modal.
+  importBundle,
+
   /// Prompt to reset all preferences and workspace settings to factory defaults.
   resetAllToDefaults,
 }
@@ -1356,6 +1362,58 @@ final class BlenderSidebarRail extends StatelessWidget {
                         Flexible(
                           child: Text(
                             'Reload from Storage',
+                            overflow: .ellipsis,
+                            style: TextStyle(
+                              color: palette.foreground,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem<SettingsPrefsMenuAction>(
+                    key: const ValueKey('settings-export-bundle'),
+                    value: .exportBundle,
+                    height: 34,
+                    padding: const .symmetric(horizontal: 12),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.file_upload_outlined,
+                          size: 15,
+                          color: palette.foreground,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'Export Settings & Shaders…',
+                            overflow: .ellipsis,
+                            style: TextStyle(
+                              color: palette.foreground,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem<SettingsPrefsMenuAction>(
+                    key: const ValueKey('settings-import-bundle'),
+                    value: .importBundle,
+                    height: 34,
+                    padding: const .symmetric(horizontal: 12),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.file_download_outlined,
+                          size: 15,
+                          color: palette.foreground,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'Import Settings & Shaders…',
                             overflow: .ellipsis,
                             style: TextStyle(
                               color: palette.foreground,

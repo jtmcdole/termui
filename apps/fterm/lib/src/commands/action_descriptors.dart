@@ -271,6 +271,24 @@ final List<FtermActionDescriptor> systemAndOverlayActionDescriptors =
         execute: (ws) => ws.reloadSettingsFromStorage(),
       ),
       FtermActionDescriptor(
+        id: 'settings.export_bundle',
+        category: 'Settings',
+        title: 'Export Settings & Shaders',
+        keywords:
+            'export settings shaders themes relay bundle zip backup portable',
+        icon: Icons.file_upload_outlined,
+        execute: (ws) => ws.openSettingsOverlay(transferMode: .exportBundle),
+      ),
+      FtermActionDescriptor(
+        id: 'settings.import_bundle',
+        category: 'Settings',
+        title: 'Import Settings & Shaders',
+        keywords:
+            'import settings shaders themes relay bundle zip restore portable',
+        icon: Icons.file_download_outlined,
+        execute: (ws) => ws.openSettingsOverlay(transferMode: .importBundle),
+      ),
+      FtermActionDescriptor(
         id: 'system.check_updates',
         category: 'System',
         title: 'Check for Updates',

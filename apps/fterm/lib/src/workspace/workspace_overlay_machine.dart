@@ -61,6 +61,7 @@ final class WorkspaceOverlayMachine {
   FtermSettingsSection _lastSettingsSection = FtermSettingsSection.interface;
   FtermSettingsSection? _requestedSettingsSection;
   String? _requestedSettingsPanelId;
+  SettingsTransferMode? _requestedSettingsTransferMode;
   String? _requestedAutoColorTitle;
   String? _requestedAutoColorTabId;
   String? _requestedAutoShaderTitle;
@@ -140,6 +141,7 @@ final class WorkspaceOverlayMachine {
   bool openSettings({
     FtermSettingsSection initialSection = FtermSettingsSection.interface,
     String? initialPanelId,
+    SettingsTransferMode? transferMode,
     String? initialAutoColorTitle,
     String? initialAutoColorTabId,
     String? initialAutoShaderTitle,
@@ -148,6 +150,7 @@ final class WorkspaceOverlayMachine {
     if (_disposed) return false;
     _requestedSettingsSection = initialSection;
     _requestedSettingsPanelId = initialPanelId;
+    _requestedSettingsTransferMode = transferMode;
     _requestedAutoColorTitle = initialAutoColorTitle;
     _requestedAutoColorTabId = initialAutoColorTabId;
     _requestedAutoShaderTitle = initialAutoShaderTitle;
@@ -179,6 +182,15 @@ final class WorkspaceOverlayMachine {
     if (_disposed) return null;
     final requested = _requestedSettingsPanelId;
     _requestedSettingsPanelId = null;
+    return requested;
+  }
+
+  /// Returns and clears the pending [SettingsTransferMode] requested via
+  /// [openSettings], or `null` when none is pending or disposed.
+  SettingsTransferMode? consumeRequestedSettingsTransferMode() {
+    if (_disposed) return null;
+    final requested = _requestedSettingsTransferMode;
+    _requestedSettingsTransferMode = null;
     return requested;
   }
 
