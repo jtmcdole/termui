@@ -777,5 +777,159 @@ void main() {
       expect(recorded.endsWith('🔥'), isTrue);
       expect(recorded.contains('tail'), isFalse);
     });
+
+    test('reloadSavedProfilesFromPersistence reconciles imported v2 profiles while preserving runtime connections', () async {
+      final storage = _MemorySettingsStorage();
+      final persistence = SettingsStorageRelayPersistence(storage);
+      final cluster = _FakeRelayCluster();
+      final manager = RelayConnectionManager(
+        persistence: persistence,
+        repositoryFactory: cluster.factory,
+        isDesktopHost: true,
+      );
+      addTearDown(manager.dispose);
+
+      final existingId = await manager.addProfile(
+        const RelayConnectionProfile(
+          id: RelayConnectionId('work'),
+          name: 'Work Old',
+          serverUrl: 'wss://old.example.com/v1/client',
+          clientToken: 'tok-old',
+        ),
+        connectNow: false,
+      );
+      final runtimeId = manager.registerRuntimeConnection(
+        const RelayConnectionProfile(
+          id: RelayConnectionId('cli-temp'),
+          name: 'CLI Ephemeral',
+          serverUrl: 'wss://cli.example.com/v1/client',
+        ),
+        source: .cliEphemeral,
+      );
+
+      // Simulate SettingsPortabilityService writing updated + new v2 profiles.
+      saveStoredRelayConnections(
+        storage,
+        RelayConnectionsStore(
+          defaultShareConnectionId: const RelayConnectionId('lab'),
+          connections: const <RelayConnectionProfile>[
+            RelayConnectionProfile(
+              id: RelayConnectionId('work'),
+              name: 'Work Updated',
+              serverUrl: 'wss://new.example.com/v1/client',
+              clientToken: 'tok-new',
+            ),
+            RelayConnectionProfile(
+              id: RelayConnectionId('lab'),
+              name: 'Lab Imported',
+              serverUrl: 'wss://lab.example.com/v1/client',
+              clientToken: 'tok-lab',
+              casterToken: 'cast-lab',
+            ),
+          ],
+        ),
+      );
+
+      await manager.reloadSavedProfilesFromPersistence();
+
+      expect(manager.connectionById(existingId)?.profile.name, 'Work Updated');
+      expect(
+        manager.connectionById(existingId)?.profile.serverUrl,
+        'wss://new.example.com/v1/client',
+      );
+      expect(
+        manager.connectionById(const RelayConnectionId('lab'))?.profile.name,
+        'Lab Imported',
+      );
+      expect(
+        manager.defaultShareConnectionId,
+        equals(const RelayConnectionId('lab')),
+      );
+      // Runtime cliEphemeral connection remains untouched.
+      expect(
+        manager.connectionById(runtimeId)?.source,
+        equals(RelayConnectionSource.cliEphemeral),
+      );
+    });
+
+    test('reloadSavedProfilesFromPersistence handles concurrent dispose safely (H6) and ignores non-same-origin relays on Web (M8)', () async {
+      final storage = _MemorySettingsStorage();
+      final cluster = _FakeRelayCluster();
+      final manager = RelayConnectionManager(
+        persistence: SettingsStorageRelayPersistence(storage),
+        repositoryFactory: cluster.factory,
+        isDesktopHost: true,
+      );
+      await manager.addProfile(
+        const RelayConnectionProfile(
+          id: RelayConnectionId('p1'),
+          name: 'P1',
+          serverUrl: 'wss://p1.example.com/v1/client',
+        ),
+        connectNow: false,
+      );
+      await manager.addProfile(
+        const RelayConnectionProfile(
+          id: RelayConnectionId('p2'),
+          name: 'P2',
+          serverUrl: 'wss://p2.example.com/v1/client',
+        ),
+        connectNow: false,
+      );
+      saveStoredRelayConnections(
+        storage,
+        RelayConnectionsStore(
+          connections: const <RelayConnectionProfile>[
+            RelayConnectionProfile(
+              id: RelayConnectionId('p2'),
+              name: 'P2',
+              serverUrl: 'wss://p2.example.com/v1/client',
+            ),
+          ],
+        ),
+      );
+      final reloadFuture = manager.reloadSavedProfilesFromPersistence();
+      final disposeFuture = manager.dispose();
+      await Future.wait(<Future<void>>[reloadFuture, disposeFuture]);
+
+      // Web host ignores non-same-origin desktop profiles and preserves webPrimaryConnectionId.
+      final webStorage = _MemorySettingsStorage();
+      final webCluster = _FakeRelayCluster();
+      final webConfig = CastLaunchConfig(
+        serverUri: Uri.parse('wss://app.example.com/v1/client'),
+        promptForConnection: true,
+      );
+      final webManager = RelayConnectionManager(
+        persistence: SettingsStorageRelayPersistence(webStorage),
+        repositoryFactory: webCluster.factory,
+        isDesktopHost: false,
+        initialLaunchConfig: webConfig,
+      );
+      addTearDown(webManager.dispose);
+      await webManager.startAutoConnections(webConfig);
+      saveStoredRelayConnections(
+        webStorage,
+        RelayConnectionsStore(
+          connections: const <RelayConnectionProfile>[
+            RelayConnectionProfile(
+              id: RelayConnectionId('foreign-desktop'),
+              name: 'Foreign',
+              serverUrl: 'wss://other.example.com/v1/client',
+            ),
+          ],
+        ),
+      );
+      await webManager.reloadSavedProfilesFromPersistence();
+      expect(
+        webManager.connectionById(const RelayConnectionId('foreign-desktop')),
+        isNull,
+      );
+      expect(
+        webManager.connectionById(
+          RelayConnectionManager.webPrimaryConnectionId,
+        ),
+        isNotNull,
+      );
+    });
   });
 }

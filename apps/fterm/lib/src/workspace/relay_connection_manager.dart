@@ -516,6 +516,136 @@ final class RelayConnectionManager {
     return errors;
   }
 
+  /// Reconciles persisted `v2` saved profiles from storage (for example after
+  /// importing a `.fterm.zip` settings bundle) without disturbing non-persisted
+  /// `cliEphemeral` or `managedLocal` runtime connections.
+  ///
+  /// On Web hosts (`!_isDesktopHost`), ignores non-same-origin relay profiles
+  /// and refreshes the single same-origin Web connection when present.
+  Future<void> reloadSavedProfilesFromPersistence() async {
+    _ensureNotDisposed();
+    if (!_isDesktopHost) {
+      final config = _launchConfig;
+      if (config != null) {
+        await _reloadWebSameOriginProfile(config);
+      }
+      return;
+    }
+    final store = _persistence.load();
+    final incomingById = <RelayConnectionId, RelayConnectionProfile>{
+      for (final profile in store.connections) profile.id: profile,
+    };
+    final toReconnect = <RelayConnectionId>[];
+
+    // Update or remove existing saved entries while preserving runtime entries.
+    final existingSavedIds = <RelayConnectionId>[
+      for (final entry in _entries.values)
+        if (entry.source == .saved) entry.id,
+    ];
+    for (final id in existingSavedIds) {
+      if (_disposed) return;
+      final entry = _entries[id];
+      if (entry == null) continue;
+      final incoming = incomingById.remove(id);
+      if (incoming == null) {
+        await _teardownEntryTransport(entry);
+        if (_disposed) return;
+        _entries.remove(id);
+        await _disposeEntry(entry);
+        if (_disposed) return;
+        continue;
+      }
+      if (await _reconcileSavedEntry(entry, incoming)) {
+        if (_disposed) return;
+        toReconnect.add(id);
+      }
+    }
+    if (_disposed) return;
+
+    // Add newly imported saved profiles.
+    for (final profile in incomingById.values) {
+      final entry = _createEntry(
+        id: profile.id,
+        source: .saved,
+        profile: profile,
+        hasRuntimeIapOverride: true,
+      );
+      _entries[profile.id] = entry;
+      if (profile.autoConnect) {
+        toReconnect.add(profile.id);
+      }
+    }
+
+    final defaultId = store.defaultShareConnectionId;
+    _defaultShareConnectionId =
+        defaultId != null &&
+            (_entries[defaultId]?.profile.isShareCapable ?? false)
+        ? defaultId
+        : null;
+    _onChanged?.call();
+
+    for (final id in toReconnect) {
+      if (_disposed) return;
+      await _connectIgnoringError(id);
+    }
+  }
+
+  Future<void> _reloadWebSameOriginProfile(CastLaunchConfig config) async {
+    final stored = _persistence.load();
+    final targetUri = config.serverUri;
+    RelayConnectionProfile? sameOrigin;
+    for (final profile in stored.connections) {
+      final parsed = Uri.tryParse(profile.serverUrl);
+      if (parsed != null && _isSameWebOrigin(parsed, targetUri)) {
+        sameOrigin = profile;
+        break;
+      }
+    }
+    if (sameOrigin == null) return;
+    final webProfile = RelayConnectionProfile(
+      id: webPrimaryConnectionId,
+      name: sameOrigin.name,
+      emoji: sameOrigin.emoji,
+      serverUrl: '${config.serverUri}',
+      clientToken: sameOrigin.clientToken.isNotEmpty
+          ? sameOrigin.clientToken
+          : config.token,
+      casterToken: sameOrigin.casterToken,
+      autoConnect: sameOrigin.autoConnect,
+    ).normalized();
+    final id = _replaceSingleWebEntry(webProfile, source: .saved);
+    if (_disposed) return;
+    if (webProfile.autoConnect &&
+        (!config.promptForConnection || webProfile.clientToken.isNotEmpty)) {
+      await _connectIgnoringError(id);
+    }
+  }
+
+  static bool _isSameWebOrigin(Uri candidate, Uri target) =>
+      candidate.scheme.toLowerCase() == target.scheme.toLowerCase() &&
+      candidate.host.toLowerCase() == target.host.toLowerCase() &&
+      candidate.port == target.port;
+
+  Future<bool> _reconcileSavedEntry(
+    _ManagedRelayEntry entry,
+    RelayConnectionProfile incoming,
+  ) async {
+    final previous = entry.profile;
+    final urlChanged = previous.serverUrl != incoming.serverUrl;
+    final transportChanged = _didTransportConfigChange(previous, incoming);
+    final wasActive = entry.machine.connectionState != .unconnected;
+    entry.profile = incoming;
+    entry.hasRuntimeIapOverride = true;
+    if (urlChanged || transportChanged) {
+      entry.iapProviderCache.clear();
+    }
+    if (urlChanged) {
+      await _teardownEntryTransport(entry);
+      return wasActive || (_isDesktopHost && incoming.autoConnect);
+    }
+    return transportChanged && wasActive;
+  }
+
   /// Registers a non-persisted runtime connection (`cliEphemeral` or
   /// `managedLocal` for `#708`).
   RelayConnectionId registerRuntimeConnection(
