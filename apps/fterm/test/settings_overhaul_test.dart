@@ -806,6 +806,26 @@ void main() {
 
         // Drain the status feedback timer cleanly.
         await tester.pump(const Duration(seconds: 3));
+
+        // Verify Export and Import menu items open the transfer dialogs.
+        await tester.tap(_k('settings-prefs-menu'));
+        await tester.pumpAndSettle();
+        expect(_k('settings-export-bundle'), findsOneWidget);
+        expect(_k('settings-import-bundle'), findsOneWidget);
+        await tester.tap(_k('settings-export-bundle'));
+        await tester.pumpAndSettle();
+        expect(_k('settings-export-dialog'), findsOneWidget);
+        await tester.tap(_k('settings-transfer-close'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(_k('settings-prefs-menu'));
+        await tester.pumpAndSettle();
+        await tester.tap(_k('settings-import-bundle'));
+        await tester.pumpAndSettle();
+        expect(_k('settings-import-dialog'), findsOneWidget);
+        await tester.tap(_k('settings-transfer-close'));
+        await tester.pumpAndSettle();
+
         await _disposeWs(tester, ws);
       },
     );

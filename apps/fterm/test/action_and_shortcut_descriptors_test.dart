@@ -566,6 +566,8 @@ void main() {
         <String>[for (final d in systemAndOverlayActionDescriptors) d.id],
         equals(const <String>[
           'settings.reload_storage',
+          'settings.export_bundle',
+          'settings.import_bundle',
           'system.check_updates',
           'diagnostics.toggle_trace_recording',
           'overlay.connect',

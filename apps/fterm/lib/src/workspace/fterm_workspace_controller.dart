@@ -56,6 +56,9 @@ import '../fonts/system_font_service.dart';
 import '../launch_config.dart';
 import '../perf/fterm_trace_recorder.dart';
 import '../perf/trace_exporter.dart';
+import '../portability/portability_models.dart';
+import '../portability/settings_portability_service.dart';
+import '../portability/tls_ca_store.dart';
 import '../settings_storage.dart';
 import '../shader_editor/shader_editor_controller.dart';
 import '../shader_editor/shader_editor_pane.dart';
@@ -4601,6 +4604,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   void openSettingsOverlay({
     FtermSettingsSection initialSection = FtermSettingsSection.interface,
     String? initialPanelId,
+    SettingsTransferMode? transferMode,
     String? initialAutoColorTitle,
     String? initialAutoColorTabId,
     String? initialAutoShaderTitle,
@@ -4609,6 +4613,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     if (_overlayMachine.openSettings(
       initialSection: initialSection,
       initialPanelId: initialPanelId,
+      transferMode: transferMode,
       initialAutoColorTitle: initialAutoColorTitle,
       initialAutoColorTabId: initialAutoColorTabId,
       initialAutoShaderTitle: initialAutoShaderTitle,
@@ -4631,6 +4636,59 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   /// [openSettingsOverlay], or `null` if none is pending.
   String? consumeRequestedSettingsPanelId() =>
       _overlayMachine.consumeRequestedSettingsPanelId();
+
+  /// Returns and clears the pending [SettingsTransferMode] requested via
+  /// [openSettingsOverlay], or `null` if none is pending.
+  SettingsTransferMode? consumeRequestedSettingsTransferMode() =>
+      _overlayMachine.consumeRequestedSettingsTransferMode();
+
+  /// Whether any open tab currently contains a shader editor with unsaved edits.
+  bool get hasAnyDirtyShaderEditor => tabs.any(tabHasDirtyShaderEditor);
+
+  /// Creates a [SettingsPortabilityService] wired to this workspace's backing
+  /// stores and compiled `appBuildName` version.
+  SettingsPortabilityService createSettingsPortabilityService({
+    TlsCaStore? tlsCaStore,
+    String? sourcePlatform,
+    Uri? webOrigin,
+  }) => SettingsPortabilityService(
+    storage: _storage,
+    shaderStore: _shaderProfileStore,
+    themeStore: themeCatalog.userStore,
+    tlsCaStore: tlsCaStore ?? createPlatformTlsCaStore(),
+    appVersion: kFtermBuildVersion,
+    sourcePlatform: sourcePlatform ?? (isDesktopHost ? 'desktop' : 'web'),
+    webOrigin: webOrigin ?? (isDesktopHost ? null : launchConfig.serverUri),
+  );
+
+  /// Synchronizes live workspace state after importing a `.fterm.zip` bundle
+  /// in strict dependency order: user themes -> settings/preferences ->
+  /// custom shaders -> `v2` saved relay profiles.
+  Future<void> reloadAfterBundleImport(ImportResult result) async {
+    if (_disposed) return;
+    if (result.themesImported > 0) {
+      await themeCatalog.reloadUserThemes();
+      if (_disposed) return;
+    }
+    reloadSettingsFromStorage();
+    if (result.shadersImported > 0) {
+      await reloadShaders();
+      if (_disposed) return;
+    }
+    if (result.relayConnectionsImported > 0) {
+      final reload = await relayManager.reloadSavedProfilesFromPersistence(
+        autoReconnect: false,
+      );
+      if (_disposed) return;
+      for (final id in reload.urlChangedOrRemoved) {
+        _cancelPendingSpawnsForConnection(id);
+        await _closeOpenRemotePanes(connectionId: id);
+        await _stopLocalPaneSharesForConnection(id, <Object>[]);
+        if (_disposed) return;
+      }
+      await relayManager.connectMany(reload.toReconnect);
+    }
+  }
 
   /// Returns and clears the pending tab title requested via
   /// [openSettingsOverlay] to open the Auto-Color Rule modal, or `null`.
