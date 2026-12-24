@@ -223,6 +223,46 @@ const float B = 8.0;
         selectedIndices: const <int>{},
       );
       expect(none, equals(localShader));
+
+      // Nearby changes separated by 2 unchanged lines stay independent chunks!
+      const jsonA =
+          '{\n'
+          '  "tabAutoColorRules": {},\n'
+          '  "tabAutoColorMode": "live",\n'
+          '  "themeSortMode": "visual_groups",\n'
+          '  "backgroundShaderPaths": []\n'
+          '}\n';
+      const jsonB =
+          '{\n'
+          '  "tabAutoColorRules": {\n'
+          '    "cocoon-*": "#902B6E"\n'
+          '  },\n'
+          '  "tabAutoColorMode": "live",\n'
+          '  "themeSortMode": "visual_groups",\n'
+          '  "backgroundShaderPaths": [\n'
+          '    "bundle:shaders/singularity.glsl"\n'
+          '  ]\n'
+          '}\n';
+      final jsonChunks = computeDiffChunks(jsonA, jsonB);
+      expect(jsonChunks, hasLength(2));
+      final onlyTabColors = applySelectedDiffChunks(
+        currentText: jsonA,
+        incomingText: jsonB,
+        chunks: jsonChunks,
+        selectedIndices: const <int>{0},
+      );
+      expect(onlyTabColors, contains('cocoon-*'));
+      expect(onlyTabColors, contains('"backgroundShaderPaths": []'));
+      expect(jsonDecode(onlyTabColors), isA<Map<Object?, Object?>>());
+      final onlyShaders = applySelectedDiffChunks(
+        currentText: jsonA,
+        incomingText: jsonB,
+        chunks: jsonChunks,
+        selectedIndices: const <int>{1},
+      );
+      expect(onlyShaders, contains('"tabAutoColorRules": {}'));
+      expect(onlyShaders, contains('singularity.glsl'));
+      expect(jsonDecode(onlyShaders), isA<Map<Object?, Object?>>());
     });
 
     test('staged import supports Overwrite, Keep Both, Skip, Unlimited Budget approvals (M2), and Abort with zero disk writes', () async {

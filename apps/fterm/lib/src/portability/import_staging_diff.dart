@@ -151,10 +151,16 @@ List<StagedDiffChunk> computeDiffChunks(
   final oldLines = _splitLinesKeepingNewlines(currentText);
   final newLines = _splitLinesKeepingNewlines(incomingText);
   final ops = _computeLineOps(oldLines, newLines);
-  final ranges = _groupChangedRanges(ops, contextLines: contextLines);
+  final changeBlocks = _findChangedBlocks(ops);
   return <StagedDiffChunk>[
-    for (var i = 0; i < ranges.length; i++)
-      _buildChunkFromRange(i, ops, ranges[i].start, ranges[i].end),
+    for (var i = 0; i < changeBlocks.length; i++)
+      _buildChunkFromBlock(
+        i,
+        ops,
+        changeBlocks[i].start,
+        changeBlocks[i].end,
+        contextLines: contextLines,
+      ),
   ];
 }
 
@@ -203,17 +209,26 @@ String applySelectedDiffChunks({
   final out = StringBuffer();
   var cursor = 0;
   for (final chunk in chosen) {
-    final startIdx = (chunk.oldStartLine - 1).clamp(cursor, oldLines.length);
+    final startIdx = (chunk.changeOldStartLine - 1).clamp(
+      cursor,
+      oldLines.length,
+    );
     out.writeAll(oldLines.getRange(cursor, startIdx));
     _writeIncomingChunkLines(out, chunk);
-    cursor = (startIdx + chunk.oldLineCount).clamp(startIdx, oldLines.length);
+    cursor = (startIdx + chunk.changeOldLineCount).clamp(
+      startIdx,
+      oldLines.length,
+    );
   }
   out.writeAll(oldLines.getRange(cursor, oldLines.length));
   return out.toString();
 }
 
 void _writeIncomingChunkLines(StringBuffer out, StagedDiffChunk chunk) {
-  for (final seg in chunk.segments) {
+  final start = chunk.leadingContextCount;
+  final end = chunk.segments.length - chunk.trailingContextCount;
+  for (var i = start; i < end; i++) {
+    final seg = chunk.segments[i];
     if (seg.op != .delete) {
       out.write(seg.text);
     }
@@ -281,11 +296,8 @@ List<_LineOp> _computeLineOps(List<String> oldLines, List<String> newLines) {
   return ops;
 }
 
-List<({int start, int end})> _groupChangedRanges(
-  List<_LineOp> ops, {
-  required int contextLines,
-}) {
-  final ranges = <({int start, int end})>[];
+List<({int start, int end})> _findChangedBlocks(List<_LineOp> ops) {
+  final blocks = <({int start, int end})>[];
   var i = 0;
   while (i < ops.length) {
     if (ops[i].op == .equal) {
@@ -296,24 +308,32 @@ List<({int start, int end})> _groupChangedRanges(
     while (i < ops.length && ops[i].op != .equal) {
       i += 1;
     }
-    final hunkStart = (changeStart - contextLines).clamp(0, ops.length);
-    final hunkEnd = (i + contextLines).clamp(0, ops.length);
-    if (ranges.isNotEmpty && hunkStart <= ranges.last.end) {
-      ranges[ranges.length - 1] = (start: ranges.last.start, end: hunkEnd);
-    } else {
-      ranges.add((start: hunkStart, end: hunkEnd));
-    }
+    blocks.add((start: changeStart, end: i));
   }
-  return ranges;
+  return blocks;
 }
 
-StagedDiffChunk _buildChunkFromRange(
+StagedDiffChunk _buildChunkFromBlock(
   int index,
   List<_LineOp> ops,
-  int start,
-  int end,
-) {
-  final slice = ops.sublist(start, end);
+  int changeStart,
+  int changeEnd, {
+  required int contextLines,
+}) {
+  var displayStart = changeStart;
+  while (displayStart > 0 &&
+      changeStart - displayStart < contextLines &&
+      ops[displayStart - 1].op == .equal) {
+    displayStart -= 1;
+  }
+  var displayEnd = changeEnd;
+  while (displayEnd < ops.length &&
+      displayEnd - changeEnd < contextLines &&
+      ops[displayEnd].op == .equal) {
+    displayEnd += 1;
+  }
+
+  final slice = ops.sublist(displayStart, displayEnd);
   final oldStart = slice.first.oldLine;
   final newStart = slice.first.newLine;
   var oldCount = 0;
@@ -331,6 +351,8 @@ StagedDiffChunk _buildChunkFromRange(
     oldLineCount: oldCount,
     newStartLine: newStart,
     newLineCount: newCount,
+    leadingContextCount: changeStart - displayStart,
+    trailingContextCount: displayEnd - changeEnd,
     header: header,
     segments: segments,
   );

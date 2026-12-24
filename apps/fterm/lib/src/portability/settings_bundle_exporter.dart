@@ -183,7 +183,7 @@ final class SettingsBundleExporter {
     final relayProj = projectRelayConnectionsForExport(
       relayStore,
       options,
-      mapCaPath: (localPath) => caCollection.tokenByLocalPath[localPath],
+      mapCaPath: (localPath) => caCollection.tokenByLocalPath[localPath.trim()],
     );
     omitted.addAll(relayProj.omitted);
 
