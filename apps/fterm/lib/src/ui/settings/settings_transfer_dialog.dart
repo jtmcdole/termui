@@ -79,8 +79,8 @@ final class SettingsTransferDialog extends StatelessWidget {
               mode == .importBundle && viewModel.stagedPlan != null;
           return ConstrainedBox(
             constraints: BoxConstraints(
-              maxWidth: isWideDiff ? 780 : 540,
-              maxHeight: isWideDiff ? 700 : 640,
+              maxWidth: isWideDiff ? 860 : 540,
+              maxHeight: isWideDiff ? 720 : 640,
             ),
             child: Column(
               mainAxisSize: .min,
