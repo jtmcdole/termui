@@ -1676,6 +1676,18 @@ final FtermSliderSettingDescriptor _systemAudioVolume =
           ws.updatePreferences(ws.preferences.copyWith(audioVolume: value)),
     );
 
+const FtermCustomSettingDescriptor _systemBackupTransfer =
+    FtermCustomSettingDescriptor(
+      id: 'system-backup-transfer',
+      section: .system,
+      panelId: 'system-backup-transfer',
+      panelTitle: 'Backup & Transfer',
+      title: 'Export & Import Settings & Shaders',
+      keywords:
+          'export import settings shaders themes relay bundle zip backup '
+          'restore portable transfer',
+    );
+
 // ---------------------------------------------------------------------------
 // Automation settings (desktop)
 // ---------------------------------------------------------------------------
@@ -1878,6 +1890,7 @@ final List<FtermDescriptor> allSettingDescriptors =
       _systemKittyGpuCacheMiB,
       _systemAudioMute,
       _systemAudioVolume,
+      _systemBackupTransfer,
       // Automation
       _automationEnable,
       _automationPort,

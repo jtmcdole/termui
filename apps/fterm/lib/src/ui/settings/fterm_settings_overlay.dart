@@ -10,6 +10,7 @@ import '../../commands/fterm_capability_context.dart';
 import '../../file_drop_bridge.dart';
 import '../../workspace/fterm_workspace_controller.dart';
 import '../fterm_overlays.dart';
+import 'bundle_file_adapter.dart';
 import 'fterm_automation_settings_tab.dart';
 import 'fterm_connections_settings_tab.dart';
 import 'fterm_keyboard_settings_tab.dart';
@@ -17,6 +18,9 @@ import 'settings_catalog.dart';
 import 'settings_primitives.dart';
 import 'settings_sections.dart';
 import 'settings_shader_panels.dart';
+import 'settings_transfer_dialog.dart';
+import 'settings_transfer_machine.dart';
+import 'settings_transfer_view_model.dart';
 
 /// Blender-inspired Settings modal featuring a grouped left category rail,
 /// collapsible two-column property panels, live cross-category search, and a
@@ -114,6 +118,9 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
     _activeSection = _resolveSection(initial);
     widget.workspace.rememberSettingsSection(_activeSection);
     _scheduleScrollToPanel(widget.workspace.consumeRequestedSettingsPanelId());
+    _scheduleTransferMode(
+      widget.workspace.consumeRequestedSettingsTransferMode(),
+    );
     widget.workspace.chromeNotifier.addListener(_onWorkspaceChromeChanged);
     widget.workspace.setOverlayDismissInterceptor(_interceptEscapeDismiss);
     _connectionsDraft.addListener(_onConnectionsDraftChanged);
@@ -141,6 +148,7 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
       ..removeListener(_onConnectionsDraftChanged)
       ..dispose();
     _statusTimer?.cancel();
+    _transferMachine.forceCloseOnDispose();
     _searchCtrl.dispose();
     _overlayFocusNode.dispose();
     _searchFocusNode.dispose();
@@ -216,6 +224,8 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
   void _consumeRequestedSection() {
     final requested = widget.workspace.consumeRequestedSettingsSection();
     final requestedPanel = widget.workspace.consumeRequestedSettingsPanelId();
+    final requestedTransfer = widget.workspace
+        .consumeRequestedSettingsTransferMode();
     if (requested != null) {
       final resolved = _resolveSection(requested);
       if (resolved != _activeSection &&
@@ -224,13 +234,59 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
         _runGuardedNavigation(() {
           if (!mounted) return;
           setState(() => _applyRequestedSection(resolved, requestedPanel));
+          _scheduleTransferMode(requestedTransfer);
         });
         return;
       }
       _applyRequestedSection(resolved, requestedPanel);
+      _scheduleTransferMode(requestedTransfer);
       return;
     }
     _scheduleScrollToPanel(requestedPanel);
+    _scheduleTransferMode(requestedTransfer);
+  }
+
+  final SettingsTransferMachine _transferMachine = SettingsTransferMachine();
+
+  void _scheduleTransferMode(SettingsTransferMode? mode) {
+    if (mode == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (mode == .importBundle) {
+        _runGuardedNavigation(() => unawaited(_openTransferDialog(mode)));
+      } else {
+        unawaited(_openTransferDialog(mode));
+      }
+    });
+  }
+
+  Future<void> _openTransferDialog(SettingsTransferMode mode) async {
+    if (!_transferMachine.tryOpen(mode)) return;
+    final viewModel = SettingsTransferViewModel(
+      service: widget.workspace.createSettingsPortabilityService(
+        sourcePlatform: widget.isWeb ? 'web' : 'desktop',
+      ),
+      fileAdapter: createPlatformBundleFileAdapter(),
+      onImportApplied: widget.workspace.reloadAfterBundleImport,
+      machine: _transferMachine,
+      hasDirtyShaderEditor: widget.workspace.hasAnyDirtyShaderEditor,
+      hasUnsavedConnectionsDraft: _connectionsDraft.hasUnsavedChanges,
+    );
+    try {
+      final feedback = await showSettingsTransferDialog(
+        context: context,
+        mode: mode,
+        viewModel: viewModel,
+        palette: widget.palette,
+      );
+      if (mounted && feedback != null && feedback.isNotEmpty) {
+        _showStatusFeedback(feedback);
+      }
+    } finally {
+      _transferMachine.tryAbort();
+      viewModel.dispose();
+      _restoreOverlayFocus();
+    }
   }
 
   GlobalKey _anchorKeyForPanel(String panelId) => _panelAnchorKeys.putIfAbsent(
@@ -341,6 +397,12 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
       case .reloadFromStorage:
         widget.workspace.reloadSettingsFromStorage();
         _showStatusFeedback('Reloaded from storage');
+      case .exportBundle:
+        unawaited(_openTransferDialog(.exportBundle));
+      case .importBundle:
+        _runGuardedNavigation(
+          () => unawaited(_openTransferDialog(.importBundle)),
+        );
       case .resetAllToDefaults:
         setState(() => _confirmingReset = true);
     }
@@ -510,6 +572,14 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
                                           onPickTlsCaFile:
                                               widget.onPickTlsCaFile,
                                           onSelectSection: _selectSection,
+                                          onExportBundle: () =>
+                                              _handlePrefsMenuAction(
+                                                .exportBundle,
+                                              ),
+                                          onImportBundle: () =>
+                                              _handlePrefsMenuAction(
+                                                .importBundle,
+                                              ),
                                           capabilities: capabilities,
                                           searchQuery: _searchQuery,
                                           result: searchResult,
@@ -523,6 +593,14 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
                                           onPickTlsCaFile:
                                               widget.onPickTlsCaFile,
                                           onSelectSection: _selectSection,
+                                          onExportBundle: () =>
+                                              _handlePrefsMenuAction(
+                                                .exportBundle,
+                                              ),
+                                          onImportBundle: () =>
+                                              _handlePrefsMenuAction(
+                                                .importBundle,
+                                              ),
                                           capabilities: capabilities,
                                           filter: SettingsPanelFilter(
                                             isPanelExpanded: _isPanelExpanded,
@@ -562,6 +640,8 @@ final class _SettingsSectionContent extends StatelessWidget {
   final UrlOpener onOpenUrl;
   final TlsCaFilePicker onPickTlsCaFile;
   final ValueChanged<FtermSettingsSection>? onSelectSection;
+  final VoidCallback? onExportBundle;
+  final VoidCallback? onImportBundle;
   final FtermCapabilityContext capabilities;
   final SettingsPanelFilter filter;
 
@@ -574,6 +654,8 @@ final class _SettingsSectionContent extends StatelessWidget {
     required this.capabilities,
     required this.filter,
     this.onSelectSection,
+    this.onExportBundle,
+    this.onImportBundle,
   });
 
   @override
@@ -640,6 +722,8 @@ final class _SettingsSectionContent extends StatelessWidget {
       platformOverride: capabilities.platform,
       capabilities: capabilities,
       filter: filter,
+      onExportBundle: onExportBundle,
+      onImportBundle: onImportBundle,
     ),
     .automation => FtermAutomationSettingsTab(
       driver: workspace.automationDriver,
@@ -664,6 +748,8 @@ final class _SettingsSearchResultsBody extends StatelessWidget {
   final UrlOpener onOpenUrl;
   final TlsCaFilePicker onPickTlsCaFile;
   final ValueChanged<FtermSettingsSection> onSelectSection;
+  final VoidCallback? onExportBundle;
+  final VoidCallback? onImportBundle;
   final FtermCapabilityContext capabilities;
   final String searchQuery;
   final SettingsSearchResult result;
@@ -679,6 +765,8 @@ final class _SettingsSearchResultsBody extends StatelessWidget {
     required this.searchQuery,
     required this.result,
     required this.onClearSearch,
+    this.onExportBundle,
+    this.onImportBundle,
   });
 
   @override
@@ -731,6 +819,8 @@ final class _SettingsSearchResultsBody extends StatelessWidget {
             onOpenUrl: onOpenUrl,
             onPickTlsCaFile: onPickTlsCaFile,
             onSelectSection: onSelectSection,
+            onExportBundle: onExportBundle,
+            onImportBundle: onImportBundle,
             capabilities: capabilities,
             filter: SettingsPanelFilter(
               onlyPanelId: match.panelId,

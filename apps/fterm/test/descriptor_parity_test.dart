@@ -430,6 +430,9 @@ void main() {
           'shaders-cli-trusted-hashes': (s) =>
               s.contains('shader.cli_reset_trusted_hashes'),
           'updates-check': (s) => s.contains('system.check_updates'),
+          'system-backup-transfer': (s) =>
+              s.contains('settings.export_bundle') &&
+              s.contains('settings.import_bundle'),
         };
 
         for (final descriptor in allSettingDescriptors) {
