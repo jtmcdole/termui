@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart' show kReleaseMode, visibleForTesting;
 import 'package:path/path.dart' as p;
 
+import '../private_file_io.dart';
 import 'archive_validator_io.dart';
 import 'portable_lock_io.dart';
 import 'swapper_io.dart';
@@ -650,35 +651,18 @@ final class IoUpdateService implements UpdateService {
     if (existingType != FileSystemEntityType.notFound) {
       await Directory(stagingDir).delete(recursive: true);
     }
-    await Directory(stagingDir).create(recursive: true);
-    if (_layout.operatingSystem == 'windows') {
-      await _restrictWindowsStagingAcl(stagingDir);
-    } else {
-      final res = await _processRunner('chmod', ['0700', stagingDir]);
-      if (res.exitCode != 0) {
-        throw UpdateException(
-          'Failed setting 0700 permissions on "$stagingDir": ${res.stderr}',
-        );
-      }
-    }
-  }
-
-  Future<void> _restrictWindowsStagingAcl(String stagingDir) async {
-    final user = _environment['USERNAME']?.trim();
-    if (user == null || user.isEmpty) return;
-    final domain = _environment['USERDOMAIN']?.trim();
-    final principal = (domain != null && domain.isNotEmpty)
-        ? '$domain\\$user'
-        : user;
     try {
-      await _processRunner('icacls', [
-        stagingDir,
-        '/inheritance:r',
-        '/grant:r',
-        '$principal:(OI)(CI)F',
-      ]);
-    } on Object {
-      // Best-effort ACL restriction when icacls is unavailable.
+      await ensurePrivateDirectoryIo(
+        Directory(stagingDir),
+        environment: _environment,
+        isWindows: _layout.operatingSystem == 'windows',
+        processRunner: _processRunner,
+      );
+    } on FileSystemException catch (error) {
+      throw UpdateException(
+        'Failed preparing private staging directory "$stagingDir": '
+        '${error.message}',
+      );
     }
   }
 
