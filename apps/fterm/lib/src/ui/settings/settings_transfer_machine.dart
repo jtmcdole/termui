@@ -30,6 +30,9 @@ enum SettingsTransferState {
 
   /// Committing accepted changes to disk/storage (dismissal blocked).
   applying,
+
+  /// Commit finished and dialog stays open awaiting user Close (e.g. restart notice).
+  completed,
 }
 
 /// Events driving [SettingsTransferMachine].
@@ -48,6 +51,9 @@ enum SettingsTransferEvent {
 
   /// Commit failed; return to diff review so the user can retry or abort.
   applyFailed,
+
+  /// Commit succeeded and modal stays open until the user clicks Close.
+  applyCompletedAwaitingClose,
 
   /// Commit succeeded; close the modal.
   applySucceeded,
@@ -119,7 +125,16 @@ final class SettingsTransferMachine {
                         entry: () => _state = .applying,
                         on: {
                           .applyFailed: .to(target: .reviewingDiff),
+                          .applyCompletedAwaitingClose: .to(target: .completed),
                           .applySucceeded: .to(target: .closed),
+                        },
+                      ),
+                      .composite(
+                        id: .completed,
+                        entry: () => _state = .completed,
+                        on: {
+                          .bundleStaged: .to(target: .reviewingDiff),
+                          .abort: .to(target: .closed),
                         },
                       ),
                     ],
@@ -176,6 +191,13 @@ final class SettingsTransferMachine {
   void markApplyFailed() {
     if (_disposed || _state != .applying) return;
     unawaited(_machine.handle(.applyFailed));
+  }
+
+  /// Transitions `applying` -> `completed` when the dialog stays open to show
+  /// a post-import notice (for example, restart required) until closed.
+  void markApplyCompletedAwaitingClose() {
+    if (_disposed || _state != .applying) return;
+    unawaited(_machine.handle(.applyCompletedAwaitingClose));
   }
 
   /// Transitions `applying` -> `closed` after a successful commit.

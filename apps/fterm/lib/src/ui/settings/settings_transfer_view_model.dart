@@ -37,7 +37,10 @@ final class SettingsTransferViewModel extends ChangeNotifier {
   ImportResult? _lastImportResult;
   String? _lastExportedLocation;
   bool _sensitiveExportConfirmed = false;
-  bool _busy = false;
+  bool _planningOrStaging = false;
+  bool _picking = false;
+  bool _exporting = false;
+  bool _committing = false;
   String? _errorMessage;
   int _planGeneration = 0;
   int _stageGeneration = 0;
@@ -102,17 +105,22 @@ final class SettingsTransferViewModel extends ChangeNotifier {
   bool get sensitiveExportConfirmed => _sensitiveExportConfirmed;
 
   /// Whether an async plan/export/inspect/import operation is running.
-  bool get busy => _busy;
+  bool get busy =>
+      _planningOrStaging ||
+      _picking ||
+      _exporting ||
+      _committing ||
+      _machine.isApplying;
 
   /// Whether the modal may currently be dismissed by the user.
-  bool get canDismiss => !_busy && !_machine.isApplying;
+  bool get canDismiss => !busy;
 
   /// Latest user-visible error message, if any.
   String? get errorMessage => _errorMessage;
 
   /// Whether the Export action button should be enabled right now.
   bool get canExport {
-    if (_busy || _exportPlan == null) return false;
+    if (busy || _exportPlan == null) return false;
     if (_exportOptions.requiresRestrictedPermissions &&
         !_sensitiveExportConfirmed) {
       return false;
@@ -122,11 +130,11 @@ final class SettingsTransferViewModel extends ChangeNotifier {
 
   /// Whether the Import Accept buttons should be enabled right now.
   bool get canApplyImport =>
-      !_busy && _pickedZipBytes != null && _stagedPlan != null;
+      !busy && _pickedZipBytes != null && _stagedPlan != null;
 
   /// Updates export switches and refreshes the live [exportPlan].
   Future<void> updateExportOptions(ExportOptions next) async {
-    if (_disposed) return;
+    if (_disposed || _exporting) return;
     _exportOptions = next;
     if (!next.requiresRestrictedPermissions) {
       _sensitiveExportConfirmed = false;
@@ -139,7 +147,9 @@ final class SettingsTransferViewModel extends ChangeNotifier {
   /// Updates the explicit confirmation checkbox required when exporting
   /// bearer tokens or private CA certs.
   void setSensitiveExportConfirmed(bool confirmed) {
-    if (_disposed || _sensitiveExportConfirmed == confirmed) return;
+    if (_disposed || _exporting || _sensitiveExportConfirmed == confirmed) {
+      return;
+    }
     _sensitiveExportConfirmed = confirmed;
     _notifySafe();
   }
@@ -147,7 +157,7 @@ final class SettingsTransferViewModel extends ChangeNotifier {
   /// Updates import opt-in switches and re-stages the in-memory diff when a
   /// bundle is already loaded.
   Future<void> updateImportOptions(ImportOptions next) async {
-    if (_disposed) return;
+    if (_disposed || _picking || _committing || _machine.isApplying) return;
     _importOptions = next;
     _errorMessage = null;
     _notifySafe();
@@ -224,9 +234,9 @@ final class SettingsTransferViewModel extends ChangeNotifier {
   /// Computes or refreshes [exportPlan] for the current [exportOptions],
   /// guarding against out-of-order concurrent completions via generation token.
   Future<void> refreshExportPlan() async {
-    if (_disposed) return;
+    if (_disposed || _exporting) return;
     final gen = ++_planGeneration;
-    _busy = true;
+    _planningOrStaging = true;
     _errorMessage = null;
     _notifySafe();
     try {
@@ -243,7 +253,7 @@ final class SettingsTransferViewModel extends ChangeNotifier {
       _errorMessage = _formatError(error);
     } finally {
       if (!_disposed && gen == _planGeneration) {
-        _busy = false;
+        _planningOrStaging = false;
         _notifySafe();
       }
     }
@@ -252,7 +262,7 @@ final class SettingsTransferViewModel extends ChangeNotifier {
   /// Builds the `.fterm.zip` bundle and saves it via [_fileAdapter].
   Future<String?> runExport() async {
     if (!canExport) return null;
-    _busy = true;
+    _exporting = true;
     _errorMessage = null;
     _notifySafe();
     try {
@@ -277,7 +287,7 @@ final class SettingsTransferViewModel extends ChangeNotifier {
       return null;
     } finally {
       if (!_disposed) {
-        _busy = false;
+        _exporting = false;
         _notifySafe();
       }
     }
@@ -286,12 +296,12 @@ final class SettingsTransferViewModel extends ChangeNotifier {
   /// Prompts the user to pick a `.fterm.zip` file and stages the in-memory
   /// `fs_shim` + `diff_match_patch` import diff.
   Future<bool> pickAndInspectBundle() async {
-    if (_disposed || _busy) return false;
+    if (_disposed || busy) return false;
     if (!_machine.isOpen) {
       _machine.tryOpen(SettingsTransferMode.importBundle);
     }
     final gen = ++_stageGeneration;
-    _busy = true;
+    _picking = true;
     _errorMessage = null;
     _lastImportResult = null;
     _notifySafe();
@@ -312,7 +322,7 @@ final class SettingsTransferViewModel extends ChangeNotifier {
       return false;
     } finally {
       if (!_disposed && gen == _stageGeneration) {
-        _busy = false;
+        _picking = false;
         _notifySafe();
       }
     }
@@ -353,8 +363,9 @@ final class SettingsTransferViewModel extends ChangeNotifier {
   }
 
   Future<void> _restageLoadedBundle(Uint8List bytes) async {
+    if (_disposed || _picking || _committing || _machine.isApplying) return;
     final gen = ++_stageGeneration;
-    _busy = true;
+    _planningOrStaging = true;
     _errorMessage = null;
     _notifySafe();
     try {
@@ -367,7 +378,7 @@ final class SettingsTransferViewModel extends ChangeNotifier {
       _errorMessage = _formatError(error);
     } finally {
       if (!_disposed && gen == _stageGeneration) {
-        _busy = false;
+        _planningOrStaging = false;
         _notifySafe();
       }
     }
@@ -411,7 +422,7 @@ final class SettingsTransferViewModel extends ChangeNotifier {
     }
     if (!_machine.tryBeginApply()) return null;
 
-    _busy = true;
+    _committing = true;
     _errorMessage = null;
     _notifySafe();
     try {
@@ -424,7 +435,12 @@ final class SettingsTransferViewModel extends ChangeNotifier {
       await _onImportApplied(result);
       if (_disposed) return null;
       _lastImportResult = result;
-      _machine.markApplySucceeded();
+      if (result.restartRequired) {
+        _clearStagedImportState();
+        _machine.markApplyCompletedAwaitingClose();
+      } else {
+        _machine.markApplySucceeded();
+      }
       return result;
     } on Exception catch (error) {
       if (_disposed) return null;
@@ -433,7 +449,7 @@ final class SettingsTransferViewModel extends ChangeNotifier {
       return null;
     } finally {
       if (!_disposed) {
-        _busy = false;
+        _committing = false;
         _notifySafe();
       }
     }

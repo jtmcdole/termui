@@ -4676,7 +4676,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
       if (_disposed) return;
     }
     if (result.relayConnectionsImported > 0) {
-      await relayManager.reloadSavedProfilesFromPersistence();
+      final reload = await relayManager.reloadSavedProfilesFromPersistence(
+        autoReconnect: false,
+      );
+      if (_disposed) return;
+      for (final id in reload.urlChangedOrRemoved) {
+        _cancelPendingSpawnsForConnection(id);
+        await _closeOpenRemotePanes(connectionId: id);
+        await _stopLocalPaneSharesForConnection(id, <Object>[]);
+        if (_disposed) return;
+      }
+      await relayManager.connectMany(reload.toReconnect);
     }
   }
 

@@ -173,6 +173,7 @@ final class _ActiveFileDiffDetail extends StatelessWidget {
             filePath: file.path,
             chunk: chunk,
             selected: selectedChunks.contains(chunk.index),
+            showCheckbox: file.changeKind != .added,
             palette: palette,
             onToggle: (v) => onToggleChunk(chunk.index, v),
           ),
@@ -192,6 +193,10 @@ final class DiffChunkCard extends StatelessWidget {
   /// Whether this chunk is selected for partial apply.
   final bool selected;
 
+  /// Whether to render a per-chunk selection checkbox (hidden for newly added
+  /// files that use the file-level Add / Skip resolution chips).
+  final bool showCheckbox;
+
   /// Active overlay palette.
   final FtermOverlayPalette palette;
 
@@ -204,6 +209,7 @@ final class DiffChunkCard extends StatelessWidget {
     required this.filePath,
     required this.chunk,
     required this.selected,
+    this.showCheckbox = true,
     required this.palette,
     required this.onToggle,
   });
@@ -229,13 +235,23 @@ final class DiffChunkCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: .stretch,
         children: [
-          BlenderCheckboxRow(
-            label: 'Chunk ${chunk.index + 1}  ${chunk.header}',
-            value: selected,
-            controlKey: ValueKey('diff-chunk-$filePath-${chunk.index}'),
-            palette: palette,
-            onChanged: onToggle,
-          ),
+          if (showCheckbox)
+            BlenderCheckboxRow(
+              label: 'Chunk ${chunk.index + 1}  ${chunk.header}',
+              value: selected,
+              controlKey: ValueKey('diff-chunk-$filePath-${chunk.index}'),
+              palette: palette,
+              onChanged: onToggle,
+            )
+          else
+            Text(
+              'New file  ${chunk.header}',
+              style: TextStyle(
+                color: palette.foreground,
+                fontSize: 11,
+                fontWeight: .w600,
+              ),
+            ),
           const SizedBox(height: 4),
           Row(
             crossAxisAlignment: .start,
