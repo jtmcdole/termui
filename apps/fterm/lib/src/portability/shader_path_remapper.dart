@@ -184,6 +184,7 @@ remapShaderRefsForImportDto({
   required ExportedWorkspaceSettingsDto workspaceSettings,
   required String? Function(String bundleShaderName) resolveImportedShaderRef,
   String? resolvedWallpaperPath,
+  bool preserveLocalPaths = false,
 }) {
   String? transformEntry(String raw) {
     final trimmed = raw.trim();
@@ -192,6 +193,9 @@ remapShaderRefsForImportDto({
     if (trimmed.startsWith(kBundleShaderTokenPrefix)) {
       final name = trimmed.substring(kBundleShaderTokenPrefix.length);
       return resolveImportedShaderRef(name);
+    }
+    if (preserveLocalPaths && !trimmed.startsWith('bundle:')) {
+      return trimmed;
     }
     return null;
   }

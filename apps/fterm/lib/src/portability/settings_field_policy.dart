@@ -400,9 +400,7 @@ FtermPreferences _mergePortablePreferences(
     macosOptionAsAlt: dto.macosOptionAsAlt,
     fontSize: dto.fontSize,
     fontFamily: dto.fontFamily,
-    fontSource: dto.fontSource != null
-        ? FtermFontSource.fromWireName(dto.fontSource)
-        : null,
+    fontSource: _resolveImportedFontSource(dto),
     updateCheckMode: parsedUpdateMode,
     includePrereleases: dto.includePrereleases,
     shaderAnimationMode: dto.shaderAnimationMode != null
@@ -439,6 +437,13 @@ FtermPreferences _mergePortablePreferences(
         ? ThemeSortMode.fromWireName(dto.themeSortMode)
         : null,
   );
+}
+
+FtermFontSource? _resolveImportedFontSource(ExportedPreferencesDto dto) {
+  if (dto.fontSource case final source?) {
+    return FtermFontSource.fromWireName(source);
+  }
+  return dto.fontFamily != null ? FtermFontSource.bundled : null;
 }
 
 FtermPreferences _mergeAssetPreferences({
@@ -491,6 +496,7 @@ Map<String, ShaderFrameBudget> _parseImportedBudgets(
     final parsed = ShaderFrameBudget.tryParseWireValue(value);
     if (parsed == null) continue;
     if (parsed is ShaderFrameBudgetUnlimited &&
+        existing[key] is! ShaderFrameBudgetUnlimited &&
         approvedUnlimitedShaders != null &&
         !_isUnlimitedApproved(key, approvedUnlimitedShaders)) {
       continue;

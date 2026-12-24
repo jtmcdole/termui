@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fterm/src/fonts/system_font_models.dart';
 import 'package:fterm/src/input/key_chord.dart';
 import 'package:fterm/src/portability/exported_settings_dto.dart';
 import 'package:fterm/src/portability/portability_models.dart';
@@ -426,6 +427,40 @@ void main() {
       expect(merged.importedCount, equals(1));
       expect(merged.merged.byId(const RelayConnectionId('same')), isNotNull);
       expect(merged.merged.byId(const RelayConnectionId('foreign')), isNull);
+    });
+
+    test('preserves bundled fontSource when importing onto a Google/System host (M4)', () {
+      const exportedPrefs = FtermPreferences(
+        fontFamily: 'MesloLGS NF',
+        fontSource: .bundled,
+      );
+      final projected = projectPreferencesDtoForExport(
+        exportedPrefs,
+        ExportOptions(),
+      );
+      expect(projected.dto.fontSource, equals('bundled'));
+
+      const hostPrefs = FtermPreferences(
+        fontFamily: 'Fira Code',
+        fontSource: .google,
+      );
+      final merged = mergeImportedPreferencesDto(
+        existing: hostPrefs,
+        imported: projected.dto,
+        options: const ImportOptions(),
+      );
+      expect(merged.merged.fontFamily, equals('MesloLGS NF'));
+      expect(merged.merged.fontSource, equals(FtermFontSource.bundled));
+
+      // Backward-compatible: older v1 bundle with fontFamily set and
+      // fontSource omitted also defaults to bundled instead of inheriting host.
+      const legacyDto = ExportedPreferencesDto(fontFamily: 'MesloLGS NF');
+      final legacyMerged = mergeImportedPreferencesDto(
+        existing: hostPrefs,
+        imported: legacyDto,
+        options: const ImportOptions(),
+      );
+      expect(legacyMerged.merged.fontSource, equals(FtermFontSource.bundled));
     });
   });
 }

@@ -678,9 +678,7 @@ final class ExportedPreferencesDto {
   ) {
     final cleanFontFamily = prefs.fontFamily?.trim();
     final hasCustomFont = cleanFontFamily != null && cleanFontFamily.isNotEmpty;
-    final wireFontSource = !hasCustomFont || prefs.fontSource == .bundled
-        ? null
-        : prefs.fontSource.wireName;
+    final wireFontSource = !hasCustomFont ? null : prefs.fontSource.wireName;
     final local = options.includeMachineLocal ? prefs : null;
     final sec = options.includeSecurityPosture ? prefs : null;
     return ExportedPreferencesDto(

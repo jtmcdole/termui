@@ -285,6 +285,35 @@ void main() {
         throwsFormatException,
       );
 
+      // M7: uncompressed stored entries (writeStream) must count against maxTotalBytes.
+      final storedPayload = Uint8List(512)..fillRange(0, 512, 0x42);
+      final storedFile = ArchiveFile.bytes('shaders/a.glsl', storedPayload)
+        ..compression = CompressionType.none;
+      final storedSettings = ArchiveFile.bytes(
+        'settings.json',
+        _utf8Bytes('{}'),
+      )..compression = CompressionType.none;
+      final storedManifest = ArchiveFile.bytes(
+        'manifest.json',
+        _utf8Bytes(
+          _buildManifest(<String, Uint8List>{
+            'settings.json': _utf8Bytes('{}'),
+            'shaders/a.glsl': storedPayload,
+          }).toPrettyJsonString(),
+        ),
+      )..compression = CompressionType.none;
+      final storedArchive = Archive()
+        ..addFile(storedManifest)
+        ..addFile(storedSettings)
+        ..addFile(storedFile);
+      final storedZip = Uint8List.fromList(
+        ZipEncoder().encode(storedArchive, level: DeflateLevel.none),
+      );
+      expect(
+        () => decodeBundleZip(storedZip, maxTotalBytes: 400),
+        throwsFormatException,
+      );
+
       // PortabilityException toString formatting.
       expect('${const PortabilityFormatException('bad')}', contains('bad'));
       expect(

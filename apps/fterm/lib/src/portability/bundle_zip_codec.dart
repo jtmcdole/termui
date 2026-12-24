@@ -334,6 +334,19 @@ final class _BoundedMemoryOutputStream extends OutputMemoryStream {
     super.writeBytes(bytes, length: count);
   }
 
+  @override
+  void writeStream(InputStream stream) {
+    final count = stream.length;
+    if (count > 0) _account(count);
+    super.writeStream(stream);
+  }
+
+  @override
+  void writeBackReference(int distance, int count) {
+    if (count > 0) _account(count);
+    super.writeBackReference(distance, count);
+  }
+
   void _account(int count) {
     _entryWritten += count;
     if (_entryWritten > entryMaxBytes) {
