@@ -47,6 +47,18 @@ final class SettingsBundleImporter {
     final diffsByPath = <String, StagedFileDiff>{
       for (final item in context.plan.fileDiffs) item.path: item,
     };
+    final settingsDiff = diffsByPath['settings.json'];
+    final skipSettings =
+        selection.fileResolutions['settings.json'] == .skip &&
+        settingsDiff?.changeKind != .unchanged;
+    // Validate any partial settings.json chunk selection BEFORE writing any
+    // shaders, wallpaper, themes, or CA certs to disk.
+    final preResolvedPartialSettings = skipSettings
+        ? null
+        : _tryResolvePartialSettingsChunks(
+            settingsDiff: settingsDiff,
+            selection: selection,
+          );
     final warnings = <PortabilityWarning>[];
 
     final shaderImport = await _commitSelectedShaders(
@@ -79,7 +91,8 @@ final class SettingsBundleImporter {
     final settingsCommit = _commitSelectedSettings(
       decoded: context.decoded,
       payload: context.payload,
-      settingsDiff: diffsByPath['settings.json'],
+      settingsDiff: settingsDiff,
+      partial: preResolvedPartialSettings,
       shaderRefByBundleName: shaderImport.refByBundleName,
       wallpaperPath: wallpaperPath,
       caPathByToken: caImport.pathByBundleToken,
@@ -91,6 +104,12 @@ final class SettingsBundleImporter {
       saveStoredBatch(_storage, settingsCommit.batch);
       if (_storage case final BatchSettingsStorage batchStorage) {
         await batchStorage.flush();
+        if (batchStorage.lastError case final writeError?) {
+          throw PortabilityAssetException(
+            'Failed persisting imported settings: $writeError',
+            assetKey: 'settings.json',
+          );
+        }
       }
     }
 
@@ -161,6 +180,10 @@ final class SettingsBundleImporter {
       if (diff?.existingDiskName case final existingName?) {
         refByBundleName[bundleName] = _joinShaderRef(shadersDir, existingName);
       }
+      return false;
+    }
+
+    if (_isAddedFileUnchecked(archivePath, diff, selection)) {
       return false;
     }
 
@@ -255,6 +278,9 @@ final class SettingsBundleImporter {
         diff?.changeKind != .unchanged) {
       return 0;
     }
+    if (_isAddedFileUnchecked('themes/user_themes.json', diff, selection)) {
+      return 0;
+    }
     final incomingJson = utf8.decode(themeBytes, allowMalformed: false);
     final selectedJson = _resolveSelectedFileText(
       archivePath: 'themes/user_themes.json',
@@ -340,6 +366,7 @@ final class SettingsBundleImporter {
     required DecodedBundleArchive decoded,
     required ExportedSettingsPayloadDto payload,
     required StagedFileDiff? settingsDiff,
+    required ExportedSettingsPayloadDto? partial,
     required Map<String, String> shaderRefByBundleName,
     required String? wallpaperPath,
     required Map<String, String> caPathByToken,
@@ -355,41 +382,36 @@ final class SettingsBundleImporter {
       );
     }
 
-    final partial = _tryResolvePartialSettingsChunks(
-      settingsDiff: settingsDiff,
-      selection: selection,
+    final remapped = remapShaderRefsForImportDto(
+      preferences: partial != null ? partial.preferences : payload.preferences,
+      workspaceSettings: partial != null
+          ? partial.workspaceSettings
+          : payload.workspaceSettings,
+      resolvedWallpaperPath: partial != null
+          ? _resolvePartialWallpaperPath(
+              partial.preferences.backgroundImagePath,
+              wallpaperPath,
+            )
+          : wallpaperPath,
+      resolveImportedShaderRef: (name) => shaderRefByBundleName[name],
+      preserveLocalPaths: partial != null,
     );
-    final ExportedPreferencesDto effectivePrefs;
-    final ExportedWorkspaceSettingsDto effectiveWs;
-    final RelayConnectionsStore incomingRelays;
-    if (partial != null) {
-      effectivePrefs = partial.preferences;
-      effectiveWs = partial.workspaceSettings;
-      incomingRelays = SettingsBundleStager.decodeBundledRelayStore(
-        partial.relayConnections,
-      );
-    } else {
-      final remapped = remapShaderRefsForImportDto(
-        preferences: payload.preferences,
-        workspaceSettings: payload.workspaceSettings,
-        resolvedWallpaperPath: wallpaperPath,
-        resolveImportedShaderRef: (name) => shaderRefByBundleName[name],
-      );
-      effectivePrefs = remapped.preferences;
-      effectiveWs = remapped.workspaceSettings;
-      incomingRelays = _remapRelayCaTokensForImport(
-        SettingsBundleStager.decodeBundledRelayStore(payload.relayConnections),
-        installedPathByToken: caPathByToken,
-      );
-    }
+    final incomingRelays = _remapRelayCaTokensForImport(
+      SettingsBundleStager.decodeBundledRelayStore(payload.relayConnections),
+      installedPathByToken: caPathByToken,
+    );
+    final expandedApproved = _expandApprovedUnlimitedShaders(
+      selection.approvedUnlimitedShaders,
+      shaderRefByBundleName,
+    );
 
     final mergedPrefs = mergeImportedPreferencesDto(
       existing: loadStoredPreferences(_storage),
-      imported: effectivePrefs,
+      imported: remapped.preferences,
       options: options,
-      approvedUnlimitedShaders: selection.approvedUnlimitedShaders,
+      approvedUnlimitedShaders: expandedApproved,
     );
-    final mergedWs = effectiveWs.mergeOnto(
+    final mergedWs = remapped.workspaceSettings.mergeOnto(
       loadStoredSettings(_storage),
       options,
     );
@@ -435,9 +457,47 @@ final class SettingsBundleImporter {
     );
     try {
       return ExportedSettingsPayloadDto.decodeJsonString(patchedJson);
-    } on PortabilityFormatException {
-      return null;
+    } on PortabilityFormatException catch (error) {
+      throw PortabilityFormatException(
+        'Selected settings.json chunks do not form valid JSON: '
+        '${error.message}',
+      );
     }
+  }
+
+  static bool _isAddedFileUnchecked(
+    String archivePath,
+    StagedFileDiff? diff,
+    ImportSelection selection,
+  ) {
+    if (diff == null || diff.currentText != null || diff.chunks.isEmpty) {
+      return false;
+    }
+    final selected = selection.selectedChunksByFile[archivePath];
+    return selected != null && selected.isEmpty;
+  }
+
+  static String? _resolvePartialWallpaperPath(
+    String? partialPath,
+    String? resolvedImportedWallpaper,
+  ) =>
+      partialPath != null && partialPath.startsWith(kBundleWallpaperTokenPrefix)
+      ? resolvedImportedWallpaper
+      : partialPath;
+
+  static Set<String> _expandApprovedUnlimitedShaders(
+    Set<String> approved,
+    Map<String, String> shaderRefByBundleName,
+  ) {
+    if (approved.isEmpty) return approved;
+    final lowerApproved = <String>{
+      for (final name in approved) name.toLowerCase(),
+    };
+    return <String>{
+      ...approved,
+      for (final MapEntry(:key, :value) in shaderRefByBundleName.entries)
+        if (lowerApproved.contains(key.toLowerCase())) value,
+    };
   }
 
   String _resolveSelectedFileText({

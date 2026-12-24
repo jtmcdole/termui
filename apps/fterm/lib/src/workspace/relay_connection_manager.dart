@@ -10,6 +10,27 @@ import '../launch_config.dart';
 import 'relay_connection_machine.dart';
 import 'relay_connection_models.dart';
 
+/// Result returned by [RelayConnectionManager.reloadSavedProfilesFromPersistence].
+final class RelayReloadResult {
+  /// Saved connection IDs whose `serverUrl` changed or which were removed.
+  final List<RelayConnectionId> urlChangedOrRemoved;
+
+  /// Saved connection IDs that should be reconnected after workspace cleanup.
+  final List<RelayConnectionId> toReconnect;
+
+  /// Creates a [RelayReloadResult].
+  const RelayReloadResult({
+    required this.urlChangedOrRemoved,
+    required this.toReconnect,
+  });
+
+  /// Empty reload result with no affected or pending connections.
+  static const RelayReloadResult empty = RelayReloadResult(
+    urlChangedOrRemoved: <RelayConnectionId>[],
+    toReconnect: <RelayConnectionId>[],
+  );
+}
+
 /// Factory constructing a [CastClientRepository] for a single relay endpoint.
 typedef RelayRepositoryFactory = CastClientRepository Function({
   required CastEndpoint endpoint,
@@ -520,21 +541,32 @@ final class RelayConnectionManager {
   /// importing a `.fterm.zip` settings bundle) without disturbing non-persisted
   /// `cliEphemeral` or `managedLocal` runtime connections.
   ///
+  /// When [autoReconnect] is `false`, returns the lists of removed/URL-changed
+  /// connection IDs and IDs pending reconnect so callers (such as
+  /// `FtermWorkspaceController`) can close open remote panes and stop local
+  /// shares before invoking [connectMany].
+  ///
   /// On Web hosts (`!_isDesktopHost`), ignores non-same-origin relay profiles
   /// and refreshes the single same-origin Web connection when present.
-  Future<void> reloadSavedProfilesFromPersistence() async {
+  Future<RelayReloadResult> reloadSavedProfilesFromPersistence({
+    bool autoReconnect = true,
+  }) async {
     _ensureNotDisposed();
     if (!_isDesktopHost) {
       final config = _launchConfig;
       if (config != null) {
-        await _reloadWebSameOriginProfile(config);
+        return _reloadWebSameOriginProfile(
+          config,
+          autoReconnect: autoReconnect,
+        );
       }
-      return;
+      return RelayReloadResult.empty;
     }
     final store = _persistence.load();
     final incomingById = <RelayConnectionId, RelayConnectionProfile>{
       for (final profile in store.connections) profile.id: profile,
     };
+    final urlChangedOrRemoved = <RelayConnectionId>[];
     final toReconnect = <RelayConnectionId>[];
 
     // Update or remove existing saved entries while preserving runtime entries.
@@ -543,24 +575,25 @@ final class RelayConnectionManager {
         if (entry.source == .saved) entry.id,
     ];
     for (final id in existingSavedIds) {
-      if (_disposed) return;
+      if (_disposed) return RelayReloadResult.empty;
       final entry = _entries[id];
       if (entry == null) continue;
       final incoming = incomingById.remove(id);
       if (incoming == null) {
+        urlChangedOrRemoved.add(id);
         await _teardownEntryTransport(entry);
-        if (_disposed) return;
+        if (_disposed) return RelayReloadResult.empty;
         _entries.remove(id);
         await _disposeEntry(entry);
-        if (_disposed) return;
+        if (_disposed) return RelayReloadResult.empty;
         continue;
       }
-      if (await _reconcileSavedEntry(entry, incoming)) {
-        if (_disposed) return;
-        toReconnect.add(id);
-      }
+      final outcome = await _reconcileSavedEntry(entry, incoming);
+      if (_disposed) return RelayReloadResult.empty;
+      if (outcome.urlChanged) urlChangedOrRemoved.add(id);
+      if (outcome.shouldReconnect) toReconnect.add(id);
     }
-    if (_disposed) return;
+    if (_disposed) return RelayReloadResult.empty;
 
     // Add newly imported saved profiles.
     for (final profile in incomingById.values) {
@@ -584,13 +617,30 @@ final class RelayConnectionManager {
         : null;
     _onChanged?.call();
 
-    for (final id in toReconnect) {
+    if (autoReconnect) {
+      await connectMany(toReconnect);
+    }
+    return RelayReloadResult(
+      urlChangedOrRemoved: List<RelayConnectionId>.unmodifiable(
+        urlChangedOrRemoved,
+      ),
+      toReconnect: List<RelayConnectionId>.unmodifiable(toReconnect),
+    );
+  }
+
+  /// Connects each connection in [ids] sequentially, isolating transport
+  /// errors per profile so one unreachable relay does not abort the rest.
+  Future<void> connectMany(Iterable<RelayConnectionId> ids) async {
+    for (final id in ids) {
       if (_disposed) return;
       await _connectIgnoringError(id);
     }
   }
 
-  Future<void> _reloadWebSameOriginProfile(CastLaunchConfig config) async {
+  Future<RelayReloadResult> _reloadWebSameOriginProfile(
+    CastLaunchConfig config, {
+    required bool autoReconnect,
+  }) async {
     final stored = _persistence.load();
     final targetUri = config.serverUri;
     RelayConnectionProfile? sameOrigin;
@@ -601,7 +651,7 @@ final class RelayConnectionManager {
         break;
       }
     }
-    if (sameOrigin == null) return;
+    if (sameOrigin == null) return RelayReloadResult.empty;
     final webProfile = RelayConnectionProfile(
       id: webPrimaryConnectionId,
       name: sameOrigin.name,
@@ -614,11 +664,21 @@ final class RelayConnectionManager {
       autoConnect: sameOrigin.autoConnect,
     ).normalized();
     final id = _replaceSingleWebEntry(webProfile, source: .saved);
-    if (_disposed) return;
-    if (webProfile.autoConnect &&
-        (!config.promptForConnection || webProfile.clientToken.isNotEmpty)) {
+    _onChanged?.call();
+    if (_disposed) return RelayReloadResult.empty;
+    final shouldConnect =
+        webProfile.autoConnect &&
+        (!config.promptForConnection || webProfile.clientToken.isNotEmpty);
+    final toReconnect = shouldConnect
+        ? <RelayConnectionId>[id]
+        : const <RelayConnectionId>[];
+    if (autoReconnect && shouldConnect) {
       await _connectIgnoringError(id);
     }
+    return RelayReloadResult(
+      urlChangedOrRemoved: const <RelayConnectionId>[],
+      toReconnect: toReconnect,
+    );
   }
 
   static bool _isSameWebOrigin(Uri candidate, Uri target) =>
@@ -626,7 +686,7 @@ final class RelayConnectionManager {
       candidate.host.toLowerCase() == target.host.toLowerCase() &&
       candidate.port == target.port;
 
-  Future<bool> _reconcileSavedEntry(
+  Future<({bool urlChanged, bool shouldReconnect})> _reconcileSavedEntry(
     _ManagedRelayEntry entry,
     RelayConnectionProfile incoming,
   ) async {
@@ -641,9 +701,12 @@ final class RelayConnectionManager {
     }
     if (urlChanged) {
       await _teardownEntryTransport(entry);
-      return wasActive || (_isDesktopHost && incoming.autoConnect);
+      return (
+        urlChanged: true,
+        shouldReconnect: wasActive || (_isDesktopHost && incoming.autoConnect),
+      );
     }
-    return transportChanged && wasActive;
+    return (urlChanged: false, shouldReconnect: transportChanged && wasActive);
   }
 
   /// Registers a non-persisted runtime connection (`cliEphemeral` or

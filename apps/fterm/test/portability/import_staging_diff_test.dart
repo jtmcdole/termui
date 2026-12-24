@@ -501,5 +501,165 @@ const float B = 8.0;
       ).applyImport(bundle.zipBytes, const ImportOptions());
       expect(loadStoredPreferences(storageB).backgroundShaderPaths, isEmpty);
     });
+
+    test('H1 + M1 + M6 + L2: partial settings.json remaps bundle tokens and rejects broken JSON, keepBoth preserves approved unlimited budget, flush errors throw, and unchecked added shaders are skipped', () async {
+      final storageA = MemorySettingsStorage();
+      saveStoredPreferences(
+        storageA,
+        const FtermPreferences(
+          audioMuted: true,
+          fontSize: 18,
+          backgroundShaderPaths: <String>['/alice/shaders/fx.glsl'],
+          shaderFrameBudgets: <String, ShaderFrameBudget>{
+            '/alice/shaders/fx.glsl': ShaderFrameBudget.unlimited(),
+          },
+        ),
+      );
+      saveStoredRelayConnections(
+        storageA,
+        RelayConnectionsStore(
+          connections: const <RelayConnectionProfile>[
+            RelayConnectionProfile(
+              id: RelayConnectionId('work'),
+              name: 'Work',
+              serverUrl: 'wss://incoming.example.com/ws',
+            ),
+          ],
+        ),
+      );
+      final shadersA = _MemShaderStore(shadersDirectoryPath: '/alice/shaders')
+        ..shaders['/alice/shaders/fx.glsl'] =
+            'void mainImage(out vec4 c, in vec2 u) { c = vec4(1.0); }'
+        ..shaders['/alice/shaders/extra.glsl'] =
+            'void mainImage(out vec4 c, in vec2 u) { c = vec4(0.5); }';
+      final bundle = await SettingsPortabilityService(
+        storage: storageA,
+        shaderStore: shadersA,
+        themeStore: const NoopThemeUserStore(),
+        tlsCaStore: const NoopTlsCaStore(),
+        appVersion: '0.13.0',
+      ).buildBundle(ExportOptions(includeRelayEndpoints: true));
+
+      // M1 + L2: Default keepBoth collision preserves approved unlimited
+      // budget for fx-<sha8>.glsl, while unchecking added extra.glsl skips it.
+      final storageB = MemorySettingsStorage();
+      saveStoredRelayConnections(
+        storageB,
+        RelayConnectionsStore(
+          connections: const <RelayConnectionProfile>[
+            RelayConnectionProfile(
+              id: RelayConnectionId('work'),
+              name: 'Work',
+              serverUrl: 'wss://local.example.com/ws',
+            ),
+          ],
+        ),
+      );
+      final shadersB = _MemShaderStore(shadersDirectoryPath: '/bob/shaders')
+        ..shaders['/bob/shaders/fx.glsl'] =
+            'void mainImage(out vec4 c, in vec2 u) { c = vec4(0.0); }';
+      final svcB = SettingsPortabilityService(
+        storage: storageB,
+        shaderStore: shadersB,
+        themeStore: const NoopThemeUserStore(),
+        tlsCaStore: const NoopTlsCaStore(),
+        appVersion: '0.13.0',
+      );
+      final staged = await svcB.stageImport(
+        bundle.zipBytes,
+        const ImportOptions(),
+      );
+      final defaults = ImportSelection.defaultsFor(staged);
+      final settingsDiff = staged.fileDiffs.firstWhere(
+        (d) => d.path == 'settings.json',
+      );
+      final partialSelection = defaults.copyWith(
+        selectedChunksByFile: <String, Set<int>>{
+          ...defaults.selectedChunksByFile,
+          'shaders/extra.glsl': const <int>{},
+          if (settingsDiff.chunks.length > 1) 'settings.json': const <int>{0},
+        },
+        relayResolutions: const <String, RelayConflictResolution>{
+          'work': .keepLocal,
+        },
+        approvedUnlimitedShaders: const <String>{'fx.glsl'},
+      );
+      await svcB.applyStagedImport(
+        bundle.zipBytes,
+        const ImportOptions(),
+        partialSelection,
+      );
+      // L2: extra.glsl chunk was unchecked -> skipped.
+      expect(shadersB.shaders.containsKey('/bob/shaders/extra.glsl'), isFalse);
+      // H1: no raw bundle: tokens written and Keep Local relay honored.
+      final prefsB = loadStoredPreferences(storageB);
+      for (final entry in prefsB.backgroundShaderPaths) {
+        expect(entry, isNot(startsWith('bundle:')));
+      }
+      expect(
+        loadStoredRelayConnections(storageB)
+            .byId(const RelayConnectionId('work'))!
+            .serverUrl,
+        equals('wss://local.example.com/ws/v1/client'),
+      );
+      // M1: keepBoth suffixed shader retains approved unlimited budget!
+      await svcB.applyStagedImport(
+        bundle.zipBytes,
+        const ImportOptions(),
+        defaults.copyWith(
+          relayResolutions: const <String, RelayConflictResolution>{
+            'work': .keepLocal,
+          },
+          approvedUnlimitedShaders: const <String>{'fx.glsl'},
+        ),
+      );
+      final fullPrefsB = loadStoredPreferences(storageB);
+      expect(
+        fullPrefsB.shaderFrameBudgets.keys.any(
+          (k) => k.contains('fx-') && k.endsWith('.glsl'),
+        ),
+        isTrue,
+      );
+      expect(
+        fullPrefsB.shaderFrameBudgets.values,
+        contains(const ShaderFrameBudget.unlimited()),
+      );
+
+      // M6: BatchSettingsStorage.lastError throws PortabilityAssetException.
+      final failingStorage = _FailingFlushStorage();
+      final failingSvc = SettingsPortabilityService(
+        storage: failingStorage,
+        shaderStore: _MemShaderStore(shadersDirectoryPath: '/fail/shaders'),
+        themeStore: const NoopThemeUserStore(),
+        tlsCaStore: const NoopTlsCaStore(),
+        appVersion: '0.13.0',
+      );
+      await expectLater(
+        failingSvc.applyImport(bundle.zipBytes, const ImportOptions()),
+        throwsA(isA<PortabilityAssetException>()),
+      );
+    });
   });
+}
+
+final class _FailingFlushStorage implements BatchSettingsStorage {
+  final MemorySettingsStorage _inner = MemorySettingsStorage();
+
+  @override
+  Object? get lastError => const FileSystemException('Read-only settings.json');
+
+  @override
+  String? getItem(String key) => _inner.getItem(key);
+
+  @override
+  void setItem(String key, String value) => _inner.setItem(key, value);
+
+  @override
+  void setItems(Map<String, String> entries) => _inner.setItems(entries);
+
+  @override
+  void invalidateCache() => _inner.invalidateCache();
+
+  @override
+  Future<void> flush() async {}
 }

@@ -899,11 +899,13 @@ void main() {
         serverUri: Uri.parse('wss://app.example.com/v1/client'),
         promptForConnection: true,
       );
+      var webNotifications = 0;
       final webManager = RelayConnectionManager(
         persistence: SettingsStorageRelayPersistence(webStorage),
         repositoryFactory: webCluster.factory,
         isDesktopHost: false,
         initialLaunchConfig: webConfig,
+        onChanged: () => webNotifications += 1,
       );
       addTearDown(webManager.dispose);
       await webManager.startAutoConnections(webConfig);
@@ -929,6 +931,31 @@ void main() {
           RelayConnectionManager.webPrimaryConnectionId,
         ),
         isNotNull,
+      );
+
+      // L1: Same-origin Web update notifies onChanged even when autoConnect is false.
+      final beforeWebNotify = webNotifications;
+      saveStoredRelayConnections(
+        webStorage,
+        RelayConnectionsStore(
+          connections: const <RelayConnectionProfile>[
+            RelayConnectionProfile(
+              id: RelayConnectionId('same-origin'),
+              name: 'Renamed Web Relay',
+              serverUrl: 'wss://app.example.com/v1/client',
+              autoConnect: false,
+            ),
+          ],
+        ),
+      );
+      await webManager.reloadSavedProfilesFromPersistence(autoReconnect: false);
+      expect(webNotifications, greaterThan(beforeWebNotify));
+      expect(
+        webManager
+            .connectionById(RelayConnectionManager.webPrimaryConnectionId)!
+            .profile
+            .name,
+        equals('Renamed Web Relay'),
       );
     });
   });
