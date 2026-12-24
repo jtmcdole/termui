@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:termui/termui.dart' show TerminalColorTheme;
 
 import '../desktop_config_path_io.dart';
+import '../safe_filename.dart';
 import 'ghostty_theme_parser.dart';
 import 'theme_catalog_models.dart';
 import 'theme_user_store.dart';
@@ -76,7 +77,7 @@ bool isSupportedUserThemeFilename(String pathOrName) =>
 /// filename order, ignores dotfiles, subdirectories, and symlinks, enforces
 /// pre-read byte and entry count caps, and lazily watches the directory with
 /// debounced [ThemeDirectoryChange] notifications.
-final class IoThemeUserStore implements ThemeUserStore {
+final class IoThemeUserStore implements MergeableThemeUserStore {
   /// Root directory scanned and watched for user theme files.
   final Directory directory;
 
@@ -224,6 +225,88 @@ final class IoThemeUserStore implements ThemeUserStore {
       }
       return List<ThemeCatalogEntry>.unmodifiable(imported);
     });
+  }
+
+  @override
+  Future<int> mergeUserThemes(List<ThemeCatalogEntry> entries) async {
+    if (entries.isEmpty) return 0;
+    return _enqueue(() => _mergeUserThemesUnlocked(entries));
+  }
+
+  Future<int> _mergeUserThemesUnlocked(List<ThemeCatalogEntry> entries) async {
+    _throwIfDisposed();
+    await _ensureThemesDirectoryAsync();
+    _throwIfDisposed();
+    final bundlePath = p.join(directory.path, 'user_themes.json');
+    await _rejectSymlinkAsync(bundlePath);
+    _throwIfDisposed();
+
+    // Read only existing user_themes.json entries so unrelated loose
+    // .ghostty/.theme files are never duplicated into user_themes.json.
+    final existingBundle = await _readExistingUserThemesBundle(bundlePath);
+    final mergedById = <String, ThemeCatalogEntry>{
+      for (final entry in existingBundle) entry.id: entry,
+      for (final entry in entries) entry.id: entry,
+    };
+    final supersededLoosePaths = await _collectSupersededLoosePaths(entries);
+    final bytes = _encodeCheckedMergedBundle(mergedById.values);
+
+    await File(bundlePath).writeAsBytes(bytes, flush: true);
+    _hasScanned = false;
+    for (final loosePath in supersededLoosePaths) {
+      await _deleteSupersededLooseFile(loosePath, bundlePath);
+    }
+    return entries.length;
+  }
+
+  void _throwIfDisposed() {
+    if (_disposed) {
+      throw StateError('ThemeUserStore has been disposed.');
+    }
+  }
+
+  Future<List<String>> _collectSupersededLoosePaths(
+    List<ThemeCatalogEntry> entries,
+  ) async {
+    final paths = <String>[];
+    for (final entry in entries) {
+      final loosePath = await _resolveDeletableLooseFile(entry.id);
+      _throwIfDisposed();
+      if (loosePath != null) paths.add(loosePath);
+    }
+    return paths;
+  }
+
+  Uint8List _encodeCheckedMergedBundle(Iterable<ThemeCatalogEntry> entries) {
+    final payload =
+        '${encodeThemeBundleJson(entries: entries, pretty: true)}\n';
+    final bytes = Uint8List.fromList(utf8.encode(payload));
+    if (bytes.length > maxThemeBundleBytes) {
+      throw ThemeStoreQuotaException(
+        'Merged user_themes.json (${bytes.length} bytes) exceeds the '
+        '$maxThemeBundleBytes-byte limit.',
+        byteLength: bytes.length,
+        maxBytes: maxThemeBundleBytes,
+      );
+    }
+    return bytes;
+  }
+
+  Future<List<ThemeCatalogEntry>> _readExistingUserThemesBundle(
+    String bundlePath,
+  ) async {
+    final type = await FileSystemEntity.type(bundlePath, followLinks: false);
+    if (type != .file) return const <ThemeCatalogEntry>[];
+    final rawBytes = await File(bundlePath).readAsBytes();
+    if (rawBytes.length > maxThemeBundleBytes) {
+      return const <ThemeCatalogEntry>[];
+    }
+    try {
+      final raw = utf8.decode(rawBytes);
+      return parseThemeBundleJson(raw, source: .user, canDelete: false).entries;
+    } on FormatException {
+      return const <ThemeCatalogEntry>[];
+    }
   }
 
   Future<void> _deleteSupersededLooseFile(
@@ -475,25 +558,8 @@ final class IoThemeUserStore implements ThemeUserStore {
     }
   }
 
-  static final RegExp _invalidFilenameChars = RegExp(r'[<>:"|?*\x00-\x1F]');
-  static final RegExp _windowsReservedStem = RegExp(
-    r'^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$',
-    caseSensitive: false,
-  );
-
   String _validateImportFilename(String raw) {
-    final trimmed = raw.trim();
-    final firstSegment = trimmed.split('.').first.trim();
-    if (trimmed.isEmpty ||
-        trimmed == '.' ||
-        trimmed == '..' ||
-        trimmed.startsWith('.') ||
-        trimmed.contains('/') ||
-        trimmed.contains('\\') ||
-        _invalidFilenameChars.hasMatch(trimmed) ||
-        _windowsReservedStem.hasMatch(firstSegment)) {
-      throw FormatException('Invalid theme filename: "$raw".');
-    }
+    final trimmed = validateSafeChildFilename(raw);
     if (!isSupportedUserThemeFilename(trimmed)) {
       throw FormatException('Unsupported theme filename extension: "$raw".');
     }

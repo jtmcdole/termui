@@ -27,6 +27,8 @@ import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_flutter/termui_flutter.dart';
 import 'package:termui_pty/termui_pty.dart';
 
+import 'support/memory_settings_storage.dart';
+
 const String _validBgGlsl = '''
 // @fterm-stage: bg
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
@@ -42,18 +44,6 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   fragColor = texture(iChannel0, uv);
 }
 ''';
-
-final class _MemorySettingsStorage implements SettingsStorage {
-  final Map<String, String> data = <String, String>{};
-
-  @override
-  String? getItem(String key) => data[key];
-
-  @override
-  void setItem(String key, String value) {
-    data[key] = value;
-  }
-}
 
 final class _FakeShaderProfileStore implements ShaderProfileStore {
   @override
@@ -319,7 +309,7 @@ _createEnv({
   Future<String?> Function()? clipboardReader,
   Future<void> Function(String text)? clipboardWriter,
 }) {
-  final storage = _MemorySettingsStorage();
+  final storage = MemorySettingsStorage();
   final store = _FakeShaderProfileStore();
   final backend = _ValidatingMockGpuBackend();
   final shaderController = TerminalShaderController(backend: backend);

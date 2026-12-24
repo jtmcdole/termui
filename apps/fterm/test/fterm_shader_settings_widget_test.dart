@@ -20,17 +20,7 @@ import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_flutter/termui_flutter.dart';
 import 'package:termui_pty/termui_pty.dart';
 
-final class _MemorySettingsStorage implements SettingsStorage {
-  final Map<String, String> data = <String, String>{};
-
-  @override
-  String? getItem(String key) => data[key];
-
-  @override
-  void setItem(String key, String value) {
-    data[key] = value;
-  }
-}
+import 'support/memory_settings_storage.dart';
 
 final class _FakeShaderProfileStore implements ShaderProfileStore {
   @override
@@ -337,7 +327,7 @@ Future<Uint8List> _createValidPng() async {
 
 ({
   FtermWorkspaceController workspace,
-  _MemorySettingsStorage storage,
+  MemorySettingsStorage storage,
   _FakeShaderProfileStore store,
   List<_MockGpuBackend> createdBackends,
   List<String> openedDirs,
@@ -346,7 +336,7 @@ _buildWorkspace({
   ShaderBackendKind defaultBackendKind = ShaderBackendKind.flutterGpu,
   String? shadersDir = '/tmp/fterm/shaders',
 }) {
-  final storage = _MemorySettingsStorage();
+  final storage = MemorySettingsStorage();
   final store = _FakeShaderProfileStore(shadersDirectoryPath: shadersDir);
   final createdBackends = <_MockGpuBackend>[];
   final openedDirs = <String>[];
@@ -1406,6 +1396,62 @@ void main() {
           find.textContaining(r'Ctrl+Shift+F6 / Ctrl+\ 0'),
           findsOneWidget,
         );
+
+        await tester.runAsync(env.workspace.dispose);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'deduplicates bare managed shader filename against full path and toggles cleanly',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(960, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        const fullPath = '/tmp/fterm/shaders/custom_fx.glsl';
+        final env = _buildWorkspace();
+        env.store.shaders[fullPath] = _validCustomGlsl;
+        await tester.runAsync(env.workspace.openLocalShellTab);
+        await tester.runAsync(env.workspace.refreshCustomShaders);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: FtermShellScaffold(
+              workspace: env.workspace,
+              onOpenUrl: (_) {},
+              platformOverride: TargetPlatform.linux,
+              isWebOverride: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.runAsync(
+          () => env.workspace.setForegroundShaderChain(const <String>[
+            'custom_fx.glsl',
+          ]),
+        );
+
+        env.workspace.openSettingsOverlay(initialSection: .shaders);
+        await tester.pump();
+
+        // Only one chip for custom_fx.glsl should exist (under full path key),
+        // not a duplicate bare-name chip.
+        expect(
+          find.byKey(const ValueKey('settings-fg-shader-custom_fx.glsl')),
+          findsNothing,
+        );
+        final canonicalChip = find.byKey(
+          const ValueKey('settings-fg-shader-$fullPath'),
+        );
+        expect(canonicalChip, findsOneWidget);
+
+        // Tapping the selected canonical chip toggles the bare-filename entry off.
+        await tester.ensureVisible(canonicalChip);
+        await tester.pump();
+        await tester.tap(canonicalChip);
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+        expect(env.workspace.preferences.foregroundShaderPaths, isEmpty);
 
         await tester.runAsync(env.workspace.dispose);
         await tester.pumpWidget(const SizedBox.shrink());

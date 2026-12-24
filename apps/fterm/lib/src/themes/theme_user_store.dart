@@ -263,9 +263,19 @@ abstract interface class ThemeUserStore {
   void dispose();
 }
 
+/// Optional extension interface implemented by [ThemeUserStore] backends that
+/// support non-destructive store-aware merging of user theme bundle entries
+/// without duplicating unrelated loose theme files.
+abstract interface class MergeableThemeUserStore implements ThemeUserStore {
+  /// Merges [entries] non-destructively into persisted user theme storage
+  /// without duplicating unrelated loose theme files, returning the count of
+  /// merged entries.
+  Future<int> mergeUserThemes(List<ThemeCatalogEntry> entries);
+}
+
 /// Inert [ThemeUserStore] implementation used in tests and unsupported
 /// environments.
-final class NoopThemeUserStore implements ThemeUserStore {
+final class NoopThemeUserStore implements MergeableThemeUserStore {
   /// Creates a [NoopThemeUserStore].
   const NoopThemeUserStore();
 
@@ -284,6 +294,9 @@ final class NoopThemeUserStore implements ThemeUserStore {
     String filename,
     Uint8List bytes,
   ) async => const <ThemeCatalogEntry>[];
+
+  @override
+  Future<int> mergeUserThemes(List<ThemeCatalogEntry> entries) async => 0;
 
   @override
   Future<bool> deleteUserTheme(String id) async => false;

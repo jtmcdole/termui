@@ -21,6 +21,8 @@ import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_flutter/termui_flutter.dart';
 import 'package:termui_pty/termui_pty.dart';
 
+import 'support/memory_settings_storage.dart';
+
 const String _validCustomBgGlsl = '''
 // @fterm-stage: bg
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
@@ -35,16 +37,6 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
   fragColor = texture(iChannel0, uv);
 }
 ''';
-
-final class _MemorySettingsStorage implements SettingsStorage {
-  final Map<String, String> values = <String, String>{};
-
-  @override
-  String? getItem(String key) => values[key];
-
-  @override
-  void setItem(String key, String value) => values[key] = value;
-}
 
 final class _FakeShaderHandle implements CompiledShaderHandle {
   @override
@@ -439,17 +431,17 @@ final class _LoopbackRelayPair {
 ({
   FtermWorkspaceController ws,
   _FakeLocalHostDriver driver,
-  _MemorySettingsStorage storage,
+  MemorySettingsStorage storage,
   _FakeShaderBackend backend,
   _InMemoryShaderProfileStore store,
   _LoopbackRelayPair relay,
 })
 _createWorkspace({
-  _MemorySettingsStorage? storage,
+  MemorySettingsStorage? storage,
   bool isDesktop = true,
   Map<String, String>? customShaders,
 }) {
-  final memStorage = storage ?? _MemorySettingsStorage();
+  final memStorage = storage ?? MemorySettingsStorage();
   final driver = _FakeLocalHostDriver(isSupported: isDesktop);
   final relay = _LoopbackRelayPair();
   final backend = _FakeShaderBackend();
@@ -1397,7 +1389,7 @@ void main() {
     });
 
     test('WebTabResumeState captures and materializes pinnedShader and shaderExplicitlyCleared across Web reloads', () async {
-      final sharedStorage = _MemorySettingsStorage();
+      final sharedStorage = MemorySettingsStorage();
       final env1 = _createWorkspace(storage: sharedStorage, isDesktop: false);
       addTearDown(() async {
         await env1.ws.dispose();

@@ -832,6 +832,7 @@ final class _ShaderChainSelector extends StatelessWidget {
 
   List<(String id, String label, bool isCustom)> _collectOptions() {
     final seen = <String>{};
+    final seenCustomBasenames = <String>{};
     final options = <(String, String, bool)>[
       for (final preset in presets)
         if (seen.add(preset.wireName))
@@ -839,9 +840,15 @@ final class _ShaderChainSelector extends StatelessWidget {
     ];
     final customMatching = <(String, String, bool)>[];
     final customOther = <(String, String, bool)>[];
-    void addCustom(String id) {
+    void addCustom(String id, {bool recordBasename = false}) {
       if (!seen.add(id)) return;
-      final item = (id, p.basename(id), true);
+      final base = _basename(id);
+      if (recordBasename) {
+        seenCustomBasenames.add(base);
+      } else if (_isBareFilename(id) && seenCustomBasenames.contains(id)) {
+        return;
+      }
+      final item = (id, base, true);
       if (_isRecommendedForStage(stageHintFor(id))) {
         customMatching.add(item);
       } else {
@@ -850,12 +857,33 @@ final class _ShaderChainSelector extends StatelessWidget {
     }
 
     for (final path in availableCustomShaders) {
-      addCustom(path);
+      addCustom(path, recordBasename: true);
     }
     for (final active in activeChain) {
       addCustom(active);
     }
     return [...options, ...customMatching, ...customOther];
+  }
+
+  static bool _isBareFilename(String entry) =>
+      !entry.contains('/') && !entry.contains(r'\');
+
+  static String _basename(String entry) =>
+      p.posix.basename(entry.replaceAll(r'\', '/'));
+
+  String? _matchingActiveEntry(String id, bool isCustom) {
+    if (activeChain.contains(id)) return id;
+    if (!isCustom) return null;
+    final idBase = _basename(id);
+    for (final active in activeChain) {
+      if (_isBareFilename(active) && active == idBase) {
+        return active;
+      }
+      if (_isBareFilename(id) && _basename(active) == id) {
+        return active;
+      }
+    }
+    return null;
   }
 
   Widget _buildChipLabel(
@@ -916,7 +944,8 @@ final class _ShaderChainSelector extends StatelessWidget {
     final preset = isCustom
         ? TerminalShaderPreset.none
         : TerminalShaderPreset.fromWireName(id);
-    final selected = activeChain.contains(id);
+    final matchingActive = _matchingActiveEntry(id, isCustom);
+    final selected = matchingActive != null;
     return Row(
       mainAxisSize: .min,
       children: [
@@ -928,7 +957,7 @@ final class _ShaderChainSelector extends StatelessWidget {
               label: _buildChipLabel(id, label, isCustom, selected: selected),
               selected: selected,
               palette: palette,
-              onToggle: () => onToggle(id),
+              onToggle: () => onToggle(matchingActive ?? id),
             ),
           ),
         ),
