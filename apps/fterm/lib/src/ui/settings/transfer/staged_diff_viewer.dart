@@ -9,11 +9,12 @@ import '../settings_primitives.dart';
 import 'transfer_ui_primitives.dart';
 
 const Color _kDiffAddedGreen = Color(0xFF3FB950);
+const double _kDiffRowHeight = 20.0;
 
 /// Standalone side-by-side staged diff viewer for settings-folder files,
 /// supporting per-file conflict resolutions, 1-based line numbers, surrounding
-/// context lines, red/green line and character highlights, and chunk-by-chunk
-/// selection.
+/// context lines, red/green line and character highlights, synchronized
+/// horizontal scrolling, and chunk-by-chunk selection.
 final class StagedDiffViewer extends StatelessWidget {
   /// All staged file diffs computed in the in-memory staging filesystem.
   final List<StagedFileDiff> fileDiffs;
@@ -179,6 +180,7 @@ final class _ActiveFileDiffDetail extends StatelessWidget {
           DiffChunkCard(
             filePath: file.path,
             chunk: chunk,
+            totalChunks: file.chunks.length,
             selected: selectedChunks.contains(chunk.index),
             showCheckbox: file.changeKind != .added,
             palette: palette,
@@ -188,15 +190,18 @@ final class _ActiveFileDiffDetail extends StatelessWidget {
   );
 }
 
-/// Standalone line-numbered side-by-side diff hunk card displaying surrounding
-/// context lines, red backgrounds for removed lines, green backgrounds for
-/// added lines, and inline character-level highlights on modified lines.
+/// Standalone line-numbered, horizontally scrollable side-by-side diff hunk
+/// card showing the active file path, surrounding context lines, red/green
+/// backgrounds, and inline character highlights on modified lines.
 final class DiffChunkCard extends StatelessWidget {
   /// Relative file path owning [chunk].
   final String filePath;
 
   /// Line-aligned diff chunk data.
   final StagedDiffChunk chunk;
+
+  /// Total number of chunks in [filePath], used in the header (`Chunk 1 of N`).
+  final int? totalChunks;
 
   /// Whether this chunk is selected for partial apply.
   final bool selected;
@@ -216,6 +221,7 @@ final class DiffChunkCard extends StatelessWidget {
     super.key,
     required this.filePath,
     required this.chunk,
+    this.totalChunks,
     required this.selected,
     this.showCheckbox = true,
     required this.palette,
@@ -239,6 +245,7 @@ final class DiffChunkCard extends StatelessWidget {
           _ChunkHeaderBar(
             filePath: filePath,
             chunk: chunk,
+            totalChunks: totalChunks,
             selected: selected,
             showCheckbox: showCheckbox,
             palette: palette,
@@ -247,8 +254,7 @@ final class DiffChunkCard extends StatelessWidget {
           Divider(height: 1, color: palette.border),
           _SideDiffColumnHeaders(palette: palette),
           Divider(height: 1, color: palette.border),
-          for (final row in rows)
-            _AlignedDiffRowWidget(row: row, palette: palette),
+          _SyncedSideBySideDiffBody(rows: rows, palette: palette),
         ],
       ),
     );
@@ -258,6 +264,7 @@ final class DiffChunkCard extends StatelessWidget {
 final class _ChunkHeaderBar extends StatelessWidget {
   final String filePath;
   final StagedDiffChunk chunk;
+  final int? totalChunks;
   final bool selected;
   final bool showCheckbox;
   final FtermOverlayPalette palette;
@@ -266,6 +273,7 @@ final class _ChunkHeaderBar extends StatelessWidget {
   const _ChunkHeaderBar({
     required this.filePath,
     required this.chunk,
+    required this.totalChunks,
     required this.selected,
     required this.showCheckbox,
     required this.palette,
@@ -274,19 +282,34 @@ final class _ChunkHeaderBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final chunkLabel = showCheckbox
+        ? (totalChunks != null
+              ? 'Chunk ${chunk.index + 1} of $totalChunks'
+              : 'Chunk ${chunk.index + 1}')
+        : 'New file';
     final rangeText = _formatLineRange(chunk);
-    final headerLabel = Row(
-      mainAxisSize: .min,
+    final headerLabel = Wrap(
+      spacing: 8,
+      runSpacing: 2,
+      crossAxisAlignment: .center,
       children: [
         Text(
-          showCheckbox ? 'Chunk ${chunk.index + 1}' : 'New file',
+          filePath,
+          style: TextStyle(
+            color: palette.accent,
+            fontSize: 11.5,
+            fontWeight: .w600,
+            fontFamily: 'monospace',
+          ),
+        ),
+        Text(
+          '·  $chunkLabel',
           style: TextStyle(
             color: palette.foreground,
             fontSize: 11.5,
             fontWeight: .w600,
           ),
         ),
-        const SizedBox(width: 8),
         Text(
           rangeText,
           style: TextStyle(
@@ -300,20 +323,16 @@ final class _ChunkHeaderBar extends StatelessWidget {
     return Container(
       color: palette.surfaceAlt,
       padding: const .symmetric(horizontal: 8, vertical: 5),
-      child: Row(
-        children: [
-          if (showCheckbox)
-            BlenderCheckbox(
+      child: showCheckbox
+          ? BlenderCheckbox(
               key: ValueKey('diff-chunk-$filePath-${chunk.index}'),
               value: selected,
               palette: palette,
               onChanged: onToggle,
+              expandLabel: true,
               label: headerLabel,
             )
-          else
-            headerLabel,
-        ],
-      ),
+          : headerLabel,
     );
   }
 
@@ -374,20 +393,136 @@ final class _SideDiffColumnHeaders extends StatelessWidget {
   );
 }
 
-/// Standalone side-by-side line cell showing a 1-based line-number gutter,
-/// optional `-`/`+` marker, and monospace text with optional inline highlights.
-final class SideDiffPane extends StatelessWidget {
-  /// One-based line number, or `null` for an aligned filler cell.
+final class _SyncedSideBySideDiffBody extends StatefulWidget {
+  final List<_AlignedDiffRow> rows;
+  final FtermOverlayPalette palette;
+
+  const _SyncedSideBySideDiffBody({required this.rows, required this.palette});
+
+  @override
+  State<_SyncedSideBySideDiffBody> createState() =>
+      _SyncedSideBySideDiffBodyState();
+}
+
+final class _SyncedSideBySideDiffBodyState
+    extends State<_SyncedSideBySideDiffBody> {
+  final ScrollController _leftScroll = ScrollController();
+  final ScrollController _rightScroll = ScrollController();
+  bool _syncing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _leftScroll.addListener(_syncRightFromLeft);
+    _rightScroll.addListener(_syncLeftFromRight);
+  }
+
+  void _syncRightFromLeft() => _syncControllers(_leftScroll, _rightScroll);
+
+  void _syncLeftFromRight() => _syncControllers(_rightScroll, _leftScroll);
+
+  void _syncControllers(ScrollController source, ScrollController target) {
+    if (_syncing || !source.hasClients || !target.hasClients) return;
+    _syncing = true;
+    final clamped = source.offset.clamp(
+      target.position.minScrollExtent,
+      target.position.maxScrollExtent,
+    );
+    if ((target.offset - clamped).abs() > 0.5) {
+      target.jumpTo(clamped);
+    }
+    _syncing = false;
+  }
+
+  @override
+  void dispose() {
+    _leftScroll
+      ..removeListener(_syncRightFromLeft)
+      ..dispose();
+    _rightScroll
+      ..removeListener(_syncLeftFromRight)
+      ..dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final leftLines = <SideDiffLineData>[
+      for (final row in widget.rows)
+        SideDiffLineData(
+          lineNumber: row.leftLine,
+          op: row.leftOp,
+          text: row.leftText,
+          inlineSpans: row.inlineSpans,
+        ),
+    ];
+    final rightLines = <SideDiffLineData>[
+      for (final row in widget.rows)
+        SideDiffLineData(
+          lineNumber: row.rightLine,
+          op: row.rightOp,
+          text: row.rightText,
+          inlineSpans: row.inlineSpans,
+        ),
+    ];
+    return SizedBox(
+      height: widget.rows.length * _kDiffRowHeight + 12,
+      child: Row(
+        crossAxisAlignment: .stretch,
+        children: [
+          Expanded(
+            child: SideDiffPane(
+              lines: leftLines,
+              scrollController: _leftScroll,
+              palette: widget.palette,
+            ),
+          ),
+          VerticalDivider(width: 1, thickness: 1, color: widget.palette.border),
+          Expanded(
+            child: SideDiffPane(
+              lines: rightLines,
+              scrollController: _rightScroll,
+              palette: widget.palette,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Immutable display model for one line inside a [SideDiffPane].
+final class SideDiffLineData {
+  /// One-based line number, or `null` for an aligned filler row.
   final int? lineNumber;
 
   /// Visual operation kind (`equal`, `delete`, `insert`, or `null` for filler).
   final DiffOp? op;
 
-  /// Raw line text (without trailing newline).
+  /// Single-line text content (without trailing newline).
   final String text;
 
   /// Optional inline character spans highlighting modified substrings.
   final List<StagedDiffSegment>? inlineSpans;
+
+  /// Creates a [SideDiffLineData].
+  const SideDiffLineData({
+    required this.lineNumber,
+    required this.op,
+    required this.text,
+    this.inlineSpans,
+  });
+}
+
+/// Standalone side pane displaying a pinned 1-based line-number gutter beside
+/// a horizontally scrollable monospace code column so long lines (col 120+)
+/// never clip or break side-by-side row alignment.
+final class SideDiffPane extends StatelessWidget {
+  /// Ordered lines rendered top to bottom at uniform row height.
+  final List<SideDiffLineData> lines;
+
+  /// Scroll controller driving horizontal scrolling for long lines.
+  final ScrollController scrollController;
 
   /// Active overlay palette.
   final FtermOverlayPalette palette;
@@ -395,98 +530,127 @@ final class SideDiffPane extends StatelessWidget {
   /// Creates a [SideDiffPane].
   const SideDiffPane({
     super.key,
-    required this.lineNumber,
-    required this.op,
-    required this.text,
-    this.inlineSpans,
+    required this.lines,
+    required this.scrollController,
     required this.palette,
   });
 
   @override
-  Widget build(BuildContext context) {
-    final rowBg = switch (op) {
+  Widget build(BuildContext context) => Row(
+    crossAxisAlignment: .start,
+    children: [
+      Column(
+        crossAxisAlignment: .end,
+        children: [for (final line in lines) _buildGutterCell(line)],
+      ),
+      Expanded(
+        child: LayoutBuilder(
+          builder: (context, constraints) => Scrollbar(
+            controller: scrollController,
+            thumbVisibility: true,
+            child: SingleChildScrollView(
+              controller: scrollController,
+              scrollDirection: .horizontal,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: constraints.maxWidth),
+                child: IntrinsicWidth(
+                  child: Column(
+                    crossAxisAlignment: .stretch,
+                    children: [for (final line in lines) _buildCodeRow(line)],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
+
+  Widget _buildGutterCell(SideDiffLineData line) {
+    final gutterBg = switch (line.op) {
+      .delete => palette.danger.withValues(alpha: 0.24),
+      .insert => _kDiffAddedGreen.withValues(alpha: 0.24),
+      _ => palette.surfaceAlt.withValues(alpha: 0.5),
+    };
+    return Container(
+      width: 36,
+      height: _kDiffRowHeight,
+      padding: const .symmetric(horizontal: 5),
+      color: gutterBg,
+      alignment: .centerRight,
+      child: Text(
+        line.lineNumber == null ? '' : '${line.lineNumber}',
+        maxLines: 1,
+        softWrap: false,
+        style: TextStyle(
+          color: palette.muted,
+          fontSize: 10,
+          fontFamily: 'monospace',
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCodeRow(SideDiffLineData line) {
+    final rowBg = switch (line.op) {
       .delete => palette.danger.withValues(alpha: 0.16),
       .insert => _kDiffAddedGreen.withValues(alpha: 0.16),
       .equal => Colors.transparent,
       null => palette.surfaceAlt.withValues(alpha: 0.45),
     };
-    final gutterBg = switch (op) {
-      .delete => palette.danger.withValues(alpha: 0.24),
-      .insert => _kDiffAddedGreen.withValues(alpha: 0.24),
-      _ => palette.surfaceAlt.withValues(alpha: 0.5),
-    };
-    final marker = switch (op) {
+    final marker = switch (line.op) {
       .delete => '-',
       .insert => '+',
       _ => ' ',
     };
-    final markerColor = switch (op) {
+    final markerColor = switch (line.op) {
       .delete => palette.danger,
       .insert => _kDiffAddedGreen,
       _ => palette.muted,
     };
-
     return Container(
+      height: _kDiffRowHeight,
       color: rowBg,
+      padding: const .only(left: 5, right: 10),
+      alignment: .centerLeft,
       child: Row(
-        crossAxisAlignment: .start,
+        mainAxisSize: .min,
         children: [
-          Container(
-            width: 36,
-            padding: const .symmetric(horizontal: 5, vertical: 2),
-            color: gutterBg,
-            alignment: .centerRight,
-            child: Text(
-              lineNumber == null ? '' : '$lineNumber',
-              style: TextStyle(
-                color: palette.muted,
-                fontSize: 10,
-                fontFamily: 'monospace',
-                height: 1.35,
-              ),
+          Text(
+            marker,
+            maxLines: 1,
+            softWrap: false,
+            style: TextStyle(
+              color: markerColor,
+              fontSize: 10.5,
+              fontFamily: 'monospace',
+              fontWeight: .w700,
             ),
           ),
-          Padding(
-            padding: const .only(left: 5, right: 4, top: 2, bottom: 2),
-            child: Text(
-              marker,
-              style: TextStyle(
-                color: markerColor,
-                fontSize: 10.5,
-                fontFamily: 'monospace',
-                fontWeight: .w700,
-                height: 1.35,
-              ),
-            ),
-          ),
-          Expanded(
-            child: Padding(
-              padding: const .only(right: 6, top: 2, bottom: 2),
-              child: _buildCodeText(),
-            ),
-          ),
+          const SizedBox(width: 5),
+          _buildCodeText(line),
         ],
       ),
     );
   }
 
-  Widget _buildCodeText() {
+  Widget _buildCodeText(SideDiffLineData line) {
     final baseStyle = TextStyle(
-      color: op == .equal
+      color: line.op == .equal
           ? palette.foreground.withValues(alpha: 0.8)
           : palette.foreground,
       fontSize: 10.5,
       fontFamily: 'monospace',
-      height: 1.35,
     );
-    final spans = inlineSpans;
+    final spans = line.inlineSpans;
     if (spans == null || spans.isEmpty) {
-      return Text(text, style: baseStyle, softWrap: true);
+      return Text(line.text, style: baseStyle, maxLines: 1, softWrap: false);
     }
-    final highlightBg = op == .delete
+    final highlightBg = line.op == .delete
         ? palette.danger.withValues(alpha: 0.40)
         : _kDiffAddedGreen.withValues(alpha: 0.40);
-    final targetOp = op;
+    final targetOp = line.op;
     return Text.rich(
       TextSpan(
         style: baseStyle,
@@ -501,44 +665,10 @@ final class SideDiffPane extends StatelessWidget {
               ),
         ],
       ),
-      softWrap: true,
+      maxLines: 1,
+      softWrap: false,
     );
   }
-}
-
-final class _AlignedDiffRowWidget extends StatelessWidget {
-  final _AlignedDiffRow row;
-  final FtermOverlayPalette palette;
-
-  const _AlignedDiffRowWidget({required this.row, required this.palette});
-
-  @override
-  Widget build(BuildContext context) => IntrinsicHeight(
-    child: Row(
-      crossAxisAlignment: .stretch,
-      children: [
-        Expanded(
-          child: SideDiffPane(
-            lineNumber: row.leftLine,
-            op: row.leftOp,
-            text: row.leftText,
-            inlineSpans: row.inlineSpans,
-            palette: palette,
-          ),
-        ),
-        VerticalDivider(width: 1, thickness: 1, color: palette.border),
-        Expanded(
-          child: SideDiffPane(
-            lineNumber: row.rightLine,
-            op: row.rightOp,
-            text: row.rightText,
-            inlineSpans: row.inlineSpans,
-            palette: palette,
-          ),
-        ),
-      ],
-    ),
-  );
 }
 
 final class _AlignedDiffRow {
@@ -605,25 +735,90 @@ void _appendPairedChangeRows(
   List<({int line, String text})> deletes,
   List<({int line, String text})> inserts,
 ) {
-  final count = math.max(deletes.length, inserts.length);
-  for (var idx = 0; idx < count; idx++) {
-    final left = idx < deletes.length ? deletes[idx] : null;
-    final right = idx < inserts.length ? inserts[idx] : null;
-    final inline = left != null && right != null
-        ? computeInlineLineDiffs(left.text, right.text)
-        : null;
+  var dIdx = 0;
+  var iIdx = 0;
+  while (dIdx < deletes.length && iIdx < inserts.length) {
+    final match = _findNextMatchingInsert(deletes[dIdx].text, inserts, iIdx);
+    if (match != null && match > iIdx) {
+      for (var k = iIdx; k < match; k++) {
+        rows.add(_insertOnlyRow(inserts[k]));
+      }
+      iIdx = match;
+    }
+    final left = deletes[dIdx++];
+    final right = inserts[iIdx++];
+    final inline = computeInlineLineDiffs(left.text, right.text);
     rows.add(
       _AlignedDiffRow(
-        leftLine: left?.line,
-        leftOp: left != null ? .delete : null,
-        leftText: left?.text ?? '',
-        rightLine: right?.line,
-        rightOp: right != null ? .insert : null,
-        rightText: right?.text ?? '',
-        inlineSpans: inline,
+        leftLine: left.line,
+        leftOp: .delete,
+        leftText: left.text,
+        rightLine: right.line,
+        rightOp: .insert,
+        rightText: right.text,
+        inlineSpans: _hasMeaningfulInlineMatch(inline) ? inline : null,
       ),
     );
   }
+  while (dIdx < deletes.length) {
+    final left = deletes[dIdx++];
+    rows.add(
+      _AlignedDiffRow(
+        leftLine: left.line,
+        leftOp: .delete,
+        leftText: left.text,
+        rightLine: null,
+        rightOp: null,
+        rightText: '',
+      ),
+    );
+  }
+  while (iIdx < inserts.length) {
+    rows.add(_insertOnlyRow(inserts[iIdx++]));
+  }
+}
+
+_AlignedDiffRow _insertOnlyRow(({int line, String text}) right) =>
+    _AlignedDiffRow(
+      leftLine: null,
+      leftOp: null,
+      leftText: '',
+      rightLine: right.line,
+      rightOp: .insert,
+      rightText: right.text,
+    );
+
+int? _findNextMatchingInsert(
+  String deleteLine,
+  List<({int line, String text})> inserts,
+  int startIdx,
+) {
+  final key = _extractLeadingKey(deleteLine);
+  if (key == null) return null;
+  for (var i = startIdx; i < inserts.length; i++) {
+    if (_extractLeadingKey(inserts[i].text) == key) return i;
+  }
+  return null;
+}
+
+String? _extractLeadingKey(String line) {
+  final trimmed = line.trimLeft();
+  if (!trimmed.startsWith('"')) return null;
+  final endQuote = trimmed.indexOf('"', 1);
+  if (endQuote <= 1) return null;
+  final after = trimmed.substring(endQuote + 1).trimLeft();
+  return after.startsWith(':') ? trimmed.substring(1, endQuote) : null;
+}
+
+bool _hasMeaningfulInlineMatch(List<StagedDiffSegment> spans) {
+  var equalChars = 0;
+  var totalChars = 0;
+  for (final seg in spans) {
+    final len = seg.text.trim().length;
+    totalChars += len;
+    if (seg.op == .equal) equalChars += len;
+  }
+  return totalChars > 0 && equalChars * 3 >= totalChars;
 }
 
 String _stripLineEnding(String line) {
