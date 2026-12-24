@@ -535,25 +535,61 @@ final class StagedDiffSegment {
   const StagedDiffSegment({required this.op, required this.text});
 }
 
-/// One selectable `diff_match_patch` hunk inside a text [StagedFileDiff].
+/// One selectable line-aligned `diff_match_patch` hunk inside a text
+/// [StagedFileDiff].
 final class StagedDiffChunk {
   /// Zero-based index of this hunk within its parent file diff.
   final int index;
 
+  /// One-based starting line number in the local file.
+  final int oldStartLine;
+
+  /// Number of local file lines covered by this hunk.
+  final int oldLineCount;
+
+  /// One-based starting line number in the incoming file.
+  final int newStartLine;
+
+  /// Number of incoming file lines covered by this hunk.
+  final int newLineCount;
+
+  /// Number of leading display-only unchanged context lines in [segments].
+  final int leadingContextCount;
+
+  /// Number of trailing display-only unchanged context lines in [segments].
+  final int trailingContextCount;
+
   /// Unified-style hunk range summary (for example `@@ -10,4 +10,5 @@`).
   final String header;
 
-  /// Serialized `diff_match_patch` patch text used to apply this chunk alone.
+  /// Serialized patch representation for diagnostics or fallback tooling.
   final String patchText;
 
-  /// Ordered diff spans belonging to this chunk.
+  /// Ordered line-level diff spans belonging to this chunk (including context).
   final List<StagedDiffSegment> segments;
+
+  /// One-based starting line number of the changed lines (excluding leading
+  /// display context) in the local file.
+  int get changeOldStartLine => oldStartLine + leadingContextCount;
+
+  /// Number of local lines replaced by this hunk (excluding display context).
+  int get changeOldLineCount =>
+      (oldLineCount - leadingContextCount - trailingContextCount).clamp(
+        0,
+        oldLineCount,
+      );
 
   /// Creates an immutable [StagedDiffChunk].
   StagedDiffChunk({
     required this.index,
+    this.oldStartLine = 1,
+    this.oldLineCount = 0,
+    this.newStartLine = 1,
+    this.newLineCount = 0,
+    this.leadingContextCount = 0,
+    this.trailingContextCount = 0,
     required this.header,
-    required this.patchText,
+    this.patchText = '',
     required List<StagedDiffSegment> segments,
   }) : segments = List<StagedDiffSegment>.unmodifiable(segments);
 }
