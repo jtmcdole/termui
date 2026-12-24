@@ -1759,7 +1759,8 @@ final class _SettingsShellSectionState extends State<SettingsShellSection> {
   }
 }
 
-/// Builds the **System** section panels (Graphics & Performance, and Sound).
+/// Builds the **System** section panels (Graphics & Performance, Sound, and
+/// Backup & Transfer).
 final class SettingsSystemSection extends StatelessWidget {
   /// Backing workspace controller.
   final FtermWorkspaceController workspace;
@@ -1779,6 +1780,12 @@ final class SettingsSystemSection extends StatelessWidget {
   /// Panel visibility, collapse state, and search-filter configuration.
   final SettingsPanelFilter filter;
 
+  /// Optional callback invoked when the user clicks **Export…**.
+  final VoidCallback? onExportBundle;
+
+  /// Optional callback invoked when the user clicks **Import…**.
+  final VoidCallback? onImportBundle;
+
   /// Creates the System settings section.
   const SettingsSystemSection({
     super.key,
@@ -1788,6 +1795,8 @@ final class SettingsSystemSection extends StatelessWidget {
     this.platformOverride,
     this.capabilities,
     this.filter = const SettingsPanelFilter.showAll(),
+    this.onExportBundle,
+    this.onImportBundle,
   });
 
   @override
@@ -1856,6 +1865,14 @@ final class SettingsSystemSection extends StatelessWidget {
             palette: palette,
             capabilities: resolvedCapabilities,
             filter: filter,
+          ),
+        if (filter.showPanel('system-backup-transfer') &&
+            filter.showItem('system-backup-transfer'))
+          _SystemBackupTransferPanel(
+            palette: palette,
+            filter: filter,
+            onExportBundle: onExportBundle,
+            onImportBundle: onImportBundle,
           ),
       ],
     );
@@ -2045,6 +2062,64 @@ final class _SystemSoundPanel extends StatelessWidget {
             palette: palette,
             capabilities: capabilities,
           ),
+      ],
+    ),
+  );
+}
+
+final class _SystemBackupTransferPanel extends StatelessWidget {
+  final FtermOverlayPalette palette;
+  final SettingsPanelFilter filter;
+  final VoidCallback? onExportBundle;
+  final VoidCallback? onImportBundle;
+
+  const _SystemBackupTransferPanel({
+    required this.palette,
+    required this.filter,
+    this.onExportBundle,
+    this.onImportBundle,
+  });
+
+  @override
+  Widget build(BuildContext context) => BlenderSettingsPanel(
+    id: 'system-backup-transfer',
+    title: 'Backup & Transfer',
+    categoryBreadcrumb: filter.categoryBreadcrumb,
+    expanded: filter.panelExpanded('system-backup-transfer'),
+    onToggleExpanded: filter.toggleFor('system-backup-transfer'),
+    palette: palette,
+    child: SettingsSpacedColumn(
+      spacing: 8,
+      children: [
+        BlenderPropertyRow(
+          label: 'Settings Bundle',
+          palette: palette,
+          control: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              BlenderButton(
+                buttonKey: const ValueKey('settings-system-export-bundle'),
+                label: 'Export Settings & Shaders…',
+                icon: Icons.file_upload_outlined,
+                palette: palette,
+                onPressed: onExportBundle,
+              ),
+              BlenderButton(
+                buttonKey: const ValueKey('settings-system-import-bundle'),
+                label: 'Import Settings & Shaders…',
+                icon: Icons.file_download_outlined,
+                palette: palette,
+                onPressed: onImportBundle,
+              ),
+            ],
+          ),
+        ),
+        Text(
+          'Export or import portable .fterm.zip bundles containing '
+          'preferences, custom shaders, user themes, and relay profiles.',
+          style: TextStyle(color: palette.muted, fontSize: 11),
+        ),
       ],
     ),
   );

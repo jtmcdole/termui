@@ -572,6 +572,14 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
                                           onPickTlsCaFile:
                                               widget.onPickTlsCaFile,
                                           onSelectSection: _selectSection,
+                                          onExportBundle: () =>
+                                              _handlePrefsMenuAction(
+                                                .exportBundle,
+                                              ),
+                                          onImportBundle: () =>
+                                              _handlePrefsMenuAction(
+                                                .importBundle,
+                                              ),
                                           capabilities: capabilities,
                                           searchQuery: _searchQuery,
                                           result: searchResult,
@@ -585,6 +593,14 @@ final class _FtermSettingsOverlayState extends State<FtermSettingsOverlay> {
                                           onPickTlsCaFile:
                                               widget.onPickTlsCaFile,
                                           onSelectSection: _selectSection,
+                                          onExportBundle: () =>
+                                              _handlePrefsMenuAction(
+                                                .exportBundle,
+                                              ),
+                                          onImportBundle: () =>
+                                              _handlePrefsMenuAction(
+                                                .importBundle,
+                                              ),
                                           capabilities: capabilities,
                                           filter: SettingsPanelFilter(
                                             isPanelExpanded: _isPanelExpanded,
@@ -624,6 +640,8 @@ final class _SettingsSectionContent extends StatelessWidget {
   final UrlOpener onOpenUrl;
   final TlsCaFilePicker onPickTlsCaFile;
   final ValueChanged<FtermSettingsSection>? onSelectSection;
+  final VoidCallback? onExportBundle;
+  final VoidCallback? onImportBundle;
   final FtermCapabilityContext capabilities;
   final SettingsPanelFilter filter;
 
@@ -636,6 +654,8 @@ final class _SettingsSectionContent extends StatelessWidget {
     required this.capabilities,
     required this.filter,
     this.onSelectSection,
+    this.onExportBundle,
+    this.onImportBundle,
   });
 
   @override
@@ -702,6 +722,8 @@ final class _SettingsSectionContent extends StatelessWidget {
       platformOverride: capabilities.platform,
       capabilities: capabilities,
       filter: filter,
+      onExportBundle: onExportBundle,
+      onImportBundle: onImportBundle,
     ),
     .automation => FtermAutomationSettingsTab(
       driver: workspace.automationDriver,
@@ -726,6 +748,8 @@ final class _SettingsSearchResultsBody extends StatelessWidget {
   final UrlOpener onOpenUrl;
   final TlsCaFilePicker onPickTlsCaFile;
   final ValueChanged<FtermSettingsSection> onSelectSection;
+  final VoidCallback? onExportBundle;
+  final VoidCallback? onImportBundle;
   final FtermCapabilityContext capabilities;
   final String searchQuery;
   final SettingsSearchResult result;
@@ -741,6 +765,8 @@ final class _SettingsSearchResultsBody extends StatelessWidget {
     required this.searchQuery,
     required this.result,
     required this.onClearSearch,
+    this.onExportBundle,
+    this.onImportBundle,
   });
 
   @override
@@ -793,6 +819,8 @@ final class _SettingsSearchResultsBody extends StatelessWidget {
             onOpenUrl: onOpenUrl,
             onPickTlsCaFile: onPickTlsCaFile,
             onSelectSection: onSelectSection,
+            onExportBundle: onExportBundle,
+            onImportBundle: onImportBundle,
             capabilities: capabilities,
             filter: SettingsPanelFilter(
               onlyPanelId: match.panelId,
