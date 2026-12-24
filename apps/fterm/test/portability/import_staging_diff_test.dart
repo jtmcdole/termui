@@ -183,6 +183,20 @@ const float B = 8.0;
 
       expect(diff.changeKind, equals(StagedChangeKind.collision));
       expect(diff.chunks.length, greaterThanOrEqualTo(2));
+      // Chunks carry real 1-based line numbers and ±2 lines of equal context.
+      expect(diff.chunks.first.oldStartLine, equals(1));
+      expect(diff.chunks.first.newStartLine, equals(1));
+      expect(
+        diff.chunks.first.segments.any((s) => s.op == DiffOp.equal),
+        isTrue,
+      );
+      expect(diff.chunks.last.oldStartLine, greaterThan(10));
+      final inline = computeInlineLineDiffs(
+        '  "audioMuted": false,',
+        '  "audioMuted": true,',
+      );
+      expect(inline.any((s) => s.op == DiffOp.delete), isTrue);
+      expect(inline.any((s) => s.op == DiffOp.insert), isTrue);
 
       // Apply ONLY chunk 0 (header), skip remaining chunks (footer stays local).
       final partial = applySelectedDiffChunks(

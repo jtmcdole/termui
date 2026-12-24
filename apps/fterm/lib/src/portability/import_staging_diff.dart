@@ -13,8 +13,8 @@ import 'portability_models.dart';
 ///
 /// Loads strictly the settings-folder files affected by an import into
 /// `/settings/current/` and the proposed bundle outputs into
-/// `/settings/incoming/`, computing selectable per-chunk patches without
-/// touching the host filesystem until the user confirms commit.
+/// `/settings/incoming/`, computing selectable line-aligned hunks with
+/// surrounding context without touching the host filesystem until commit.
 final class SettingsFolderStagingFs {
   final FileSystem _fs;
 
@@ -72,7 +72,7 @@ final class SettingsFolderStagingFs {
   }
 
   /// Builds a [StagedFileDiff] comparing `/settings/current/<relPath>` against
-  /// `/settings/incoming/<relPath>` using `diff_match_patch` for text files.
+  /// `/settings/incoming/<relPath>` using line-mode `diff_match_patch`.
   Future<StagedFileDiff> buildFileDiff({
     required String relPath,
     required StagedFileCategory category,
@@ -139,27 +139,50 @@ final class SettingsFolderStagingFs {
   }
 }
 
-/// Computes discrete, individually toggleable [StagedDiffChunk] hunks between
-/// [currentText] and [incomingText] using Google's `diff_match_patch`.
+/// Computes discrete, line-aligned [StagedDiffChunk] hunks with
+/// [contextLines] unchanged lines around every change using Google's
+/// `diff_match_patch` in line mode.
 List<StagedDiffChunk> computeDiffChunks(
   String currentText,
-  String incomingText,
-) {
+  String incomingText, {
+  int contextLines = 2,
+}) {
   if (currentText == incomingText) return const <StagedDiffChunk>[];
-  final rawDiffs = diff(currentText, incomingText);
-  cleanupSemantic(rawDiffs);
-  final patches = patchMake(currentText, b: rawDiffs);
+  final oldLines = _splitLinesKeepingNewlines(currentText);
+  final newLines = _splitLinesKeepingNewlines(incomingText);
+  final ops = _computeLineOps(oldLines, newLines);
+  final ranges = _groupChangedRanges(ops, contextLines: contextLines);
   return <StagedDiffChunk>[
-    for (var i = 0; i < patches.length; i++) _chunkFromPatch(i, patches[i]),
+    for (var i = 0; i < ranges.length; i++)
+      _buildChunkFromRange(i, ops, ranges[i].start, ranges[i].end),
   ];
 }
 
-/// Reconstructs the merged text after applying only the chunks in [chunks]
-/// whose index appears in [selectedIndices] onto [currentText].
+/// Computes inline character-level highlights between a single modified
+/// [oldLine] and [newLine] using `diff_match_patch` with semantic cleanup.
+List<StagedDiffSegment> computeInlineLineDiffs(String oldLine, String newLine) {
+  final raw = diff(oldLine, newLine);
+  cleanupSemantic(raw);
+  return <StagedDiffSegment>[
+    for (final d in raw)
+      if (d.text.isNotEmpty)
+        StagedDiffSegment(
+          op: switch (d.operation) {
+            DIFF_DELETE => .delete,
+            DIFF_INSERT => .insert,
+            _ => .equal,
+          },
+          text: d.text,
+        ),
+  ];
+}
+
+/// Reconstructs the merged text after applying only the line-aligned chunks in
+/// [chunks] whose index appears in [selectedIndices] onto [currentText].
 ///
 /// - When [selectedIndices] is empty, returns [currentText] unchanged.
 /// - When every chunk is selected, returns [incomingText] verbatim.
-/// - Otherwise applies the selected `diff_match_patch` patches cleanly.
+/// - Otherwise deterministically splices each selected line hunk in order.
 String applySelectedDiffChunks({
   required String currentText,
   required String incomingText,
@@ -171,14 +194,146 @@ String applySelectedDiffChunks({
       chunks.every((chunk) => selectedIndices.contains(chunk.index))) {
     return incomingText;
   }
-  final patches = <Patch>[
+  final oldLines = _splitLinesKeepingNewlines(currentText);
+  final chosen = <StagedDiffChunk>[
     for (final chunk in chunks)
-      if (selectedIndices.contains(chunk.index))
-        ...patchFromText(chunk.patchText),
-  ];
-  if (patches.isEmpty) return currentText;
-  final applied = patchApply(patches, currentText);
-  return applied[0] as String;
+      if (selectedIndices.contains(chunk.index)) chunk,
+  ]..sort((a, b) => a.oldStartLine.compareTo(b.oldStartLine));
+
+  final out = StringBuffer();
+  var cursor = 0;
+  for (final chunk in chosen) {
+    final startIdx = (chunk.oldStartLine - 1).clamp(cursor, oldLines.length);
+    out.writeAll(oldLines.getRange(cursor, startIdx));
+    _writeIncomingChunkLines(out, chunk);
+    cursor = (startIdx + chunk.oldLineCount).clamp(startIdx, oldLines.length);
+  }
+  out.writeAll(oldLines.getRange(cursor, oldLines.length));
+  return out.toString();
+}
+
+void _writeIncomingChunkLines(StringBuffer out, StagedDiffChunk chunk) {
+  for (final seg in chunk.segments) {
+    if (seg.op != .delete) {
+      out.write(seg.text);
+    }
+  }
+}
+
+typedef _LineOp = ({DiffOp op, int oldLine, int newLine, String text});
+
+List<String> _splitLinesKeepingNewlines(String text) {
+  if (text.isEmpty) return const <String>[];
+  final lines = <String>[];
+  var start = 0;
+  for (var i = 0; i < text.length; i++) {
+    if (text.codeUnitAt(i) == 0x0A) {
+      lines.add(text.substring(start, i + 1));
+      start = i + 1;
+    }
+  }
+  if (start < text.length) {
+    lines.add(text.substring(start));
+  }
+  return lines;
+}
+
+String _encodeLinesToChars(
+  List<String> lines,
+  Map<String, int> lineToCode,
+  List<String> codeToLine,
+) {
+  final buf = StringBuffer();
+  for (final line in lines) {
+    var code = lineToCode[line];
+    if (code == null) {
+      code = codeToLine.length + 1;
+      lineToCode[line] = code;
+      codeToLine.add(line);
+    }
+    buf.writeCharCode(code);
+  }
+  return buf.toString();
+}
+
+List<_LineOp> _computeLineOps(List<String> oldLines, List<String> newLines) {
+  final lineToCode = <String, int>{};
+  final codeToLine = <String>[];
+  final encodedOld = _encodeLinesToChars(oldLines, lineToCode, codeToLine);
+  final encodedNew = _encodeLinesToChars(newLines, lineToCode, codeToLine);
+  final rawDiffs = diff(encodedOld, encodedNew);
+  final ops = <_LineOp>[];
+  var oldLineNum = 1;
+  var newLineNum = 1;
+  for (final d in rawDiffs) {
+    final op = switch (d.operation) {
+      DIFF_DELETE => DiffOp.delete,
+      DIFF_INSERT => DiffOp.insert,
+      _ => DiffOp.equal,
+    };
+    for (var i = 0; i < d.text.length; i++) {
+      final line = codeToLine[d.text.codeUnitAt(i) - 1];
+      ops.add((op: op, oldLine: oldLineNum, newLine: newLineNum, text: line));
+      if (op != .insert) oldLineNum += 1;
+      if (op != .delete) newLineNum += 1;
+    }
+  }
+  return ops;
+}
+
+List<({int start, int end})> _groupChangedRanges(
+  List<_LineOp> ops, {
+  required int contextLines,
+}) {
+  final ranges = <({int start, int end})>[];
+  var i = 0;
+  while (i < ops.length) {
+    if (ops[i].op == .equal) {
+      i += 1;
+      continue;
+    }
+    final changeStart = i;
+    while (i < ops.length && ops[i].op != .equal) {
+      i += 1;
+    }
+    final hunkStart = (changeStart - contextLines).clamp(0, ops.length);
+    final hunkEnd = (i + contextLines).clamp(0, ops.length);
+    if (ranges.isNotEmpty && hunkStart <= ranges.last.end) {
+      ranges[ranges.length - 1] = (start: ranges.last.start, end: hunkEnd);
+    } else {
+      ranges.add((start: hunkStart, end: hunkEnd));
+    }
+  }
+  return ranges;
+}
+
+StagedDiffChunk _buildChunkFromRange(
+  int index,
+  List<_LineOp> ops,
+  int start,
+  int end,
+) {
+  final slice = ops.sublist(start, end);
+  final oldStart = slice.first.oldLine;
+  final newStart = slice.first.newLine;
+  var oldCount = 0;
+  var newCount = 0;
+  final segments = <StagedDiffSegment>[];
+  for (final item in slice) {
+    if (item.op != .insert) oldCount += 1;
+    if (item.op != .delete) newCount += 1;
+    segments.add(StagedDiffSegment(op: item.op, text: item.text));
+  }
+  final header = '@@ -$oldStart,$oldCount +$newStart,$newCount @@';
+  return StagedDiffChunk(
+    index: index,
+    oldStartLine: oldStart,
+    oldLineCount: oldCount,
+    newStartLine: newStart,
+    newLineCount: newCount,
+    header: header,
+    segments: segments,
+  );
 }
 
 StagedChangeKind _classifyChange({
@@ -189,27 +344,4 @@ StagedChangeKind _classifyChange({
   if (currentSha == null) return .added;
   if (currentSha == incomingSha) return .unchanged;
   return isCollision ? .collision : .modified;
-}
-
-StagedDiffChunk _chunkFromPatch(int index, Patch patch) {
-  final start1 = patch.start1 + 1;
-  final start2 = patch.start2 + 1;
-  final header = '@@ -$start1,${patch.length1} +$start2,${patch.length2} @@';
-  final segments = <StagedDiffSegment>[
-    for (final d in patch.diffs)
-      StagedDiffSegment(
-        op: switch (d.operation) {
-          DIFF_DELETE => .delete,
-          DIFF_INSERT => .insert,
-          _ => .equal,
-        },
-        text: d.text,
-      ),
-  ];
-  return StagedDiffChunk(
-    index: index,
-    header: header,
-    patchText: patchToText(<Patch>[patch]),
-    segments: segments,
-  );
 }
