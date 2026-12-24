@@ -1,5 +1,10 @@
+import 'package:path/path.dart' as p;
+
 // matches windows-invalid filename characters and ascii control bytes
 final RegExp _invalidFilenameChars = RegExp(r'[<>:"|?*\x00-\x1F\x7F]');
+
+// matches ascii control bytes or colons (drive prefixes / NTFS ADS)
+final RegExp _controlOrColonChars = RegExp(r'[:\x00-\x1F\x7F]');
 
 // matches windows reserved dos device names regardless of extension
 final RegExp _windowsReservedStem = RegExp(
@@ -35,34 +40,26 @@ String validateSafeChildFilename(String raw) {
   return trimmed;
 }
 
-/// Validates and normalizes a relative bundle archive path to `/` separators
-/// with no leading `/`, `\`, drive/colon prefix, control bytes, or `.`/`..`
-/// traversal segments.
+/// Normalizes a relative bundle archive path to POSIX `/` separators using
+/// `package:path` and verifies it stays strictly within the bundle root.
 ///
-/// Returns the normalized relative path or throws [FormatException].
+/// Rejects empty paths, absolute or drive/UNC-prefixed paths, ASCII control
+/// bytes, colons, root references (`.`), and any path that escapes the root
+/// via `..`.
+///
+/// Returns the normalized relative POSIX path or throws [FormatException].
 String normalizeSafeBundlePath(String raw) {
   final trimmed = raw.trim();
-  if (trimmed.isEmpty || trimmed.startsWith('/') || trimmed.startsWith(r'\')) {
+  if (trimmed.isEmpty ||
+      p.windows.rootPrefix(trimmed).isNotEmpty ||
+      _controlOrColonChars.hasMatch(trimmed)) {
     throw FormatException('Unsafe bundle path: "$raw".');
   }
-  for (var i = 0; i < trimmed.length; i++) {
-    final unit = trimmed.codeUnitAt(i);
-    if (unit < 0x20 || unit == 0x3A /* ':' */ || unit == 0x7F) {
-      throw FormatException('Bundle path contains invalid character: "$raw".');
-    }
+  final normalized = p.posix.normalize(
+    p.posix.joinAll(p.windows.split(trimmed)),
+  );
+  if (!p.posix.isWithin('root', p.posix.join('root', normalized))) {
+    throw FormatException('Bundle path escapes root: "$raw".');
   }
-  var normalized = trimmed.replaceAll(r'\', '/');
-  while (normalized.endsWith('/')) {
-    normalized = normalized.substring(0, normalized.length - 1);
-  }
-  if (normalized.isEmpty) {
-    throw FormatException('Bundle path resolves to root: "$raw".');
-  }
-  final segments = normalized.split('/');
-  for (final seg in segments) {
-    if (seg.isEmpty || seg == '.' || seg == '..') {
-      throw FormatException('Unsafe bundle path segment in "$raw".');
-    }
-  }
-  return segments.join('/');
+  return normalized;
 }
