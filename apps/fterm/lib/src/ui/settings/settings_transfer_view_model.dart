@@ -308,6 +308,9 @@ final class SettingsTransferViewModel extends ChangeNotifier {
     try {
       final picked = await _fileAdapter.pickBundleBytes();
       if (_disposed || gen != _stageGeneration || picked == null) return false;
+      final preview = await _service.inspectBundle(picked.bytes);
+      if (_disposed || gen != _stageGeneration) return false;
+      _importOptions = _defaultImportOptionsForPreview(preview);
       final staged = await _service.stageImport(picked.bytes, _importOptions);
       if (_disposed || gen != _stageGeneration) return false;
       _pickedFilename = picked.filename;
@@ -361,6 +364,12 @@ final class SettingsTransferViewModel extends ChangeNotifier {
     _machine.tryAbort();
     _notifySafe();
   }
+
+  static ImportOptions _defaultImportOptionsForPreview(ImportPreview preview) =>
+      ImportOptions(
+        applyAuthTokens: preview.hasAuthTokens,
+        applyPrivateCaCerts: preview.caCertNames.isNotEmpty,
+      );
 
   Future<void> _restageLoadedBundle(Uint8List bytes) async {
     if (_disposed || _picking || _committing || _machine.isApplying) return;
