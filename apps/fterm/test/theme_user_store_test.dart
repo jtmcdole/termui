@@ -642,13 +642,14 @@ void _defineIoThemeUserStoreTests() {
       expect(await store.deleteUserTheme('user:added_later'), isTrue);
       expect(await externalFile.exists(), isFalse);
 
-      // 3. Rejects Windows reserved names and forbidden NTFS/ADS characters.
+      // 3. Rejects Windows reserved names, trailing dots, and forbidden NTFS/ADS characters.
       for (final badName in const <String>[
         'CON.ghostty',
         'NUL',
         'LPT1.dark.json',
         'foo:bar.ghostty',
         'bad<name>.ghostty',
+        'trailing.',
       ]) {
         await expectLater(
           store.importThemeBytes(badName, _utf8Bytes(_ghosttyPayload())),

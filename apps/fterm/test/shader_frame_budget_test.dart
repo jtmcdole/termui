@@ -26,17 +26,7 @@ import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_flutter/termui_flutter.dart';
 import 'package:termui_pty/termui_pty.dart';
 
-final class _MemorySettingsStorage implements SettingsStorage {
-  final Map<String, String> data = <String, String>{};
-
-  @override
-  String? getItem(String key) => data[key];
-
-  @override
-  void setItem(String key, String value) {
-    data[key] = value;
-  }
-}
+import 'support/memory_settings_storage.dart';
 
 final class _FakeShaderProfileStore implements ShaderProfileStore {
   @override
@@ -262,11 +252,11 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 
 ({
   FtermWorkspaceController workspace,
-  _MemorySettingsStorage storage,
+  MemorySettingsStorage storage,
   _FakeShaderProfileStore store,
 })
 _buildWorkspace({FtermPreferences? initialPreferences}) {
-  final storage = _MemorySettingsStorage();
+  final storage = MemorySettingsStorage();
   if (initialPreferences != null) {
     saveStoredPreferences(storage, initialPreferences);
   }

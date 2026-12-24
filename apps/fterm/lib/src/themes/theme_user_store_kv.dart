@@ -10,7 +10,7 @@ import 'theme_user_store.dart';
 /// Persists all imported user themes as a single `v1` JSON bundle under
 /// [storageKey] while enforcing [maxUserThemeEntries] and a UTF-8 byte cap of
 /// [maxBytes] (defaulting to [maxWebUserThemesBytes], `256 KiB`).
-final class KeyValueThemeUserStore implements ThemeUserStore {
+final class KeyValueThemeUserStore implements MergeableThemeUserStore {
   final String? Function(String key) _read;
   final void Function(String key, String value) _write;
 
@@ -132,6 +132,24 @@ final class KeyValueThemeUserStore implements ThemeUserStore {
     }
     _persistEntries(merged.values);
     return List<ThemeCatalogEntry>.unmodifiable(imported);
+  }
+
+  @override
+  Future<int> mergeUserThemes(List<ThemeCatalogEntry> entries) async {
+    if (entries.isEmpty) return 0;
+    final existing = _readExistingEntriesForMutation();
+    final merged = <String, ThemeCatalogEntry>{
+      for (final entry in existing) entry.id: entry,
+      for (final entry in entries) entry.id: entry,
+    };
+    if (merged.length > maxUserThemeEntries) {
+      throw ThemeStoreQuotaException(
+        'User theme count (${merged.length}) exceeds the '
+        '$maxUserThemeEntries-theme limit.',
+      );
+    }
+    _persistEntries(merged.values);
+    return entries.length;
   }
 
   @override

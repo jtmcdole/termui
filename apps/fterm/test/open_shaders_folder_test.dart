@@ -9,7 +9,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/desktop_launch_env_io.dart';
 import 'package:fterm/src/launch_config.dart';
-import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/shader_profile_store_io.dart' as io_store;
 import 'package:fterm/src/themes/theme_user_store.dart';
@@ -20,17 +19,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:termui_cast_client_core/termui_cast_client_core.dart';
 
-final class _MemorySettingsStorage implements SettingsStorage {
-  final Map<String, String> _items = <String, String>{};
-
-  @override
-  String? getItem(String key) => _items[key];
-
-  @override
-  void setItem(String key, String value) {
-    _items[key] = value;
-  }
-}
+import 'support/memory_settings_storage.dart';
 
 final class _ReArmingShaderProfileStore implements ShaderProfileStore {
   @override
@@ -138,7 +127,7 @@ FtermWorkspaceController _createWorkspace({
     repository: repository,
     localHostDriver: createLocalHostDriver(),
     audioController: FtermAudioController(),
-    storage: _MemorySettingsStorage(),
+    storage: MemorySettingsStorage(),
     resizeDebounce: Duration.zero,
     shaderProfileStore: shaderProfileStore,
     themeUserStore: const NoopThemeUserStore(),

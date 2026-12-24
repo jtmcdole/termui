@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import 'desktop_config_path_io.dart';
+import 'safe_filename.dart';
 import 'shader_profile_store.dart';
 
 /// Creates the `dart:io` [ShaderProfileStore] for [environment] and OS
@@ -108,7 +109,7 @@ final class IoShaderProfileStore implements ShaderProfileStore {
 
   @override
   Future<Uint8List> loadWallpaperBytes(String pathOrKey) async {
-    final targetPath = _normalizeNonEmptyPath(pathOrKey);
+    final targetPath = _resolveWallpaperTargetPath(pathOrKey);
     final file = await _resolveReadableFile(targetPath);
     final size = await file.length();
     if (size > maxWallpaperBytes) {
@@ -259,25 +260,33 @@ final class IoShaderProfileStore implements ShaderProfileStore {
 
   String _resolveShaderTargetPath(String pathOrKey) {
     final trimmed = _normalizeNonEmptyPath(pathOrKey);
+    final targetPath = p.isAbsolute(trimmed)
+        ? trimmed
+        : p.join(shadersDirectory.path, _validateChildFilename(trimmed));
+    if (!isSupportedShaderFilename(targetPath)) {
+      throw ShaderAssetException(
+        'Unsupported shader filename extension; expected .glsl or .frag.',
+        pathOrKey: pathOrKey,
+      );
+    }
+    return targetPath;
+  }
+
+  String _resolveWallpaperTargetPath(String pathOrKey) {
+    final trimmed = _normalizeNonEmptyPath(pathOrKey);
     if (p.isAbsolute(trimmed)) {
       return trimmed;
     }
-    final safeName = _validateChildFilename(trimmed);
-    return p.join(shadersDirectory.path, safeName);
+    return p.join(shadersDirectory.path, _validateChildFilename(trimmed));
   }
 
   String _validateChildFilename(String raw) {
     final trimmed = _normalizeNonEmptyPath(raw);
-    if (trimmed == '.' ||
-        trimmed == '..' ||
-        trimmed.contains('/') ||
-        trimmed.contains('\\')) {
-      throw ShaderAssetException(
-        'Asset filename must not contain path separators or traversal.',
-        pathOrKey: raw,
-      );
+    try {
+      return validateSafeChildFilename(trimmed);
+    } on FormatException catch (error) {
+      throw ShaderAssetException(error.message, pathOrKey: raw);
     }
-    return trimmed;
   }
 
   Future<File> _resolveReadableFile(String targetPath) async {

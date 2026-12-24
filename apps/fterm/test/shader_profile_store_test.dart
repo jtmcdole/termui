@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fterm/src/safe_filename.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/shader_profile_store.dart';
 import 'package:fterm/src/shader_profile_store_io.dart' as io_store;
@@ -468,6 +469,87 @@ void _defineIoShaderProfileStoreTests() {
         await sub.cancel();
         osStore.dispose();
         expect(await osStore.watchShaderDirectory().toList(), isEmpty);
+      });
+
+      test('rejects Windows reserved stems, trailing dots, colons, dotfiles, '
+          'control bytes, and non-shader absolute loads', () async {
+        final invalidNames = <String>[
+          'CON.glsl',
+          'nul.frag',
+          'COM1.glsl',
+          'lpt9.frag',
+          'x:evil.glsl',
+          '..glsl',
+          '.hidden.glsl',
+          'bad\x00name.glsl',
+          'trailing.',
+        ];
+        for (final bad in invalidNames) {
+          await expectLater(
+            store.saveShaderSource(bad, 'void main() {}'),
+            throwsA(isA<ShaderAssetException>()),
+            reason: 'Expected saveShaderSource to reject "$bad"',
+          );
+        }
+
+        final nonShaderFile = File(p.join(tempDir.path, 'secret.txt'));
+        await nonShaderFile.writeAsString('not a shader');
+        await expectLater(
+          store.loadShaderSource(nonShaderFile.path),
+          throwsA(isA<ShaderAssetException>()),
+        );
+      });
+
+      test(
+        'round-trips relative wallpaper names against shadersDirectory',
+        () async {
+          final bytes = _pngBytes(32);
+          await store.saveWallpaperBytes('bg.png', bytes);
+          final loaded = await store.loadWallpaperBytes('bg.png');
+          expect(loaded, equals(bytes));
+        },
+      );
+
+      test('normalizeSafeBundlePath normalizes valid paths and rejects escaping or unsafe ones', () {
+        expect(
+          normalizeSafeBundlePath(r'shaders\crt.glsl'),
+          'shaders/crt.glsl',
+        );
+        expect(normalizeSafeBundlePath('certs/ca.pem/'), 'certs/ca.pem');
+        expect(
+          normalizeSafeBundlePath('shaders/./crt.glsl'),
+          'shaders/crt.glsl',
+        );
+        expect(
+          normalizeSafeBundlePath('shaders//crt.glsl'),
+          'shaders/crt.glsl',
+        );
+        expect(
+          normalizeSafeBundlePath('shaders/../settings.json'),
+          'settings.json',
+        );
+        for (final bad in const <String>[
+          '',
+          '   ',
+          '.',
+          '..',
+          '/etc/passwd',
+          r'\windows\win.ini',
+          'C:/evil.glsl',
+          'C:relative.glsl',
+          r'\\server\share\evil.glsl',
+          '../escape.glsl',
+          'shaders/../../escape.glsl',
+          'shaders/..',
+          'bad:stream.glsl',
+          'bad\x00path.glsl',
+        ]) {
+          expect(
+            () => normalizeSafeBundlePath(bad),
+            throwsFormatException,
+            reason: 'Expected normalizeSafeBundlePath to reject "$bad"',
+          );
+        }
       });
     },
   );
