@@ -2447,4 +2447,300 @@ void main() {
       },
     );
   });
+
+  group('Evict fully overwritten anonymous direct z=0 placements', () {
+    test('100 consecutive anonymous a=T,C=1 frames retain only the latest', () {
+      final vt = VirtualTerminal(width: 20, height: 10);
+      addTearDown(vt.dispose);
+
+      late Uint8List lastPixels;
+      for (var i = 0; i < 100; i++) {
+        final pixels = Uint8List.fromList([
+          i,
+          255 - i,
+          (i * 2) & 0xFF,
+          255,
+          0,
+          i,
+          0,
+          255,
+          0,
+          0,
+          i,
+          255,
+          255,
+          255,
+          i,
+          255,
+        ]);
+        lastPixels = pixels;
+        final b64 = base64Encode(pixels);
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=2,v=2,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+      }
+
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+      expect(vt.imageRegistry.allPlacements, hasLength(1));
+      final survivingId = vt.imageRegistry.registeredImageIds.single;
+      expect(
+        vt.imageRegistry.lookupImage(survivingId)?.rgbaPixels,
+        equals(lastPixels),
+      );
+    });
+
+    test('partial overwrite keeps the anonymous image alive', () {
+      final vt = VirtualTerminal(width: 20, height: 10);
+      addTearDown(vt.dispose);
+      final b64 = base64Encode(Uint8List.fromList([1, 2, 3, 255]));
+
+      // Frame 1 covers cols 0..3, rows 0..1.
+      vt.writeString(
+        '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+      );
+      final firstId = vt.imageRegistry.registeredImageIds.single;
+
+      // Frame 2 covers only cols 0..1, rows 0..1 (left half).
+      vt.writeString(
+        '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=2,C=1,q=2;$b64\x1b\\',
+      );
+      expect(vt.imageRegistry.registeredImageIds, hasLength(2));
+      expect(vt.imageRegistry.lookupImage(firstId), isNotNull);
+
+      // Frame 3 covers the remaining cols 2..3, rows 0..1, evicting frame 1 via buffer scan.
+      vt.writeString(
+        '\x1b[1;3H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=2,C=1,q=2;$b64\x1b\\',
+      );
+      expect(vt.imageRegistry.lookupImage(firstId), isNull);
+      expect(vt.imageRegistry.registeredImageIds, hasLength(2));
+    });
+
+    test(
+      'C=0 vertical partial overwrite preserves surviving rows until fully covered',
+      () {
+        final vt = VirtualTerminal(width: 20, height: 10);
+        addTearDown(vt.dispose);
+        final b64 = base64Encode(Uint8List.fromList([9, 8, 7, 255]));
+
+        // Frame 1 covers cols 0..3, rows 0..3 using C=0.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=4,q=2;$b64\x1b\\',
+        );
+        final firstId = vt.imageRegistry.registeredImageIds.single;
+
+        // Overwrite only rows 0..1 with C=0; rows 2..3 must keep frame 1 alive.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,q=2;$b64\x1b\\',
+        );
+        expect(vt.imageRegistry.lookupImage(firstId), isNotNull);
+
+        // Overwrite remaining rows 2..3 with C=0; frame 1 is now fully covered.
+        vt.writeString(
+          '\x1b[3;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,q=2;$b64\x1b\\',
+        );
+        expect(vt.imageRegistry.lookupImage(firstId), isNull);
+      },
+    );
+
+    test(
+      'tall anonymous image with rows in scrollback survives on-screen overwrite',
+      () {
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 4,
+          maxScrollbackLines: 20,
+        );
+        addTearDown(vt.dispose);
+        final b64 = base64Encode(Uint8List.fromList([4, 5, 6, 255]));
+
+        // Place a 4-row anonymous image at row 0, then push its top 2 rows into scrollback.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=4,C=1,q=2;$b64\x1b\\',
+        );
+        final firstId = vt.imageRegistry.registeredImageIds.single;
+        vt.writeString('\x1b[4;1H\r\n\r\n');
+        expect(vt.scrollback.retainedLines, equals(2));
+
+        // Overwrite the visible bottom rows (rows 0..1 on screen).
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+        expect(vt.imageRegistry.lookupImage(firstId), isNotNull);
+      },
+    );
+
+    test('_allocateAutoId skips in-flight chunked explicit high-ID upload', () {
+      final replies = <String>[];
+      final vt = VirtualTerminal(width: 20, height: 10, onReply: replies.add);
+      addTearDown(vt.dispose);
+
+      final pixels = Uint8List.fromList([11, 22, 33, 255]);
+      final b64 = base64Encode(pixels);
+      final chunk1 = b64.substring(0, 4);
+      final chunk2 = b64.substring(4);
+
+      // Start chunked explicit upload with the first auto-ID (0x80000001 = 2147483649).
+      vt.writeString(
+        '\x1b_Ga=t,t=d,f=32,s=1,v=1,i=2147483649,m=1;$chunk1\x1b\\',
+      );
+      // Interleaved anonymous upload must not clobber the pending high-ID upload.
+      vt.writeString(
+        '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=1,C=1,q=2;$b64\x1b\\',
+      );
+      // Complete the explicit chunked upload.
+      vt.writeString('\x1b_Gi=2147483649,m=0;$chunk2\x1b\\');
+
+      expect(replies, equals(['\x1b_Gi=2147483649;OK\x1b\\']));
+      expect(
+        vt.imageRegistry.lookupImage(2147483649)?.rgbaPixels,
+        equals(pixels),
+      );
+    });
+
+    test(
+      'overwriting an anonymous parent with a relative child keeps parent and child alive',
+      () {
+        final vt = VirtualTerminal(width: 20, height: 10);
+        addTearDown(vt.dispose);
+        final b64 = base64Encode(Uint8List.fromList([7, 7, 7, 255]));
+
+        // Anonymous parent image at (0, 0) with placementId p=1.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,p=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+        final parentId = vt.imageRegistry.registeredImageIds.single;
+
+        // Child image i=50 placed relative to (parentId, 1).
+        vt.writeString(
+          '\x1b_Ga=T,t=d,f=32,s=1,v=1,i=50,p=2,P=$parentId,Q=1,c=1,r=1,q=2;$b64\x1b\\',
+        );
+
+        // Overwrite the parent's rect with another anonymous image.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+        expect(vt.imageRegistry.lookupImage(parentId), isNotNull);
+        expect(vt.imageRegistry.lookupPlacement(50, 2), isNotNull);
+      },
+    );
+
+    test(
+      'overwriting an in-flight async anonymous t=t frame cancels it cleanly without resurrection',
+      () async {
+        shutdownKittyMediaWorker();
+        addTearDown(shutdownKittyMediaWorker);
+
+        final p1 = Uint8List.fromList([1, 1, 1, 255]);
+        final p2 = Uint8List.fromList([2, 2, 2, 255]);
+        final f1 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-anon-async-1-$pid.rgba',
+        )..writeAsBytesSync(p1);
+        final f2 = File(
+          '${Directory.systemTemp.path}/tty-graphics-protocol-anon-async-2-$pid.rgba',
+        )..writeAsBytesSync(p2);
+        addTearDown(() {
+          if (f1.existsSync()) f1.deleteSync();
+          if (f2.existsSync()) f2.deleteSync();
+        });
+
+        final ready = Completer<void>();
+        late final VirtualTerminal vt;
+        vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          asyncLocalKittyMedia: true,
+        );
+        addTearDown(vt.dispose);
+        vt.addListener(() {
+          if (vt.imageRegistry.registeredImageIds.length == 1) {
+            final id = vt.imageRegistry.registeredImageIds.single;
+            final data = vt.imageRegistry.lookupImage(id);
+            if (data != null &&
+                data.rgbaPixels.isNotEmpty &&
+                !ready.isCompleted) {
+              ready.complete();
+            }
+          }
+        });
+
+        // Queue async anonymous frame 1, then immediately overwrite with async frame 2.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=t,f=32,s=1,v=1,c=4,r=2,C=1,q=2;'
+          '${base64Encode(utf8.encode(f1.path))}\x1b\\',
+        );
+        final firstId = vt.imageRegistry.registeredImageIds.single;
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=t,f=32,s=1,v=1,c=4,r=2,C=1,q=2;'
+          '${base64Encode(utf8.encode(f2.path))}\x1b\\',
+        );
+        expect(vt.imageRegistry.lookupImage(firstId), isNull);
+
+        await ready.future.timeout(const Duration(seconds: 5));
+        expect(vt.imageRegistry.lookupImage(firstId), isNull);
+        expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+        final survivingId = vt.imageRegistry.registeredImageIds.single;
+        expect(
+          vt.imageRegistry.lookupImage(survivingId)?.rgbaPixels,
+          equals(p2),
+        );
+      },
+    );
+
+    test(
+      'explicit high ID and image-numbered placements are never auto-evicted',
+      () {
+        final vt = VirtualTerminal(width: 20, height: 10);
+        addTearDown(vt.dispose);
+        final b64 = base64Encode(Uint8List.fromList([1, 2, 3, 255]));
+
+        // Explicit ID >= 0x80000000.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,i=2147483649,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+        // Image number I=7.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,I=7,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+        // Overwrite with a new anonymous frame covering the exact same rect.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+        );
+
+        expect(vt.imageRegistry.lookupImage(2147483649), isNotNull);
+        expect(vt.imageRegistry.registeredImageIds, hasLength(3));
+      },
+    );
+
+    test('non-clear text erasure (EL) does not evict anonymous z=0 image', () {
+      final vt = VirtualTerminal(width: 20, height: 10);
+      addTearDown(vt.dispose);
+      final b64 = base64Encode(Uint8List.fromList([1, 2, 3, 255]));
+
+      vt.writeString(
+        '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=1,C=1,q=2;$b64\x1b\\',
+      );
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+
+      vt.writeString('\x1b[1;1H\x1b[2K');
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+    });
+
+    test('alt-screen frames do not evict primary-screen anonymous images', () {
+      final vt = VirtualTerminal(width: 20, height: 10);
+      addTearDown(vt.dispose);
+      final b64 = base64Encode(Uint8List.fromList([1, 2, 3, 255]));
+
+      vt.writeString(
+        '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+      );
+      expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+
+      // Switch to alt screen and write an anonymous frame at (0, 0).
+      vt.writeString(
+        '\x1b[?1049h\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=2,C=1,q=2;$b64\x1b\\',
+      );
+      expect(vt.imageRegistry.registeredImageIds, hasLength(2));
+    });
+  });
 }
