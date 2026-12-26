@@ -1799,5 +1799,364 @@ void main() {
         expect(await slots[2].future, isEmpty);
       },
     );
+
+    test(
+      'mpv-style t=s rapid reuse unlinks synchronously and keeps final frame without ENOENT',
+      () async {
+        await warmMediaWorker();
+        final shmName = '/mpv-kitty-reuse-$pid';
+        final shmFile = File('/dev/shm$shmName');
+        final shmB64 = base64Encode(utf8.encode(shmName));
+        final frame1 = Uint8List.fromList(List<int>.filled(4 * 4 * 3, 0x11));
+        final frame2 = Uint8List.fromList(List<int>.filled(4 * 4 * 3, 0x22));
+        addTearDown(() {
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+
+        final ready = Completer<void>();
+        final replies = <String>[];
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          allowLocalKittyShm: true,
+          asyncLocalKittyMedia: true,
+          onReply: replies.add,
+        );
+        addTearDown(vt.dispose);
+        vt.addListener(() {
+          final ids = vt.imageRegistry.registeredImageIds;
+          if (ids.isNotEmpty) {
+            final data = vt.imageRegistry.lookupImage(ids.first);
+            if (data != null &&
+                data.rgbaPixels.length == frame2.length &&
+                data.rgbaPixels[0] == 0x22 &&
+                !ready.isCompleted) {
+              ready.complete();
+            }
+          }
+        });
+
+        // Write Frame 1 and send APC; /dev/shm entry must already be unlinked synchronously.
+        shmFile.writeAsBytesSync(frame1);
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=s,f=24,s=4,v=4,C=1,q=2,m=1;$shmB64\x1b\\',
+        );
+        expect(shmFile.existsSync(), isFalse);
+
+        // Immediately reuse the exact same /dev/shm path for Frame 2.
+        shmFile.writeAsBytesSync(frame2);
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=s,f=24,s=4,v=4,C=1,q=2,m=1;$shmB64\x1b\\',
+        );
+        expect(shmFile.existsSync(), isFalse);
+
+        await ready.future.timeout(const Duration(seconds: 10));
+        expect(replies, isEmpty);
+        expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+        final id = vt.imageRegistry.registeredImageIds.first;
+        expect(vt.imageRegistry.lookupImage(id)?.rgbaPixels, equals(frame2));
+        expect(shmFile.existsSync(), isFalse);
+      },
+      skip: !Platform.isLinux || !Directory('/dev/shm').existsSync()
+          ? 'Requires Linux /dev/shm'
+          : false,
+    );
+
+    test(
+      'compressed t=s (o=z) async upload unlinks synchronously and inflates cleanly',
+      () async {
+        await warmMediaWorker();
+        final shmName = '/mpv-kitty-zlib-$pid';
+        final shmFile = File('/dev/shm$shmName');
+        final raw = Uint8List.fromList(List<int>.filled(4 * 4 * 3, 0x3A));
+        shmFile.writeAsBytesSync(zlib.encode(raw));
+        addTearDown(() {
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+
+        final done = Completer<String>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          allowLocalKittyShm: true,
+          asyncLocalKittyMedia: true,
+          onReply: (reply) {
+            if (!done.isCompleted) done.complete(reply);
+          },
+        );
+        addTearDown(vt.dispose);
+
+        vt.writeString(
+          '\x1b_Ga=t,t=s,f=24,s=4,v=4,i=601,o=z;'
+          '${base64Encode(utf8.encode(shmName))}\x1b\\',
+        );
+        expect(shmFile.existsSync(), isFalse);
+
+        expect(
+          await done.future.timeout(const Duration(seconds: 10)),
+          equals('\x1b_Gi=601;OK\x1b\\'),
+        );
+        expect(vt.imageRegistry.lookupImage(601)?.rgbaPixels, equals(raw));
+      },
+      skip: !Platform.isLinux || !Directory('/dev/shm').existsSync()
+          ? 'Requires Linux /dev/shm'
+          : false,
+    );
+
+    test(
+      'synchronous materialization claims pre-opened t=s fd before worker runs',
+      () async {
+        final shmName = '/mpv-kitty-materialize-$pid';
+        final shmFile = File('/dev/shm$shmName');
+        final rootPixels = Uint8List.fromList(List<int>.filled(16, 0x55));
+        final framePixels = Uint8List.fromList(List<int>.filled(16, 0x66));
+        shmFile.writeAsBytesSync(rootPixels);
+        addTearDown(() {
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+
+        final replies = <String>[];
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          allowLocalKittyShm: true,
+          asyncLocalKittyMedia: true,
+          onReply: replies.add,
+        );
+        addTearDown(vt.dispose);
+
+        // Queue async t=s root upload, then immediately send a=f targeting it.
+        vt.writeString(
+          '\x1b_Ga=t,t=s,f=32,s=2,v=2,i=602;'
+          '${base64Encode(utf8.encode(shmName))}\x1b\\',
+        );
+        expect(shmFile.existsSync(), isFalse);
+        vt.writeString(
+          '\x1b_Ga=f,t=d,f=32,s=2,v=2,i=602;${base64Encode(framePixels)}\x1b\\',
+        );
+
+        expect(
+          replies,
+          equals(['\x1b_Gi=602;OK\x1b\\', '\x1b_Gi=602,r=2;OK\x1b\\']),
+        );
+        expect(
+          vt.imageRegistry.lookupImage(602)?.rgbaPixels,
+          equals(rootPixels),
+        );
+        expect(vt.imageRegistry.lookupAnimation(602)?.frames, hasLength(2));
+      },
+      skip: !Platform.isLinux || !Directory('/dev/shm').existsSync()
+          ? 'Requires Linux /dev/shm'
+          : false,
+    );
+
+    test(
+      '5 back-to-back anonymous t=s frames reusing one shm name leave only the final frame',
+      () async {
+        await warmMediaWorker();
+        final shmName = '/mpv-kitty-burst-$pid';
+        final shmFile = File('/dev/shm$shmName');
+        final shmB64 = base64Encode(utf8.encode(shmName));
+        addTearDown(() {
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+
+        final finalReady = Completer<void>();
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          allowLocalKittyShm: true,
+          asyncLocalKittyMedia: true,
+        );
+        addTearDown(vt.dispose);
+        vt.addListener(() {
+          final ids = vt.imageRegistry.registeredImageIds;
+          if (ids.length == 1) {
+            final data = vt.imageRegistry.lookupImage(ids.first);
+            if (data != null &&
+                data.rgbaPixels.length == 4 * 4 * 3 &&
+                data.rgbaPixels[0] == 5 &&
+                !finalReady.isCompleted) {
+              finalReady.complete();
+            }
+          }
+        });
+
+        for (var frame = 1; frame <= 5; frame++) {
+          shmFile.writeAsBytesSync(
+            Uint8List.fromList(List<int>.filled(4 * 4 * 3, frame)),
+          );
+          vt.writeString(
+            '\x1b[1;1H\x1b_Ga=T,t=s,f=24,s=4,v=4,C=1,q=2,m=1;$shmB64\x1b\\',
+          );
+          expect(shmFile.existsSync(), isFalse);
+        }
+
+        await finalReady.future.timeout(const Duration(seconds: 10));
+        expect(vt.imageRegistry.registeredImageIds, hasLength(1));
+        expect(shmFile.existsSync(), isFalse);
+      },
+      skip: !Platform.isLinux || !Directory('/dev/shm').existsSync()
+          ? 'Requires Linux /dev/shm'
+          : false,
+    );
+
+    test(
+      'synchronous materialization rejects revoked allowLocalKittyShm and closes claimed preopenedFd',
+      () {
+        final shmName = '/mpv-kitty-revoke-materialize-$pid';
+        final shmFile = File('/dev/shm$shmName');
+        final rootPixels = Uint8List.fromList(List<int>.filled(16, 0x55));
+        final framePixels = Uint8List.fromList(List<int>.filled(16, 0x66));
+        shmFile.writeAsBytesSync(rootPixels);
+        addTearDown(() {
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+
+        final replies = <String>[];
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          allowLocalKittyShm: true,
+          asyncLocalKittyMedia: true,
+          onReply: replies.add,
+        );
+        addTearDown(vt.dispose);
+
+        // Queue async t=s root while enabled (worker is cold, so job stays queued).
+        vt.writeString(
+          '\x1b_Ga=t,t=s,f=32,s=2,v=2,i=603;'
+          '${base64Encode(utf8.encode(shmName))}\x1b\\',
+        );
+        expect(shmFile.existsSync(), isFalse);
+        expect(replies, isEmpty);
+
+        // Revoke t=s permission before pipelined a=f triggers synchronous materialization.
+        vt.allowLocalKittyShm = false;
+        vt.writeString(
+          '\x1b_Ga=f,t=d,f=32,s=2,v=2,i=603;${base64Encode(framePixels)}\x1b\\',
+        );
+
+        expect(
+          replies,
+          equals([
+            '\x1b_Gi=603;EINVAL:unsupported transmission medium\x1b\\',
+            '\x1b_Gi=603;ENOENT:image not found\x1b\\',
+          ]),
+        );
+        expect(vt.imageRegistry.lookupImage(603), isNull);
+      },
+      skip: !Platform.isLinux || !Directory('/dev/shm').existsSync()
+          ? 'Requires Linux /dev/shm'
+          : false,
+    );
+
+    test(
+      'async t=s pre-open reports missing/error replies and closes fd on commitError, policy revocation, cancellation, and oversized path',
+      () async {
+        final replies = <String>[];
+        final vt = VirtualTerminal(
+          width: 20,
+          height: 10,
+          allowLocalKittyMedia: true,
+          allowLocalKittyShm: true,
+          asyncLocalKittyMedia: true,
+          onReply: replies.add,
+        );
+        addTearDown(vt.dispose);
+
+        // 1. Missing /dev/shm entry fails synchronously in _preopenShmIfNeeded.
+        vt.writeString(
+          '\x1b_Ga=t,t=s,f=32,s=2,v=2,i=604;'
+          '${base64Encode(utf8.encode('/mpv-kitty-missing-$pid'))}\x1b\\',
+        );
+        expect(replies, equals(['\x1b_Gi=604;ENOENT:file not found\x1b\\']));
+
+        // 2. commitError (missing relative parent P=999) closes preopenedFd in finally.
+        final shmName = '/mpv-kitty-fd-close-$pid';
+        final shmFile = File('/dev/shm$shmName');
+        final pixels = Uint8List.fromList(List<int>.filled(16, 0x42));
+        addTearDown(() {
+          if (shmFile.existsSync()) shmFile.deleteSync();
+        });
+        shmFile.writeAsBytesSync(pixels);
+        replies.clear();
+        vt.writeString(
+          '\x1b_Ga=T,t=s,f=32,s=2,v=2,i=605,P=999;'
+          '${base64Encode(utf8.encode(shmName))}\x1b\\',
+        );
+        expect(
+          replies,
+          equals(['\x1b_Gi=605;ENOENT:parent placement not found\x1b\\']),
+        );
+        expect(vt.imageRegistry.lookupImage(605), isNull);
+
+        // 3. Direct worker-client paths close preopenedFd on oversized path,
+        //    isAllowed == false, and isStillNeeded == false.
+        shmFile.writeAsBytesSync(pixels);
+        final openedOversized = openAndUnlinkPlatformKittyShm(
+          Uint8List.fromList(utf8.encode(shmName)),
+          maxBytes: 64,
+        );
+        expect(openedOversized.fd, isNotNull);
+        final oversizedRes = await readPlatformKittyMediumAsync(
+          's',
+          Uint8List(5000),
+          maxBytes: 64,
+          preopenedFd: openedOversized.fd,
+        );
+        expect(oversizedRes, isA<KittyMediumReadInvalid>());
+        expect(
+          readPreopenedPosixFd(fd: openedOversized.fd!, maxBytes: 64),
+          isA<KittyMediumReadInvalid>(),
+        );
+
+        shmFile.writeAsBytesSync(pixels);
+        final openedRevoked = openAndUnlinkPlatformKittyShm(
+          Uint8List.fromList(utf8.encode(shmName)),
+          maxBytes: 64,
+        );
+        expect(openedRevoked.fd, isNotNull);
+        final revokedRes = await readPlatformKittyMediumAsync(
+          's',
+          Uint8List.fromList(utf8.encode(shmName)),
+          maxBytes: 64,
+          isAllowed: () => false,
+          preopenedFd: openedRevoked.fd,
+        );
+        expect(revokedRes, isA<KittyMediumReadUnsupported>());
+        expect(
+          readPreopenedPosixFd(fd: openedRevoked.fd!, maxBytes: 64),
+          isA<KittyMediumReadInvalid>(),
+        );
+
+        shmFile.writeAsBytesSync(pixels);
+        final openedCancelled = openAndUnlinkPlatformKittyShm(
+          Uint8List.fromList(utf8.encode(shmName)),
+          maxBytes: 64,
+        );
+        expect(openedCancelled.fd, isNotNull);
+        final cancelledRes = await readPlatformKittyMediumAsync(
+          's',
+          Uint8List.fromList(utf8.encode(shmName)),
+          maxBytes: 64,
+          isStillNeeded: () => false,
+          preopenedFd: openedCancelled.fd,
+        );
+        expect(cancelledRes, isA<KittyMediumReadCancelled>());
+        expect(
+          readPreopenedPosixFd(fd: openedCancelled.fd!, maxBytes: 64),
+          isA<KittyMediumReadInvalid>(),
+        );
+      },
+      skip: !Platform.isLinux || !Directory('/dev/shm').existsSync()
+          ? 'Requires Linux /dev/shm'
+          : false,
+    );
   });
 }

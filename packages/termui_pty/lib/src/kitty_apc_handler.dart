@@ -1744,82 +1744,127 @@ final class KittyApcHandler {
           pending.format == KittyImageData.formatRgb24) &&
       _isValidDimensions(pending.width, pending.height);
 
+  int? _preopenShmIfNeeded(_PendingUpload pending, Uint8List encodedPathBytes) {
+    if (pending.medium != 's') return null;
+    final bpp = pending.format == KittyImageData.formatRgb24 ? 3 : 4;
+    if (!pending.compressed &&
+        (pending.width <= 0 ||
+            pending.height <= 0 ||
+            pending.width > (_maxInflatedBytes ~/ bpp) ~/ pending.height)) {
+      throw const _PayloadTooLargeException();
+    }
+    final minBytes = pending.compressed
+        ? 0
+        : pending.width * pending.height * bpp;
+    final (:fd, :error) = openAndUnlinkPlatformKittyShm(
+      encodedPathBytes,
+      maxBytes: _maxInflatedBytes,
+      offset: pending.dataOffset,
+      size: pending.dataSize,
+      minBytes: minBytes,
+    );
+    if (error != null) {
+      throw switch (error) {
+        KittyMediumReadNotFound() => const _MediumNotFoundException(),
+        KittyMediumReadTooLarge() => const _PayloadTooLargeException(),
+        KittyMediumReadUnsupported() => const _UnsupportedMediumException(),
+        KittyMediumReadInvalid() ||
+        KittyMediumReadCancelled() ||
+        KittyMediumReadOk() => const _InvalidPayloadException(),
+      };
+    }
+    return fd;
+  }
+
   void _startAsyncLocalUpload(_PendingUpload pending, int quiet) {
     final Uint8List encodedPathBytes;
+    final int? preopenedFd;
     try {
       encodedPathBytes = pending.base64Decoder.finish();
+      preopenedFd = _preopenShmIfNeeded(pending, encodedPathBytes);
     } on Exception catch (e) {
       _replyPayloadError(pending.replyPrefix, quiet, e);
       return;
     }
 
-    final (cols, rows) = _resolvePlacementGrid(
-      pending.cols,
-      pending.rows,
-      pending.width,
-      pending.height,
-    );
-    final existing = registry.lookupImage(pending.imageId);
-    final priorEntry = _pendingAsyncUploads[pending.imageId];
-    final hasActivePlaceholder =
-        priorEntry != null && existing != null && existing.rgbaPixels.isEmpty;
-    final rollbackImage = hasActivePlaceholder
-        ? priorEntry.previousImage
-        : existing;
-    final samePendingPlacement =
-        hasActivePlaceholder &&
-        (priorEntry.pending.action == 'T' || priorEntry.pending.virtual) &&
-        priorEntry.pending.placementId == pending.placementId;
-    final previousPlacement = (pending.action == 'T' || pending.virtual)
-        ? (samePendingPlacement
-              ? priorEntry.previousPlacement
-              : registry.lookupPlacement(pending.imageId, pending.placementId))
-        : null;
-    final previousMappedId = pending.explicitNumber > 0
-        ? _imageNumberToId[pending.explicitNumber]
-        : null;
-    final placeholder = KittyImageData(
-      imageId: pending.imageId,
-      pixelWidth: pending.width,
-      pixelHeight: pending.height,
-      rgbaPixels: Uint8List(0),
-      gridCols: cols,
-      gridRows: rows,
-      format: pending.format,
-      version: existing != null ? existing.version + 1 : 1,
-    );
-    final commitError = _commitUploadedImage(pending, placeholder);
-    if (commitError != null) {
-      _replyError(pending.replyPrefix, quiet, commitError);
-      return;
-    }
+    var fdTransferred = false;
+    try {
+      final (cols, rows) = _resolvePlacementGrid(
+        pending.cols,
+        pending.rows,
+        pending.width,
+        pending.height,
+      );
+      final existing = registry.lookupImage(pending.imageId);
+      final priorEntry = _pendingAsyncUploads[pending.imageId];
+      final hasActivePlaceholder =
+          priorEntry != null && existing != null && existing.rgbaPixels.isEmpty;
+      final rollbackImage = hasActivePlaceholder
+          ? priorEntry.previousImage
+          : existing;
+      final samePendingPlacement =
+          hasActivePlaceholder &&
+          (priorEntry.pending.action == 'T' || priorEntry.pending.virtual) &&
+          priorEntry.pending.placementId == pending.placementId;
+      final previousPlacement = (pending.action == 'T' || pending.virtual)
+          ? (samePendingPlacement
+                ? priorEntry.previousPlacement
+                : registry.lookupPlacement(
+                    pending.imageId,
+                    pending.placementId,
+                  ))
+          : null;
+      final previousMappedId = pending.explicitNumber > 0
+          ? _imageNumberToId[pending.explicitNumber]
+          : null;
+      final placeholder = KittyImageData(
+        imageId: pending.imageId,
+        pixelWidth: pending.width,
+        pixelHeight: pending.height,
+        rgbaPixels: Uint8List(0),
+        gridCols: cols,
+        gridRows: rows,
+        format: pending.format,
+        version: existing != null ? existing.version + 1 : 1,
+      );
+      final commitError = _commitUploadedImage(pending, placeholder);
+      if (commitError != null) {
+        _replyError(pending.replyPrefix, quiet, commitError);
+        return;
+      }
 
-    if (registry.lookupImage(pending.imageId) == null) {
-      _replyOk(pending.replyPrefix, quiet);
-      return;
+      if (registry.lookupImage(pending.imageId) == null) {
+        _replyOk(pending.replyPrefix, quiet);
+        return;
+      }
+      final token = _nextAsyncUploadToken++;
+      final previousImageToken = hasActivePlaceholder
+          ? priorEntry.previousImageToken
+          : token - 1;
+      final claimKey = Object();
+      final entry = _AsyncUploadEntry(
+        pending: pending,
+        encodedPathBytes: encodedPathBytes,
+        placeholder: placeholder,
+        optimisticPlacement: _lookupOptimisticPlacement(pending),
+        token: token,
+        claimKey: claimKey,
+        previousImage: rollbackImage,
+        previousImageToken: previousImageToken,
+        previousPlacement: previousPlacement,
+        previousMappedId: previousMappedId,
+        quiet: quiet,
+        completeReply: _reserveReplySlot(),
+      );
+      _pendingAsyncUploads[pending.imageId] = entry;
+      _inFlightAsyncEntries.add(entry);
+      fdTransferred = true;
+      unawaited(_completeAsyncLocalUpload(entry, preopenedFd: preopenedFd));
+    } finally {
+      if (!fdTransferred && preopenedFd != null) {
+        closePreopenedPlatformKittyShm(preopenedFd);
+      }
     }
-    final token = _nextAsyncUploadToken++;
-    final previousImageToken = hasActivePlaceholder
-        ? priorEntry.previousImageToken
-        : token - 1;
-    final claimKey = Object();
-    final entry = _AsyncUploadEntry(
-      pending: pending,
-      encodedPathBytes: encodedPathBytes,
-      placeholder: placeholder,
-      optimisticPlacement: _lookupOptimisticPlacement(pending),
-      token: token,
-      claimKey: claimKey,
-      previousImage: rollbackImage,
-      previousImageToken: previousImageToken,
-      previousPlacement: previousPlacement,
-      previousMappedId: previousMappedId,
-      quiet: quiet,
-      completeReply: _reserveReplySlot(),
-    );
-    _pendingAsyncUploads[pending.imageId] = entry;
-    _inFlightAsyncEntries.add(entry);
-    unawaited(_completeAsyncLocalUpload(entry));
   }
 
   KittyPlacement? _lookupOptimisticPlacement(_PendingUpload pending) =>
@@ -1869,14 +1914,43 @@ final class KittyApcHandler {
 
   void _materializePendingAsyncRoot(int imageId) {
     final meta = _activeAsyncEntry(imageId);
-    if (meta == null || !claimQueuedPlatformKittyMediumRead(meta.claimKey)) {
-      return;
-    }
+    if (meta == null) return;
+    final (:claimed, :preopenedFd) = claimQueuedPlatformKittyMediumRead(
+      meta.claimKey,
+    );
+    if (!claimed) return;
     try {
-      final built = _decodeAndBuildImageDataWithBytes(
-        meta.pending,
-        meta.encodedPathBytes,
-      );
+      final KittyImageData built;
+      if (preopenedFd != null) {
+        if (!_isMediumAllowed(meta.pending.medium)) {
+          closePreopenedPlatformKittyShm(preopenedFd);
+          throw const _UnsupportedMediumException();
+        }
+        final read = readPreopenedPlatformKittyShm(
+          preopenedFd,
+          maxBytes: _maxInflatedBytes,
+          offset: meta.pending.dataOffset,
+          size: meta.pending.dataSize,
+        );
+        final payloadBytes = switch (read) {
+          KittyMediumReadOk(:final bytes) => bytes,
+          KittyMediumReadNotFound() => throw const _MediumNotFoundException(),
+          KittyMediumReadTooLarge() => throw const _PayloadTooLargeException(),
+          KittyMediumReadUnsupported() =>
+            throw const _UnsupportedMediumException(),
+          KittyMediumReadInvalid() ||
+          KittyMediumReadCancelled() => throw const _InvalidPayloadException(),
+        };
+        final rawBytes = meta.pending.compressed
+            ? _inflateZlibBytes(payloadBytes)
+            : payloadBytes;
+        built = _buildImageData(meta.pending, rawBytes);
+      } else {
+        built = _decodeAndBuildImageDataWithBytes(
+          meta.pending,
+          meta.encodedPathBytes,
+        );
+      }
       _finishAsyncUploadOk(meta, built.rgbaPixels, format: built.format);
     } on Exception catch (e) {
       _finishAsyncUploadError(meta, e);
@@ -1885,7 +1959,10 @@ final class KittyApcHandler {
     }
   }
 
-  Future<void> _completeAsyncLocalUpload(_AsyncUploadEntry entry) async {
+  Future<void> _completeAsyncLocalUpload(
+    _AsyncUploadEntry entry, {
+    int? preopenedFd,
+  }) async {
     final pending = entry.pending;
     final resetEpoch = _resetEpoch;
     final result = await readPlatformKittyMediumAsync(
@@ -1906,6 +1983,7 @@ final class KittyApcHandler {
           : null,
       isAllowed: () => _isMediumAllowed(pending.medium),
       claimKey: entry.claimKey,
+      preopenedFd: preopenedFd,
     );
     if (resetEpoch != _resetEpoch || !_inFlightAsyncEntries.contains(entry)) {
       return;
