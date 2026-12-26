@@ -228,7 +228,7 @@ final class _AsyncUploadEntry {
   KittyImageData? previousImage;
   int previousImageToken;
   final KittyPlacement? previousPlacement;
-  final int? previousMappedId;
+  int? previousMappedId;
   final int quiet;
   final KittyAsyncReplyCompleter completeReply;
   final List<void Function(bool rootSucceeded)> continuations = [];
@@ -354,6 +354,11 @@ final class KittyApcHandler {
   /// cursor/column/row/z-index filters.
   final void Function({int? col, int? row, int? zIndex})? onClearPlacementsAt;
 
+  /// Optional callback invoked when [registry] evicts one or more images with
+  /// direct placements to satisfy its byte quota, clearing matching direct
+  /// `U+10EEEE` cells in a single batch.
+  final void Function(Set<int> imageIds)? onClearDirectPlacementsForImages;
+
   /// Whether local filesystem (`t=t`) transmission media is enabled.
   /// Defaults to `false`.
   bool allowLocalMedia;
@@ -405,6 +410,7 @@ final class KittyApcHandler {
     this.resolvePendingWrap,
     this.onAdvanceCursor,
     this.onClearPlacementsAt,
+    this.onClearDirectPlacementsForImages,
     this.allowLocalMedia = false,
     bool? allowLocalShm,
     this.allowLocalFiles = false,
@@ -428,6 +434,33 @@ final class KittyApcHandler {
     _totalPendingBase64 = 0;
     _lastActiveUploadId = null;
     _primaryRegistry.clearImages();
+  }
+
+  /// Prunes handler metadata and clears stale direct placement cells when
+  /// [registry] evicts images to satisfy its byte quota.
+  void handleRegistryImagesEvicted(List<KittyImageEviction> evictions) {
+    if (evictions.isEmpty) return;
+    final evictedIds = <int>{};
+    Set<int>? directIds;
+    for (final (:imageId, :hadDirectPlacement) in evictions) {
+      final key = imageId & 0xFFFFFFFF;
+      evictedIds.add(key);
+      if (hadDirectPlacement) {
+        (directIds ??= <int>{}).add(key);
+      }
+    }
+    if (_imageNumberToId.isNotEmpty) {
+      _imageNumberToId.removeWhere((_, mapped) => evictedIds.contains(mapped));
+    }
+    for (final entry in _inFlightAsyncEntries) {
+      if (entry.previousMappedId case final prev?
+          when evictedIds.contains(prev)) {
+        entry.previousMappedId = null;
+      }
+    }
+    if (directIds case final ids? when ids.isNotEmpty) {
+      onClearDirectPlacementsForImages?.call(ids);
+    }
   }
 
   /// Handles an APC payload starting with `G` or `_G`.
@@ -1986,7 +2019,8 @@ final class KittyApcHandler {
   ) {
     final explicitNum = pending.explicitNumber;
     if (explicitNum <= 0) return;
-    if (previousMappedId != null) {
+    if (previousMappedId != null &&
+        registry.lookupImage(previousMappedId) != null) {
       _imageNumberToId[explicitNum] = previousMappedId;
     } else {
       _imageNumberToId.remove(explicitNum);
