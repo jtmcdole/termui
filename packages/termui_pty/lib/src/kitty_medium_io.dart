@@ -1033,6 +1033,83 @@ void shutdownKittyMediaWorker() => _mediaWorkerClient._shutdownIfIdle();
 bool claimQueuedPlatformKittyMediumRead(Object claimKey) =>
     _mediaWorkerClient.claimQueued(claimKey);
 
+/// Synchronously opens, checks ownership of, and unlinks a POSIX `t=s`
+/// shared-memory object on Linux or macOS, returning its open descriptor.
+///
+/// Returns `(fd: null, error: null)` on platforms without POSIX `t=s` pre-open
+/// support (such as Windows).
+PreopenedKittyShmResult openAndUnlinkPlatformKittyShm(
+  Uint8List encodedPathBytes, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  int minBytes = 0,
+}) {
+  if (!Platform.isLinux && !Platform.isMacOS) return (fd: null, error: null);
+  final decoded = _decodePosixMediumPath(encodedPathBytes);
+  if (decoded == null) {
+    return (fd: null, error: const KittyMediumReadInvalid());
+  }
+  if (Platform.isMacOS) {
+    return openAndUnlinkMacosPosixShm(
+      decoded,
+      maxBytes: maxBytes,
+      offset: offset,
+      size: size,
+      minBytes: minBytes,
+    );
+  }
+  if (!isAllowedKittyShmName(decoded)) {
+    return (fd: null, error: const KittyMediumReadInvalid());
+  }
+  final clean = decoded.startsWith('/') ? decoded.substring(1) : decoded;
+  return openAndUnlinkPosixKittyShm(
+    leafName: clean,
+    maxBytes: maxBytes,
+    offset: offset,
+    size: size,
+    minBytes: minBytes,
+  );
+}
+
+/// Reads bytes from a pre-opened POSIX `t=s` descriptor [fd] and closes it.
+KittyMediumReadResult readPreopenedPlatformKittyShm(
+  int fd, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+}) {
+  if (Platform.isMacOS) {
+    return readPreopenedMacosShmFd(
+      fd,
+      maxBytes: maxBytes,
+      offset: offset,
+      size: size,
+    );
+  }
+  if (Platform.isLinux) {
+    return readPreopenedPosixFd(
+      fd: fd,
+      maxBytes: maxBytes,
+      offset: offset,
+      size: size,
+    );
+  }
+  return const KittyMediumReadUnsupported();
+}
+
+/// Closes an unused pre-opened POSIX `t=s` descriptor [fd].
+void closePreopenedPlatformKittyShm(int fd) {
+  if (fd < 0) return;
+  if (Platform.isMacOS) {
+    closeMacosShmFd(fd);
+    return;
+  }
+  if (Platform.isLinux) {
+    closePosixFd(fd);
+  }
+}
+
 /// Asynchronously reads, validates, unlinks (when [unlink] is true), and
 /// optionally inflates/normalizes a local Kitty medium payload on a persistent
 /// background worker isolate, returning bytes via zero-copy

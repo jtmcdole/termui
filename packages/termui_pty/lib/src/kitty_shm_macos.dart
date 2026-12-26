@@ -292,3 +292,108 @@ bool unlinkMacosPosixShm(
     lib.free(namePtr);
   }
 }
+
+/// Closes a macOS POSIX shared-memory descriptor [fd] when non-negative.
+void closeMacosShmFd(int fd) {
+  if (fd < 0) return;
+  _loadMacosBindings()?.close(fd);
+}
+
+/// Synchronously opens, checks ownership of, and unlinks a macOS POSIX
+/// shared-memory object (`t=s`), keeping its descriptor open for off-thread
+/// reading via [readPreopenedMacosShmFd].
+PreopenedKittyShmResult openAndUnlinkMacosPosixShm(
+  String decodedName, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  int minBytes = 0,
+}) {
+  if (offset < 0 || (size ?? 0) < 0 || minBytes < 0 || maxBytes < 0) {
+    return (fd: null, error: const KittyMediumReadInvalid());
+  }
+  final lib = _loadMacosBindings();
+  if (lib == null) {
+    return (fd: null, error: const KittyMediumReadUnsupported());
+  }
+  final normalized = normalizeMacosShmName(decodedName);
+  if (normalized == null) {
+    return (fd: null, error: const KittyMediumReadInvalid());
+  }
+
+  final nameBytes = utf8.encode(normalized);
+  final namePtr = lib.malloc(nameBytes.length + 1);
+  if (namePtr == nullptr) {
+    return (fd: null, error: const KittyMediumReadInvalid());
+  }
+  try {
+    namePtr.asTypedList(nameBytes.length).setAll(0, nameBytes);
+    namePtr[nameBytes.length] = 0;
+
+    final (:fd, :errno) = runPosixOpenWithErrno(
+      lib.errnoPtr,
+      () => lib.shmOpen(namePtr, _oRdOnly, 0),
+    );
+    if (fd < 0) {
+      return (
+        fd: null,
+        error: errno == _enoent
+            ? const KittyMediumReadNotFound()
+            : const KittyMediumReadInvalid(),
+      );
+    }
+    final fileLen = _readMacosOwnedFdSize(lib, fd);
+    if (fileLen == null) {
+      lib.close(fd);
+      return (fd: null, error: const KittyMediumReadInvalid());
+    }
+    if (fileLen < 0 || offset > fileLen) {
+      lib.close(fd);
+      return (fd: null, error: const KittyMediumReadInvalid());
+    }
+    final available = fileLen - offset;
+    final effectiveSize = (size != null && size > 0) ? size : available;
+    final readLen = math.min(effectiveSize, available);
+    if (readLen > maxBytes) {
+      lib.close(fd);
+      return (fd: null, error: const KittyMediumReadTooLarge());
+    }
+    if (readLen < minBytes) {
+      lib.close(fd);
+      return (fd: null, error: const KittyMediumReadInvalid());
+    }
+    lib.shmUnlink(namePtr);
+    return (fd: fd, error: null);
+  } finally {
+    lib.free(namePtr);
+  }
+}
+
+/// Reads bytes from a pre-opened macOS POSIX shared-memory descriptor [fd] via
+/// `mmap` and always closes [fd].
+KittyMediumReadResult readPreopenedMacosShmFd(
+  int fd, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+}) {
+  final lib = _loadMacosBindings();
+  if (lib == null) return const KittyMediumReadUnsupported();
+  try {
+    if (offset < 0 || maxBytes < 0 || (size ?? 0) < 0) {
+      return const KittyMediumReadInvalid();
+    }
+    final fileLen = _readMacosOwnedFdSize(lib, fd);
+    if (fileLen == null) return const KittyMediumReadInvalid();
+    return _mmapReadSlice(
+      lib,
+      fd,
+      fileLen: fileLen,
+      maxBytes: maxBytes,
+      offset: offset,
+      size: size,
+    );
+  } finally {
+    if (fd >= 0) lib.close(fd);
+  }
+}

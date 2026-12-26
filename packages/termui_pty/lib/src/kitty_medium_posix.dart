@@ -950,3 +950,187 @@ KittyMediumReadResult readRegularFileSafe({
     lib.close(fileFd);
   }
 }
+
+/// Closes a POSIX file descriptor [fd] when non-negative.
+void closePosixFd(int fd, {PosixFileBindings? bindings}) {
+  if (fd < 0) return;
+  final lib = bindings ?? _loadPosixBindings();
+  lib?.close(fd);
+}
+
+/// Synchronously opens, checks ownership of, and unlinks a Linux POSIX
+/// shared-memory entry (`t=s`) under `/dev/shm`, keeping its descriptor open
+/// for off-thread reading.
+///
+/// The caller owns any non-null returned `fd` and must close it via
+/// [readPreopenedPosixFdToNative], [readPreopenedPosixFd], or [closePosixFd].
+PreopenedKittyShmResult openAndUnlinkPosixKittyShm({
+  required String leafName,
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  int minBytes = 0,
+  PosixFileBindings? bindings,
+}) {
+  if (offset < 0 || (size ?? 0) < 0 || minBytes < 0 || maxBytes < 0) {
+    return (fd: null, error: const KittyMediumReadInvalid());
+  }
+  final lib = bindings ?? PosixFileBindings.loadSystem();
+  if (lib == null) return (fd: null, error: const KittyMediumReadUnsupported());
+
+  final (fd: dirFd, errno: walkErrno) = _openDirectoryWalk(
+    lib,
+    '/dev/shm',
+    const [],
+  );
+  if (dirFd < 0) {
+    return (
+      fd: null,
+      error: walkErrno == _enoent
+          ? const KittyMediumReadNotFound()
+          : const KittyMediumReadInvalid(),
+    );
+  }
+
+  final leafPtr = _allocCString(lib, leafName);
+  if (leafPtr == nullptr) {
+    lib.close(dirFd);
+    return (fd: null, error: const KittyMediumReadInvalid());
+  }
+  try {
+    final (fd: fileFd, :errno) = runPosixOpenWithErrno(
+      lib.errnoPtr,
+      () => lib.openat(
+        dirFd,
+        leafPtr,
+        _oRdOnly | lib._abi.oNofollow | lib._abi.oNonblock | lib._abi.oCloexec,
+        0,
+      ),
+    );
+    if (fileFd < 0) {
+      return (
+        fd: null,
+        error: errno == _enoent
+            ? const KittyMediumReadNotFound()
+            : const KittyMediumReadInvalid(),
+      );
+    }
+    final stat = _statFd(lib, fileFd);
+    if (stat == null ||
+        (stat.mode & _sIfmt) != _sIfreg ||
+        stat.uid != lib.geteuid()) {
+      lib.close(fileFd);
+      return (fd: null, error: const KittyMediumReadInvalid());
+    }
+    final (:error, targetLen: _) = _validatePosixNativeRange(
+      stat,
+      offset: offset,
+      size: size,
+      minBytes: minBytes,
+      maxBytes: maxBytes,
+    );
+    if (error != null) {
+      lib.close(fileFd);
+      return (fd: null, error: error);
+    }
+    // Unlink immediately after verifying ownership and bounds so reusing the
+    // same name allocates a fresh inode (matching Kitty's rule to unlink t=s).
+    _unlinkIfSameInode(lib, dirFd, leafPtr, stat);
+    return (fd: fileFd, error: null);
+  } finally {
+    lib.free(leafPtr);
+    lib.close(dirFd);
+  }
+}
+
+/// Reads bytes from a pre-opened POSIX descriptor [fd] into a native `malloc`
+/// buffer and always closes [fd].
+PosixNativeReadOutcome readPreopenedPosixFdToNative({
+  required int fd,
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  int minBytes = 0,
+  PosixFileBindings? bindings,
+}) {
+  final lib = bindings ?? PosixFileBindings.loadSystem();
+  if (lib == null) {
+    return (buffer: null, error: const KittyMediumReadUnsupported());
+  }
+  try {
+    final stat = _statFd(lib, fd);
+    if (stat == null ||
+        (stat.mode & _sIfmt) != _sIfreg ||
+        stat.uid != lib.geteuid()) {
+      return (buffer: null, error: const KittyMediumReadInvalid());
+    }
+    final (:targetLen, :error) = _validatePosixNativeRange(
+      stat,
+      offset: offset,
+      size: size,
+      minBytes: minBytes,
+      maxBytes: maxBytes,
+    );
+    if (error != null) {
+      return (buffer: null, error: error);
+    }
+    if (targetLen == 0) {
+      return (buffer: (address: 0, length: 0), error: null);
+    }
+    final ptr = lib.malloc(targetLen);
+    if (ptr == nullptr) {
+      return (buffer: null, error: const KittyMediumReadTooLarge());
+    }
+    var transferred = false;
+    try {
+      final totalRead = _preadIntoPointer(fd, ptr, targetLen, offset);
+      if (totalRead < 0 || totalRead < minBytes) {
+        return (buffer: null, error: const KittyMediumReadInvalid());
+      }
+      if (totalRead == 0) {
+        return (buffer: (address: 0, length: 0), error: null);
+      }
+      transferred = true;
+      return (buffer: (address: ptr.address, length: totalRead), error: null);
+    } finally {
+      if (!transferred) {
+        lib.free(ptr);
+      }
+    }
+  } finally {
+    if (fd >= 0) lib.close(fd);
+  }
+}
+
+/// Reads bytes from a pre-opened POSIX descriptor [fd] via `pread` and always
+/// closes [fd].
+KittyMediumReadResult readPreopenedPosixFd({
+  required int fd,
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  PosixFileBindings? bindings,
+}) {
+  final lib = bindings ?? PosixFileBindings.loadSystem();
+  if (lib == null) return const KittyMediumReadUnsupported();
+  try {
+    if (offset < 0 || maxBytes < 0 || (size ?? 0) < 0) {
+      return const KittyMediumReadInvalid();
+    }
+    final stat = _statFd(lib, fd);
+    if (stat == null ||
+        (stat.mode & _sIfmt) != _sIfreg ||
+        stat.uid != lib.geteuid()) {
+      return const KittyMediumReadInvalid();
+    }
+    return _preadSlice(
+      fd,
+      fileLen: stat.size,
+      maxBytes: maxBytes,
+      offset: offset,
+      size: size,
+    );
+  } finally {
+    if (fd >= 0) lib.close(fd);
+  }
+}
