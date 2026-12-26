@@ -830,4 +830,575 @@ void main() {
       },
     );
   });
+
+  group('KittyImageRegistry byte quota and LRU eviction', () {
+    KittyImageData makeImage(int id, int byteCount) => KittyImageData(
+      imageId: id,
+      pixelWidth: 1,
+      pixelHeight: 1,
+      rgbaPixels: Uint8List(byteCount),
+      gridCols: 1,
+      gridRows: 1,
+    );
+
+    test('rejects non-positive maxImageBytes with RangeError', () {
+      expect(() => KittyImageRegistry(maxImageBytes: 0), throwsRangeError);
+      expect(() => KittyImageRegistry(maxImageBytes: -10), throwsRangeError);
+      expect(
+        KittyImageRegistry().maxImageBytes,
+        equals(KittyImageRegistry.defaultMaxImageBytes),
+      );
+    });
+
+    test(
+      'tracks totalImageBytes across register, replacement, unregister, and clear',
+      () {
+        final reg = KittyImageRegistry(maxImageBytes: 100);
+        expect(reg.totalImageBytes, equals(0));
+
+        reg.registerImage(makeImage(1, 20));
+        expect(reg.totalImageBytes, equals(20));
+
+        reg.registerImage(makeImage(2, 30));
+        expect(reg.totalImageBytes, equals(50));
+
+        // Replace with larger payload.
+        reg.registerImage(makeImage(1, 40));
+        expect(reg.totalImageBytes, equals(70));
+
+        // Replace with smaller payload.
+        reg.registerImage(makeImage(1, 10));
+        expect(reg.totalImageBytes, equals(40));
+
+        reg.unregisterImage(2);
+        expect(reg.totalImageBytes, equals(10));
+
+        reg.clearImages();
+        expect(reg.totalImageBytes, equals(0));
+      },
+    );
+
+    test('evicts unreferenced images before older referenced images', () {
+      final reg = KittyImageRegistry(maxImageBytes: 30);
+      reg
+        ..registerImage(makeImage(1, 10))
+        ..registerPlacement(const KittyPlacement(imageId: 1, cols: 1, rows: 1))
+        ..registerImage(makeImage(2, 10)) // unreferenced
+        ..registerImage(makeImage(3, 10))
+        ..registerPlacement(const KittyPlacement(imageId: 3, cols: 1, rows: 1));
+
+      // Incoming 10-byte image must evict unreferenced ID 2, keeping older referenced ID 1.
+      reg.registerImage(makeImage(4, 10));
+
+      expect(reg.totalImageBytes, equals(30));
+      expect(reg.lookupImage(2), isNull);
+      expect(reg.lookupImage(1), isNotNull);
+      expect(reg.lookupImage(3), isNotNull);
+      expect(reg.lookupImage(4), isNotNull);
+    });
+
+    test(
+      'evicts oldest referenced images by LRU and cascades placements and animations',
+      () {
+        final reg = KittyImageRegistry(maxImageBytes: 30);
+        reg
+          ..registerImage(makeImage(1, 10))
+          ..registerPlacement(
+            const KittyPlacement(imageId: 1, cols: 1, rows: 1),
+          )
+          ..registerAnimationFrame(
+            1,
+            KittyAnimationFrame(frameNumber: 2, imageData: makeImage(1, 16)),
+          )
+          ..registerImage(makeImage(2, 10))
+          ..registerPlacement(
+            const KittyPlacement(imageId: 2, cols: 1, rows: 1),
+          )
+          ..registerImage(makeImage(3, 10))
+          ..registerPlacement(
+            const KittyPlacement(imageId: 3, cols: 1, rows: 1),
+          );
+        expect(reg.totalAnimationBytes, equals(16));
+
+        // Touch ID 1 explicitly so ID 2 becomes the least recently used.
+        reg.touchImage(1);
+
+        reg
+          ..registerImage(makeImage(4, 10))
+          ..registerPlacement(
+            const KittyPlacement(imageId: 4, cols: 1, rows: 1),
+          );
+        expect(reg.registeredImageIds, isNot(contains(2)));
+        expect(reg.lookupPlacement(2), isNull);
+        expect(reg.registeredImageIds, contains(1));
+
+        // Touch IDs 4 and 3 so ID 1 becomes the least recently used.
+        reg.touchImage(4);
+        reg.touchImage(3);
+        reg.registerImage(makeImage(5, 10));
+        expect(reg.registeredImageIds, isNot(contains(1)));
+        expect(reg.lookupPlacement(1), isNull);
+        expect(reg.lookupAnimation(1), isNull);
+        expect(reg.totalAnimationBytes, equals(0));
+        expect(reg.totalImageBytes, equals(30));
+      },
+    );
+
+    test(
+      'lookupImage does not mutate LRU order while touchImage, registerPlacement, isSameContentAs, and registerAnimationFrame do',
+      () {
+        final reg = KittyImageRegistry(maxImageBytes: 30);
+        final img1 = makeImage(1, 10);
+        reg
+          ..registerImage(img1)
+          ..registerImage(makeImage(2, 10))
+          ..registerImage(makeImage(3, 10));
+
+        // Read-only lookupImage must not promote ID 1 ahead of ID 2.
+        expect(reg.lookupImage(1), isNotNull);
+        reg.registerImage(makeImage(4, 10));
+        expect(reg.lookupImage(1), isNull);
+        expect(reg.lookupImage(2), isNotNull);
+
+        // Identical content re-registration refreshes ID 2 so ID 3 is evicted.
+        final img2 = reg.lookupImage(2)!;
+        reg.registerImage(img2);
+        reg.registerImage(makeImage(5, 10));
+        expect(reg.lookupImage(3), isNull);
+        expect(reg.lookupImage(2), isNotNull);
+
+        // registerPlacement refreshes ID 2 when all entries are placed.
+        reg
+          ..registerPlacement(
+            const KittyPlacement(imageId: 4, cols: 1, rows: 1),
+          )
+          ..registerPlacement(
+            const KittyPlacement(imageId: 5, cols: 1, rows: 1),
+          )
+          ..registerPlacement(
+            const KittyPlacement(imageId: 2, cols: 1, rows: 1),
+          );
+        reg.registerImage(makeImage(6, 10));
+        expect(reg.lookupImage(4), isNull);
+        expect(reg.lookupImage(2), isNotNull);
+
+        // registerAnimationFrame refreshes ID 5 so ID 2 is evicted next.
+        reg
+          ..registerPlacement(
+            const KittyPlacement(imageId: 6, cols: 1, rows: 1),
+          )
+          ..registerAnimationFrame(
+            5,
+            KittyAnimationFrame(frameNumber: 2, imageData: makeImage(5, 8)),
+          );
+        reg.registerImage(makeImage(7, 10));
+        expect(reg.lookupImage(2), isNull);
+        expect(reg.lookupImage(5), isNotNull);
+      },
+    );
+
+    test(
+      'in-place replacement subtracts replacingBytes before deciding eviction',
+      () {
+        final reg = KittyImageRegistry(maxImageBytes: 30);
+        reg
+          ..registerImage(makeImage(1, 10))
+          ..registerImage(makeImage(2, 10))
+          ..registerImage(makeImage(3, 10));
+
+        // Same-size replacement at full quota must not evict any entry.
+        reg.registerImage(makeImage(1, 10));
+        expect(reg.registeredImageIds, containsAll([1, 2, 3]));
+        expect(reg.totalImageBytes, equals(30));
+
+        // Growing ID 1 by +10 bytes evicts only oldest ID 2 (keeping ID 3).
+        reg.registerImage(makeImage(1, 20));
+        expect(reg.lookupImage(2), isNull);
+        expect(reg.lookupImage(1), isNotNull);
+        expect(reg.lookupImage(3), isNotNull);
+        expect(reg.totalImageBytes, equals(30));
+      },
+    );
+
+    test(
+      'preserves 0-byte async placeholders during eviction and does not evict on 0-byte writes',
+      () {
+        final reg = KittyImageRegistry(maxImageBytes: 25);
+        reg
+          ..registerImage(makeImage(1, 0)) // unreferenced 0-byte placeholder
+          ..registerImage(makeImage(2, 15))
+          ..registerImage(makeImage(3, 10));
+
+        // Quota-triggering upload must evict real-byte ID 2, keeping 0-byte ID 1.
+        reg.registerImage(makeImage(4, 15));
+        expect(reg.lookupImage(1), isNotNull);
+        expect(reg.lookupImage(2), isNull);
+        expect(reg.lookupImage(3), isNotNull);
+        expect(reg.lookupImage(4), isNotNull);
+        expect(reg.totalImageBytes, equals(25));
+
+        // Registering a 0-byte placeholder while an oversized image is retained
+        // must not evict that oversized image.
+        reg.registerImage(makeImage(5, 50));
+        expect(reg.lookupImage(1), isNotNull);
+        expect(reg.lookupImage(5), isNotNull);
+        reg.registerImage(makeImage(6, 0));
+        expect(reg.lookupImage(5), isNotNull);
+        expect(reg.lookupImage(6), isNotNull);
+        expect(reg.totalImageBytes, equals(50));
+      },
+    );
+
+    test(
+      'evicting a parent image cascades removal of relative child placements',
+      () {
+        final reg = KittyImageRegistry(maxImageBytes: 20);
+        reg
+          ..registerImage(makeImage(1, 10))
+          ..registerPlacement(
+            const KittyPlacement(imageId: 1, placementId: 1, cols: 1, rows: 1),
+          )
+          ..registerImage(makeImage(2, 10))
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 2,
+              placementId: 2,
+              parentImageId: 1,
+              parentPlacementId: 1,
+              cols: 1,
+              rows: 1,
+            ),
+          );
+
+        // Touch ID 2 so parent ID 1 is evicted first; child placement must cascade.
+        reg.touchImage(2);
+        reg.registerImage(makeImage(3, 10));
+
+        expect(reg.lookupImage(1), isNull);
+        expect(reg.lookupPlacement(1, 1), isNull);
+        expect(reg.lookupPlacement(2, 2), isNull);
+        expect(reg.lookupImage(2), isNotNull);
+        expect(reg.lookupImage(3), isNotNull);
+      },
+    );
+
+    test(
+      'onImagesEvicted reports post-commit evictions with hadDirectPlacement flags and skips explicit deletes',
+      () {
+        final batches = <List<KittyImageEviction>>[];
+        int? seenTotalBytes;
+        KittyImageData? seenIncoming;
+        late final KittyImageRegistry reg;
+        reg = KittyImageRegistry(
+          maxImageBytes: 30,
+          onImagesEvicted: (evictions) {
+            batches.add(evictions);
+            seenTotalBytes = reg.totalImageBytes;
+            seenIncoming = reg.lookupImage(4);
+          },
+        );
+        reg
+          ..registerImage(makeImage(1, 10)) // unreferenced
+          ..registerImage(makeImage(2, 10))
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 2,
+              placementId: 1,
+              isVirtual: true,
+              cols: 1,
+              rows: 1,
+            ),
+          )
+          ..registerImage(makeImage(3, 10))
+          ..registerPlacement(
+            const KittyPlacement(imageId: 3, placementId: 1, cols: 1, rows: 1),
+          );
+
+        // Explicit unregisterImage must not trigger onImagesEvicted.
+        reg.registerImage(makeImage(99, 0));
+        reg.unregisterImage(99);
+        expect(batches, isEmpty);
+
+        // Oversized incoming image evicts unreferenced ID 1, then virtual ID 2,
+        // then direct ID 3 in one post-commit batch.
+        reg.registerImage(makeImage(4, 30));
+        expect(batches, hasLength(1));
+        expect(
+          batches.single,
+          equals([
+            (imageId: 1, hadDirectPlacement: false),
+            (imageId: 2, hadDirectPlacement: false),
+            (imageId: 3, hadDirectPlacement: true),
+          ]),
+        );
+        expect(seenTotalBytes, equals(30));
+        expect(seenIncoming, isNotNull);
+
+        // Explicit clearImages must not trigger onImagesEvicted.
+        reg.clearImages();
+        expect(batches, hasLength(1));
+      },
+    );
+
+    test(
+      'onImagesEvicted reports hadDirectPlacement false for non-zero zIndex overlays and underlays',
+      () {
+        final batches = <List<KittyImageEviction>>[];
+        final reg = KittyImageRegistry(
+          maxImageBytes: 30,
+          onImagesEvicted: batches.add,
+        );
+        reg
+          ..registerImage(makeImage(1, 10))
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 1,
+              placementId: 1,
+              zIndex: -1,
+              cols: 1,
+              rows: 1,
+            ),
+          )
+          ..registerImage(makeImage(2, 10))
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 2,
+              placementId: 1,
+              zIndex: 1,
+              cols: 1,
+              rows: 1,
+            ),
+          )
+          ..registerImage(makeImage(3, 10))
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 3,
+              placementId: 1,
+              zIndex: 0,
+              cols: 1,
+              rows: 1,
+            ),
+          );
+
+        reg.registerImage(makeImage(4, 30));
+        expect(batches, hasLength(1));
+        expect(
+          batches.single,
+          equals([
+            (imageId: 1, hadDirectPlacement: false),
+            (imageId: 2, hadDirectPlacement: false),
+            (imageId: 3, hadDirectPlacement: true),
+          ]),
+        );
+      },
+    );
+
+    test(
+      'single oversized image evicts older entries without self-evicting',
+      () {
+        final reg = KittyImageRegistry(maxImageBytes: 25);
+        reg
+          ..registerImage(makeImage(1, 10))
+          ..registerImage(makeImage(2, 10))
+          ..registerImage(makeImage(3, 50));
+
+        expect(reg.lookupImage(1), isNull);
+        expect(reg.lookupImage(2), isNull);
+        expect(reg.lookupImage(3), isNotNull);
+        expect(reg.totalImageBytes, equals(50));
+      },
+    );
+
+    test(
+      'lookupImage and touchImage during registeredImageIds iteration do not throw ConcurrentModificationError',
+      () {
+        final reg = KittyImageRegistry(maxImageBytes: 100);
+        reg
+          ..registerImage(makeImage(1, 10))
+          ..registerImage(makeImage(2, 10))
+          ..registerImage(makeImage(3, 10));
+
+        final seen = <int>[];
+        for (final id in reg.registeredImageIds) {
+          seen.add(id);
+          expect(reg.lookupImage(id), isNotNull);
+          reg.touchImage(id);
+        }
+        expect(seen, equals([1, 2, 3]));
+      },
+    );
+
+    test(
+      'cascading relative child removal deprioritizes newly unreferenced child',
+      () {
+        final reg = KittyImageRegistry(maxImageBytes: 30)
+          ..registerImage(makeImage(1, 10))
+          ..registerPlacement(
+            const KittyPlacement(imageId: 1, placementId: 1, cols: 1, rows: 1),
+          )
+          ..registerImage(makeImage(2, 10))
+          ..registerPlacement(
+            const KittyPlacement(imageId: 2, placementId: 1, cols: 1, rows: 1),
+          )
+          ..registerImage(makeImage(3, 10))
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 3,
+              placementId: 1,
+              parentImageId: 1,
+              parentPlacementId: 1,
+              cols: 1,
+              rows: 1,
+            ),
+          );
+
+        reg.registerImage(makeImage(4, 20));
+        expect(reg.lookupImage(1), isNull);
+        expect(reg.lookupPlacement(3, 1), isNull);
+        expect(reg.lookupImage(3), isNull);
+        expect(reg.lookupImage(2), isNotNull);
+      },
+    );
+
+    test(
+      'setAnimationPlayback and composeAnimationFrame refresh LRU recency',
+      () {
+        KittyImageData make2x2(int id) => KittyImageData(
+          imageId: id,
+          pixelWidth: 2,
+          pixelHeight: 2,
+          rgbaPixels: Uint8List(16),
+          gridCols: 1,
+          gridRows: 1,
+        );
+
+        for (final useCompose in [false, true]) {
+          final reg = KittyImageRegistry(maxImageBytes: 32)
+            ..registerImage(make2x2(1))
+            ..registerPlacement(
+              const KittyPlacement(imageId: 1, cols: 1, rows: 1),
+            )
+            ..registerAnimationFrame(
+              1,
+              KittyAnimationFrame(frameNumber: 2, imageData: make2x2(1)),
+            )
+            ..registerImage(make2x2(2))
+            ..registerPlacement(
+              const KittyPlacement(imageId: 2, cols: 1, rows: 1),
+            );
+
+          if (useCompose) {
+            expect(
+              reg.composeAnimationFrame(
+                1,
+                sourceFrameNumber: 1,
+                destFrameNumber: 2,
+              ),
+              isTrue,
+            );
+          } else {
+            expect(
+              reg.setAnimationPlayback(
+                1,
+                playback: KittyAnimationPlayback.running,
+              ),
+              isTrue,
+            );
+          }
+
+          reg.registerImage(make2x2(3));
+          expect(reg.lookupImage(1), isNotNull);
+          expect(reg.lookupImage(2), isNull);
+        }
+      },
+    );
+
+    test('replacing an existing animation frame refreshes LRU recency', () {
+      final reg = KittyImageRegistry(maxImageBytes: 20)
+        ..registerImage(makeImage(1, 10))
+        ..registerPlacement(const KittyPlacement(imageId: 1, cols: 1, rows: 1))
+        ..registerAnimationFrame(
+          1,
+          KittyAnimationFrame(frameNumber: 2, imageData: makeImage(1, 4)),
+        )
+        ..registerImage(makeImage(2, 10))
+        ..registerPlacement(const KittyPlacement(imageId: 2, cols: 1, rows: 1));
+
+      expect(
+        reg.registerAnimationFrame(
+          1,
+          KittyAnimationFrame(frameNumber: 2, imageData: makeImage(1, 8)),
+        ),
+        isTrue,
+      );
+      reg.registerImage(makeImage(3, 10));
+      expect(reg.lookupImage(1), isNotNull);
+      expect(reg.lookupImage(2), isNull);
+    });
+
+    test(
+      'onImagesEvicted sees incremented revision and hadDirectPlacement false for relative placements',
+      () {
+        final batches = <List<KittyImageEviction>>[];
+        int? seenRevision;
+        late final KittyImageRegistry reg;
+        reg = KittyImageRegistry(
+          maxImageBytes: 20,
+          onImagesEvicted: (evictions) {
+            batches.add(evictions);
+            seenRevision = reg.revision;
+          },
+        );
+        reg
+          ..registerImage(makeImage(1, 10))
+          ..registerPlacement(
+            const KittyPlacement(imageId: 1, placementId: 1, cols: 1, rows: 1),
+          )
+          ..registerImage(makeImage(2, 10))
+          ..registerPlacement(
+            const KittyPlacement(
+              imageId: 2,
+              placementId: 1,
+              parentImageId: 1,
+              parentPlacementId: 1,
+              cols: 1,
+              rows: 1,
+            ),
+          )
+          ..touchImage(1);
+
+        final revBefore = reg.revision;
+        reg.registerImage(makeImage(3, 10));
+        expect(seenRevision, equals(revBefore + 1));
+        expect(
+          batches.single,
+          equals([(imageId: 2, hadDirectPlacement: false)]),
+        );
+      },
+    );
+
+    test('unregisterImage cascades removal of relative child placements', () {
+      final reg = KittyImageRegistry(maxImageBytes: 100)
+        ..registerImage(makeImage(1, 10))
+        ..registerPlacement(
+          const KittyPlacement(imageId: 1, placementId: 1, cols: 1, rows: 1),
+        )
+        ..registerImage(makeImage(2, 10))
+        ..registerPlacement(
+          const KittyPlacement(
+            imageId: 2,
+            placementId: 2,
+            parentImageId: 1,
+            parentPlacementId: 1,
+            cols: 1,
+            rows: 1,
+          ),
+        );
+
+      reg.unregisterImage(1);
+      expect(reg.lookupPlacement(1, 1), isNull);
+      expect(reg.lookupPlacement(2, 2), isNull);
+      expect(reg.lookupImage(2), isNotNull);
+    });
+  });
 }
