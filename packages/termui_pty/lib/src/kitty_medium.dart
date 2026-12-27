@@ -81,7 +81,37 @@ bool kittyMediumSliceFitsBounds(
 
 /// Result of synchronously opening and unlinking a POSIX `t=s` shared-memory
 /// object before handing its descriptor to the background media worker.
-typedef PreopenedKittyShmResult = ({int? fd, KittyMediumReadResult? error});
+sealed class PreopenedKittyShmResult {
+  /// Creates a [PreopenedKittyShmResult].
+  const PreopenedKittyShmResult();
+}
+
+/// Successfully opened and unlinked the shared-memory object at [fd].
+///
+/// The caller owns [fd] and must close it via `readPreopenedPlatformKittyShm`,
+/// `readPreopenedPosixFdToNative`, or `closePreopenedPlatformKittyShm`.
+final class PreopenedKittyShmOk extends PreopenedKittyShmResult {
+  /// Open POSIX file descriptor referring to the unlinked shm inode.
+  final int fd;
+
+  /// Creates a successful pre-open result owning [fd].
+  const PreopenedKittyShmOk(this.fd);
+}
+
+/// Opening or validating the shared-memory object failed with [error].
+final class PreopenedKittyShmError extends PreopenedKittyShmResult {
+  /// Failure reason returned by validation or POSIX open.
+  final KittyMediumReadResult error;
+
+  /// Creates a failed pre-open result carrying [error].
+  const PreopenedKittyShmError(this.error);
+}
+
+/// The current platform does not perform synchronous POSIX `t=s` pre-opening.
+final class PreopenedKittyShmSkipped extends PreopenedKittyShmResult {
+  /// Creates a skipped pre-open result.
+  const PreopenedKittyShmSkipped();
+}
 
 /// Result of reading a local Kitty Graphics Protocol medium (`t=t`, `t=s`, or `t=f`).
 sealed class KittyMediumReadResult {
@@ -167,4 +197,12 @@ bool isAllowedKittyShmName(String decoded) {
     if (lower.startsWith(prefix)) return false;
   }
   return true;
+}
+
+/// Validates [decoded] as a safe Kitty `t=s` shared-memory object name and
+/// returns the normalized leaf name without a leading `/`, or `null` when
+/// rejected.
+String? normalizeKittyShmLeafName(String decoded) {
+  if (!isAllowedKittyShmName(decoded)) return null;
+  return decoded.startsWith('/') ? decoded.substring(1) : decoded;
 }

@@ -49,14 +49,14 @@ bool claimQueuedPlatformKittyMediumRead(Object claimKey) => false;
 /// No-op on non-`dart:io` platforms.
 void shutdownKittyMediaWorker() {}
 
-/// No-op stub returning `(fd: null, error: null)` on non-`dart:io` platforms.
+/// No-op stub returning [PreopenedKittyShmSkipped] on non-`dart:io` platforms.
 PreopenedKittyShmResult openAndUnlinkPlatformKittyShm(
   Uint8List encodedPathBytes, {
   required int maxBytes,
   int offset = 0,
   int? size,
   int minBytes = 0,
-}) => (fd: null, error: null);
+}) => const PreopenedKittyShmSkipped();
 
 /// Unsupported stub on non-`dart:io` platforms.
 KittyMediumReadResult readPreopenedPlatformKittyShm(

@@ -148,10 +148,9 @@ _ResolvedKittyTarget _resolveTempTarget(String decoded) {
 }
 
 _ResolvedKittyTarget _resolveShmTarget(String decoded) {
-  if (!Platform.isLinux || !isAllowedKittyShmName(decoded)) {
-    return _invalidTarget;
-  }
-  final clean = decoded.startsWith('/') ? decoded.substring(1) : decoded;
+  if (!Platform.isLinux) return _invalidTarget;
+  final clean = normalizeKittyShmLeafName(decoded);
+  if (clean == null) return _invalidTarget;
   return (
     rootDir: '/dev/shm',
     relativeSegments: const <String>[],
@@ -1036,7 +1035,7 @@ bool claimQueuedPlatformKittyMediumRead(Object claimKey) =>
 /// Synchronously opens, checks ownership of, and unlinks a POSIX `t=s`
 /// shared-memory object on Linux or macOS, returning its open descriptor.
 ///
-/// Returns `(fd: null, error: null)` on platforms without POSIX `t=s` pre-open
+/// Returns [PreopenedKittyShmSkipped] on platforms without POSIX `t=s` pre-open
 /// support (such as Windows).
 PreopenedKittyShmResult openAndUnlinkPlatformKittyShm(
   Uint8List encodedPathBytes, {
@@ -1045,10 +1044,15 @@ PreopenedKittyShmResult openAndUnlinkPlatformKittyShm(
   int? size,
   int minBytes = 0,
 }) {
-  if (!Platform.isLinux && !Platform.isMacOS) return (fd: null, error: null);
+  if (!Platform.isLinux && !Platform.isMacOS) {
+    return const PreopenedKittyShmSkipped();
+  }
+  if (encodedPathBytes.length > _KittyMediaWorkerClient._maxEncodedPathBytes) {
+    return const PreopenedKittyShmError(KittyMediumReadInvalid());
+  }
   final decoded = _decodePosixMediumPath(encodedPathBytes);
   if (decoded == null) {
-    return (fd: null, error: const KittyMediumReadInvalid());
+    return const PreopenedKittyShmError(KittyMediumReadInvalid());
   }
   if (Platform.isMacOS) {
     return openAndUnlinkMacosPosixShm(
@@ -1059,12 +1063,12 @@ PreopenedKittyShmResult openAndUnlinkPlatformKittyShm(
       minBytes: minBytes,
     );
   }
-  if (!isAllowedKittyShmName(decoded)) {
-    return (fd: null, error: const KittyMediumReadInvalid());
+  final leafName = _resolveShmTarget(decoded).leafName;
+  if (leafName == null) {
+    return const PreopenedKittyShmError(KittyMediumReadInvalid());
   }
-  final clean = decoded.startsWith('/') ? decoded.substring(1) : decoded;
   return openAndUnlinkPosixKittyShm(
-    leafName: clean,
+    leafName: leafName,
     maxBytes: maxBytes,
     offset: offset,
     size: size,
