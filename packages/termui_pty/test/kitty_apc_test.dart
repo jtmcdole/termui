@@ -2943,5 +2943,172 @@ void main() {
       );
       expect(vt.imageRegistry.registeredImageIds, hasLength(2));
     });
+
+    test(
+      'overwriting stale placement rect after ICH shift keeps live anonymous cells',
+      () {
+        final vt = VirtualTerminal(width: 20, height: 6);
+        addTearDown(vt.dispose);
+        final p1 = base64Encode(Uint8List.fromList([1, 0, 0, 255]));
+        final p2 = base64Encode(Uint8List.fromList([2, 0, 0, 255]));
+
+        // Place anonymous 4x1 image at (0, 0).
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=1,C=1,q=2;$p1\x1b\\',
+        );
+        final idA = vt.imageRegistry.registeredImageIds.single;
+
+        // Shift row 0 right by 2 cells via ICH so A now occupies cols 2..5.
+        vt.writeString('\x1b[1;1H\x1b[2@');
+
+        // Overwrite the original (stale) 4x1 rect at cols 0..3; cols 4..5 remain live.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=1,C=1,q=2;$p2\x1b\\',
+        );
+        expect(vt.imageRegistry.lookupImage(idA), isNotNull);
+      },
+    );
+
+    test(
+      '_allocateAutoId skips more than 64 occupied explicit high IDs without colliding',
+      () {
+        final vt = VirtualTerminal(width: 10, height: 4);
+        addTearDown(vt.dispose);
+        final p1 = base64Encode(Uint8List.fromList([1, 2, 3, 255]));
+
+        // Occupy 65 sequential explicit high IDs: 0x80000001..0x80000041.
+        for (var i = 1; i <= 65; i++) {
+          final id = 0x80000000 + i;
+          vt.writeString('\x1b_Ga=t,t=d,f=32,s=1,v=1,i=$id,q=2;$p1\x1b\\');
+        }
+        expect(vt.imageRegistry.registeredImageIds, hasLength(65));
+
+        // Next anonymous upload must allocate a fresh 66th ID instead of colliding.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=1,C=1,q=2;$p1\x1b\\',
+        );
+        expect(vt.imageRegistry.registeredImageIds, hasLength(66));
+      },
+    );
+
+    test(
+      'placement-preservation guards keep anonymous images with virtual, non-zero z, or opposite-screen placements',
+      () {
+        final vt = VirtualTerminal(width: 20, height: 6);
+        addTearDown(vt.dispose);
+        final p1 = base64Encode(Uint8List.fromList([1, 0, 0, 255]));
+        final p2 = base64Encode(Uint8List.fromList([2, 0, 0, 255]));
+
+        // Anonymous direct z=0 image with an added virtual placement.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=1,C=1,q=2;$p1\x1b\\',
+        );
+        final idWithVirtual = vt.imageRegistry.registeredImageIds.single;
+        vt.imageRegistry.registerPlacement(
+          KittyPlacement(
+            imageId: idWithVirtual,
+            placementId: 2,
+            isVirtual: true,
+            cols: 1,
+            rows: 1,
+          ),
+        );
+
+        // Anonymous direct z=0 image with an added non-zero zIndex placement.
+        vt.writeString(
+          '\x1b[2;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=1,C=1,q=2;$p1\x1b\\',
+        );
+        final idWithOverlay = vt.imageRegistry.registeredImageIds.firstWhere(
+          (id) => id != idWithVirtual,
+        );
+        vt.imageRegistry.registerPlacement(
+          KittyPlacement(
+            imageId: idWithOverlay,
+            placementId: 2,
+            zIndex: 5,
+            cols: 1,
+            rows: 1,
+          ),
+        );
+
+        // Anonymous direct z=0 image with an added alt-screen placement.
+        vt.writeString(
+          '\x1b[3;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=1,C=1,q=2;$p1\x1b\\',
+        );
+        final idWithAlt = vt.imageRegistry.registeredImageIds.firstWhere(
+          (id) => id != idWithVirtual && id != idWithOverlay,
+        );
+        vt.imageRegistry.registerPlacement(
+          KittyPlacement(
+            imageId: idWithAlt,
+            placementId: 2,
+            isAltScreen: true,
+            cols: 1,
+            rows: 1,
+          ),
+        );
+
+        // Overwrite all three primary direct z=0 rects completely.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=3,C=1,q=2;$p2\x1b\\',
+        );
+
+        expect(vt.imageRegistry.lookupImage(idWithVirtual), isNotNull);
+        expect(vt.imageRegistry.lookupImage(idWithOverlay), isNotNull);
+        expect(vt.imageRegistry.lookupImage(idWithAlt), isNotNull);
+      },
+    );
+
+    test(
+      'tall C=0 frame overwriting all rows of anonymous image evicts it even after scroll',
+      () {
+        final vt = VirtualTerminal(
+          width: 10,
+          height: 4,
+          maxScrollbackLines: 20,
+        );
+        addTearDown(vt.dispose);
+        final p1 = base64Encode(Uint8List.fromList([1, 0, 0, 255]));
+        final p2 = base64Encode(Uint8List.fromList([2, 0, 0, 255]));
+
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=4,C=1,q=2;$p1\x1b\\',
+        );
+        final idA = vt.imageRegistry.registeredImageIds.single;
+
+        // Overwrites all 4 rows of A before scrolling row 0 of B into scrollback.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=4,r=5,q=2;$p2\x1b\\',
+        );
+
+        expect(vt.imageRegistry.lookupImage(idA), isNull);
+      },
+    );
+
+    test(
+      'multi-placement anonymous image survives when only one placement is overwritten',
+      () {
+        final vt = VirtualTerminal(width: 20, height: 6);
+        addTearDown(vt.dispose);
+        final p1 = base64Encode(Uint8List.fromList([1, 0, 0, 255]));
+        final p2 = base64Encode(Uint8List.fromList([2, 0, 0, 255]));
+
+        // Place anonymous image at (0, 0) with p=1.
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=1,p=1,C=1,q=2;$p1\x1b\\',
+        );
+        final idA = vt.imageRegistry.registeredImageIds.single;
+
+        // Place a second placement p=2 of the same anonymous image at (10, 0).
+        vt.writeString('\x1b[1;11H\x1b_Ga=p,i=$idA,c=2,r=1,p=2,C=1,q=2\x1b\\');
+
+        // Overwrite only placement p=1 at (0, 0).
+        vt.writeString(
+          '\x1b[1;1H\x1b_Ga=T,t=d,f=32,s=1,v=1,c=2,r=1,C=1,q=2;$p2\x1b\\',
+        );
+
+        expect(vt.imageRegistry.lookupImage(idA), isNotNull);
+      },
+    );
   });
 }

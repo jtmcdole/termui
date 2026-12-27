@@ -1187,25 +1187,16 @@ final class VirtualTerminal implements TerminalHandler {
           overwrittenIds: overwrittenIds,
         );
       }
-      _evictFullyOverwrittenAnonymousImages(
-        overwrittenIds,
-        writeX0: startX,
-        writeX1: startX + validCols,
-        writeY0: startY,
-        writeY1: startY + clippedRows,
-        didScroll: false,
-      );
+      _evictFullyOverwrittenAnonymousImages(overwrittenIds);
       return;
     }
 
     final startY = cursorY.clamp(0, height - 1);
     var y = startY;
     final usesScrollRegion = y <= _scrollBottom;
-    var didScroll = false;
     for (var r = 0; r < totalRows; r++) {
       if (r > 0) {
         if (usesScrollRegion && y >= _scrollBottom) {
-          didScroll = true;
           _scrollRegion(
             _scrollTop,
             _scrollBottom,
@@ -1233,121 +1224,93 @@ final class VirtualTerminal implements TerminalHandler {
       );
     }
 
-    _evictFullyOverwrittenAnonymousImages(
-      overwrittenIds,
-      writeX0: startX,
-      writeX1: startX + validCols,
-      writeY0: startY,
-      writeY1: y + 1,
-      didScroll: didScroll,
-    );
+    _evictFullyOverwrittenAnonymousImages(overwrittenIds);
 
     cursorY = y;
     cursorX = startX;
     _advanceCursorAfterPrint(validCols);
   }
 
-  void _evictFullyOverwrittenAnonymousImages(
-    Set<int> overwrittenIds, {
-    required int writeX0,
-    required int writeX1,
-    required int writeY0,
-    required int writeY1,
-    required bool didScroll,
-  }) {
+  void _evictFullyOverwrittenAnonymousImages(Set<int> overwrittenIds) {
     if (overwrittenIds.isEmpty) return;
     final handler = _kittyApcHandlerInstance;
     if (handler == null) return;
-    final active = buffer;
-    for (final candidateId in overwrittenIds) {
-      if (!handler.isAnonymousImage(candidateId)) continue;
-      final (:hasScrollbackRows, :singlePlacement) =
-          _inspectActiveDirectPlacements(candidateId);
-      if (hasScrollbackRows) continue;
-      if (singlePlacement != null &&
-          !didScroll &&
-          _placementRectCovered(
-            singlePlacement,
-            writeX0: writeX0,
-            writeX1: writeX1,
-            writeY0: writeY0,
-            writeY1: writeY1,
-          )) {
-        handler.evictOverwrittenAnonymousImage(candidateId);
-        continue;
-      }
-      if (!_bufferContainsDirectPlacement(
-        active,
-        candidateId,
-        bounds: singlePlacement,
-      )) {
-        handler.evictOverwrittenAnonymousImage(candidateId);
-      }
+    final hasScrollback = !_usingAltScreen && _scrollback.retainedLines > 0;
+    final (:eligible, :scrolledCandidates) = handler
+        .filterEvictableAnonymousImages(
+          overwrittenIds,
+          hasRetainedScrollback: hasScrollback,
+        );
+    if (eligible.isEmpty) return;
+    _pruneVisibleBufferPlacements(buffer, eligible);
+    if (eligible.isEmpty) return;
+    if (scrolledCandidates.isNotEmpty) {
+      _pruneVisibleScrollbackPlacements(eligible, scrolledCandidates);
+      if (eligible.isEmpty) return;
     }
+    handler.evictAnonymousImages(eligible);
   }
 
-  ({bool hasScrollbackRows, KittyPlacement? singlePlacement})
-  _inspectActiveDirectPlacements(int imageId) {
-    final checkScrollback = !_usingAltScreen && _scrollback.retainedLines > 0;
-    KittyPlacement? single;
-    var activeDirectCount = 0;
-    for (final p in imageRegistry.allPlacements) {
-      if ((p.imageId & 0xFFFFFFFF) != imageId) continue;
-      if (p.isVirtual ||
-          p.isRelative ||
-          p.zIndex != 0 ||
-          p.isAltScreen != _usingAltScreen) {
-        continue;
-      }
-      if (checkScrollback && p.gridRow < 0) {
-        return (hasScrollbackRows: true, singlePlacement: null);
-      }
-      activeDirectCount++;
-      single = activeDirectCount == 1 ? p : null;
-    }
-    return (hasScrollbackRows: false, singlePlacement: single);
-  }
-
-  bool _placementRectCovered(
-    KittyPlacement p, {
-    required int writeX0,
-    required int writeX1,
-    required int writeY0,
-    required int writeY1,
-  }) {
-    final pX0 = p.gridCol.clamp(0, width);
-    final pX1 = (p.gridCol + p.cols).clamp(0, width);
-    final pY0 = p.gridRow.clamp(0, height);
-    final pY1 = (p.gridRow + p.rows).clamp(0, height);
-    return writeX0 <= pX0 && writeX1 >= pX1 && writeY0 <= pY0 && writeY1 >= pY1;
-  }
-
-  bool _bufferContainsDirectPlacement(
-    Buffer active,
-    int imageId, {
-    KittyPlacement? bounds,
-  }) {
-    final (startX, endX, startY, endY) = switch (bounds) {
-      final p? => (
-        p.gridCol.clamp(0, width),
-        (p.gridCol + p.cols).clamp(0, width),
-        p.gridRow.clamp(0, height),
-        (p.gridRow + p.rows).clamp(0, height),
-      ),
-      null => (0, width, 0, height),
-    };
-    for (var y = startY; y < endY; y++) {
+  void _pruneVisibleBufferPlacements(Buffer active, Set<int> eligible) {
+    for (var y = 0; y < height; y++) {
       final rowBase = y * width;
-      for (var x = startX; x < endX; x++) {
+      for (var x = 0; x < width; x++) {
         if (_directPlacementKeyAt(active, rowBase + x, x, y) case (
           final id,
           _,
-        ) when id == imageId) {
-          return true;
+        ) when eligible.remove(id) && eligible.isEmpty) {
+          return;
         }
       }
     }
-    return false;
+  }
+
+  void _pruneVisibleScrollbackPlacements(
+    Set<int> eligible,
+    Set<int> scrolledCandidates,
+  ) {
+    final watch = {
+      for (final id in scrolledCandidates)
+        if (eligible.contains(id)) id,
+    };
+    if (watch.isEmpty) return;
+    final oldest = _scrollback.oldestLine;
+    final total = _scrollback.totalLines;
+    for (var lineIdx = oldest; lineIdx < total; lineIdx++) {
+      final line = _scrollback[lineIdx];
+      if (line == null || !line.hasKittyPlaceholders) continue;
+      final underlineColors = line.underlineColors;
+      if (underlineColors == null) continue;
+      var activeImageId = 0;
+      var activeUnderline = 0;
+      final len = line.characters.length;
+      for (var x = 0; x < len; x++) {
+        final attrIdx = x * 3;
+        if (!Modifier.has(
+          line.attributes[attrIdx + 2],
+          Modifier.kittyPlaceholder,
+        )) {
+          activeImageId = 0;
+          activeUnderline = 0;
+          continue;
+        }
+        final cellUnderline = underlineColors[x];
+        final cellId = _resolveKittyCellImageId(
+          line.characters[x],
+          line.attributes[attrIdx],
+          cellUnderline,
+          activeImageId,
+          activeUnderline,
+        );
+        activeImageId = cellId;
+        activeUnderline = cellUnderline;
+        if ((cellUnderline & 0xFF00_0000) == _kittyDirectPlacementTag &&
+            watch.remove(cellId)) {
+          eligible.remove(cellId);
+          if (watch.isEmpty) return;
+        }
+      }
+    }
   }
 
   static const int _kittyDirectPlacementTag = 0xFE00_0000;
@@ -1731,18 +1694,16 @@ final class VirtualTerminal implements TerminalHandler {
     int fgArgb,
     int imageIdMsb,
     int underlineColor, {
-    int newImageId = 0,
-    Set<int>? overwrittenIds,
+    required int newImageId,
+    required Set<int> overwrittenIds,
   }) {
     _clearOverlappingTextSizing(buffer, startX, y, validCols);
     final rowBase = y * width;
     for (var c = 0; c < validCols; c++) {
-      if (overwrittenIds != null) {
-        if (_directPlacementKeyAt(buffer, rowBase + startX + c, startX + c, y)
-            case (final existingId, _)
-            when existingId != 0 && existingId != newImageId) {
-          overwrittenIds.add(existingId);
-        }
+      if (_directPlacementKeyAt(buffer, rowBase + startX + c, startX + c, y)
+          case (final existingId, _)
+          when existingId != 0 && existingId != newImageId) {
+        overwrittenIds.add(existingId);
       }
       buffer.setAttributes(
         startX + c,

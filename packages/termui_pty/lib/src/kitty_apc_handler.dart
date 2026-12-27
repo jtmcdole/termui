@@ -634,20 +634,25 @@ final class KittyApcHandler {
     return placementId > 0 ? '$base,p=$placementId' : base;
   }
 
+  int _nextHighBitId() {
+    final id = _nextAutoId & 0xFFFFFFFF;
+    _nextAutoId = ((_nextAutoId + 1) & 0x7FFFFFFF) | 0x80000000;
+    return id;
+  }
+
   int _allocateAutoId() {
-    for (var i = 0; i < 64; i++) {
-      final id = _nextAutoId & 0xFFFFFFFF;
-      _nextAutoId = ((_nextAutoId + 1) & 0x7FFFFFFF) | 0x80000000;
-      if (id != 0 &&
-          registry.activeImageData(id) == null &&
+    // Bit 31 is always set (0x80000000..0xFFFFFFFF), so IDs are never 0.
+    // Probe past every occupied active/pending ID instead of stopping at 64.
+    const maxProbes = 0x80000000;
+    for (var i = 0; i < maxProbes; i++) {
+      final id = _nextHighBitId();
+      if (registry.activeImageData(id) == null &&
           !_pendingUploads.containsKey(id) &&
           !_pendingAsyncUploads.containsKey(id)) {
         return id;
       }
     }
-    final id = _nextAutoId & 0xFFFFFFFF;
-    _nextAutoId = ((_nextAutoId + 1) & 0x7FFFFFFF) | 0x80000000;
-    return id == 0 ? 0x80000001 : id;
+    return _nextHighBitId();
   }
 
   void _emitApcReply(String reply) {
@@ -1629,31 +1634,67 @@ final class KittyApcHandler {
   bool isAnonymousImage(int imageId) =>
       _anonymousImageIds.contains(imageId & 0xFFFFFFFF);
 
-  /// Evicts an anonymous (auto-ID) direct `z=0` image once every cell backing
-  /// its placement on the active screen has been overwritten.
+  /// Returns anonymous (auto-ID) candidates from [candidateIds] eligible for
+  /// eviction because all of their placements are direct `z=0` placements on
+  /// the active screen with no relative children.
   ///
-  /// Explicit IDs (`i=`), image-numbered images (`I=`), and images with any
-  /// virtual, relative, non-zero `z`, relative child, or opposite-screen
-  /// placement are kept.
-  void evictOverwrittenAnonymousImage(int imageId) {
-    final key = imageId & 0xFFFFFFFF;
-    if (!_anonymousImageIds.contains(key)) return;
+  /// When [hasRetainedScrollback] is `true` on the primary screen, candidates
+  /// with any placement having `gridRow < 0` are also returned in
+  /// `scrolledCandidates` so the caller can check whether their cells actually
+  /// survive in scrollback.
+  ({Set<int> eligible, Set<int> scrolledCandidates})
+  filterEvictableAnonymousImages(
+    Set<int> candidateIds, {
+    required bool hasRetainedScrollback,
+  }) {
+    if (candidateIds.isEmpty || _anonymousImageIds.isEmpty) {
+      return (eligible: const {}, scrolledCandidates: const {});
+    }
     final activeAlt = isAltScreen?.call() ?? false;
+    final checkScrollback = !activeAlt && hasRetainedScrollback;
+    final eligible = <int>{
+      for (final id in candidateIds)
+        if (_anonymousImageIds.contains(id & 0xFFFFFFFF)) id & 0xFFFFFFFF,
+    };
+    if (eligible.isEmpty) {
+      return (eligible: const {}, scrolledCandidates: const {});
+    }
+    Set<int>? scrolledCandidates;
     for (final p in registry.allPlacements) {
-      if (p.isRelative && (p.parentImageId & 0xFFFFFFFF) == key) {
-        return;
+      if (p.isRelative) {
+        final parentId = p.parentImageId & 0xFFFFFFFF;
+        eligible.remove(parentId);
+        scrolledCandidates?.remove(parentId);
       }
-      if ((p.imageId & 0xFFFFFFFF) != key) continue;
+      final pId = p.imageId & 0xFFFFFFFF;
+      if (!eligible.contains(pId)) continue;
       if (p.isVirtual ||
           p.isRelative ||
           p.zIndex != 0 ||
           p.isAltScreen != activeAlt) {
-        return;
+        eligible.remove(pId);
+        scrolledCandidates?.remove(pId);
+        continue;
+      }
+      if (checkScrollback && p.gridRow < 0) {
+        (scrolledCandidates ??= {}).add(pId);
       }
     }
-    _anonymousImageIds.remove(key);
-    _markAsyncUploadDeleted(key);
-    registry.unregisterImage(key);
+    return (
+      eligible: eligible,
+      scrolledCandidates: scrolledCandidates ?? const {},
+    );
+  }
+
+  /// Evicts anonymous (auto-ID) images already verified to have no surviving
+  /// direct placement cells on screen or in scrollback.
+  void evictAnonymousImages(Iterable<int> imageIds) {
+    for (final imageId in imageIds) {
+      final key = imageId & 0xFFFFFFFF;
+      if (!_anonymousImageIds.remove(key)) continue;
+      _markAsyncUploadDeleted(key);
+      registry.unregisterImage(key);
+    }
   }
 
   String? _commitUploadedImage(
