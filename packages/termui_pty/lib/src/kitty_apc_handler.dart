@@ -1807,24 +1807,24 @@ final class KittyApcHandler {
     final minBytes = pending.compressed
         ? 0
         : pending.width * pending.height * bpp;
-    final (:fd, :error) = openAndUnlinkPlatformKittyShm(
+    return switch (openAndUnlinkPlatformKittyShm(
       encodedPathBytes,
       maxBytes: _maxInflatedBytes,
       offset: pending.dataOffset,
       size: pending.dataSize,
       minBytes: minBytes,
-    );
-    if (error != null) {
-      throw switch (error) {
+    )) {
+      PreopenedKittyShmOk(:final fd) => fd,
+      PreopenedKittyShmSkipped() => null,
+      PreopenedKittyShmError(:final error) => throw switch (error) {
         KittyMediumReadNotFound() => const _MediumNotFoundException(),
         KittyMediumReadTooLarge() => const _PayloadTooLargeException(),
         KittyMediumReadUnsupported() => const _UnsupportedMediumException(),
         KittyMediumReadInvalid() ||
         KittyMediumReadCancelled() ||
         KittyMediumReadOk() => const _InvalidPayloadException(),
-      };
-    }
-    return fd;
+      },
+    };
   }
 
   void _startAsyncLocalUpload(_PendingUpload pending, int quiet) {

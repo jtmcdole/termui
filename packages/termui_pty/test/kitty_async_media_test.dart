@@ -2103,16 +2103,17 @@ void main() {
           Uint8List.fromList(utf8.encode(shmName)),
           maxBytes: 64,
         );
-        expect(openedOversized.fd, isNotNull);
+        expect(openedOversized, isA<PreopenedKittyShmOk>());
+        final fdOversized = (openedOversized as PreopenedKittyShmOk).fd;
         final oversizedRes = await readPlatformKittyMediumAsync(
           's',
           Uint8List(5000),
           maxBytes: 64,
-          preopenedFd: openedOversized.fd,
+          preopenedFd: fdOversized,
         );
         expect(oversizedRes, isA<KittyMediumReadInvalid>());
         expect(
-          readPreopenedPosixFd(fd: openedOversized.fd!, maxBytes: 64),
+          readPreopenedPosixFd(fd: fdOversized, maxBytes: 64),
           isA<KittyMediumReadInvalid>(),
         );
 
@@ -2121,17 +2122,18 @@ void main() {
           Uint8List.fromList(utf8.encode(shmName)),
           maxBytes: 64,
         );
-        expect(openedRevoked.fd, isNotNull);
+        expect(openedRevoked, isA<PreopenedKittyShmOk>());
+        final fdRevoked = (openedRevoked as PreopenedKittyShmOk).fd;
         final revokedRes = await readPlatformKittyMediumAsync(
           's',
           Uint8List.fromList(utf8.encode(shmName)),
           maxBytes: 64,
           isAllowed: () => false,
-          preopenedFd: openedRevoked.fd,
+          preopenedFd: fdRevoked,
         );
         expect(revokedRes, isA<KittyMediumReadUnsupported>());
         expect(
-          readPreopenedPosixFd(fd: openedRevoked.fd!, maxBytes: 64),
+          readPreopenedPosixFd(fd: fdRevoked, maxBytes: 64),
           isA<KittyMediumReadInvalid>(),
         );
 
@@ -2140,17 +2142,18 @@ void main() {
           Uint8List.fromList(utf8.encode(shmName)),
           maxBytes: 64,
         );
-        expect(openedCancelled.fd, isNotNull);
+        expect(openedCancelled, isA<PreopenedKittyShmOk>());
+        final fdCancelled = (openedCancelled as PreopenedKittyShmOk).fd;
         final cancelledRes = await readPlatformKittyMediumAsync(
           's',
           Uint8List.fromList(utf8.encode(shmName)),
           maxBytes: 64,
           isStillNeeded: () => false,
-          preopenedFd: openedCancelled.fd,
+          preopenedFd: fdCancelled,
         );
         expect(cancelledRes, isA<KittyMediumReadCancelled>());
         expect(
-          readPreopenedPosixFd(fd: openedCancelled.fd!, maxBytes: 64),
+          readPreopenedPosixFd(fd: fdCancelled, maxBytes: 64),
           isA<KittyMediumReadInvalid>(),
         );
       },
