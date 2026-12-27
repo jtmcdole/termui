@@ -1086,8 +1086,14 @@ void main() {
         final frame2 = Uint8List.fromList([99, 88, 77, 66, 55, 44]);
         writeShm(frame1);
 
+        // XNU rounds POSIX shm st_size up to the page size (16 KiB on arm64),
+        // so pass explicit `size` matching real Kitty `S=` slicing.
         // Bounds error must fail without unlinking the shm object.
-        final tooLarge = openAndUnlinkMacosPosixShm(shmName, maxBytes: 4);
+        final tooLarge = openAndUnlinkMacosPosixShm(
+          shmName,
+          maxBytes: 4,
+          size: frame1.length,
+        );
         expect(tooLarge, isA<PreopenedKittyShmError>());
         expect(
           (tooLarge as PreopenedKittyShmError).error,
@@ -1098,23 +1104,45 @@ void main() {
         final opened1 = openAndUnlinkPlatformKittyShm(
           Uint8List.fromList(utf8.encode(shmName)),
           maxBytes: 64,
+          size: frame1.length,
           minBytes: frame1.length,
         );
-        expect(opened1, isA<PreopenedKittyShmOk>());
+        expect(
+          opened1,
+          isA<PreopenedKittyShmOk>(),
+          reason: opened1 is PreopenedKittyShmError
+              ? 'unexpected error: ${opened1.error}'
+              : null,
+        );
         final fd1 = (opened1 as PreopenedKittyShmOk).fd;
 
         writeShm(frame2);
 
-        final res1 = readPreopenedPlatformKittyShm(fd1, maxBytes: 64);
+        final res1 = readPreopenedPlatformKittyShm(
+          fd1,
+          maxBytes: 64,
+          size: frame1.length,
+        );
         expect(res1, isA<KittyMediumReadOk>());
         expect((res1 as KittyMediumReadOk).bytes, equals(frame1));
 
         // Frame 2 must still be intact and readable on the reused name.
-        final opened2 = openAndUnlinkMacosPosixShm(shmName, maxBytes: 64);
-        expect(opened2, isA<PreopenedKittyShmOk>());
+        final opened2 = openAndUnlinkMacosPosixShm(
+          shmName,
+          maxBytes: 64,
+          size: frame2.length,
+        );
+        expect(
+          opened2,
+          isA<PreopenedKittyShmOk>(),
+          reason: opened2 is PreopenedKittyShmError
+              ? 'unexpected error: ${opened2.error}'
+              : null,
+        );
         final res2 = readPreopenedMacosShmFd(
           (opened2 as PreopenedKittyShmOk).fd,
           maxBytes: 64,
+          size: frame2.length,
         );
         expect(res2, isA<KittyMediumReadOk>());
         expect((res2 as KittyMediumReadOk).bytes, equals(frame2));
