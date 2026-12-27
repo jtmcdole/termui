@@ -2162,7 +2162,7 @@ void main() {
 
   group('KittyImageRegistry quota eviction integration', () {
     test(
-      'prunes _imageNumberToId and batches direct-only cell clears without scanning unreferenced or virtual evictions',
+      'prunes _imageNumberToId and batches direct-only cell clears for all evicted images',
       () {
         final replies = <String>[];
         final clearedBatches = <Set<int>>[];
@@ -2185,14 +2185,21 @@ void main() {
 
         // Upload unreferenced I=10 (16B) and virtual U=1 i=20 (16B).
         handler.handleApc('Ga=t,f=32,s=2,v=2,I=10;$p16');
+        final num10Id = registry.registeredImageIds.first;
         handler.handleApc('Ga=T,U=1,f=32,s=2,v=2,i=20;$p16');
         expect(registry.totalImageBytes, equals(32));
 
         // Evict both unreferenced I=10 and virtual i=20 with a 32B direct upload.
-        // Neither had a direct placement, so no direct-cell clear batch may run.
+        // All evicted IDs are passed in one batch so orphaned direct cells left
+        // behind by earlier a=d,d=a or alt-screen a=d,d=i are still cleared.
         replies.clear();
         handler.handleApc('Ga=T,f=32,s=4,v=2,i=30,C=1;$p32');
-        expect(clearedBatches, isEmpty);
+        expect(
+          clearedBatches,
+          equals([
+            {num10Id, 20},
+          ]),
+        );
         expect(registry.lookupImage(20), isNull);
 
         // I=10 must be pruned so a=p,I=10 replies without a leaked internal i=.
@@ -2424,8 +2431,10 @@ void main() {
 
         final p16 = base64Encode(Uint8List.fromList(List<int>.filled(16, 4)));
         final p32 = base64Encode(Uint8List.fromList(List<int>.filled(32, 5)));
-        // Register initial I=10 image (16B).
+        // Register initial I=10 image (16B) and capture its internal ID.
         handler.handleApc('Ga=t,f=32,s=2,v=2,I=10;$p16');
+        expect(registry.registeredImageIds, hasLength(1));
+        final oldMappedId = registry.registeredImageIds.single;
 
         // Start an async I=10 upload pointing to a missing file so it rolls back.
         final missingPath =
@@ -2434,16 +2443,208 @@ void main() {
           'Ga=t,t=t,f=32,s=2,v=2,I=10;${base64Encode(utf8.encode(missingPath))}',
         );
 
-        // Evict the prior I=10 image while the async upload is in flight.
+        // Evict the prior I=10 image while the async upload is in flight, then
+        // reuse its internal ID with an unrelated image before rollback runs.
         handler.handleApc('Ga=t,f=32,s=4,v=2,i=900;$p32');
+        expect(registry.lookupImage(oldMappedId), isNull);
+        handler.handleApc('Ga=t,f=32,s=2,v=2,i=$oldMappedId;$p16');
+        expect(registry.lookupImage(oldMappedId), isNotNull);
 
         // Wait for the missing async upload to fail and run rollback.
         await failedDone.future.timeout(const Duration(seconds: 5));
 
-        // I=10 must NOT resurrect the evicted previousMappedId.
+        // I=10 must NOT resurrect the evicted (and now reused) previousMappedId.
         replies.clear();
         handler.handleApc('Ga=p,I=10');
         expect(replies, equals(['\x1b_GI=10;ENOENT:image not found\x1b\\']));
+      },
+    );
+
+    test(
+      'quota eviction clears orphaned direct cells left after alt-screen a=d,d=i',
+      () {
+        final vt = VirtualTerminal(
+          width: 10,
+          height: 4,
+          maxScrollbackLines: 10,
+          maxKittyImageBytes: 16,
+        );
+        addTearDown(vt.dispose);
+
+        final p4 = base64Encode(const [255, 0, 0, 255]);
+        final p16 = base64Encode(Uint8List.fromList(List<int>.filled(16, 7)));
+        // Place direct image i=50 on primary screen at (0, 0).
+        vt.writeString('\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=50,C=1;$p4\x1b\\');
+        expect(
+          Modifier.has(vt.buffer.attributes[2], Modifier.kittyPlaceholder),
+          isTrue,
+        );
+
+        // Switch to alt screen and delete i=50's placement record without
+        // clearing the primary buffer cells.
+        vt.writeString('\x1b[?1049h');
+        vt.writeString('\x1b_Ga=d,d=i,i=50\x1b\\');
+        expect(vt.imageRegistry.lookupPlacement(50, 0), isNull);
+
+        // Upload a 16B image to trigger real quota eviction of i=50.
+        vt.writeString('\x1b_Ga=t,f=32,s=2,v=2,i=51;$p16\x1b\\');
+        expect(vt.imageRegistry.lookupImage(50), isNull);
+
+        // Returning to primary screen must show the orphaned cell cleared.
+        vt.writeString('\x1b[?1049l');
+        expect(
+          Modifier.has(vt.buffer.attributes[2], Modifier.kittyPlaceholder),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'superseded async I= upload failure does not clobber newer I= mapping',
+      () async {
+        shutdownKittyMediaWorker();
+        addTearDown(shutdownKittyMediaWorker);
+
+        final failedDone = Completer<String>();
+        final registry = KittyImageRegistry();
+        final handler = KittyApcHandler(
+          registry: registry,
+          onReply: (reply) {
+            if (reply.contains('ENOENT') && !failedDone.isCompleted) {
+              failedDone.complete(reply);
+            }
+          },
+          onPlaceVirtual: (_, _, _, _, _) {},
+          cellPixelSize: () => (8, 16),
+          allowLocalMedia: true,
+          asyncLocalMedia: true,
+        );
+
+        final p4 = base64Encode(const [0, 255, 0, 255]);
+        final missingPath =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-superseded-$pid.rgba';
+        // Start an async I=10 upload that will fail.
+        handler.handleApc(
+          'Ga=t,t=t,f=32,s=1,v=1,I=10;${base64Encode(utf8.encode(missingPath))}',
+        );
+        // Supersede I=10 with a valid synchronous upload before failure arrives.
+        handler.handleApc('Ga=t,f=32,s=1,v=1,I=10;$p4');
+        final replacementId = registry.registeredImageIds.last;
+
+        await failedDone.future.timeout(const Duration(seconds: 5));
+
+        // I=10 must still resolve to the newer replacement image.
+        expect(registry.lookupImage(replacementId), isNotNull);
+        handler.handleApc('Ga=p,I=10,C=1,c=1,r=1');
+        expect(
+          registry.allPlacements.any((p) => p.imageId == replacementId),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'explicit a=d,d=I deletion clears in-flight async previousMappedId',
+      () async {
+        shutdownKittyMediaWorker();
+        addTearDown(shutdownKittyMediaWorker);
+
+        final replies = <String>[];
+        final failedDone = Completer<String>();
+        final registry = KittyImageRegistry();
+        final handler = KittyApcHandler(
+          registry: registry,
+          onReply: (reply) {
+            replies.add(reply);
+            if (reply.contains('ENOENT') && !failedDone.isCompleted) {
+              failedDone.complete(reply);
+            }
+          },
+          onPlaceVirtual: (_, _, _, _, _) {},
+          cellPixelSize: () => (8, 16),
+          allowLocalMedia: true,
+          asyncLocalMedia: true,
+        );
+
+        final p4 = base64Encode(const [1, 2, 3, 255]);
+        handler.handleApc('Ga=t,f=32,s=1,v=1,I=10;$p4');
+        final oldMappedId = registry.registeredImageIds.single;
+
+        final missingPath =
+            '${Directory.systemTemp.path}/tty-graphics-protocol-del-$pid.rgba';
+        handler.handleApc(
+          'Ga=t,t=t,f=32,s=1,v=1,I=10;${base64Encode(utf8.encode(missingPath))}',
+        );
+
+        // Explicitly delete oldMappedId and reuse it with an unrelated image.
+        handler.handleApc('Ga=d,d=I,i=$oldMappedId');
+        expect(registry.lookupImage(oldMappedId), isNull);
+        handler.handleApc('Ga=t,f=32,s=1,v=1,i=$oldMappedId;$p4');
+
+        await failedDone.future.timeout(const Duration(seconds: 5));
+
+        replies.clear();
+        handler.handleApc('Ga=p,I=10');
+        expect(replies, equals(['\x1b_GI=10;ENOENT:image not found\x1b\\']));
+      },
+    );
+
+    test(
+      'ScrollbackBuffer.mapRetainedLines tracks mutationRevision and trims cleared Kitty lines',
+      () {
+        final vt = VirtualTerminal(
+          width: 10,
+          height: 4,
+          maxScrollbackLines: 20,
+          maxKittyImageBytes: 16,
+        );
+        addTearDown(vt.dispose);
+
+        final p4 = base64Encode(const [255, 0, 0, 255]);
+        // Row 0: direct Kitty image only (becomes fully empty once cleared).
+        vt.writeString('\x1b_Ga=T,f=32,s=1,v=1,c=2,r=1,i=60,C=1;$p4\x1b\\');
+        // Row 1: SGR 58 colored underline text (no Kitty placeholders).
+        vt.writeString('\r\n\x1b[4m\x1b[58;2;255;0;0mhi\x1b[0m');
+        // Row 2: direct Kitty image plus OSC 8 hyperlink on same row.
+        vt.writeString('\r\n');
+        vt.writeString('\x1b_Ga=T,f=32,s=1,v=1,c=2,r=1,i=60,C=1;$p4\x1b\\');
+        vt.writeString(
+          '\x1b[3;4H\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\',
+        );
+        vt.writeString('\r\n\r\n\r\n\r\n\r\n');
+
+        expect(vt.scrollback[0]!.hasKittyPlaceholders, isTrue);
+        expect(vt.scrollback[1]!.hasKittyPlaceholders, isFalse);
+        expect(vt.scrollback[1]!.underlineColors, isNotNull);
+        expect(vt.scrollback[2]!.hasKittyPlaceholders, isTrue);
+
+        final clearSeqBefore = vt.scrollback.clearSeq;
+        final revBefore = vt.scrollback.mutationRevision;
+
+        // No-op mapRetainedLines returns 0 and leaves mutationRevision unchanged.
+        expect(vt.scrollback.mapRetainedLines((line) => line), equals(0));
+        expect(vt.scrollback.mutationRevision, equals(revBefore));
+
+        // Real quota eviction clears i=60 from rows 0 and 2.
+        final p16 = base64Encode(Uint8List.fromList(List<int>.filled(16, 9)));
+        vt.writeString('\x1b_Ga=t,f=32,s=2,v=2,i=61;$p16\x1b\\');
+
+        expect(vt.scrollback.clearSeq, equals(clearSeqBefore));
+        expect(vt.scrollback.mutationRevision, equals(revBefore + 1));
+
+        // Row 0 is trimmed completely empty with null auxiliary arrays.
+        final row0 = vt.scrollback[0]!;
+        expect(row0.characters, isEmpty);
+        expect(row0.underlineColors, isNull);
+        expect(row0.uris, isNull);
+        expect(row0.textSizing, isNull);
+        expect(row0.hasKittyPlaceholders, isFalse);
+
+        // Row 2 clears Kitty cells, drops all-zero underlineColors, preserves OSC 8 URI.
+        final row2 = vt.scrollback[2]!;
+        expect(row2.hasKittyPlaceholders, isFalse);
+        expect(row2.underlineColors, isNull);
+        expect(row2.uris?[3], equals('https://example.com'));
       },
     );
   });

@@ -37,6 +37,9 @@ final class ScrollbackLine {
   /// Whether this row began via right-margin auto-wrap from the preceding row.
   final bool isWrapped;
 
+  /// Whether at least one retained cell carries [Modifier.kittyPlaceholder].
+  final bool hasKittyPlaceholders;
+
   /// Creates an immutable [ScrollbackLine] from a list of cell [characters].
   ScrollbackLine({
     required this.width,
@@ -46,6 +49,7 @@ final class ScrollbackLine {
     this.uris,
     this.textSizing,
     this.isWrapped = false,
+    this.hasKittyPlaceholders = false,
   }) : _glyphCells = _wrapCharacters(characters),
        assert(attributes.length == characters.length * 3);
 
@@ -57,6 +61,7 @@ final class ScrollbackLine {
     this.uris,
     this.textSizing,
     this.isWrapped = false,
+    this.hasKittyPlaceholders = false,
   }) : _glyphCells = glyphCells,
        assert(attributes.length == glyphCells.length * 3);
 
@@ -70,6 +75,7 @@ final class ScrollbackLine {
     List<String?>? uris,
     Uint32List? textSizing,
     bool isWrapped = false,
+    bool hasKittyPlaceholders = false,
   }) => ScrollbackLine._(
     width: width,
     glyphCells: glyphCells,
@@ -78,6 +84,7 @@ final class ScrollbackLine {
     uris: uris,
     textSizing: textSizing,
     isWrapped: isWrapped,
+    hasKittyPlaceholders: hasKittyPlaceholders,
   );
 
   static GlyphCellList _wrapCharacters(List<String> characters) {
@@ -113,15 +120,26 @@ final class ScrollbackLine {
       (rowStart + trimmedLen) * 3,
     );
     final rowEnd = rowStart + trimmedLen;
+    final underlineColors = buffer.sliceUnderlineColors(rowStart, rowEnd);
+    final hasKitty =
+        underlineColors != null && _hasKittyPlaceholderModifier(attrs);
     return ScrollbackLine.fromGlyphCells(
       width: rowWidth,
       glyphCells: glyphCells,
       attributes: attrs,
-      underlineColors: buffer.sliceUnderlineColors(rowStart, rowEnd),
+      underlineColors: underlineColors,
       uris: buffer.sliceUris(rowStart, rowEnd),
       textSizing: buffer.sliceTextSizing(rowStart, rowEnd),
       isWrapped: isWrapped,
+      hasKittyPlaceholders: hasKitty,
     );
+  }
+
+  static bool _hasKittyPlaceholderModifier(Uint32List attrs) {
+    for (var i = 2; i < attrs.length; i += 3) {
+      if (Modifier.has(attrs[i], Modifier.kittyPlaceholder)) return true;
+    }
+    return false;
   }
 
   static int _findTrimmedLength(Buffer buffer, int rowStart, int width) {
@@ -159,6 +177,7 @@ final class ScrollbackBuffer {
   int _head = 0;
   int _count = 0;
   int _clearSeq = 0;
+  int _mutationRevision = 0;
   int _oldestLine = 0;
   int _totalLines = 0;
 
@@ -207,6 +226,13 @@ final class ScrollbackBuffer {
 
   /// Monotonic counter incremented whenever [clear] wipes the ring buffer.
   int get clearSeq => _clearSeq;
+
+  /// Monotonic counter incremented whenever [mapRetainedLines] replaces one or
+  /// more retained lines in place.
+  ///
+  /// Kept separate from [clearSeq] so consumers can invalidate per-line caches
+  /// without resetting scrollback viewport offsets or selections.
+  int get mutationRevision => _mutationRevision;
 
   /// Virtual line index of the oldest retained line (`oldestLine <= totalLines`).
   int get oldestLine => _oldestLine;
@@ -288,11 +314,13 @@ final class ScrollbackBuffer {
 
   /// Replaces each retained line with the result of [transform] when the
   /// returned instance is not [identical] to the existing line.
-  void mapRetainedLines(
-    ScrollbackLine Function(ScrollbackLine line) transform,
-  ) {
-    if (_count == 0) return;
+  ///
+  /// Returns the number of retained lines replaced and increments
+  /// [mutationRevision] when at least one line changed.
+  int mapRetainedLines(ScrollbackLine Function(ScrollbackLine line) transform) {
+    if (_count == 0) return 0;
     final len = _ring.length;
+    var modified = 0;
     for (var i = 0; i < _count; i++) {
       final slot = (_head + i) % len;
       final line = _ring[slot];
@@ -300,8 +328,13 @@ final class ScrollbackBuffer {
       final updated = transform(line);
       if (!identical(updated, line)) {
         _ring[slot] = updated;
+        modified++;
       }
     }
+    if (modified > 0) {
+      _mutationRevision++;
+    }
+    return modified;
   }
 
   /// Wipes all retained lines, resets line counters to `0`, and increments [clearSeq].

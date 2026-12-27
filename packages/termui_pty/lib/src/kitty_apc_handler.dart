@@ -436,31 +436,32 @@ final class KittyApcHandler {
     _primaryRegistry.clearImages();
   }
 
-  /// Prunes handler metadata and clears stale direct placement cells when
-  /// [registry] evicts images to satisfy its byte quota.
-  void handleRegistryImagesEvicted(List<KittyImageEviction> evictions) {
-    if (evictions.isEmpty) return;
-    final evictedIds = <int>{};
-    Set<int>? directIds;
-    for (final (:imageId, :hadDirectPlacement) in evictions) {
-      final key = imageId & 0xFFFFFFFF;
-      evictedIds.add(key);
-      if (hadDirectPlacement) {
-        (directIds ??= <int>{}).add(key);
-      }
-    }
-    if (_imageNumberToId.isNotEmpty) {
-      _imageNumberToId.removeWhere((_, mapped) => evictedIds.contains(mapped));
-    }
+  void _clearInFlightPreviousMappedIds(Set<int> evictedIds) {
+    if (evictedIds.isEmpty) return;
     for (final entry in _inFlightAsyncEntries) {
       if (entry.previousMappedId case final prev?
           when evictedIds.contains(prev)) {
         entry.previousMappedId = null;
       }
     }
-    if (directIds case final ids? when ids.isNotEmpty) {
-      onClearDirectPlacementsForImages?.call(ids);
+  }
+
+  /// Prunes handler metadata and clears stale direct placement cells when
+  /// [registry] evicts images to satisfy its byte quota.
+  void handleRegistryImagesEvicted(List<KittyImageEviction> evictions) {
+    if (evictions.isEmpty) return;
+    final evictedIds = {
+      for (final (:imageId, hadDirectPlacement: _) in evictions)
+        imageId & 0xFFFFFFFF,
+    };
+    if (_imageNumberToId.isNotEmpty) {
+      _imageNumberToId.removeWhere((_, mapped) => evictedIds.contains(mapped));
     }
+    _clearInFlightPreviousMappedIds(evictedIds);
+    // Always clear direct cells for all evicted IDs because earlier deletes
+    // (such as a=d,d=a or alt-screen a=d,d=i) can remove placement records
+    // while leaving orphaned U+10EEEE cells in primary or scrollback buffers.
+    onClearDirectPlacementsForImages?.call(evictedIds);
   }
 
   /// Handles an APC payload starting with `G` or `_G`.
@@ -1060,12 +1061,17 @@ final class KittyApcHandler {
   }
 
   void _evictImagesWithoutPlacements(Iterable<int> imageIds) {
+    Set<int>? evictedIds;
     for (final id in imageIds) {
       if (_hasRemainingPlacements(id)) continue;
       registry.unregisterImage(id);
       _removePendingUpload(id);
       _markAsyncUploadDeleted(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
+      (evictedIds ??= {}).add(id);
+    }
+    if (evictedIds != null) {
+      _clearInFlightPreviousMappedIds(evictedIds);
     }
   }
 
@@ -1110,19 +1116,23 @@ final class KittyApcHandler {
       for (final entry in _pendingAsyncUploads.values) {
         entry.deletedAfterStart = true;
       }
+      for (final entry in _inFlightAsyncEntries) {
+        entry.previousMappedId = null;
+      }
       _pendingAsyncUploads.clear();
       _imageNumberToId.clear();
       return;
     }
-    final toEvict = [
+    final toEvict = {
       for (final id in registry.registeredImageIds)
         if (!_hasRemainingPlacements(id)) id,
-    ];
+    };
     for (final id in toEvict) {
       registry.unregisterImage(id);
       _markAsyncUploadDeleted(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
     }
+    _clearInFlightPreviousMappedIds(toEvict);
   }
 
   void _deleteAllDirectPlacements({required bool freeData}) {
@@ -1971,11 +1981,16 @@ final class KittyApcHandler {
     final active = _isAsyncUploadActive(imageId, token);
     _clearAsyncTokenIfMatches(imageId, token);
     if (!active) return false;
+    final explicitNum = pending.explicitNumber;
+    final ownsNumberMapping =
+        explicitNum > 0 && _imageNumberToId[explicitNum] == imageId;
     if (previousImage == null) {
       onClearPlacements?.call(imageId);
       registry.unregisterImage(imageId);
       _imageNumberToId.removeWhere((_, mapped) => mapped == imageId);
-      _restoreImageNumberMapping(pending, previousMappedId);
+      if (ownsNumberMapping) {
+        _restoreImageNumberMapping(pending, previousMappedId);
+      }
       onAsyncImageReady?.call();
       return true;
     }
@@ -1987,7 +2002,9 @@ final class KittyApcHandler {
         previousPlacement: previousPlacement,
       );
     }
-    _restoreImageNumberMapping(pending, previousMappedId);
+    if (ownsNumberMapping) {
+      _restoreImageNumberMapping(pending, previousMappedId);
+    }
     onAsyncImageReady?.call();
     return true;
   }
