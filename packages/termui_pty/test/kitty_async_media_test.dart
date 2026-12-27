@@ -2098,6 +2098,15 @@ void main() {
 
         // 3. Direct worker-client paths close preopenedFd on oversized path,
         //    isAllowed == false, and isStillNeeded == false.
+        // Check /proc/self/fd/<fd> instead of calling readPreopenedPosixFd,
+        // which would double-close a descriptor already closed by the worker.
+        bool isFdOpen(int fd) =>
+            FileSystemEntity.typeSync(
+              '/proc/self/fd/$fd',
+              followLinks: false,
+            ) !=
+            FileSystemEntityType.notFound;
+
         shmFile.writeAsBytesSync(pixels);
         final openedOversized = openAndUnlinkPlatformKittyShm(
           Uint8List.fromList(utf8.encode(shmName)),
@@ -2105,6 +2114,7 @@ void main() {
         );
         expect(openedOversized, isA<PreopenedKittyShmOk>());
         final fdOversized = (openedOversized as PreopenedKittyShmOk).fd;
+        expect(isFdOpen(fdOversized), isTrue);
         final oversizedRes = await readPlatformKittyMediumAsync(
           's',
           Uint8List(5000),
@@ -2112,10 +2122,7 @@ void main() {
           preopenedFd: fdOversized,
         );
         expect(oversizedRes, isA<KittyMediumReadInvalid>());
-        expect(
-          readPreopenedPosixFd(fd: fdOversized, maxBytes: 64),
-          isA<KittyMediumReadInvalid>(),
-        );
+        expect(isFdOpen(fdOversized), isFalse);
 
         shmFile.writeAsBytesSync(pixels);
         final openedRevoked = openAndUnlinkPlatformKittyShm(
@@ -2124,6 +2131,7 @@ void main() {
         );
         expect(openedRevoked, isA<PreopenedKittyShmOk>());
         final fdRevoked = (openedRevoked as PreopenedKittyShmOk).fd;
+        expect(isFdOpen(fdRevoked), isTrue);
         final revokedRes = await readPlatformKittyMediumAsync(
           's',
           Uint8List.fromList(utf8.encode(shmName)),
@@ -2132,10 +2140,7 @@ void main() {
           preopenedFd: fdRevoked,
         );
         expect(revokedRes, isA<KittyMediumReadUnsupported>());
-        expect(
-          readPreopenedPosixFd(fd: fdRevoked, maxBytes: 64),
-          isA<KittyMediumReadInvalid>(),
-        );
+        expect(isFdOpen(fdRevoked), isFalse);
 
         shmFile.writeAsBytesSync(pixels);
         final openedCancelled = openAndUnlinkPlatformKittyShm(
@@ -2144,6 +2149,7 @@ void main() {
         );
         expect(openedCancelled, isA<PreopenedKittyShmOk>());
         final fdCancelled = (openedCancelled as PreopenedKittyShmOk).fd;
+        expect(isFdOpen(fdCancelled), isTrue);
         final cancelledRes = await readPlatformKittyMediumAsync(
           's',
           Uint8List.fromList(utf8.encode(shmName)),
@@ -2152,10 +2158,7 @@ void main() {
           preopenedFd: fdCancelled,
         );
         expect(cancelledRes, isA<KittyMediumReadCancelled>());
-        expect(
-          readPreopenedPosixFd(fd: fdCancelled, maxBytes: 64),
-          isA<KittyMediumReadInvalid>(),
-        );
+        expect(isFdOpen(fdCancelled), isFalse);
       },
       skip: !Platform.isLinux || !Directory('/dev/shm').existsSync()
           ? 'Requires Linux /dev/shm'

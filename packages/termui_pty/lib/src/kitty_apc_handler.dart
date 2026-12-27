@@ -957,6 +957,22 @@ final class KittyApcHandler {
     );
   }
 
+  static Exception _mediumReadException(KittyMediumReadResult result) =>
+      switch (result) {
+        KittyMediumReadNotFound() => const _MediumNotFoundException(),
+        KittyMediumReadTooLarge() => const _PayloadTooLargeException(),
+        KittyMediumReadUnsupported() => const _UnsupportedMediumException(),
+        KittyMediumReadInvalid() ||
+        KittyMediumReadCancelled() ||
+        KittyMediumReadOk() => const _InvalidPayloadException(),
+      };
+
+  static Uint8List _unwrapMediumRead(KittyMediumReadResult result) =>
+      switch (result) {
+        KittyMediumReadOk(:final bytes) => bytes,
+        _ => throw _mediumReadException(result),
+      };
+
   Uint8List _readMediumBytes(
     String medium,
     Uint8List decoded, {
@@ -969,22 +985,17 @@ final class KittyApcHandler {
     if (!_isMediumAllowed(medium)) {
       throw const _UnsupportedMediumException();
     }
-    return switch (readPlatformKittyMedium(
-      medium,
-      decoded,
-      maxBytes: _maxInflatedBytes,
-      offset: dataOffset,
-      size: dataSize,
-      unlink: unlink,
-      shouldUnlink: shouldUnlink,
-    )) {
-      KittyMediumReadOk(:final bytes) => bytes,
-      KittyMediumReadNotFound() => throw const _MediumNotFoundException(),
-      KittyMediumReadTooLarge() => throw const _PayloadTooLargeException(),
-      KittyMediumReadInvalid() => throw const _InvalidPayloadException(),
-      KittyMediumReadUnsupported() => throw const _UnsupportedMediumException(),
-      KittyMediumReadCancelled() => throw const _InvalidPayloadException(),
-    };
+    return _unwrapMediumRead(
+      readPlatformKittyMedium(
+        medium,
+        decoded,
+        maxBytes: _maxInflatedBytes,
+        offset: dataOffset,
+        size: dataSize,
+        unlink: unlink,
+        shouldUnlink: shouldUnlink,
+      ),
+    );
   }
 
   static String _payloadErrorMessage(Object error) => switch (error) {
@@ -1797,13 +1808,8 @@ final class KittyApcHandler {
 
   int? _preopenShmIfNeeded(_PendingUpload pending, Uint8List encodedPathBytes) {
     if (pending.medium != 's') return null;
+    // Dimensions and format are already validated by _canStartAsyncLocalUpload.
     final bpp = pending.format == KittyImageData.formatRgb24 ? 3 : 4;
-    if (!pending.compressed &&
-        (pending.width <= 0 ||
-            pending.height <= 0 ||
-            pending.width > (_maxInflatedBytes ~/ bpp) ~/ pending.height)) {
-      throw const _PayloadTooLargeException();
-    }
     final minBytes = pending.compressed
         ? 0
         : pending.width * pending.height * bpp;
@@ -1816,14 +1822,7 @@ final class KittyApcHandler {
     )) {
       PreopenedKittyShmOk(:final fd) => fd,
       PreopenedKittyShmSkipped() => null,
-      PreopenedKittyShmError(:final error) => throw switch (error) {
-        KittyMediumReadNotFound() => const _MediumNotFoundException(),
-        KittyMediumReadTooLarge() => const _PayloadTooLargeException(),
-        KittyMediumReadUnsupported() => const _UnsupportedMediumException(),
-        KittyMediumReadInvalid() ||
-        KittyMediumReadCancelled() ||
-        KittyMediumReadOk() => const _InvalidPayloadException(),
-      },
+      PreopenedKittyShmError(:final error) => throw _mediumReadException(error),
     };
   }
 
@@ -1966,10 +1965,9 @@ final class KittyApcHandler {
   void _materializePendingAsyncRoot(int imageId) {
     final meta = _activeAsyncEntry(imageId);
     if (meta == null) return;
-    final (:claimed, :preopenedFd) = claimQueuedPlatformKittyMediumRead(
-      meta.claimKey,
-    );
-    if (!claimed) return;
+    final claim = claimQueuedPlatformKittyMediumRead(meta.claimKey);
+    if (claim == null) return;
+    final preopenedFd = claim.preopenedFd;
     try {
       final KittyImageData built;
       if (preopenedFd != null) {
@@ -1977,21 +1975,14 @@ final class KittyApcHandler {
           closePreopenedPlatformKittyShm(preopenedFd);
           throw const _UnsupportedMediumException();
         }
-        final read = readPreopenedPlatformKittyShm(
-          preopenedFd,
-          maxBytes: _maxInflatedBytes,
-          offset: meta.pending.dataOffset,
-          size: meta.pending.dataSize,
+        final payloadBytes = _unwrapMediumRead(
+          readPreopenedPlatformKittyShm(
+            preopenedFd,
+            maxBytes: _maxInflatedBytes,
+            offset: meta.pending.dataOffset,
+            size: meta.pending.dataSize,
+          ),
         );
-        final payloadBytes = switch (read) {
-          KittyMediumReadOk(:final bytes) => bytes,
-          KittyMediumReadNotFound() => throw const _MediumNotFoundException(),
-          KittyMediumReadTooLarge() => throw const _PayloadTooLargeException(),
-          KittyMediumReadUnsupported() =>
-            throw const _UnsupportedMediumException(),
-          KittyMediumReadInvalid() ||
-          KittyMediumReadCancelled() => throw const _InvalidPayloadException(),
-        };
         final rawBytes = meta.pending.compressed
             ? _inflateZlibBytes(payloadBytes)
             : payloadBytes;
@@ -2027,11 +2018,15 @@ final class KittyApcHandler {
       format: pending.format,
       expectedWidth: pending.width,
       expectedHeight: pending.height,
-      isStillNeeded: entry.quiet >= 2
-          ? () =>
-                entry.continuations.isNotEmpty ||
-                _isAsyncUploadActive(pending.imageId, entry.token)
-          : null,
+      isStillNeeded: () {
+        if (resetEpoch != _resetEpoch ||
+            !_inFlightAsyncEntries.contains(entry)) {
+          return false;
+        }
+        if (entry.quiet < 2) return true;
+        return entry.continuations.isNotEmpty ||
+            _isAsyncUploadActive(pending.imageId, entry.token);
+      },
       isAllowed: () => _isMediumAllowed(pending.medium),
       claimKey: entry.claimKey,
       preopenedFd: preopenedFd,
@@ -2055,12 +2050,7 @@ final class KittyApcHandler {
             KittyMediumReadTooLarge() ||
             KittyMediumReadUnsupported() ||
             KittyMediumReadInvalid():
-          _finishAsyncUploadError(entry, switch (result) {
-            KittyMediumReadNotFound() => const _MediumNotFoundException(),
-            KittyMediumReadTooLarge() => const _PayloadTooLargeException(),
-            KittyMediumReadUnsupported() => const _UnsupportedMediumException(),
-            _ => const _InvalidPayloadException(),
-          });
+          _finishAsyncUploadError(entry, _mediumReadException(result));
       }
     } finally {
       _inFlightAsyncEntries.remove(entry);
