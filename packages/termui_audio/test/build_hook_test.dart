@@ -52,6 +52,30 @@ BuildInput _buildInput({
 
 void main() {
   group('termui_audio build hook', () {
+    test('buildCmakeDefines enables ccache on POSIX when available', () {
+      final enabled = buildCmakeDefines(
+        isWindows: false,
+        hasCcache: true,
+        environment: const {},
+      );
+      expect(enabled['CMAKE_C_COMPILER_LAUNCHER'], 'ccache');
+      expect(enabled['CMAKE_CXX_COMPILER_LAUNCHER'], 'ccache');
+
+      final disabled = buildCmakeDefines(
+        isWindows: false,
+        hasCcache: true,
+        environment: const {'CCACHE_DISABLE': '1'},
+      );
+      expect(disabled.containsKey('CMAKE_C_COMPILER_LAUNCHER'), isFalse);
+
+      final windows = buildCmakeDefines(
+        isWindows: true,
+        hasCcache: true,
+        environment: const {},
+      );
+      expect(windows.containsKey('CMAKE_C_COMPILER_LAUNCHER'), isFalse);
+    });
+
     late Directory tempDir;
     late Directory packageRoot;
     late Directory sharedDir;

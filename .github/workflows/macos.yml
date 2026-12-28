@@ -44,6 +44,7 @@ jobs:
             .github/actions/setup-soloud/
             .github/workflows/dart.yml
             .github/workflows/macos.yml
+            tool/stage_flutter_soloud_prebuilds.dart
             packages/
 
       - name: Check app-relevant paths
@@ -60,6 +61,7 @@ jobs:
             .github/workflows/apps.yml
             .github/workflows/macos.yml
             .github/workflows/release-fterm.yml
+            tool/stage_flutter_soloud_prebuilds.dart
             apps/
             packages/pty2/
             packages/termui/
@@ -96,6 +98,9 @@ jobs:
 
       - name: Set up SoLoud CMake cache
         uses: ./.github/actions/setup-soloud
+
+      - name: Stage flutter_soloud prebuilds
+        run: dart run tool/stage_flutter_soloud_prebuilds.dart
 
       - name: Test pure Dart packages
         if: needs.changes.outputs.packages == 'true'

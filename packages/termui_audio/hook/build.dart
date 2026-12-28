@@ -111,6 +111,40 @@ Uri _resolveBuiltLibrary(Uri outputDirectory, OS targetOS) {
   );
 }
 
+/// Builds the CMake `-D` definitions map for `termui_soloud`.
+///
+/// Enables `ccache` as the C/C++ compiler launcher on POSIX hosts when
+/// [hasCcache] is `true` and `CCACHE_DISABLE` is not `'1'`, because
+/// `hooks_runner` strips `CMAKE_*` environment variables while forwarding
+/// `CCACHE_*`.
+Map<String, String?> buildCmakeDefines({
+  required bool isWindows,
+  required bool hasCcache,
+  Map<String, String>? environment,
+}) {
+  final env = environment ?? Platform.environment;
+  final disableCcache = env['CCACHE_DISABLE'] == '1';
+  return {
+    'CMAKE_POLICY_VERSION_MINIMUM': '3.5',
+    'CMAKE_POLICY_DEFAULT_CMP0063': 'NEW',
+    'CMAKE_POLICY_DEFAULT_CMP0077': 'NEW',
+    if (!isWindows && hasCcache && !disableCcache) ...const {
+      'CMAKE_C_COMPILER_LAUNCHER': 'ccache',
+      'CMAKE_CXX_COMPILER_LAUNCHER': 'ccache',
+    },
+  };
+}
+
+bool _detectCcache() {
+  if (Platform.isWindows) return false;
+  try {
+    final result = Process.runSync('ccache', const ['--version']);
+    return result.exitCode == 0;
+  } on ProcessException {
+    return false;
+  }
+}
+
 Future<void> _defaultRunCmake(
   BuildInput input,
   BuildOutputBuilder output,
@@ -123,11 +157,10 @@ Future<void> _defaultRunCmake(
     name: termuiSoloudLibraryName,
     sourceDir: input.packageRoot,
     targets: const [termuiSoloudLibraryName],
-    defines: const {
-      'CMAKE_POLICY_VERSION_MINIMUM': '3.5',
-      'CMAKE_POLICY_DEFAULT_CMP0063': 'NEW',
-      'CMAKE_POLICY_DEFAULT_CMP0077': 'NEW',
-    },
+    defines: buildCmakeDefines(
+      isWindows: Platform.isWindows,
+      hasCcache: _detectCcache(),
+    ),
     parallelUseAllProcessors: true,
   );
   await builder.run(input: input, output: output, logger: logger);

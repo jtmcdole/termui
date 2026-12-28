@@ -42,6 +42,7 @@ jobs:
             .github/actions/provide-windows-unzip/
             .github/actions/setup-soloud/
             .github/workflows/dart.yml
+            tool/stage_flutter_soloud_prebuilds.dart
             packages/
 
   test:
@@ -123,6 +124,10 @@ jobs:
 
       - name: Set up SoLoud CMake cache
         uses: ./.github/actions/setup-soloud
+
+      - name: Stage flutter_soloud prebuilds
+        if: matrix.suite == 'flutter'
+        run: dart run tool/stage_flutter_soloud_prebuilds.dart
 
       - name: Run ${{ matrix.suite }} unit tests
         shell: pwsh

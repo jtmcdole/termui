@@ -56,6 +56,10 @@ buildpack:
   postbuild: cd /workspace/apps/fterm && flutter build web --wasm --no-web-resources-cdn --dart-define="FTERM_BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 melos:
+  command:
+    bootstrap:
+      hooks:
+        post: dart run tool/stage_flutter_soloud_prebuilds.dart
   scripts:
     analyze:
       run: dart run melos exec -c 1 -- "dart analyze"
