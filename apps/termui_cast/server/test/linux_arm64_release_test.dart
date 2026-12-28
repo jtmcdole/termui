@@ -508,30 +508,20 @@ jobs:
     );
 
     test(
-      'termui_audio and fterm Linux CMake configs key on CMAKE_SYSTEM_PROCESSOR and set build/install RPATH',
+      'termui_audio builds static hidden-visibility Xiph into termui_soloud and fterm sets Linux build/install RPATH',
       () {
         final audioCmake = audioCmakeFile.readAsStringSync();
-        check(audioCmake).contains('CMAKE_SYSTEM_PROCESSOR');
-        check(audioCmake).contains('find_library');
-        check(
-          audioCmake,
-        ).contains('find_path(OGG_INCLUDE_DIR NAMES ogg/ogg.h)');
-        check(
-          audioCmake,
-        ).contains('find_path(OPUS_INCLUDE_DIR NAMES opus/opus.h)');
-        check(
-          audioCmake,
-        ).contains('find_path(VORBIS_INCLUDE_DIR NAMES vorbis/codec.h)');
-        check(audioCmake).contains(
-          'find_path(VORBISFILE_INCLUDE_DIR NAMES vorbis/vorbisfile.h)',
-        );
-        check(
-          audioCmake,
-        ).contains('find_path(FLAC_INCLUDE_DIR NAMES FLAC/stream_decoder.h)');
-        check(
-          audioCmake,
-        ).contains(r'target_include_directories(${PLUGIN_NAME} SYSTEM PRIVATE');
-        check(audioCmake).contains('NO_XIPH_LIBS');
+        check(audioCmake).contains('set(PLUGIN_NAME "termui_soloud")');
+        check(audioCmake).contains('set(BUILD_SHARED_LIBS OFF');
+        check(audioCmake).contains('set(CMAKE_POSITION_INDEPENDENT_CODE ON');
+        check(audioCmake).contains('set(CMAKE_C_VISIBILITY_PRESET hidden');
+        check(audioCmake).contains('set(CMAKE_CXX_VISIBILITY_PRESET hidden');
+        check(audioCmake).contains('-Wl,--exclude-libs,ALL');
+        check(audioCmake).contains('Ogg::ogg');
+        check(audioCmake).contains('Vorbis::vorbisfile');
+        check(audioCmake).contains('Opus::opus');
+        check(audioCmake).contains('FLAC::FLAC');
+        check(audioCmake).not(.it()..contains('linux/libs'));
         check(audioCmake).not(.it()..contains(r'ENV{NO_XIPH_LIBS}'));
         check(audioCmake).not(.it()..contains(r'ENV{TRY_SYSTEM_LIBS_FIRST}'));
 

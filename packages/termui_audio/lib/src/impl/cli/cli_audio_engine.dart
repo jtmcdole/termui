@@ -45,8 +45,8 @@ final class CliAudioBus implements AudioBus {
 /// The CLI implementation of [TermuiAudioEngine].
 ///
 /// Annotated with `@RecordUse()` so `hook/link.dart` can detect whether the
-/// native `soloud_cli` backend is reachable in release builds and drop it from
-/// Flutter apps (such as `fterm`) that only use `termui_audio_flutter`.
+/// native `termui_soloud` backend is reachable in release builds and drop it
+/// from Flutter apps (such as `fterm`) that only use `termui_audio_flutter`.
 @RecordUse()
 final class CliAudioEngine implements TermuiAudioEngine {
   /// The file system to use for loading audio files.

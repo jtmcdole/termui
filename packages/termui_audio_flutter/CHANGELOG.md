@@ -1,3 +1,11 @@
+## 0.6.0
+
+> Note: This release has breaking changes for Flutter Web apps.
+
+ - **BREAKING** **FEAT**(termui_audio_flutter): upgrade `flutter_soloud` to `^5.6.1`, migrating waveform visualization from removed `AudioData` to `SoLoud.instance.audioVisualizationEvents`, replacing deprecated `biquadFilter` with `biquadResonantFilter`, and adopting `deinitAsync()`.
+   - **Web migration:** replace `<script src="assets/packages/flutter_soloud/web/libflutter_soloud_plugin.js" defer></script>` and `<script src="assets/packages/flutter_soloud/web/init_module.dart.js" defer></script>` in `web/index.html` with `<script src="assets/packages/flutter_soloud/web/init_soloud.js" defer></script>`.
+ - **CHORE**(termui_audio_flutter): require `termui_audio: ^0.10.0` so downstream apps always resolve the collision-free static-Xiph `termui_soloud` build hook; document optional `hooks.user_defines.termui_audio.skip_native_build: true` for zero-CMake Flutter debug builds.
+
 ## 0.5.2
 
  - Update a dependency to the latest release.

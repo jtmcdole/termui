@@ -17,6 +17,7 @@ public:
 
     bool initializeDecoder(int engineSamplerate, int engineChannels) override;
     std::pair<std::vector<float>, DecoderError> decode(std::vector<unsigned char>& buffer, int* sampleRate, int* channels) override;
+    void setDataEnded() override { m_dataEnded = true; }
 
 private:
     static FLAC__StreamDecoderReadStatus read_callback(const FLAC__StreamDecoder *decoder, FLAC__byte buffer[], size_t *bytes, void *client_data);
@@ -28,6 +29,7 @@ private:
 
     FLAC__StreamDecoder *m_pFlacDecoder;
     bool m_streamInfoProcessed;
+    bool m_dataEnded;
     
     std::vector<unsigned char> m_audioData;
     size_t m_read_pos;

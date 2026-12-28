@@ -18,10 +18,23 @@ A multiplatform, low-latency game audio engine designed for the `termui` termina
 `termui_audio` isolates the rendering environment from the audio mixing engine so terminal UI event loops are not blocked by synchronous audio decoding:
 
 * **`TermuiAudioEngine`:** The core abstract API contract.
-* **`CliAudioEngine`:** Uses `dart:ffi` and Native Assets to link against `libsoloud` (returned by `createAudioEngine()` on Dart VM/CLI).
+* **`CliAudioEngine`:** Uses `dart:ffi` and Native Assets to load `termui_soloud` (returned by `createAudioEngine()` on Dart VM/CLI), which statically links Ogg, Vorbis, Opus, and FLAC into a single shared library with hidden symbol visibility.
 * **`termui_audio_flutter`:** Companion package providing `FlutterAudioEngine` (`package:termui_audio_flutter/termui_audio_flutter.dart`) wrapping `flutter_soloud` for Flutter Desktop, Mobile, and Web.
 
-> **Note on native asset tree-shaking (`hook/link.dart`):** `termui_audio` keeps both the pure-Dart interface and the native CLI `soloud_cli` backend in one package rather than publishing a separate `termui_audio_interface` package. `CliAudioEngine` is annotated with `@RecordUse()`, and `hook/link.dart` drops `soloud_cli` (and its Xiph libraries) from AOT/release bundles when `CliAudioEngine` is unreachable—so Flutter apps using `termui_audio_flutter` do not ship a duplicate SoLoud library. Trade-off: `hook/build.dart` still runs CMake during build/debug/test before the link hook prunes unused assets in release builds.
+> **Native asset packaging and tree-shaking (`hook/build.dart` & `hook/link.dart`):** `termui_audio` keeps both the pure-Dart audio API and the native CLI `termui_soloud` backend in a single package rather than publishing a separate interface package.
+>
+> * **Zero collision in debug builds:** `termui_audio` compiles Xiph codecs (`ogg`, `vorbis`, `vorbisfile`, `opus`, `FLAC`) as static archives and links them into one uniquely named library (`libtermui_soloud.so`, `libtermui_soloud.dylib`, or `termui_soloud.dll`) with hidden symbol visibility, so Flutter debug builds using `termui_audio_flutter` and `flutter_soloud` never clash on shared library filenames or dynamic symbols.
+> * **Automatic AOT pruning:** `CliAudioEngine` is annotated with `@RecordUse()`, and `hook/link.dart` drops `termui_soloud` from Flutter release and profile bundles when `CliAudioEngine` is unreachable, while keeping it in pure-Dart CLI AOT builds.
+> * **Optional zero-CMake Flutter debug builds:** Downstream Flutter apps that only use `FlutterAudioEngine` can skip running CMake for `termui_audio` during local debug builds by adding the following to their root app (or workspace root) `pubspec.yaml`:
+>
+> ```yaml
+> hooks:
+>   user_defines:
+>     termui_audio:
+>       skip_native_build: true
+> ```
+>
+> Do not set `skip_native_build: true` in a workspace root that also builds or runs `CliAudioEngine` tests, as it disables compiling `termui_soloud` workspace-wide.
 
 ## Usage
 

@@ -1,258 +1,225 @@
 // ignore_for_file: depend_on_referenced_packages
 import 'dart:io';
-import 'package:logging/logging.dart';
-import 'package:hooks/hooks.dart';
+
 import 'package:code_assets/code_assets.dart';
+import 'package:hooks/hooks.dart';
+import 'package:logging/logging.dart';
 import 'package:native_toolchain_cmake/native_toolchain_cmake.dart';
 
-/// Runs an external command and returns its process result.
-typedef ProcessRunner =
-    Future<ProcessResult> Function(String executable, List<String> arguments);
+/// Shared library target name built by `CMakeLists.txt`.
+const String termuiSoloudLibraryName = 'termui_soloud';
 
-final RegExp _neededXiphRe = RegExp(
-  r'\(NEEDED\).*\[(lib(?:FLAC|ogg|opus|vorbis|vorbisfile)\.so(?:\.[^\]]+)?)\]',
-);
+/// Package-relative asset name matching `@Native` bindings in `soloud_cli.dart`.
+const String termuiSoloudAssetName = 'src/soloud_cli.dart';
 
-final RegExp _cmakeCacheXiphRe = RegExp(
-  r'^(?:OGG|OPUS|VORBIS|VORBISFILE|FLAC)_LIBRARY(?::[^=]*)?=(.+)$',
-  multiLine: true,
-);
+const Set<String> _nativeDependencyExtensions = {
+  '.c',
+  '.cc',
+  '.cpp',
+  '.h',
+  '.hpp',
+  '.m',
+  '.mm',
+  '.cmake',
+};
 
-List<String> _extractNeededXiphSonames(String readelfOutput) => [
-  for (final match in _neededXiphRe.allMatches(readelfOutput)) ?match.group(1),
-];
+/// Callback signature used to invoke CMake during the build hook.
+typedef NativeBuildRunner =
+    Future<void> Function(
+      BuildInput input,
+      BuildOutputBuilder output,
+      Logger logger,
+    );
 
-Set<String> _readXiphCacheSearchDirs(Uri outputDirectory) {
-  final cacheFile = File.fromUri(outputDirectory.resolve('CMakeCache.txt'));
-  if (!cacheFile.existsSync()) return const {};
+bool _isNativeDependencyFile(String path) {
+  final lower = path.toLowerCase();
+  if (lower.endsWith('/cmakelists.txt') || lower.endsWith(r'\cmakelists.txt')) {
+    return true;
+  }
+  for (final ext in _nativeDependencyExtensions) {
+    if (lower.endsWith(ext)) return true;
+  }
+  return false;
+}
 
-  final dirs = <String>{};
-  for (final match in _cmakeCacheXiphRe.allMatches(
-    cacheFile.readAsStringSync(),
-  )) {
-    final value = match.group(1)?.trim() ?? '';
-    if (value.isEmpty || value.endsWith('-NOTFOUND')) continue;
-    final libFile = File(value);
-    dirs.add(libFile.parent.path);
-    if (libFile.existsSync()) {
-      dirs.add(File(libFile.resolveSymbolicLinksSync()).parent.path);
+/// Collects `CMakeLists.txt` and native C/C++/CMake source files under `src/`
+/// for accurate incremental build hook invalidation.
+List<Uri> collectNativeDependencies(Uri packageRoot) {
+  final deps = <Uri>[];
+  final rootCmake = File.fromUri(packageRoot.resolve('CMakeLists.txt'));
+  if (rootCmake.existsSync()) {
+    deps.add(rootCmake.uri);
+  }
+  final srcDir = Directory.fromUri(packageRoot.resolve('src/'));
+  if (srcDir.existsSync()) {
+    for (final entity in srcDir.listSync(recursive: true)) {
+      if (entity is File && _isNativeDependencyFile(entity.path)) {
+        deps.add(entity.uri);
+      }
     }
   }
-  return dirs;
+  deps.sort((a, b) => a.toString().compareTo(b.toString()));
+  return deps;
 }
 
-File? _findSonameInDirs(String soname, Iterable<String> dirs) {
-  for (final dir in dirs) {
-    final candidate = File('$dir${Platform.pathSeparator}$soname');
-    if (candidate.existsSync()) return candidate;
+/// Removes a cached `CMakeCache.txt` and `CMakeFiles/` directory when the
+/// build cache was generated from a different package root path.
+void cleanStaleCmakeCache(Uri packageRoot, Uri outputDirectory) {
+  final cmakeCacheFile = File.fromUri(
+    outputDirectory.resolve('CMakeCache.txt'),
+  );
+  if (!cmakeCacheFile.existsSync()) return;
+
+  final expectedHome = packageRoot.toFilePath().replaceAll(
+    RegExp(r'[\\/]+$'),
+    '',
+  );
+  final match = RegExp(
+    r'^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$',
+    multiLine: true,
+  ).firstMatch(cmakeCacheFile.readAsStringSync());
+  if (match == null) return;
+
+  final cachedHome = match.group(1)!.trim().replaceAll(RegExp(r'[\\/]+$'), '');
+  if (cachedHome == expectedHome) return;
+
+  cmakeCacheFile.deleteSync();
+  for (final dirName in const ['CMakeFiles', '_deps', 'xiph_include']) {
+    final dir = Directory.fromUri(outputDirectory.resolve(dirName));
+    if (dir.existsSync()) {
+      dir.deleteSync(recursive: true);
+    }
   }
-  return null;
 }
 
-/// Copies and registers exact `DT_NEEDED` system Xiph SONAMEs for non-`x64`
-/// Linux builds by inspecting `libsoloud_cli.so` with `readelf -d` and
-/// resolving library directories from `CMakeCache.txt`.
-Future<void> stageNonX64LinuxXiphAssets({
-  required String packageName,
-  required Uri outputDirectory,
-  required Uri soloudCliPath,
-  required BuildOutputBuilder output,
-  AssetRouting routing = const ToAppBundle(),
-  ProcessRunner runProcess = Process.run,
+Uri _resolveBuiltLibrary(Uri outputDirectory, OS targetOS) {
+  final fileName = targetOS.dylibFileName(termuiSoloudLibraryName);
+  for (final prefix in const [
+    '',
+    'Release/',
+    'RelWithDebInfo/',
+    'MinSizeRel/',
+    'Debug/',
+  ]) {
+    final candidate = outputDirectory.resolve('$prefix$fileName');
+    if (File.fromUri(candidate).existsSync()) return candidate;
+  }
+
+  throw StateError(
+    'Expected built library $fileName in ${outputDirectory.toFilePath()} '
+    '(or multi-config subdirectory).',
+  );
+}
+
+/// Builds the CMake `-D` definitions map for `termui_soloud`.
+///
+/// Enables `ccache` as the C/C++ compiler launcher on POSIX hosts when
+/// [hasCcache] is `true` and `CCACHE_DISABLE` is not `'1'`, because
+/// `hooks_runner` strips `CMAKE_*` environment variables while forwarding
+/// `CCACHE_*`.
+Map<String, String?> buildCmakeDefines({
+  required bool isWindows,
+  required bool hasCcache,
+  Map<String, String>? environment,
+}) {
+  final env = environment ?? Platform.environment;
+  final disableCcache = env['CCACHE_DISABLE'] == '1';
+  return {
+    'CMAKE_POLICY_VERSION_MINIMUM': '3.5',
+    'CMAKE_POLICY_DEFAULT_CMP0063': 'NEW',
+    'CMAKE_POLICY_DEFAULT_CMP0077': 'NEW',
+    if (!isWindows && hasCcache && !disableCcache) ...const {
+      'CMAKE_C_COMPILER_LAUNCHER': 'ccache',
+      'CMAKE_CXX_COMPILER_LAUNCHER': 'ccache',
+    },
+  };
+}
+
+bool _detectCcache() {
+  if (Platform.isWindows) return false;
+  try {
+    final result = Process.runSync('ccache', const ['--version']);
+    return result.exitCode == 0;
+  } on ProcessException {
+    return false;
+  }
+}
+
+Future<void> _defaultRunCmake(
+  BuildInput input,
+  BuildOutputBuilder output,
+  Logger logger,
+) async {
+  // native_toolchain_cmake 0.3.x delegates run() directly to runStandalone()
+  // without auto-registering assets on `output`, so asset registration and
+  // routing remain exclusively controlled below.
+  final builder = CMakeBuilder.create(
+    name: termuiSoloudLibraryName,
+    sourceDir: input.packageRoot,
+    targets: const [termuiSoloudLibraryName],
+    defines: buildCmakeDefines(
+      isWindows: Platform.isWindows,
+      hasCcache: _detectCcache(),
+    ),
+    parallelUseAllProcessors: true,
+  );
+  await builder.run(input: input, output: output, logger: logger);
+}
+
+/// Executes the `termui_audio` native build hook.
+///
+/// Short-circuits when `hooks.user_defines.termui_audio.skip_native_build` is
+/// `true` or when [BuildInput.config] does not request code assets (such as
+/// Web builds). Otherwise builds a single `termui_soloud` shared library with
+/// statically linked Xiph codecs and registers strictly one [CodeAsset].
+Future<void> runTermuiAudioBuild(
+  BuildInput input,
+  BuildOutputBuilder output, {
+  NativeBuildRunner runCmake = _defaultRunCmake,
   Logger? logger,
 }) async {
-  final ProcessResult readelf;
-  try {
-    readelf = await runProcess('readelf', ['-d', soloudCliPath.toFilePath()]);
-  } on ProcessException catch (error) {
-    logger?.warning(
-      'Skipping non-x64 Xiph .so staging because readelf failed: $error',
+  final skipBuild = input.userDefines['skip_native_build'];
+  if (skipBuild is! bool?) {
+    throw const FormatException(
+      'hooks.user_defines.termui_audio.skip_native_build must be a boolean.',
     );
-    return;
   }
-  if (readelf.exitCode != 0) {
-    logger?.warning(
-      'Skipping non-x64 Xiph .so staging: readelf exited ${readelf.exitCode}',
-    );
-    return;
-  }
+  if (skipBuild == true) return;
 
-  final neededSonames = {..._extractNeededXiphSonames('${readelf.stdout}')};
-  if (neededSonames.isEmpty) return;
+  if (!input.config.buildCodeAssets) return;
 
-  final searchDirs = _readXiphCacheSearchDirs(outputDirectory);
-  for (final soname in neededSonames) {
-    final source = _findSonameInDirs(soname, searchDirs);
-    if (source == null) {
-      logger?.warning(
-        'Could not locate DT_NEEDED Xiph library $soname in CMakeCache dirs',
-      );
-      continue;
-    }
-    final destUri = outputDirectory.resolve(soname);
-    final destFile = File.fromUri(destUri);
-    if (source.path != destFile.path) {
-      if (FileSystemEntity.typeSync(destFile.path, followLinks: false) !=
-          FileSystemEntityType.notFound) {
-        destFile.deleteSync();
-      }
-      source.copySync(destFile.path);
-    }
-    output.assets.code.add(
-      CodeAsset(
-        package: packageName,
-        name: 'src/$soname',
-        linkMode: DynamicLoadingBundled(),
-        file: destUri,
-      ),
-      routing: routing,
-    );
-  }
+  cleanStaleCmakeCache(input.packageRoot, input.outputDirectory);
+
+  final effectiveLogger =
+      logger ??
+      (Logger(termuiSoloudLibraryName)
+        ..onRecord.listen((record) {
+          // ignore: avoid_print
+          print('${record.level.name}: ${record.time}: ${record.message}');
+        }));
+
+  await runCmake(input, output, effectiveLogger);
+
+  final targetOS = input.config.code.targetOS;
+  final dylibPath = _resolveBuiltLibrary(input.outputDirectory, targetOS);
+
+  final AssetRouting routing = input.config.linkingEnabled
+      ? ToLinkHook(input.packageName)
+      : const ToAppBundle();
+
+  output.assets.code.add(
+    CodeAsset(
+      package: input.packageName,
+      name: termuiSoloudAssetName,
+      linkMode: DynamicLoadingBundled(),
+      file: dylibPath,
+    ),
+    routing: routing,
+  );
+
+  output.dependencies.addAll(collectNativeDependencies(input.packageRoot));
 }
 
-void main(List<String> args) async {
-  await build(args, (input, output) async {
-    if (!input.config.buildCodeAssets) return;
-
-    final cmakeCacheFile = File.fromUri(
-      input.outputDirectory.resolve('CMakeCache.txt'),
-    );
-    if (cmakeCacheFile.existsSync()) {
-      final expectedHome = input.packageRoot.toFilePath().replaceAll(
-        RegExp(r'[\\/]+$'),
-        '',
-      );
-      final cacheContents = cmakeCacheFile.readAsStringSync();
-      final match = RegExp(
-        r'^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$',
-        multiLine: true,
-      ).firstMatch(cacheContents);
-      if (match != null) {
-        final cachedHome = match
-            .group(1)!
-            .trim()
-            .replaceAll(RegExp(r'[\\/]+$'), '');
-        if (cachedHome != expectedHome) {
-          cmakeCacheFile.deleteSync();
-          final cmakeFilesDir = Directory.fromUri(
-            input.outputDirectory.resolve('CMakeFiles'),
-          );
-          if (cmakeFilesDir.existsSync()) {
-            cmakeFilesDir.deleteSync(recursive: true);
-          }
-        }
-      }
-    }
-
-    final builder = CMakeBuilder.create(
-      name: 'soloud_cli',
-      sourceDir: input.packageRoot,
-      defines: {'CMAKE_POLICY_VERSION_MINIMUM': '3.5'},
-      parallelUseAllProcessors: true,
-    );
-
-    final logger = Logger('soloud_cli')
-      ..onRecord.listen((record) {
-        print('${record.level.name}: ${record.time}: ${record.message}');
-      });
-
-    await builder.run(input: input, output: output, logger: logger);
-
-    final targetOS = input.config.code.targetOS;
-    final fileName = targetOS.dylibFileName('soloud_cli');
-
-    var dllPath = input.outputDirectory.resolve(fileName);
-    if (!File.fromUri(dllPath).existsSync()) {
-      dllPath = input.outputDirectory.resolve('Release/$fileName');
-    }
-
-    final AssetRouting routing = input.config.linkingEnabled
-        ? ToLinkHook(input.packageName)
-        : const ToAppBundle();
-
-    output.assets.code.add(
-      CodeAsset(
-        package: input.packageName,
-        name: 'src/soloud_cli.dart',
-        linkMode: DynamicLoadingBundled(),
-        file: dllPath,
-      ),
-      routing: routing,
-    );
-
-    // If target OS is Windows, also register the dependent DLLs as code assets
-    if (targetOS == OS.windows) {
-      final xiphDlls = [
-        'ogg.dll',
-        'opus.dll',
-        'vorbis.dll',
-        'vorbisfile.dll',
-        'FLAC.dll',
-      ];
-      for (final dll in xiphDlls) {
-        var dllUri = input.outputDirectory.resolve(dll);
-        if (!File.fromUri(dllUri).existsSync()) {
-          dllUri = input.outputDirectory.resolve('Release/$dll');
-        }
-        if (File.fromUri(dllUri).existsSync()) {
-          output.assets.code.add(
-            CodeAsset(
-              package: input.packageName,
-              name: 'src/$dll',
-              linkMode: DynamicLoadingBundled(),
-              file: dllUri,
-            ),
-            routing: routing,
-          );
-        }
-      }
-    }
-
-    // If target OS is Linux, also register the dependent SOs as code assets
-    if (targetOS == OS.linux) {
-      if (input.config.code.targetArchitecture == Architecture.x64) {
-        final xiphSos = [
-          'libogg.so',
-          'libogg.so.0',
-          'libogg.so.0.8.5',
-          'libopus.so',
-          'libopus.so.0',
-          'libopus.so.0.10.1',
-          'libvorbis.so',
-          'libvorbis.so.0.4.9',
-          'libvorbisfile.so',
-          'libvorbisfile.so.3.3.8',
-          'libFLAC.so',
-          'libFLAC.so.14',
-          'libFLAC.so.14.0.0',
-        ];
-        for (final so in xiphSos) {
-          var soUri = input.outputDirectory.resolve(so);
-          if (!File.fromUri(soUri).existsSync()) {
-            soUri = input.outputDirectory.resolve('Release/$so');
-          }
-          if (File.fromUri(soUri).existsSync()) {
-            output.assets.code.add(
-              CodeAsset(
-                package: input.packageName,
-                name: 'src/$so',
-                linkMode: DynamicLoadingBundled(),
-                file: soUri,
-              ),
-              routing: routing,
-            );
-          }
-        }
-      } else {
-        await stageNonX64LinuxXiphAssets(
-          packageName: input.packageName,
-          outputDirectory: input.outputDirectory,
-          soloudCliPath: dllPath,
-          output: output,
-          routing: routing,
-          logger: logger,
-        );
-      }
-    }
-  });
-}
+/// Entry point for Dart's native asset build hook.
+Future<void> main(List<String> args) =>
+    build(args, (input, output) => runTermuiAudioBuild(input, output));

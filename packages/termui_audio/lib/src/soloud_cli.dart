@@ -279,9 +279,3 @@ external void destroyBus(int busId);
 
 @Native<Uint32 Function(Uint32, Float, Bool)>(symbol: 'busPlayOnEngine')
 external int busPlayOnEngine(int busId, double volume, bool paused);
-
-@Native<Float Function(Uint32)>(symbol: 'Soloud_getApproximateVolume')
-external double getApproximateVolume(int channel);
-
-@Native<Void Function(Pointer<Int16>, Uint32)>(symbol: 'Soloud_mixSigned16')
-external void mixSigned16(Pointer<Int16> buffer, int samples);

@@ -44,6 +44,7 @@ jobs:
             .github/actions/setup-soloud/
             .github/workflows/dart.yml
             .github/workflows/macos.yml
+            tool/stage_flutter_soloud_prebuilds.dart
             packages/
 
       - name: Check app-relevant paths
@@ -60,6 +61,7 @@ jobs:
             .github/workflows/apps.yml
             .github/workflows/macos.yml
             .github/workflows/release-fterm.yml
+            tool/stage_flutter_soloud_prebuilds.dart
             apps/
             packages/pty2/
             packages/termui/
@@ -97,9 +99,44 @@ jobs:
       - name: Set up SoLoud CMake cache
         uses: ./.github/actions/setup-soloud
 
+      - name: Stage flutter_soloud prebuilds
+        run: dart run tool/stage_flutter_soloud_prebuilds.dart
+
       - name: Test pure Dart packages
         if: needs.changes.outputs.packages == 'true'
         run: dart run melos run test:dart --no-select
+
+      - name: Verify macOS libtermui_soloud.dylib static Xiph & symbol isolation
+        if: needs.changes.outputs.packages == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          DYLIB="$(find .dart_tool/hooks_runner/shared/termui_audio/build -type f -name 'libtermui_soloud.dylib' | head -n 1)"
+          if [ -z "$DYLIB" ] || [ ! -f "$DYLIB" ]; then
+            echo "::error::Expected built libtermui_soloud.dylib under .dart_tool/hooks_runner/shared/termui_audio/build" >&2
+            exit 1
+          fi
+          echo "Inspecting Mach-O dylib: $DYLIB"
+          OTOOL_OUT="$(otool -L "$DYLIB")"
+          echo "$OTOOL_OUT"
+          if grep -iE 'lib(ogg|vorbis|vorbisfile|opus|FLAC)' <<< "$OTOOL_OUT"; then
+            echo "::error::libtermui_soloud.dylib links dynamically against external Xiph dylib(s)" >&2
+            exit 1
+          fi
+          EXPORTS="$(nm -gU "$DYLIB" | awk '{print $NF}')"
+          for sym in _initEngine _areXiphLibsAvailable; do
+            if ! grep -Fxq "$sym" <<< "$EXPORTS"; then
+              echo "::error::Expected exported C ABI symbol ${sym} missing from ${DYLIB}" >&2
+              exit 1
+            fi
+          done
+          LEAKED="$(grep -E '^_(ogg_|vorbis_|ov_|opus_|FLAC__)' <<< "$EXPORTS" || true)"
+          if [ -n "$LEAKED" ]; then
+            echo "::error::Leaked static Xiph symbol(s) in ${DYLIB}:" >&2
+            printf '%s\n' "$LEAKED" >&2
+            exit 1
+          fi
+          echo "macOS static Xiph & symbol isolation check passed."
 
       - name: Test Flutter packages
         if: needs.changes.outputs.packages == 'true'

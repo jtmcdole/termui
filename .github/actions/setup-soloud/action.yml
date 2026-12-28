@@ -1,21 +1,71 @@
 name: Setup SoLoud CMake Cache
-description: Normalize SoLoud source timestamps and restore or save CMake native asset cache
+description: Configure ccache, normalize SoLoud source timestamps, and cache CMake and prebuild artifacts
 
 runs:
   using: composite
   steps:
+    - name: Configure ccache (Linux/macOS)
+      if: runner.os == 'Linux' || runner.os == 'macOS'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v ccache >/dev/null 2>&1; then
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
+          else
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ccache
+          fi
+        fi
+        ccache_dir="${HOME}/.ccache"
+        mkdir -p "$ccache_dir"
+        {
+          echo "CCACHE_DIR=${ccache_dir}"
+          echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
+          echo "CCACHE_MAXSIZE=500M"
+          echo "CCACHE_NOHASHDIR=true"
+          echo "CCACHE_SLOPPINESS=file_macro,time_macros,include_file_mtime,include_file_ctime"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+        } >> "$GITHUB_ENV"
+        ccache --version | head -n 1
+
     - name: Normalize SoLoud source timestamps for CMake cache
       id: normalize
       shell: pwsh
       run: |
         "image_version=$($env:ImageVersion)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+        $pubCache = if ($env:PUB_CACHE) {
+          $env:PUB_CACHE
+        } elseif ($IsWindows) {
+          Join-Path $env:LOCALAPPDATA "Pub\Cache"
+        } else {
+          Join-Path $HOME ".pub-cache"
+        }
+        "pub_cache=$($pubCache -replace '\\', '/')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
         $epoch = [datetime]'2020-01-01T00:00:00Z'
         @(Get-Item packages/termui_audio/CMakeLists.txt) + @(
-          Get-ChildItem -Path packages/termui_audio/src, packages/termui_audio/windows/include, packages/termui_audio/windows/libs, packages/termui_audio/macos/include, packages/termui_audio/macos/libs, packages/termui_audio/linux/include, packages/termui_audio/linux/libs -Recurse -File
+          Get-ChildItem -Path packages/termui_audio/src -Recurse -File
         ) | ForEach-Object { $_.LastWriteTimeUtc = $epoch }
+
+    - name: Cache ccache compiler artifacts (Linux/macOS)
+      if: runner.os == 'Linux' || runner.os == 'macOS'
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ~/.ccache
+        key: ${{ runner.os }}-${{ runner.arch }}-${{ steps.normalize.outputs.image_version }}-soloud-ccache-${{ hashFiles('pubspec.lock', 'packages/termui_audio/CMakeLists.txt', 'packages/termui_audio/src/**', 'packages/termui_audio/hook/**') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-${{ steps.normalize.outputs.image_version }}-soloud-ccache-
+          ${{ runner.os }}-${{ runner.arch }}-soloud-ccache-
+
+    - name: Cache flutter_soloud prebuilt archives
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ steps.normalize.outputs.pub_cache }}/hosted/pub.dev/flutter_soloud-*/.dart_tool/flutter_soloud
+        key: ${{ runner.os }}-${{ runner.arch }}-flutter-soloud-prebuilds-${{ hashFiles('pubspec.lock', 'tool/stage_flutter_soloud_prebuilds.dart') }}
 
     - name: Cache SoLoud CMake native assets
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: .dart_tool/hooks_runner/shared/termui_audio/build
-        key: ${{ runner.os }}-${{ steps.normalize.outputs.image_version }}-soloud-cmake-${{ hashFiles('pubspec.lock', 'packages/termui_audio/pubspec.yaml', 'packages/termui_audio/CMakeLists.txt', 'packages/termui_audio/src/**', 'packages/termui_audio/hook/**', 'packages/termui_audio/windows/include/**', 'packages/termui_audio/windows/libs/**', 'packages/termui_audio/macos/include/**', 'packages/termui_audio/macos/libs/**', 'packages/termui_audio/linux/include/**', 'packages/termui_audio/linux/libs/**') }}
+        key: ${{ runner.os }}-${{ steps.normalize.outputs.image_version }}-soloud-cmake-${{ hashFiles('pubspec.lock', 'packages/termui_audio/pubspec.yaml', 'packages/termui_audio/CMakeLists.txt', 'packages/termui_audio/src/**', 'packages/termui_audio/hook/**') }}
