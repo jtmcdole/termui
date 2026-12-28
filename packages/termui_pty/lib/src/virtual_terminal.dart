@@ -276,8 +276,13 @@ final class VirtualTerminal implements TerminalHandler {
   /// The height of the virtual terminal in rows.
   int height;
 
+  final int _maxKittyImageBytes;
+
   /// Scoped Kitty Graphics image registry owned by this terminal instance.
-  final KittyImageRegistry imageRegistry = KittyImageRegistry();
+  late final KittyImageRegistry imageRegistry = KittyImageRegistry(
+    maxImageBytes: _maxKittyImageBytes,
+    onImagesEvicted: _handleKittyImagesEvicted,
+  );
 
   /// Monotonically increasing revision of [imageRegistry], incremented on
   /// `APC G` image mutations and terminal resets.
@@ -1050,6 +1055,7 @@ final class VirtualTerminal implements TerminalHandler {
         onReply: _emitReply,
         onPlaceVirtual: _placeVirtualImage,
         onClearPlacements: _clearKittyPlacements,
+        onClearDirectPlacementsForImages: _clearDirectKittyPlacementsForImages,
         cellPixelSize: () => (_cellPixelWidth, _cellPixelHeight),
         cursorPosition: () => (cursorX, cursorY),
         viewportSize: () => (width, height),
@@ -1085,6 +1091,7 @@ final class VirtualTerminal implements TerminalHandler {
     this.defaultCursorColor,
     TerminalBrightness? colorScheme,
     int maxScrollbackLines = 0,
+    int maxKittyImageBytes = KittyImageRegistry.defaultMaxImageBytes,
     Duration? syncSafetyTimeout = _defaultSyncSafetyTimeout,
     this.onReply,
     this.onNotification,
@@ -1105,6 +1112,7 @@ final class VirtualTerminal implements TerminalHandler {
        _allowLocalKittyShm = allowLocalKittyShm ?? allowLocalKittyMedia,
        _allowLocalKittyFiles = allowLocalKittyFiles,
        _asyncLocalKittyMedia = asyncLocalKittyMedia,
+       _maxKittyImageBytes = maxKittyImageBytes,
        width = math.max(1, width),
        _colorScheme =
            colorScheme ?? theme?.brightness ?? TerminalBrightness.dark,
@@ -1324,6 +1332,208 @@ final class VirtualTerminal implements TerminalHandler {
     }
   }
 
+  void _handleKittyImagesEvicted(List<KittyImageEviction> evictions) {
+    _kittyApcHandlerInstance?.handleRegistryImagesEvicted(evictions);
+  }
+
+  void _clearDirectKittyPlacementsForImages(Set<int> imageIds) {
+    if (imageIds.isEmpty) return;
+    _clearDirectKittyPlacementsInBuffer(_primaryBuffer, imageIds);
+    if (_altBuffer case final alt?) {
+      _clearDirectKittyPlacementsInBuffer(alt, imageIds);
+    }
+    _clearDirectKittyPlacementsInScrollback(imageIds);
+  }
+
+  void _clearDirectKittyPlacementsInScrollback(Set<int> imageIds) {
+    if (_scrollback.isEmpty) return;
+    _scrollback.mapRetainedLines(
+      (line) => _clearDirectKittyPlacementsInScrollbackLine(line, imageIds),
+    );
+  }
+
+  ScrollbackLine _clearDirectKittyPlacementsInScrollbackLine(
+    ScrollbackLine line,
+    Set<int> imageIds,
+  ) {
+    final underlineColors = line.underlineColors;
+    final len = line.characters.length;
+    if (!line.hasKittyPlaceholders || underlineColors == null || len == 0) {
+      return line;
+    }
+    final blankMod = transparentBackground
+        ? Modifier.transparent
+        : Modifier.none;
+    ({
+      GlyphCellList cells,
+      Uint32List attrs,
+      Uint32List underlines,
+      List<String?>? uris,
+      Uint32List? textSizing,
+    })?
+    edited;
+    var activeImageId = 0;
+    var activeUnderline = 0;
+    var hasRemainingKitty = false;
+    for (var x = 0; x < len; x++) {
+      final attrIdx = x * 3;
+      if (!Modifier.has(
+        line.attributes[attrIdx + 2],
+        Modifier.kittyPlaceholder,
+      )) {
+        activeImageId = 0;
+        activeUnderline = 0;
+        continue;
+      }
+      final cellUnderline = underlineColors[x];
+      final cellId = _resolveKittyCellImageId(
+        line.characters[x],
+        line.attributes[attrIdx],
+        cellUnderline,
+        activeImageId,
+        activeUnderline,
+      );
+      activeImageId = cellId;
+      activeUnderline = cellUnderline;
+      if (!imageIds.contains(cellId) ||
+          !_matchesClearUnderline(cellUnderline, null, true)) {
+        hasRemainingKitty = true;
+        continue;
+      }
+      final (:cells, :attrs, :underlines, :uris, :textSizing) = edited ??= (
+        cells: GlyphCellList.filled(len)
+          ..copyCellsFrom(line.glyphCellList, 0, 0, len),
+        attrs: line.attributes.sublist(0),
+        underlines: underlineColors.sublist(0),
+        uris: switch (line.uris) {
+          final u? => [...u],
+          null => null,
+        },
+        textSizing: line.textSizing?.sublist(0),
+      );
+      cells.setCodeAt(x, GlyphCellList.spaceCode);
+      attrs[attrIdx] = 0;
+      attrs[attrIdx + 1] = 0;
+      attrs[attrIdx + 2] = blankMod;
+      underlines[x] = 0;
+      uris?[x] = null;
+      if (textSizing != null) textSizing[x] = KittyTextSizing.none;
+    }
+    if (edited == null) return line;
+    return _buildTrimmedScrollbackLine(
+      width: line.width,
+      cells: edited.cells,
+      attrs: edited.attrs,
+      underlines: edited.underlines,
+      uris: edited.uris,
+      textSizing: edited.textSizing,
+      isWrapped: line.isWrapped,
+      hasKittyPlaceholders: hasRemainingKitty,
+    );
+  }
+
+  static ScrollbackLine _buildTrimmedScrollbackLine({
+    required int width,
+    required GlyphCellList cells,
+    required Uint32List attrs,
+    required Uint32List underlines,
+    required List<String?>? uris,
+    required Uint32List? textSizing,
+    required bool isWrapped,
+    required bool hasKittyPlaceholders,
+  }) {
+    var trimmedLen = cells.length;
+    while (trimmedLen > 0) {
+      final idx = trimmedLen - 1;
+      final attrIdx = idx * 3;
+      final mod = attrs[attrIdx + 2];
+      final isDefaultBlank =
+          cells.codesView[idx] == GlyphCellList.spaceCode &&
+          underlines[idx] == 0 &&
+          (uris == null || uris[idx] == null) &&
+          (textSizing == null || textSizing[idx] == KittyTextSizing.none) &&
+          attrs[attrIdx] == 0 &&
+          attrs[attrIdx + 1] == 0 &&
+          (mod == Modifier.none || mod == Modifier.transparent);
+      if (!isDefaultBlank) break;
+      trimmedLen--;
+    }
+    if (trimmedLen == 0) {
+      return ScrollbackLine.fromGlyphCells(
+        width: width,
+        glyphCells: GlyphCellList.filled(0),
+        attributes: Uint32List(0),
+        isWrapped: isWrapped,
+      );
+    }
+    final outCells = trimmedLen == cells.length
+        ? cells
+        : (GlyphCellList.filled(trimmedLen)
+            ..copyCellsFrom(cells, 0, 0, trimmedLen));
+    final outAttrs = trimmedLen == cells.length
+        ? attrs
+        : attrs.sublist(0, trimmedLen * 3);
+    final outUnderlines = underlines.sublist(0, trimmedLen).any((v) => v != 0)
+        ? (trimmedLen == underlines.length
+              ? underlines
+              : underlines.sublist(0, trimmedLen))
+        : null;
+    final outUris =
+        uris != null && uris.sublist(0, trimmedLen).any((v) => v != null)
+        ? (trimmedLen == uris.length ? uris : uris.sublist(0, trimmedLen))
+        : null;
+    final outTextSizing =
+        textSizing != null &&
+            textSizing
+                .sublist(0, trimmedLen)
+                .any((v) => v != KittyTextSizing.none)
+        ? (trimmedLen == textSizing.length
+              ? textSizing
+              : textSizing.sublist(0, trimmedLen))
+        : null;
+    return ScrollbackLine.fromGlyphCells(
+      width: width,
+      glyphCells: outCells,
+      attributes: outAttrs,
+      underlineColors: outUnderlines,
+      uris: outUris,
+      textSizing: outTextSizing,
+      isWrapped: isWrapped,
+      hasKittyPlaceholders: hasKittyPlaceholders,
+    );
+  }
+
+  static int _resolveKittyCellImageId(
+    String cellChar,
+    int cellFg,
+    int cellUnderline,
+    int activeImageId,
+    int activeUnderline,
+  ) {
+    final extracted = extractKittyCellImageId(cellChar, cellFg);
+    final inherits =
+        activeImageId != 0 &&
+        cellUnderline == activeUnderline &&
+        (cellChar == kittyPlaceholderChar ||
+            (cellChar.length == 3 &&
+                cellChar.startsWith(kittyPlaceholderChar))) &&
+        extracted == (activeImageId & 0xFFFFFF);
+    return inherits ? activeImageId : extracted;
+  }
+
+  void _clearDirectKittyPlacementsInBuffer(Buffer target, Set<int> imageIds) {
+    for (var y = 0; y < target.height; y++) {
+      _clearKittyPlacementsInRow(
+        target,
+        y,
+        null,
+        null,
+        true,
+        imageIds: imageIds,
+      );
+    }
+  }
+
   void _clearKittyPlacements(
     int? imageId, {
     int? placementId,
@@ -1340,12 +1550,14 @@ final class VirtualTerminal implements TerminalHandler {
     int y,
     int? imageId,
     int? placementId,
-    bool directOnly,
-  ) {
+    bool directOnly, {
+    Set<int>? imageIds,
+  }) {
     var activeImageId = 0;
     var activeUnderline = 0;
-    final rowBase = y * width;
-    for (var x = 0; x < width; x++) {
+    final rowWidth = active.width;
+    final rowBase = y * rowWidth;
+    for (var x = 0; x < rowWidth; x++) {
       final cellIdx = rowBase + x;
       if (!Modifier.has(
         active.attributes[cellIdx * 3 + 2],
@@ -1355,23 +1567,19 @@ final class VirtualTerminal implements TerminalHandler {
         activeUnderline = 0;
         continue;
       }
-      final cellChar = active.getCharacter(x, y);
-      final cellFg = active.attributes[cellIdx * 3];
       final cellUnderline = active.getUnderlineColor(x, y);
-      final inherits =
-          activeImageId != 0 &&
-          cellUnderline == activeUnderline &&
-          (cellChar == kittyPlaceholderChar ||
-              (cellChar.length == 3 &&
-                  cellChar.startsWith(kittyPlaceholderChar))) &&
-          extractKittyCellImageId(cellChar, cellFg) ==
-              (activeImageId & 0xFFFFFF);
-      final cellId = inherits
-          ? activeImageId
-          : extractKittyCellImageId(cellChar, cellFg);
+      final cellId = _resolveKittyCellImageId(
+        active.getCharacter(x, y),
+        active.attributes[cellIdx * 3],
+        cellUnderline,
+        activeImageId,
+        activeUnderline,
+      );
       activeImageId = cellId;
       activeUnderline = cellUnderline;
-      final matchesId = imageId == null || cellId == imageId;
+      final matchesId = imageIds != null
+          ? imageIds.contains(cellId)
+          : (imageId == null || cellId == imageId);
       if (matchesId &&
           _matchesClearUnderline(cellUnderline, placementId, directOnly)) {
         _resetSplitCell(active, cellIdx);
