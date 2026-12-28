@@ -49,15 +49,9 @@ const List<TestBundlePackageConfig> kBundledFlutterPackages =
         isolatedTestPaths: <String>{'test/emoji_rendering_test.dart'},
         anchorGoldenComparator: true,
       ),
-      TestBundlePackageConfig(
-        packageDir: 'packages/termui_flutter/example',
-        widgetShardCount: 1,
-      ),
-      TestBundlePackageConfig(
-        packageDir: 'packages/termui_tinpot/example',
-        widgetShardCount: 1,
-      ),
     ];
+
+String _normalizeLf(String text) => text.replaceAll('\r\n', '\n');
 
 final RegExp _widgetUsagePattern = RegExp(
   r'\b(testWidgets|WidgetTester|pumpWidget|loadCastFonts|GoldenFileComparator|matchesGoldenFile|GlyphAtlas|TestWidgetsFlutterBinding|WidgetsFlutterBinding|TestDefaultBinaryMessengerBinding)\b',
@@ -255,7 +249,7 @@ List<String> auditTestBundleCoverage({
   );
   for (final entity in bundlesDir.listSync(followLinks: false)) {
     if (entity is! File || !entity.path.endsWith('_test.dart')) continue;
-    final content = entity.readAsStringSync();
+    final content = _normalizeLf(entity.readAsStringSync());
     for (final match in importRe.allMatches(content)) {
       final relPath = match.group(1)!;
       final alias = match.group(2)!;
@@ -388,7 +382,7 @@ List<_DiscoveredTestFile> _discoverTests(String repoRoot, String packageDir) {
     final relPath = normPath.startsWith(normPrefix)
         ? normPath.substring(normPrefix.length)
         : normPath;
-    final content = entity.readAsStringSync();
+    final content = _normalizeLf(entity.readAsStringSync());
     final header = content.split('\n').take(25).join('\n');
     final testWidgetsCount = _testWidgetsCallPattern.allMatches(content).length;
     final settleCount = _settleCastAppPattern.allMatches(content).length;
@@ -398,7 +392,7 @@ List<_DiscoveredTestFile> _discoverTests(String repoRoot, String packageDir) {
         testWidgetsCount * 15 +
         settleCount * 5 +
         heavyKittyCount * 150 +
-        (entity.lengthSync() ~/ 4096);
+        (content.length ~/ 4096);
     results.add(
       _DiscoveredTestFile(
         relPath: relPath,
@@ -511,7 +505,9 @@ void _syncBundleDirectory({
   for (final entry in expectedFiles.entries) {
     final relFile = '$packageDir/test_bundles/${entry.key}';
     final target = File('$repoRoot/$relFile');
-    final existing = target.existsSync() ? target.readAsStringSync() : null;
+    final existing = target.existsSync()
+        ? _normalizeLf(target.readAsStringSync())
+        : null;
     if (existing != entry.value) {
       changed.add(relFile);
       if (!checkOnly) {

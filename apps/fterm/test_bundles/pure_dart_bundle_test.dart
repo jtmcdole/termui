@@ -41,13 +41,14 @@ import '../test/shader_guard_machine_test.dart' as t32;
 import '../test/shader_profile_store_test.dart' as t33;
 import '../test/sizzle_tool_test.dart' as t34;
 import '../test/sync_iterm2_themes_test.dart' as t35;
-import '../test/theme_chrome_contrast_test.dart' as t36;
-import '../test/theme_picker_model_test.dart' as t37;
-import '../test/theme_user_store_test.dart' as t38;
-import '../test/title_pattern_matcher_and_tab_shader_rules_test.dart' as t39;
-import '../test/update_engine_test.dart' as t40;
-import '../test/window_chrome_state_test.dart' as t41;
-import '../test/workspace_overlay_machine_test.dart' as t42;
+import '../test/test_bundles_sync_test.dart' as t36;
+import '../test/theme_chrome_contrast_test.dart' as t37;
+import '../test/theme_picker_model_test.dart' as t38;
+import '../test/theme_user_store_test.dart' as t39;
+import '../test/title_pattern_matcher_and_tab_shader_rules_test.dart' as t40;
+import '../test/update_engine_test.dart' as t41;
+import '../test/window_chrome_state_test.dart' as t42;
+import '../test/workspace_overlay_machine_test.dart' as t43;
 
 void main() {
   group('test/action_and_shortcut_descriptors_test.dart', () => t0.main());
@@ -95,14 +96,15 @@ void main() {
   group('test/shader_profile_store_test.dart', () => t33.main());
   group('test/sizzle_tool_test.dart', () => t34.main());
   group('test/sync_iterm2_themes_test.dart', () => t35.main());
-  group('test/theme_chrome_contrast_test.dart', () => t36.main());
-  group('test/theme_picker_model_test.dart', () => t37.main());
-  group('test/theme_user_store_test.dart', () => t38.main());
+  group('test/test_bundles_sync_test.dart', () => t36.main());
+  group('test/theme_chrome_contrast_test.dart', () => t37.main());
+  group('test/theme_picker_model_test.dart', () => t38.main());
+  group('test/theme_user_store_test.dart', () => t39.main());
   group(
     'test/title_pattern_matcher_and_tab_shader_rules_test.dart',
-    () => t39.main(),
+    () => t40.main(),
   );
-  group('test/update_engine_test.dart', () => t40.main());
-  group('test/window_chrome_state_test.dart', () => t41.main());
-  group('test/workspace_overlay_machine_test.dart', () => t42.main());
+  group('test/update_engine_test.dart', () => t41.main());
+  group('test/window_chrome_state_test.dart', () => t42.main());
+  group('test/workspace_overlay_machine_test.dart', () => t43.main());
 }

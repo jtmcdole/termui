@@ -21,12 +21,8 @@ jobs:
     permissions:
       contents: read
     outputs:
-      macos_needed: ${{ steps.filter.outputs.macos_needed }}
-      macos_dart_packages: ${{ steps.filter.outputs.macos_dart_packages }}
-      macos_flutter_packages: ${{ steps.filter.outputs.macos_flutter_packages }}
-      macos_cast_packages: ${{ steps.filter.outputs.macos_cast_packages }}
-      macos_termui_audio_needed: ${{ steps.filter.outputs.macos_termui_audio_needed }}
-      macos_fterm_needed: ${{ steps.filter.outputs.macos_fterm_needed }}
+      packages: ${{ steps.packages.outputs.run }}
+      apps: ${{ steps.apps.outputs.run }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,16 +31,55 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - name: Compute affected macOS targets
-        id: filter
+      - name: Check package-relevant paths
+        id: packages
         uses: ./.github/actions/detect-changes
         with:
-          label: macOS CI
+          label: macOS Packages CI
+          paths: |
+            pubspec.yaml
+            pubspec.lock
+            analysis_options.yaml
+            .github/actions/detect-changes/
+            .github/actions/setup-soloud/
+            .github/workflows/dart.yml
+            .github/workflows/macos.yml
+            tool/stage_flutter_soloud_prebuilds.dart
+            packages/pty2/
+            packages/termui/
+            packages/termui_audio/
+            packages/termui_audio_flutter/
+            packages/termui_flutter/
+            packages/termui_pty/
+
+      - name: Check app-relevant paths
+        id: apps
+        uses: ./.github/actions/detect-changes
+        with:
+          label: macOS Apps CI
+          paths: |
+            pubspec.yaml
+            pubspec.lock
+            analysis_options.yaml
+            .github/actions/detect-changes/
+            .github/actions/setup-soloud/
+            .github/workflows/apps.yml
+            .github/workflows/macos.yml
+            .github/workflows/release-fterm.yml
+            tool/generate_test_bundles.dart
+            tool/stage_flutter_soloud_prebuilds.dart
+            apps/
+            packages/pty2/
+            packages/termui/
+            packages/termui_audio/
+            packages/termui_audio_flutter/
+            packages/termui_flutter/
+            packages/termui_pty/
 
   macos:
     name: macOS (packages & apps)
     needs: changes
-    if: needs.changes.outputs.macos_needed == 'true'
+    if: needs.changes.outputs.packages == 'true' || needs.changes.outputs.apps == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
@@ -73,24 +108,30 @@ jobs:
       - name: Stage flutter_soloud prebuilds
         run: dart run tool/stage_flutter_soloud_prebuilds.dart
 
-      # On pull_request, runs only the affected subset of the 6 Darwin-sensitive
-      # targets (and skips this job completely with 0 macOS VMs if none are
-      # affected). On push to main / workflow_dispatch, runs the full 20-package
-      # sweep inside this single macOS job.
-      - name: Test affected Dart packages (macOS)
-        if: needs.changes.outputs.macos_dart_packages != ''
-        shell: bash
-        env:
-          AFFECTED_PACKAGES: ${{ needs.changes.outputs.macos_dart_packages }}
-        run: |
-          set -euo pipefail
-          dart tool/run_affected_tests.dart \
-            --mode dart \
-            --packages "$AFFECTED_PACKAGES" \
-            --concurrency 3
+      # On pull_request, run only the 6 Darwin-sensitive targets inside this
+      # single macOS runner job (ubuntu-latest covers all 20 packages on PRs).
+      # On push to main / workflow_dispatch, run the full 20-package sweep.
+      - name: Test pty2 (macOS PR)
+        if: needs.changes.outputs.packages == 'true' && github.event_name == 'pull_request'
+        working-directory: packages/pty2
+        run: dart test
+
+      - name: Test termui_pty (macOS PR)
+        if: needs.changes.outputs.packages == 'true' && github.event_name == 'pull_request'
+        working-directory: packages/termui_pty
+        run: dart test -j 3
+
+      - name: Test termui_audio (macOS PR)
+        if: needs.changes.outputs.packages == 'true' && github.event_name == 'pull_request'
+        working-directory: packages/termui_audio
+        run: dart test
+
+      - name: Test pure Dart packages (full sweep)
+        if: needs.changes.outputs.packages == 'true' && github.event_name != 'pull_request'
+        run: dart run melos run test:dart --no-select
 
       - name: Verify macOS libtermui_soloud.dylib static Xiph & symbol isolation
-        if: needs.changes.outputs.macos_termui_audio_needed == 'true'
+        if: needs.changes.outputs.packages == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -121,45 +162,46 @@ jobs:
           fi
           echo "macOS static Xiph & symbol isolation check passed."
 
-      - name: Test affected cast packages (macOS)
-        if: needs.changes.outputs.macos_cast_packages != ''
-        shell: bash
-        env:
-          AFFECTED_PACKAGES: ${{ needs.changes.outputs.macos_cast_packages }}
-        run: |
-          set -euo pipefail
-          dart tool/run_affected_tests.dart \
-            --mode cast \
-            --packages "$AFFECTED_PACKAGES" \
-            --concurrency 3
+      - name: Test termui_cast_protocol (full sweep)
+        if: needs.changes.outputs.apps == 'true' && github.event_name != 'pull_request'
+        working-directory: apps/termui_cast/protocol
+        run: dart test
+
+      - name: Test termui_cast_server (full sweep)
+        if: needs.changes.outputs.apps == 'true' && github.event_name != 'pull_request'
+        working-directory: apps/termui_cast/server
+        run: dart test
+
+      - name: Test termui_caster_cli
+        if: needs.changes.outputs.apps == 'true'
+        working-directory: apps/termui_cast/caster_cli
+        run: dart test -j 3
+
+      - name: Test termui_cast_client_core (full sweep)
+        if: needs.changes.outputs.apps == 'true' && github.event_name != 'pull_request'
+        working-directory: apps/termui_cast/client_core
+        run: dart test
 
       - name: Skip dead termui_audio native build for Flutter steps
-        if: needs.changes.outputs.macos_flutter_packages != '' || needs.changes.outputs.macos_fterm_needed == 'true'
         shell: bash
         run: |
           printf '\nhooks:\n  user_defines:\n    termui_audio:\n      skip_native_build: true\n' >> pubspec.yaml
 
-      - name: Test affected Flutter packages (macOS)
-        if: needs.changes.outputs.macos_flutter_packages != ''
-        shell: bash
-        env:
-          AFFECTED_PACKAGES: ${{ needs.changes.outputs.macos_flutter_packages }}
-        run: |
-          set -euo pipefail
-          dart tool/run_affected_tests.dart \
-            --mode flutter \
-            --packages "$AFFECTED_PACKAGES" \
-            --concurrency 3
+      - name: Test termui_flutter (macOS PR)
+        if: needs.changes.outputs.packages == 'true' && github.event_name == 'pull_request'
+        working-directory: packages/termui_flutter
+        run: flutter test --no-pub --concurrency=3
 
-      - name: Test fterm (macOS bundled shards)
-        if: needs.changes.outputs.macos_fterm_needed == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          dart tool/run_affected_tests.dart \
-            --mode flutter \
-            --packages fterm \
-            --concurrency 3
+      - name: Test Flutter packages (full sweep)
+        if: needs.changes.outputs.packages == 'true' && github.event_name != 'pull_request'
+        run: dart run melos run test:flutter --no-select
+
+      - name: Test fterm
+        if: needs.changes.outputs.apps == 'true'
+        working-directory: apps/fterm
+        # GitHub's macos-latest runners expose 3 physical M1 cores, so Flutter's
+        # default (processors - 2 = 1) runs test files serially. Saturate all 3.
+        run: flutter test --no-pub --concurrency=3 test_bundles
 
       - name: Restore pubspec.yaml
         if: always()

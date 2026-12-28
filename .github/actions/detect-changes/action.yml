@@ -1,110 +1,77 @@
 name: Detect Changes
-description: Compute affected workspace packages and CI matrices from git diff via tool/affected_packages.dart
+description: Check whether any watched git pathspecs changed in a pull_request or push event
 
 inputs:
+  paths:
+    description: Newline-separated list of git pathspecs to watch
+    required: true
   label:
     description: Human-readable workflow label for log output
     required: false
     default: CI
 
 outputs:
-  full_sweep:
-    description: "'true' on push/workflow_dispatch or global invalidator changes"
-    value: ${{ steps.affected.outputs.full_sweep }}
-  run_packages_ci:
-    description: "'true' if any dart.yml package job is needed"
-    value: ${{ steps.affected.outputs.run_packages_ci }}
-  run_apps_ci:
-    description: "'true' if any apps.yml job is needed"
-    value: ${{ steps.affected.outputs.run_apps_ci }}
-  packages_matrix:
-    description: JSON array of matrix entries for dart.yml
-    value: ${{ steps.affected.outputs.packages_matrix }}
-  apps_matrix:
-    description: JSON array of matrix entries for apps.yml
-    value: ${{ steps.affected.outputs.apps_matrix }}
-  dart_pure_packages:
-    description: Space-separated affected pure-Dart packages without build hooks
-    value: ${{ steps.affected.outputs.dart_pure_packages }}
-  dart_native_packages:
-    description: Space-separated affected pure-Dart packages with build hooks
-    value: ${{ steps.affected.outputs.dart_native_packages }}
-  flutter_packages:
-    description: Space-separated affected Flutter library/example packages
-    value: ${{ steps.affected.outputs.flutter_packages }}
-  cast_packages:
-    description: Space-separated affected apps/termui_cast/* packages
-    value: ${{ steps.affected.outputs.cast_packages }}
-  fterm_affected:
-    description: "'true' if apps/fterm is affected"
-    value: ${{ steps.affected.outputs.fterm_affected }}
-  fterm_windows_build_needed:
-    description: "'true' if Windows debug runner build is needed"
-    value: ${{ steps.affected.outputs.fterm_windows_build_needed }}
-  windows_os_packages:
-    description: Space-separated affected OS-sensitive packages for Windows
-    value: ${{ steps.affected.outputs.windows_os_packages }}
-  macos_os_packages:
-    description: Space-separated affected OS-sensitive packages for macOS
-    value: ${{ steps.affected.outputs.macos_os_packages }}
-  macos_dart_packages:
-    description: Space-separated Dart packages to test on macOS
-    value: ${{ steps.affected.outputs.macos_dart_packages }}
-  macos_flutter_packages:
-    description: Space-separated Flutter packages to test on macOS
-    value: ${{ steps.affected.outputs.macos_flutter_packages }}
-  macos_cast_packages:
-    description: Space-separated cast packages to test on macOS
-    value: ${{ steps.affected.outputs.macos_cast_packages }}
-  macos_termui_audio_needed:
-    description: "'true' if termui_audio runs on macOS and Mach-O check applies"
-    value: ${{ steps.affected.outputs.macos_termui_audio_needed }}
-  termui_audio_needed:
-    description: "'true' if termui_audio is affected"
-    value: ${{ steps.affected.outputs.termui_audio_needed }}
-  macos_fterm_needed:
-    description: "'true' if apps/fterm runs on macOS"
-    value: ${{ steps.affected.outputs.macos_fterm_needed }}
-  macos_needed:
-    description: "'true' if the single macOS job needs to run"
-    value: ${{ steps.affected.outputs.macos_needed }}
+  run:
+    description: "'true' if any watched path changed (or diff base could not be determined); 'false' otherwise"
+    value: ${{ steps.filter.outputs.run }}
 
 runs:
   using: composite
   steps:
-    - name: Set up Dart for DAG scoping
-      uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
-      with:
-        sdk: stable
-
-    - name: Compute affected workspace packages
-      id: affected
+    - name: Check watched paths
+      id: filter
       shell: bash
       env:
         EVENT_NAME: ${{ github.event_name }}
+        BEFORE_SHA: ${{ github.event.before }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        WATCH_PATHS: ${{ inputs.paths }}
         LABEL: ${{ inputs.label }}
       run: |
         set -euo pipefail
 
-        if [ "$EVENT_NAME" != "pull_request" ]; then
-          echo "Non-PR event '$EVENT_NAME' for $LABEL: running full workspace sweep."
-          dart tool/affected_packages.dart --all --github-output "$GITHUB_OUTPUT"
-          exit 0
+        pathspecs=()
+        while IFS= read -r line; do
+          line="${line#"${line%%[![:space:]]*}"}"
+          line="${line%"${line##*[![:space:]]}"}"
+          if [ -n "$line" ] && [[ "$line" != \#* ]]; then
+            pathspecs+=("$line")
+          fi
+        done <<< "$WATCH_PATHS"
+
+        if [ "${#pathspecs[@]}" -eq 0 ]; then
+          echo "::error::detect-changes requires at least one pathspec in 'paths'."
+          exit 1
         fi
 
         base=""
-        if head2="$(git rev-parse --verify -q HEAD^2)" \
-          && [ -n "$PR_HEAD_SHA" ] \
-          && [ "$head2" = "$PR_HEAD_SHA" ]; then
-          base="HEAD^1"
+        if [ "$EVENT_NAME" = "pull_request" ]; then
+          if head2="$(git rev-parse --verify -q HEAD^2)" \
+            && [ -n "$PR_HEAD_SHA" ] \
+            && [ "$head2" = "$PR_HEAD_SHA" ]; then
+            base="HEAD^1"
+          fi
+        elif [ "$EVENT_NAME" = "push" ]; then
+          if [ -n "$BEFORE_SHA" ] \
+            && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            base="$BEFORE_SHA"
+          fi
         fi
 
         if [ -z "$base" ]; then
-          echo "Could not determine PR diff base for $LABEL; falling back to full sweep."
-          dart tool/affected_packages.dart --all --github-output "$GITHUB_OUTPUT"
+          echo "Could not determine diff base for event '$EVENT_NAME'; running $LABEL."
+          echo "run=true" >> "$GITHUB_OUTPUT"
           exit 0
         fi
 
-        echo "Computing affected DAG for $LABEL against base $base..."
-        dart tool/affected_packages.dart --base-ref "$base" --github-output "$GITHUB_OUTPUT"
+        changed="$(git -c core.quotepath=false diff --name-only --no-renames "$base" HEAD -- "${pathspecs[@]}")"
+
+        if [ -n "$changed" ]; then
+          echo "Relevant paths changed for $LABEL:"
+          echo "$changed"
+          echo "run=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "No relevant paths changed; skipping $LABEL."
+          echo "run=false" >> "$GITHUB_OUTPUT"
+        fi

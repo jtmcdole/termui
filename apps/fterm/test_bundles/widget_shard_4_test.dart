@@ -19,7 +19,6 @@ import '../test/screenshot_editor_test.dart' as t10;
 import '../test/scrollback_setting_test.dart' as t11;
 import '../test/settings_overhaul_test.dart' as t12;
 import '../test/shader_frame_budget_test.dart' as t13;
-import '../test/system_font_service_test.dart' as t14;
 
 void main() {
   group('test/about_overlay_test.dart', () => t0.main());
@@ -36,5 +35,4 @@ void main() {
   group('test/scrollback_setting_test.dart', () => t11.main());
   group('test/settings_overhaul_test.dart', () => t12.main());
   group('test/shader_frame_budget_test.dart', () => t13.main());
-  group('test/system_font_service_test.dart', () => t14.main());
 }
