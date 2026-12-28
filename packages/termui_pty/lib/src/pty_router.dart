@@ -330,8 +330,8 @@ final class PtyRouterSession {
       ..onShaderEvent = _dispatchShader
       ..onClipboardWrite = _dispatchClipboard
       ..onClipboardReadBlocked = _dispatchClipboardBlocked;
-    if (backend case final StringOutputPtyBackend stringBackend) {
-      _outputSub = stringBackend.outputStrings.listen(
+    if (backend case StringOutputPtyBackend(:final outputStrings)) {
+      _outputSub = outputStrings.listen(
         _onBackendStringOutput,
         onError: (_, _) {},
         onDone: () {},
@@ -520,7 +520,7 @@ final class PtyRouterSession {
     if (_disposed || text.isEmpty) return;
     terminal.writeString(text);
     if (_rawBytePipes.isEmpty && _outputSinks.isEmpty) return;
-    _forwardRawBytes(Uint8List.fromList(utf8.encode(text)));
+    _forwardRawBytes(utf8.encoder.convert(text));
   }
 
   void _forwardRawBytes(Uint8List bytes) {

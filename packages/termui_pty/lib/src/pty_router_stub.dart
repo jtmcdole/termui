@@ -39,10 +39,13 @@ final class Pty2RoutedBackend
   );
 
   /// Throws [UnsupportedError] on non-`dart:io` platforms such as Web WASM.
-  factory Pty2RoutedBackend.wrap(Object pty, {bool ackProcessed = true}) =>
-      throw UnsupportedError(
-        'Local PTY backends require dart:io and are unsupported on Web.',
-      );
+  factory Pty2RoutedBackend.wrap(
+    Object pty, {
+    bool ackProcessed = true,
+    int Function()? nowUs,
+  }) => throw UnsupportedError(
+    'Local PTY backends require dart:io and are unsupported on Web.',
+  );
 
   @override
   Stream<Uint8List> get output => throw UnsupportedError('Pty2RoutedBackend');
