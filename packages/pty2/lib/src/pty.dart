@@ -303,11 +303,18 @@ void _readUntilExit(_IsolateArgs<PtyCoreWorker> ctx) async {
   input.stream.transform(utf8corrupt.decoder).listen(ctx.sendPort.send);
 
   final loopController = StreamController<bool>();
+  const maxInFlight = 4;
+  var inFlight = 0;
+  var waitingForCredit = false;
 
   if (ctx.syncProcessed) {
     rp.listen((message) {
       if (message is bool) {
-        loopController.sink.add(message);
+        if (inFlight > 0) inFlight--;
+        if (waitingForCredit && inFlight < maxInFlight) {
+          waitingForCredit = false;
+          loopController.sink.add(true);
+        }
       }
     });
   }
@@ -326,10 +333,17 @@ void _readUntilExit(_IsolateArgs<PtyCoreWorker> ctx) async {
 
       // when we don't sync with the data processing then just schedule the next loop
       // iteration
-      // Otherwise the loop will continue when the processing of the data is
-      // finished (signaled via [PseudoTerminal.ackProcessed])
+      // Otherwise keep up to [maxInFlight] chunks pipelined so the reader and
+      // main isolates overlap while preserving bounded backpressure.
       if (!ctx.syncProcessed) {
         loopController.sink.add(true);
+      } else {
+        inFlight++;
+        if (inFlight < maxInFlight) {
+          loopController.sink.add(true);
+        } else {
+          waitingForCredit = true;
+        }
       }
     }
   } finally {

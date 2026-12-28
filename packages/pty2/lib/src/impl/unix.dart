@@ -545,7 +545,7 @@ final class _PtyCoreUnixWriter implements PtyCoreWriter {
 final class PtyCoreUnixWorker implements PtyCoreWorker {
   final int ptm;
   final int mainStateAddress;
-  static const _bufferSize = 81920;
+  static const _bufferSize = 262144;
 
   bool _ptmClosed = false;
   Pointer<Int8>? _buffer;
@@ -578,7 +578,28 @@ final class PtyCoreUnixWorker implements PtyCoreWorker {
 
       final readlen = _pty2Read(ptm, buf.cast(), _bufferSize);
       if (readlen > 0) {
-        return Uint8List.fromList(buf.cast<Uint8>().asTypedList(readlen));
+        var total = readlen;
+        final rawBuf = buf.cast<Uint8>();
+        while (total < _bufferSize &&
+            !_ptmClosed &&
+            ptm >= 0 &&
+            !_isStopped &&
+            _hasTrailingInput(pfd)) {
+          final more = _pty2Read(
+            ptm,
+            (rawBuf + total).cast(),
+            _bufferSize - total,
+          );
+          if (more > 0) {
+            total += more;
+            continue;
+          }
+          if (more == -consts.EAGAIN) {
+            break;
+          }
+          break;
+        }
+        return Uint8List.fromList(rawBuf.asTypedList(total));
       }
       if (readlen == -consts.EAGAIN) {
         continue;
