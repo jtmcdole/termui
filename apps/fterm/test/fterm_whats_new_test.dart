@@ -403,6 +403,14 @@ void main() {
         expect(env.workspace.activeOverlay, equals(FtermOverlay.whatsNew));
         expect(find.text("What's New in v0.3.0"), findsOneWidget);
         expect(
+          find.text('Export & Import Settings & Shader Bundles'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Multi-Relay Connections & Tab Emoji Badges'),
+          findsOneWidget,
+        );
+        expect(
           find.text('Color Theme Catalog, Live Picker & Ghostty Themes'),
           findsOneWidget,
         );
@@ -414,16 +422,9 @@ void main() {
           find.text('CLI Launch Commands & XDG Config Support'),
           findsOneWidget,
         );
-        expect(
-          find.text('Persistent Disable & Enable Relay Toggle'),
-          findsOneWidget,
-        );
-        expect(find.text('Configurable Scrollback Length'), findsOneWidget);
         expect(find.text('VS Code-Style Command Palette'), findsOneWidget);
         expect(
-          find.text(
-            'GLSL Shader Editor, Clipboard Shortcuts & Watchdog Budgets',
-          ),
+          find.text('GLSL Shader Editor, Resize Bypass & Watchdog Budgets'),
           findsOneWidget,
         );
         expect(env.workspace.shouldShowWhatsNewPill, isFalse);
@@ -681,7 +682,7 @@ void main() {
         await tester.binding.setSurfaceSize(const Size(960, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        final env = _WhatsNewHarness(currentVersion: FtermSemVer(0, 13, 0));
+        final env = _WhatsNewHarness(currentVersion: FtermSemVer(0, 14, 0));
         addTearDown(() => tester.runAsync(env.dispose));
         await tester.runAsync(env.workspace.start);
 
