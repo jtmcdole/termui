@@ -118,7 +118,7 @@ final class AnsiParser {
     final len = chunk.length;
     var i = 0;
     while (i < len) {
-      if (_state == _ParserState.apcString) {
+      if (_state == .apcString) {
         i = _consumeApcChunk(chunk, i, len);
         continue;
       }
@@ -136,34 +136,13 @@ final class AnsiParser {
 
   int _consumeApcChunk(String chunk, int start, int len) {
     var i = start;
-    while (i < len) {
-      final c = chunk.codeUnitAt(i);
-      if (c == 0x1B || c == 0x07 || c == 0x9C || c == 0x18 || c == 0x1A) {
-        break;
-      }
+    while (i < len && !_isApcDelimiter(chunk.codeUnitAt(i))) {
       i++;
     }
     if (i > start && !_apcOverflowed) {
-      final sliceLen = i - start;
       if (_apcBuffer.isEmpty && i < len) {
-        if (sliceLen > _maxApcLength) {
-          _apcOverflowed = true;
-        } else {
-          final c = chunk.codeUnitAt(i);
-          if (c == 0x07 || c == 0x9C) {
-            handler.apc(chunk.substring(start, i));
-            _resetApc();
-            _state = _ParserState.ground;
-            return i + 1;
-          }
-          if (c == 0x1B && i + 1 < len && chunk.codeUnitAt(i + 1) == 0x5C) {
-            handler.apc(chunk.substring(start, i));
-            _resetApc();
-            _state = _ParserState.ground;
-            return i + 2;
-          }
-          _appendApcSlice(chunk, start, i);
-        }
+        final consumed = _tryDispatchSingleChunkApc(chunk, start, i, len);
+        if (consumed != null) return consumed;
       } else {
         _appendApcSlice(chunk, start, i);
       }
@@ -171,6 +150,39 @@ final class AnsiParser {
     if (i >= len) return len;
     _handleApcChar(chunk.codeUnitAt(i));
     return i + 1;
+  }
+
+  static bool _isApcDelimiter(int c) =>
+      c == 0x1B || c == 0x07 || c == 0x9C || c == 0x18 || c == 0x1A;
+
+  int? _tryDispatchSingleChunkApc(String chunk, int start, int end, int len) {
+    final sliceLen = end - start;
+    if (sliceLen > _maxApcLength) {
+      _apcOverflowed = true;
+      return null;
+    }
+    final c = chunk.codeUnitAt(end);
+    if (c == 0x07 || c == 0x9C) {
+      _emitFastPathApc(chunk, start, end);
+      return end + 1;
+    }
+    if (c == 0x1B && end + 1 < len && chunk.codeUnitAt(end + 1) == 0x5C) {
+      _emitFastPathApc(chunk, start, end);
+      return end + 2;
+    }
+    // Only buffer a single-chunk slice when ESC lands at the chunk boundary
+    // (possible split ST). CAN/SUB/non-ST ESC will abort immediately.
+    if (c == 0x1B && end + 1 == len) {
+      _appendApcSlice(chunk, start, end);
+    }
+    return null;
+  }
+
+  void _emitFastPathApc(String chunk, int start, int end) {
+    final payload = chunk.substring(start, end);
+    _resetApc();
+    _state = .ground;
+    handler.apc(payload);
   }
 
   void _appendApcSlice(String chunk, int start, int end) {
