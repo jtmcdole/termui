@@ -46,13 +46,20 @@ final class _ImmediateTextSink extends StringConversionSinkBase {
 }
 
 /// `dart:io` [RoutedPtyBackend] backed by `package:pty2`'s [PseudoTerminal].
-final class Pty2RoutedBackend implements RoutedPtyBackend {
+final class Pty2RoutedBackend
+    implements RoutedPtyBackend, StringOutputPtyBackend {
   final PseudoTerminal _pty;
   final bool _ackProcessed;
   final _Utf8InputDecoder _inputDecoder;
   late final StreamController<Uint8List> _controller;
+  late final StreamController<String> _stringController;
+
+  static const int _ackYieldByteBudget = 1024 * 1024;
+  static const int _ackYieldTimeBudgetUs = 8000;
 
   StreamSubscription<String>? _outSub;
+  final Stopwatch _ackBurstClock = Stopwatch();
+  int _ackBurstBytes = 0;
   bool _ackScheduled = false;
   bool _waitingForResumeToAck = false;
   bool _cancelled = false;
@@ -69,6 +76,13 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
       }),
     );
     _controller = StreamController<Uint8List>(
+      sync: true,
+      onListen: _onListen,
+      onPause: _onPause,
+      onResume: _onResume,
+      onCancel: _onCancel,
+    );
+    _stringController = StreamController<String>(
       sync: true,
       onListen: _onListen,
       onPause: _onPause,
@@ -144,6 +158,9 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
   Stream<Uint8List> get output => _controller.stream;
 
   @override
+  Stream<String> get outputStrings => _stringController.stream;
+
+  @override
   Future<int> get exitCode => _pty.exitCode;
 
   void _ackIfEnabled() {
@@ -163,16 +180,41 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
       return;
     }
     try {
-      _controller.add(utf8.encode(chunk));
+      if (_stringController.hasListener && !_stringController.isClosed) {
+        _stringController.add(chunk);
+      }
+      if (_controller.hasListener && !_controller.isClosed) {
+        _controller.add(utf8.encode(chunk));
+      }
     } finally {
       if (_done || _cancelled) {
         _ackIfEnabled();
-      } else if (_controller.isPaused) {
+      } else if (_isAnyPaused) {
         _waitingForResumeToAck = true;
       } else {
-        _scheduleAck();
+        _ackOrYield(chunk.length);
       }
     }
+  }
+
+  bool get _isAnyPaused =>
+      (_controller.hasListener && _controller.isPaused) ||
+      (_stringController.hasListener && _stringController.isPaused);
+
+  void _ackOrYield(int chunkChars) {
+    if (!_ackProcessed || _ackScheduled || _done) return;
+    if (!_ackBurstClock.isRunning) {
+      _ackBurstClock.start();
+    }
+    _ackBurstBytes += chunkChars;
+    if (_ackBurstBytes >= _ackYieldByteBudget ||
+        _ackBurstClock.elapsedMicroseconds >= _ackYieldTimeBudgetUs) {
+      _ackBurstBytes = 0;
+      _ackBurstClock.reset();
+      _scheduleAck();
+      return;
+    }
+    _ackIfEnabled();
   }
 
   void _scheduleAck() {
@@ -183,12 +225,16 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
 
   void _flushScheduledAck() {
     _ackScheduled = false;
+    _ackBurstBytes = 0;
+    _ackBurstClock
+      ..stop()
+      ..reset();
     if (_done) return;
     if (_cancelled) {
       _ackIfEnabled();
       return;
     }
-    if (_controller.isPaused) {
+    if (_isAnyPaused) {
       _waitingForResumeToAck = true;
       return;
     }
@@ -217,8 +263,13 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
   }
 
   void _onError(Object error, StackTrace stackTrace) {
-    if (!_cancelled && !_controller.isClosed) {
+    if (!_cancelled && _controller.hasListener && !_controller.isClosed) {
       _controller.addError(error, stackTrace);
+    }
+    if (!_cancelled &&
+        _stringController.hasListener &&
+        !_stringController.isClosed) {
+      _stringController.addError(error, stackTrace);
     }
     if (!_done) _ackIfEnabled();
   }
@@ -229,6 +280,9 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
     _outSub = null;
     if (!_controller.isClosed) {
       unawaited(_controller.close());
+    }
+    if (!_stringController.isClosed) {
+      unawaited(_stringController.close());
     }
   }
 

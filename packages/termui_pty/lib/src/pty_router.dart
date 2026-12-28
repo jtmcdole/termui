@@ -61,6 +61,14 @@ abstract interface class RoutedPtyBackend {
   Future<void> dispose();
 }
 
+/// Optional extension implemented by [RoutedPtyBackend] instances that can
+/// deliver already-decoded UTF-8 strings directly, avoiding redundant
+/// `utf8.encode` / `utf8.decode` round-trips when no raw byte sinks are active.
+abstract interface class StringOutputPtyBackend {
+  /// Pre-decoded ANSI / UTF-8 output chunks emitted by the child process.
+  Stream<String> get outputStrings;
+}
+
 final class _ViewportEndpoint {
   final int cols;
   final int rows;
@@ -243,7 +251,7 @@ final class PtyRouterSession {
   final Set<_RouterRawBytePipeEntry> _rawBytePipes = {};
   final Set<StreamSink<Uint8List>> _outputSinks = {};
 
-  StreamSubscription<Uint8List>? _outputSub;
+  StreamSubscription<Object>? _outputSub;
   int _nextPortNumber = 1;
   int _lastPixelWidth = 0;
   int _lastPixelHeight = 0;
@@ -322,11 +330,19 @@ final class PtyRouterSession {
       ..onShaderEvent = _dispatchShader
       ..onClipboardWrite = _dispatchClipboard
       ..onClipboardReadBlocked = _dispatchClipboardBlocked;
-    _outputSub = backend.output.listen(
-      _onBackendOutput,
-      onError: (_, _) {},
-      onDone: () {},
-    );
+    if (backend case final StringOutputPtyBackend stringBackend) {
+      _outputSub = stringBackend.outputStrings.listen(
+        _onBackendStringOutput,
+        onError: (_, _) {},
+        onDone: () {},
+      );
+    } else {
+      _outputSub = backend.output.listen(
+        _onBackendOutput,
+        onError: (_, _) {},
+        onDone: () {},
+      );
+    }
   }
 
   /// Monotonic visual revision incremented when buffer, cursor, or resize mutates.
@@ -497,6 +513,17 @@ final class PtyRouterSession {
   void _onBackendOutput(Uint8List bytes) {
     if (_disposed || bytes.isEmpty) return;
     terminal.write(bytes);
+    _forwardRawBytes(bytes);
+  }
+
+  void _onBackendStringOutput(String text) {
+    if (_disposed || text.isEmpty) return;
+    terminal.writeString(text);
+    if (_rawBytePipes.isEmpty && _outputSinks.isEmpty) return;
+    _forwardRawBytes(Uint8List.fromList(utf8.encode(text)));
+  }
+
+  void _forwardRawBytes(Uint8List bytes) {
     for (final pipe in List.of(_rawBytePipes)) {
       if (!pipe.toCaller.isClosed &&
           pipe.toCaller.hasListener &&
