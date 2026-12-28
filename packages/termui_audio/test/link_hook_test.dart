@@ -19,13 +19,7 @@ List<CodeAsset> _sampleCliCodeAssets(Uri dir) => [
     package: 'termui_audio',
     name: 'src/soloud_cli.dart',
     linkMode: DynamicLoadingBundled(),
-    file: dir.resolve('libsoloud_cli.dylib'),
-  ),
-  CodeAsset(
-    package: 'termui_audio',
-    name: 'src/ogg.dll',
-    linkMode: DynamicLoadingBundled(),
-    file: dir.resolve('ogg.dll'),
+    file: dir.resolve('libtermui_soloud.dylib'),
   ),
 ];
 
@@ -77,7 +71,7 @@ void main() {
     });
 
     test(
-      'drops soloud_cli and Xiph assets when recordedUses has no termui_audio usages',
+      'drops termui_soloud asset when recordedUses has no termui_audio usages',
       () {
         final input = _buildLinkInput(
           tempDir: tempDir,
@@ -93,7 +87,7 @@ void main() {
     );
 
     test(
-      'drops soloud_cli when recordedUses only contains usages from other packages or non-CLI classes',
+      'drops termui_soloud when recordedUses only contains usages from other packages or non-CLI classes',
       () {
         final otherClass = Class(
           'OtherWidget',
@@ -137,7 +131,7 @@ void main() {
     );
 
     test(
-      'keeps soloud_cli and Xiph assets when CliAudioEngine is recorded as used',
+      'keeps termui_soloud asset when CliAudioEngine is recorded as used',
       () {
         final cliEngineClass = Class(
           'CliAudioEngine',
@@ -165,15 +159,12 @@ void main() {
         link_hook.linkCliAudioAssets(input, output);
 
         final linkedIds = [for (final a in output.build().assets.code) a.id];
-        expect(linkedIds, [
-          'package:termui_audio/src/soloud_cli.dart',
-          'package:termui_audio/src/ogg.dll',
-        ]);
+        expect(linkedIds, ['package:termui_audio/src/soloud_cli.dart']);
       },
     );
 
     test(
-      'keeps soloud_cli assets as a safe fallback when recordedUses is null',
+      'keeps termui_soloud asset as a safe fallback when recordedUses is null',
       () {
         final input = _buildLinkInput(
           tempDir: tempDir,
@@ -185,10 +176,7 @@ void main() {
         link_hook.linkCliAudioAssets(input, output);
 
         final linkedIds = [for (final a in output.build().assets.code) a.id];
-        expect(linkedIds, [
-          'package:termui_audio/src/soloud_cli.dart',
-          'package:termui_audio/src/ogg.dll',
-        ]);
+        expect(linkedIds, ['package:termui_audio/src/soloud_cli.dart']);
       },
     );
 
@@ -226,6 +214,20 @@ void main() {
       final cliSource = File.fromUri(uri!).readAsStringSync();
       expect(cliSource, contains("import 'package:meta/meta.dart';"));
       expect(cliSource, matches(_cliAudioEngineRecordUseRe));
+      // Guard against static members bypassing instance construction recording.
+      expect(
+        RegExp(r'^\s*static\s+', multiLine: true).hasMatch(cliSource),
+        isFalse,
+      );
+    });
+
+    test('public barrel termui_audio.dart does not export soloud_cli.dart', () {
+      final barrelUri = Isolate.resolvePackageUriSync(
+        Uri.parse('package:termui_audio/termui_audio.dart'),
+      );
+      expect(barrelUri, isNotNull);
+      final barrelSource = File.fromUri(barrelUri!).readAsStringSync();
+      expect(barrelSource, isNot(contains('soloud_cli.dart')));
     });
   });
 }

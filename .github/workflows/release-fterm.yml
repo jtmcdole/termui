@@ -254,8 +254,17 @@ jobs:
               strip "${MACOS_APP}/Contents/Helpers/impellerc"
               codesign --force --sign - "${MACOS_APP}/Contents/Helpers/impellerc"
               "${MACOS_APP}/Contents/Helpers/impellerc" --help > /dev/null
-              if [ -e "${MACOS_APP}/Contents/Frameworks/soloud_cli.framework" ]; then
-                echo "::error::Unexpected duplicate soloud_cli.framework bundled in ${MACOS_APP}" >&2
+              if [ -e "${MACOS_APP}/Contents/Frameworks/termui_soloud.framework" ]; then
+                echo "::error::Unexpected duplicate termui_soloud.framework bundled in ${MACOS_APP}" >&2
+                exit 1
+              fi
+              if [ -n "$(find "${MACOS_APP}/Contents/Frameworks" -maxdepth 2 \( -name 'termui_soloud.framework' -o -name 'libtermui_soloud.dylib' \))" ]; then
+                echo "::error::Unexpected termui_soloud library bundled in ${MACOS_APP}/Contents/Frameworks" >&2
+                exit 1
+              fi
+              if [ -z "$(find "${MACOS_APP}/Contents/Frameworks" -maxdepth 2 \( -name 'flutter_soloud*.framework' -o -name 'libflutter_soloud*.dylib' \))" ]; then
+                echo "::error::Expected flutter_soloud framework/dylib missing from ${MACOS_APP}/Contents/Frameworks" >&2
+                ls -la "${MACOS_APP}/Contents/Frameworks" >&2 || true
                 exit 1
               fi
               codesign --force --sign - --entitlements apps/fterm/macos/Runner/Release.entitlements "${MACOS_APP}"
@@ -275,7 +284,8 @@ jobs:
               COPYFILE_DISABLE=1 tar -C apps/fterm/build/macos/Build/Products/Release -czf "dist/fterm-${TARGET}.tar.gz" fterm.app
               tar -tzf "dist/fterm-${TARGET}.tar.gz" > apps/fterm/build/macos/archive.list
               grep -Fqx 'fterm.app/Contents/Helpers/impellerc' apps/fterm/build/macos/archive.list
-              ! grep -Eq '(soloud_cli\.framework|NotoColorEmoji-COLRv1\.ttf)' apps/fterm/build/macos/archive.list
+              ! grep -Eq '(termui_soloud\.framework|NotoColorEmoji-COLRv1\.ttf)' apps/fterm/build/macos/archive.list
+              ! grep -Eq 'libtermui_soloud\.dylib' apps/fterm/build/macos/archive.list
             else
               LINUX_ARCH="${TARGET#linux-}"
               IMPELLERC_SRC="${FLUTTER_BIN_DIR}/cache/artifacts/engine/${TARGET}/impellerc"
@@ -284,7 +294,7 @@ jobs:
               mkdir -p "${LINUX_BUNDLE}/helpers"
               cp "$IMPELLERC_SRC" "${LINUX_BUNDLE}/helpers/impellerc"
               chmod +x "${LINUX_BUNDLE}/helpers/impellerc"
-              ! test -e "${LINUX_BUNDLE}/lib/libsoloud_cli.so"
+              ! test -e "${LINUX_BUNDLE}/lib/libtermui_soloud.so"
               AUDIO_SO="${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so"
               test -f "$AUDIO_SO"
               ldd_out="$(env -u LD_LIBRARY_PATH ldd "$AUDIO_SO")"
@@ -593,7 +603,7 @@ jobs:
               Set-Content -Path (Join-Path $ftermReleaseDir ".fterm-files.json") -Encoding utf8NoBOM
             $ftermZip = "dist/fterm-$($env:TARGET).zip"
             Compress-Archive -Path (Get-ChildItem -Path $ftermReleaseDir -Force).FullName -DestinationPath $ftermZip -Force
-            Assert-ZipEntries -ZipPath $ftermZip -RequiredEntries ($bundleEntries + @("fterm.exe", ".fterm-files.json", "helpers/impellerc.exe")) -ForbiddenEntries @("soloud_cli.dll", "data/flutter_assets/fonts/NotoColorEmoji-COLRv1.ttf")
+            Assert-ZipEntries -ZipPath $ftermZip -RequiredEntries ($bundleEntries + @("fterm.exe", ".fterm-files.json", "helpers/impellerc.exe")) -ForbiddenEntries @("termui_soloud.dll", "data/flutter_assets/fonts/NotoColorEmoji-COLRv1.ttf")
             Write-Output "Packaged $ftermZip"
             $symbolsDir = "apps/fterm/build/fterm-symbols"
             $symbolFiles = @(Get-ChildItem -Path $symbolsDir -Force)

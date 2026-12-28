@@ -8,6 +8,7 @@
 FlacDecoderWrapper::FlacDecoderWrapper()
     : m_pFlacDecoder(nullptr),
       m_streamInfoProcessed(false),
+      m_dataEnded(false),
       m_read_pos(0),
       m_streamInitialized(false),
       m_channels(0),
@@ -149,29 +150,52 @@ std::pair<std::vector<float>, DecoderError> FlacDecoderWrapper::decode(std::vect
 
         while (ogg_stream_packetout(&m_os, &m_op) == 1)
         {
-            m_audioData.insert(m_audioData.end(), m_op.packet, m_op.packet + m_op.bytes);
+            const unsigned char *pkt = m_op.packet;
+            long pktLen = m_op.bytes;
+            // Strip the 9-byte Ogg-FLAC BOS mapping header (\x7fFLAC + version + header count)
+            // so libFLAC's raw stream decoder begins cleanly at the 'fLaC' marker.
+            if (pktLen >= 13 &&
+                pkt[0] == 0x7F &&
+                std::memcmp(pkt + 1, "FLAC", 4) == 0 &&
+                std::memcmp(pkt + 9, "fLaC", 4) == 0)
+            {
+                pkt += 9;
+                pktLen -= 9;
+            }
+            m_audioData.insert(m_audioData.end(), pkt, pkt + pktLen);
         }
     }
 
     m_read_pos = 0;
-    while (m_read_pos < m_audioData.size())
+    while (true)
     {
-        const size_t read_pos_before = m_read_pos;
+        const FLAC__StreamDecoderState stateBefore =
+            FLAC__stream_decoder_get_state(m_pFlacDecoder);
+        if (stateBefore == FLAC__STREAM_DECODER_END_OF_STREAM ||
+            stateBefore == FLAC__STREAM_DECODER_ABORTED)
+        {
+            break;
+        }
+
+        const size_t readPosBefore = m_read_pos;
+        const size_t pcmBefore = m_decodedPcm.size();
 
         if (!FLAC__stream_decoder_process_single(m_pFlacDecoder))
         {
-            FLAC__stream_decoder_reset(m_pFlacDecoder);
-            m_audioData.clear();
-            m_read_pos = 0;
             break;
         }
 
-        if (FLAC__stream_decoder_get_state(m_pFlacDecoder) == FLAC__STREAM_DECODER_END_OF_STREAM)
+        const FLAC__StreamDecoderState stateAfter =
+            FLAC__stream_decoder_get_state(m_pFlacDecoder);
+        if (stateAfter == FLAC__STREAM_DECODER_END_OF_STREAM ||
+            stateAfter == FLAC__STREAM_DECODER_ABORTED)
         {
             break;
         }
 
-        if (m_read_pos == read_pos_before)
+        if (m_read_pos == readPosBefore &&
+            m_decodedPcm.size() == pcmBefore &&
+            stateAfter == stateBefore)
         {
             break;
         }
@@ -197,7 +221,9 @@ FLAC__StreamDecoderReadStatus FlacDecoderWrapper::read_callback(const FLAC__Stre
     if (available_data == 0)
     {
         *bytes = 0;
-        return FLAC__STREAM_DECODER_READ_STATUS_CONTINUE;
+        return self->m_dataEnded
+            ? FLAC__STREAM_DECODER_READ_STATUS_END_OF_STREAM
+            : FLAC__STREAM_DECODER_READ_STATUS_CONTINUE;
     }
 
     const size_t bytes_to_copy = MIN(*bytes, available_data);

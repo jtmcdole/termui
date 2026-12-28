@@ -135,6 +135,69 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
 
+      - name: Verify Linux libtermui_soloud.so static Xiph & symbol isolation
+        if: matrix.suite == 'dart' && runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SO_PATH="$(find .dart_tool/hooks_runner/shared/termui_audio/build -type f -name 'libtermui_soloud.so' | head -n 1)"
+          if [ -z "$SO_PATH" ] || [ ! -f "$SO_PATH" ]; then
+            echo "::error::Expected built libtermui_soloud.so under .dart_tool/hooks_runner/shared/termui_audio/build" >&2
+            exit 1
+          fi
+          echo "Inspecting ELF shared library: $SO_PATH"
+          DYN_OUT="$(readelf -d "$SO_PATH")"
+          echo "$DYN_OUT" | grep -E '(NEEDED|SONAME|RPATH|RUNPATH)' || true
+          if grep -iE '\(NEEDED\).*lib(ogg|vorbis|vorbisfile|opus|FLAC)\.so' <<< "$DYN_OUT"; then
+            echo "::error::libtermui_soloud.so links dynamically against external Xiph library" >&2
+            exit 1
+          fi
+          EXPORTS="$(nm -D --defined-only "$SO_PATH" | awk '{print $NF}')"
+          for sym in initEngine areXiphLibsAvailable; do
+            if ! grep -Fxq "$sym" <<< "$EXPORTS"; then
+              echo "::error::Expected exported C ABI symbol ${sym} missing from ${SO_PATH}" >&2
+              exit 1
+            fi
+          done
+          LEAKED="$(grep -E '^(ogg_|vorbis_|ov_|opus_|FLAC__)' <<< "$EXPORTS" || true)"
+          if [ -n "$LEAKED" ]; then
+            echo "::error::Leaked static Xiph symbol(s) in ${SO_PATH}:" >&2
+            printf '%s\n' "$LEAKED" >&2
+            exit 1
+          fi
+          echo "Linux static Xiph & symbol isolation check passed."
+
+      - name: Verify Windows termui_soloud.dll static Xiph & MSVC exports
+        if: matrix.suite == 'dart' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Path ".dart_tool/hooks_runner/shared/termui_audio/build" -Recurse -Filter "termui_soloud.dll" -File | Select-Object -First 1
+          if (-not $dll) {
+            throw "Expected built termui_soloud.dll under .dart_tool/hooks_runner/shared/termui_audio/build"
+          }
+          Write-Output "Inspecting Windows DLL: $($dll.FullName)"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $deps = cmd /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -no_logo && dumpbin /DEPENDENTS `"$($dll.FullName)`""
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $depsText = $deps -join "`n"
+          Write-Output $depsText
+          if ($depsText -match '(?im)^\s*(ogg|vorbis|vorbisfile|opus|FLAC)\.dll\s*$') {
+            throw "termui_soloud.dll links dynamically against external Xiph DLL: $($Matches[0])"
+          }
+          $exports = cmd /c "`"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -no_logo && dumpbin /EXPORTS `"$($dll.FullName)`""
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exportsText = $exports -join "`n"
+          foreach ($sym in @("initEngine", "areXiphLibsAvailable")) {
+            if ($exportsText -notmatch "\b$sym\b") {
+              throw "Expected exported C ABI symbol '$sym' missing from $($dll.FullName)"
+            }
+          }
+          $leaked = $exports | Where-Object { $_ -match '\s(ogg_|vorbis_|ov_|opus_|FLAC__)\w+' }
+          if ($leaked) {
+            throw "Leaked static Xiph symbol(s) in $($dll.FullName):`n$($leaked -join "`n")"
+          }
+          Write-Output "Windows static Xiph & MSVC export isolation check passed."
+
       - name: Upload Golden Failures
         if: failure() && matrix.os == 'ubuntu-latest' && matrix.suite == 'flutter'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

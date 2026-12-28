@@ -92,7 +92,7 @@ void main() {
     );
 
     test(
-      'release-fterm.yml strips impellerc, enforces arm64-only and no soloud_cli/NotoColorEmoji, and uploads split debug symbols',
+      'release-fterm.yml strips impellerc, enforces arm64-only and no termui_soloud/NotoColorEmoji, and uploads split debug symbols',
       () {
         final yaml = workflowFile.readAsStringSync().replaceAll('\r\n', '\n');
 
@@ -117,25 +117,25 @@ void main() {
           r'tar -tzf "dist/fterm-${TARGET}.tar.gz" > apps/fterm/build/macos/archive.list',
         );
         check(yaml).contains(
-          r"! grep -Eq '(soloud_cli\.framework|NotoColorEmoji-COLRv1\.ttf)' apps/fterm/build/macos/archive.list",
+          r"! grep -Eq '(termui_soloud\.framework|NotoColorEmoji-COLRv1\.ttf)' apps/fterm/build/macos/archive.list",
         );
         check(yaml).contains(
           r'tar -tzf "dist/fterm-${TARGET}-symbols.tar.gz" > apps/fterm/build/fterm-symbols.archive.list',
         );
 
-        // 4. Duplicate soloud_cli asserted absent across macOS, Linux, and Windows bundles.
+        // 4. Duplicate termui_soloud asserted absent across macOS, Linux, and Windows bundles.
         check(yaml).contains(
-          r'if [ -e "${MACOS_APP}/Contents/Frameworks/soloud_cli.framework" ]; then',
+          r'if [ -e "${MACOS_APP}/Contents/Frameworks/termui_soloud.framework" ]; then',
         );
         check(
           yaml,
-        ).contains(r'! test -e "${LINUX_BUNDLE}/lib/libsoloud_cli.so"');
+        ).contains(r'! test -e "${LINUX_BUNDLE}/lib/libtermui_soloud.so"');
         check(yaml).contains(
           r'AUDIO_SO="${LINUX_BUNDLE}/lib/libflutter_soloud_plugin.so"',
         );
         check(yaml).not(.it()..contains('for audio_so in'));
         check(yaml).contains(
-          '-ForbiddenEntries @("soloud_cli.dll", "data/flutter_assets/fonts/NotoColorEmoji-COLRv1.ttf")',
+          '-ForbiddenEntries @("termui_soloud.dll", "data/flutter_assets/fonts/NotoColorEmoji-COLRv1.ttf")',
         );
 
         // 5. Every desktop flutter build invocation passes --split-debug-info (without --obfuscate)

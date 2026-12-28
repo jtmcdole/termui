@@ -7,32 +7,73 @@ import 'package:test/test.dart';
 
 import '../hook/build.dart';
 
-const _sampleReadelfOutput = '''
-Dynamic section at offset 0x2000 contains 12 entries:
-  Tag        Type                         Name/Value
- 0x0000000000000001 (NEEDED)             Shared library: [libFLAC.so.12]
- 0x0000000000000001 (NEEDED)             Shared library: [libogg.so.0]
- 0x0000000000000001 (NEEDED)             Shared library: [libopus.so.0]
- 0x0000000000000001 (NEEDED)             Shared library: [libvorbis.so.0]
- 0x0000000000000001 (NEEDED)             Shared library: [libvorbisfile.so.3]
- 0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]
- 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
-''';
+BuildInput _buildInput({
+  required Directory packageRoot,
+  required Directory outputDirShared,
+  bool buildCodeAssets = true,
+  bool linkingEnabled = false,
+  OS targetOS = OS.linux,
+  Architecture targetArchitecture = Architecture.x64,
+  Map<String, Object?>? userDefines,
+}) {
+  final builder = BuildInputBuilder()
+    ..setupShared(
+      packageRoot: packageRoot.uri,
+      packageName: 'termui_audio',
+      outputDirectoryShared: outputDirShared.uri,
+      outputFile: outputDirShared.uri.resolve('build_output.json'),
+      userDefines: userDefines == null
+          ? null
+          : PackageUserDefines(
+              workspacePubspec: PackageUserDefinesSource(
+                defines: userDefines,
+                basePath: packageRoot.uri.resolve('pubspec.yaml'),
+              ),
+            ),
+    )
+    ..setupBuildInput()
+    ..config.setupBuild(linkingEnabled: linkingEnabled);
+
+  if (buildCodeAssets) {
+    builder.addExtension(
+      CodeAssetExtension(
+        targetOS: targetOS,
+        targetArchitecture: targetArchitecture,
+        linkModePreference: LinkModePreference.dynamic,
+        macOS: targetOS == OS.macOS
+            ? MacOSCodeConfig(deploymentVersion: AppleVersion(12))
+            : null,
+      ),
+    );
+  }
+
+  return builder.build();
+}
 
 void main() {
-  group('stageNonX64LinuxXiphAssets', () {
+  group('termui_audio build hook', () {
     late Directory tempDir;
-    late Directory outputDir;
-    late Directory sysLibDir;
-    late File soloudCliSo;
+    late Directory packageRoot;
+    late Directory sharedDir;
 
     setUp(() {
-      tempDir = Directory.systemTemp.createTempSync('termui_audio_hook_');
-      outputDir = Directory.fromUri(tempDir.uri.resolve('out/'))..createSync();
-      sysLibDir = Directory.fromUri(tempDir.uri.resolve('syslib/'))
-        ..createSync();
-      soloudCliSo = File.fromUri(outputDir.uri.resolve('libsoloud_cli.so'))
-        ..writeAsBytesSync(const [0x7f, 0x45, 0x4c, 0x46]);
+      tempDir = Directory.systemTemp.createTempSync('termui_audio_build_hook_');
+      packageRoot = Directory.fromUri(tempDir.uri.resolve('pkg/'))
+        ..createSync(recursive: true);
+      sharedDir = Directory.fromUri(tempDir.uri.resolve('shared/'))
+        ..createSync(recursive: true);
+      File.fromUri(
+        packageRoot.uri.resolve('CMakeLists.txt'),
+      ).writeAsStringSync('cmake_minimum_required(VERSION 3.16)\n');
+      File.fromUri(packageRoot.uri.resolve('src/bindings.cpp'))
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('// native stub\n');
+      File.fromUri(
+        packageRoot.uri.resolve('src/apple_helper.mm'),
+      ).writeAsStringSync('// objc++ stub\n');
+      File.fromUri(
+        packageRoot.uri.resolve('src/notes.md'),
+      ).writeAsStringSync('# ignored non-native file\n');
     });
 
     tearDown(() {
@@ -40,190 +81,241 @@ void main() {
     });
 
     test(
-      'copies and registers exact DT_NEEDED Xiph SONAMEs from CMakeCache dirs',
+      'short-circuits without invoking CMake when skip_native_build is true',
       () async {
-        final sonames = const [
-          'libFLAC.so.12',
-          'libogg.so.0',
-          'libopus.so.0',
-          'libvorbis.so.0',
-          'libvorbisfile.so.3',
-        ];
-        for (final name in sonames) {
-          File.fromUri(
-            sysLibDir.uri.resolve(name),
-          ).writeAsBytesSync([0x7f, ...name.codeUnits]);
-        }
-        // Unversioned -dev library entry exists on disk to exercise realpath lookup.
-        File.fromUri(
-          sysLibDir.uri.resolve('libFLAC.so'),
-        ).writeAsBytesSync(const [0x7f]);
-        // Pre-existing stale SONAME in outputDir is cleanly replaced.
-        File.fromUri(
-          outputDir.uri.resolve('libFLAC.so.12'),
-        ).writeAsBytesSync(const [0x00]);
-        // Unrelated leftover file in outputDir must NOT be registered.
-        File.fromUri(
-          outputDir.uri.resolve('libFLAC.so.14.0.0'),
-        ).writeAsBytesSync(const [0x00]);
-
-        final cacheFile = File.fromUri(outputDir.uri.resolve('CMakeCache.txt'))
-          ..writeAsStringSync('''
-FLAC_LIBRARY:FILEPATH=${sysLibDir.path}${Platform.pathSeparator}libFLAC.so
-OGG_LIBRARY:FILEPATH=${sysLibDir.path}${Platform.pathSeparator}libogg.so
-OPUS_LIBRARY:FILEPATH=${sysLibDir.path}${Platform.pathSeparator}libopus.so
-VORBIS_LIBRARY:FILEPATH=${sysLibDir.path}${Platform.pathSeparator}libvorbis.so
-VORBISFILE_LIBRARY:FILEPATH=${sysLibDir.path}${Platform.pathSeparator}libvorbisfile.so
-''');
-        expect(cacheFile.existsSync(), isTrue);
-
+        final input = _buildInput(
+          packageRoot: packageRoot,
+          outputDirShared: sharedDir,
+          userDefines: const {'skip_native_build': true},
+        );
         final output = BuildOutputBuilder();
-        await stageNonX64LinuxXiphAssets(
-          packageName: 'termui_audio',
-          outputDirectory: outputDir.uri,
-          soloudCliPath: soloudCliSo.uri,
-          output: output,
-          runProcess: (exe, args) async {
-            expect(exe, 'readelf');
-            expect(args, ['-d', soloudCliSo.path]);
-            return ProcessResult(1, 0, _sampleReadelfOutput, '');
+        var cmakeInvoked = false;
+
+        await runTermuiAudioBuild(
+          input,
+          output,
+          runCmake: (_, _, _) async {
+            cmakeInvoked = true;
           },
+          logger: Logger.detached('test_skip'),
         );
 
-        final built = output.build();
-        final assetIds = [for (final a in built.assets.code) a.id];
-        expect(assetIds, [
-          for (final name in sonames) 'package:termui_audio/src/$name',
-        ]);
-        for (final name in sonames) {
-          final staged = File.fromUri(outputDir.uri.resolve(name));
-          expect(staged.existsSync(), isTrue);
-          expect(staged.readAsBytesSync(), [0x7f, ...name.codeUnits]);
-        }
+        expect(cmakeInvoked, isFalse);
+        expect(output.build().assets.code, isEmpty);
       },
     );
 
-    test('stages nothing when NO_XIPH_LIBS leaves no Xiph DT_NEEDED', () async {
-      final output = BuildOutputBuilder();
-      await stageNonX64LinuxXiphAssets(
-        packageName: 'termui_audio',
-        outputDirectory: outputDir.uri,
-        soloudCliPath: soloudCliSo.uri,
-        output: output,
-        runProcess: (_, _) async => ProcessResult(
-          1,
-          0,
-          ' 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]\n',
-          '',
-        ),
-      );
-      expect(output.build().assets.code, isEmpty);
-    });
+    test(
+      'throws FormatException when skip_native_build is not a boolean',
+      () async {
+        final input = _buildInput(
+          packageRoot: packageRoot,
+          outputDirShared: sharedDir,
+          userDefines: const {'skip_native_build': 'yes'},
+        );
+        final output = BuildOutputBuilder();
 
-    test('logs warning and skips when readelf is unavailable', () async {
-      final warnings = <String>[];
-      final logger = Logger.detached('test_hook')
-        ..level = Level.ALL
-        ..onRecord.listen((r) => warnings.add(r.message));
-      final output = BuildOutputBuilder();
-      await stageNonX64LinuxXiphAssets(
-        packageName: 'termui_audio',
-        outputDirectory: outputDir.uri,
-        soloudCliPath: soloudCliSo.uri,
-        output: output,
-        logger: logger,
-        runProcess: (exe, args) => throw ProcessException(exe, args),
-      );
-      expect(output.build().assets.code, isEmpty);
-      expect(warnings, contains(contains('readelf')));
-    });
-
-    test('logs warning and skips when readelf exits non-zero', () async {
-      final warnings = <String>[];
-      final logger = Logger.detached('test_hook_nonzero')
-        ..level = Level.ALL
-        ..onRecord.listen((r) => warnings.add(r.message));
-      final output = BuildOutputBuilder();
-      await stageNonX64LinuxXiphAssets(
-        packageName: 'termui_audio',
-        outputDirectory: outputDir.uri,
-        soloudCliPath: soloudCliSo.uri,
-        output: output,
-        logger: logger,
-        runProcess: (_, _) async => ProcessResult(1, 1, '', 'bad elf'),
-      );
-      expect(output.build().assets.code, isEmpty);
-      expect(warnings, contains(contains('readelf exited 1')));
-    });
-
-    test('ignores *-NOTFOUND entries in CMakeCache.txt', () async {
-      File.fromUri(
-        outputDir.uri.resolve('CMakeCache.txt'),
-      ).writeAsStringSync('FLAC_LIBRARY:FILEPATH=FLAC_LIBRARY-NOTFOUND\n');
-      final warnings = <String>[];
-      final logger = Logger.detached('test_hook_notfound')
-        ..level = Level.ALL
-        ..onRecord.listen((r) => warnings.add(r.message));
-      final output = BuildOutputBuilder();
-      await stageNonX64LinuxXiphAssets(
-        packageName: 'termui_audio',
-        outputDirectory: outputDir.uri,
-        soloudCliPath: soloudCliSo.uri,
-        output: output,
-        logger: logger,
-        runProcess: (_, _) async => ProcessResult(
-          1,
-          0,
-          ' 0x0000000000000001 (NEEDED)             Shared library: [libFLAC.so.12]\n',
-          '',
-        ),
-      );
-      expect(output.build().assets.code, isEmpty);
-      expect(warnings, contains(contains('libFLAC.so.12')));
-    });
+        await expectLater(
+          () => runTermuiAudioBuild(
+            input,
+            output,
+            runCmake: (_, _, _) async {},
+            logger: Logger.detached('test_bad_define'),
+          ),
+          throwsA(isA<FormatException>()),
+        );
+      },
+    );
 
     test(
-      'routes staged Xiph SONAMEs to ToLinkHook when linking is enabled',
+      'short-circuits cleanly when buildCodeAssets is false (e.g. Web target)',
       () async {
-        final sonames = const [
-          'libFLAC.so.12',
-          'libogg.so.0',
-          'libopus.so.0',
-          'libvorbis.so.0',
-          'libvorbisfile.so.3',
-        ];
-        for (final name in sonames) {
-          File.fromUri(
-            sysLibDir.uri.resolve(name),
-          ).writeAsBytesSync([0x7f, ...name.codeUnits]);
-        }
-        File.fromUri(outputDir.uri.resolve('CMakeCache.txt')).writeAsStringSync(
-          'FLAC_LIBRARY:FILEPATH=${sysLibDir.path}${Platform.pathSeparator}libFLAC.so\n',
+        final input = _buildInput(
+          packageRoot: packageRoot,
+          outputDirShared: sharedDir,
+          buildCodeAssets: false,
+        );
+        final output = BuildOutputBuilder();
+        var cmakeInvoked = false;
+
+        await runTermuiAudioBuild(
+          input,
+          output,
+          runCmake: (_, _, _) async {
+            cmakeInvoked = true;
+          },
+          logger: Logger.detached('test_web'),
         );
 
+        expect(cmakeInvoked, isFalse);
+        expect(output.build().assets.code, isEmpty);
+      },
+    );
+
+    test(
+      'emits strictly one termui_soloud CodeAsset routed ToAppBundle when linking is disabled',
+      () async {
+        final input = _buildInput(
+          packageRoot: packageRoot,
+          outputDirShared: sharedDir,
+          linkingEnabled: false,
+          targetOS: OS.linux,
+        );
         final output = BuildOutputBuilder();
-        await stageNonX64LinuxXiphAssets(
-          packageName: 'termui_audio',
-          outputDirectory: outputDir.uri,
-          soloudCliPath: soloudCliSo.uri,
-          output: output,
-          routing: const ToLinkHook('termui_audio'),
-          runProcess: (_, _) async =>
-              ProcessResult(1, 0, _sampleReadelfOutput, ''),
+
+        await runTermuiAudioBuild(
+          input,
+          output,
+          runCmake: (inVal, _, _) async {
+            final dylib = File.fromUri(
+              inVal.outputDirectory.resolve('libtermui_soloud.so'),
+            );
+            dylib.parent.createSync(recursive: true);
+            dylib.writeAsBytesSync(const [0x7f, 0x45, 0x4c, 0x46]);
+          },
+          logger: Logger.detached('test_debug'),
+        );
+
+        final built = output.build();
+        expect(built.assets.code, hasLength(1));
+        final asset = built.assets.code.single;
+        expect(asset.id, equals('package:termui_audio/src/soloud_cli.dart'));
+        expect(asset.linkMode, equals(DynamicLoadingBundled()));
+        expect(asset.file?.pathSegments.last, equals('libtermui_soloud.so'));
+        expect(built.assets.encodedAssetsForLinking, isEmpty);
+        expect(
+          built.dependencies,
+          containsAll([
+            packageRoot.uri.resolve('CMakeLists.txt'),
+            packageRoot.uri.resolve('src/bindings.cpp'),
+            packageRoot.uri.resolve('src/apple_helper.mm'),
+          ]),
+        );
+        expect(
+          built.dependencies,
+          isNot(contains(packageRoot.uri.resolve('src/notes.md'))),
+        );
+      },
+    );
+
+    test(
+      'routes single termui_soloud CodeAsset to ToLinkHook when linking is enabled and supports Release/ output dir',
+      () async {
+        final input = _buildInput(
+          packageRoot: packageRoot,
+          outputDirShared: sharedDir,
+          linkingEnabled: true,
+          targetOS: OS.windows,
+        );
+        final output = BuildOutputBuilder();
+
+        await runTermuiAudioBuild(
+          input,
+          output,
+          runCmake: (inVal, _, _) async {
+            final dll = File.fromUri(
+              inVal.outputDirectory.resolve('Release/termui_soloud.dll'),
+            );
+            dll.parent.createSync(recursive: true);
+            dll.writeAsBytesSync(const [0x4d, 0x5a]);
+          },
+          logger: Logger.detached('test_release'),
         );
 
         final built = output.build();
         expect(built.assets.code, isEmpty);
-        final linkedAssets =
+        final linked =
             built.assets.encodedAssetsForLinking['termui_audio'] ??
             const <EncodedAsset>[];
-        final linkedIds = [
-          for (final asset in linkedAssets)
-            if (asset.isCodeAsset) asset.asCodeAsset.id,
-        ];
-        expect(linkedIds, [
-          for (final name in sonames) 'package:termui_audio/src/$name',
-        ]);
+        expect(linked, hasLength(1));
+        final asset = linked.single.asCodeAsset;
+        expect(asset.id, equals('package:termui_audio/src/soloud_cli.dart'));
+        expect(asset.file?.pathSegments.last, equals('termui_soloud.dll'));
+      },
+    );
+
+    test(
+      'throws StateError when CMake does not produce termui_soloud',
+      () async {
+        final input = _buildInput(
+          packageRoot: packageRoot,
+          outputDirShared: sharedDir,
+        );
+        final output = BuildOutputBuilder();
+
+        await expectLater(
+          () => runTermuiAudioBuild(
+            input,
+            output,
+            runCmake: (_, _, _) async {},
+            logger: Logger.detached('test_missing'),
+          ),
+          throwsStateError,
+        );
+      },
+    );
+
+    test(
+      'resolves built library from multi-config subdirectories (RelWithDebInfo and Debug)',
+      () async {
+        for (final configDir in const ['RelWithDebInfo', 'Debug']) {
+          final cfgShared = Directory.fromUri(
+            tempDir.uri.resolve('shared_$configDir/'),
+          )..createSync(recursive: true);
+          final input = _buildInput(
+            packageRoot: packageRoot,
+            outputDirShared: cfgShared,
+            linkingEnabled: false,
+            targetOS: OS.windows,
+          );
+          final output = BuildOutputBuilder();
+
+          await runTermuiAudioBuild(
+            input,
+            output,
+            runCmake: (inVal, _, _) async {
+              final dll = File.fromUri(
+                inVal.outputDirectory.resolve('$configDir/termui_soloud.dll'),
+              );
+              dll.parent.createSync(recursive: true);
+              dll.writeAsBytesSync(const [0x4d, 0x5a]);
+            },
+            logger: Logger.detached('test_$configDir'),
+          );
+
+          final built = output.build();
+          expect(built.assets.code, hasLength(1));
+          expect(
+            built.assets.code.single.file?.path,
+            endsWith('/$configDir/termui_soloud.dll'),
+          );
+        }
+      },
+    );
+
+    test(
+      'cleanStaleCmakeCache deletes CMakeCache.txt, CMakeFiles, _deps, and xiph_include when source root changed',
+      () {
+        final outDir = Directory.fromUri(tempDir.uri.resolve('out/'))
+          ..createSync();
+        final cacheFile = File.fromUri(outDir.uri.resolve('CMakeCache.txt'))
+          ..writeAsStringSync(
+            'CMAKE_HOME_DIRECTORY:INTERNAL=/old/checkout/termui_audio\n',
+          );
+        final cmakeFiles = Directory.fromUri(outDir.uri.resolve('CMakeFiles/'))
+          ..createSync();
+        final depsDir = Directory.fromUri(outDir.uri.resolve('_deps/ogg-src/'))
+          ..createSync(recursive: true);
+        final xiphIncludeDir = Directory.fromUri(
+          outDir.uri.resolve('xiph_include/opus/'),
+        )..createSync(recursive: true);
+
+        cleanStaleCmakeCache(packageRoot.uri, outDir.uri);
+
+        expect(cacheFile.existsSync(), isFalse);
+        expect(cmakeFiles.existsSync(), isFalse);
+        expect(depsDir.parent.existsSync(), isFalse);
+        expect(xiphIncludeDir.parent.existsSync(), isFalse);
       },
     );
   });

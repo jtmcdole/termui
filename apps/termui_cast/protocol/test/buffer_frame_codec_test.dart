@@ -2240,7 +2240,13 @@ void _testZipBombAndCorruptSessionTail() {
   // Guard pubspec.yaml archive constraint >=4.7.1 so stale gitignored lockfiles
   // cannot resolve archive <4.5.0 (missing maxOutputSize) or 4.7.0 (broken WASM).
   final pubspecText = File('pubspec.yaml').readAsStringSync();
-  check(pubspecText).contains('archive: ^4.7.1');
+  final archiveMatch = RegExp(
+    r'archive:\s*\^4\.(\d+)\.(\d+)',
+  ).firstMatch(pubspecText);
+  check(archiveMatch).isNotNull();
+  final archiveMinor = int.parse(archiveMatch!.group(1)!);
+  final archivePatch = int.parse(archiveMatch.group(2)!);
+  check(archiveMinor > 7 || (archiveMinor == 7 && archivePatch >= 1)).isTrue;
 
   // Case D (Opus-M1): Uncompressed snapshot tail > maxFrameBytes (4 MiB) throws on encode even when repetitive.
   final zalgoCell = 'A' * 64;

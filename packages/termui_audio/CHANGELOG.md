@@ -1,3 +1,10 @@
+## 0.10.0
+
+ - **FEAT**(termui_audio): statically link official Xiph codecs (`ogg`, `vorbis`, `vorbisfile`, `opus`, `FLAC`) with hidden symbol visibility into a single uniquely named `termui_soloud` shared library (`libtermui_soloud.so`, `libtermui_soloud.dylib`, `termui_soloud.dll`), eliminating shared-library filename and symbol collisions with `flutter_soloud` 5.x build hooks while keeping full CLI codec support.
+ - **FEAT**(termui_audio): add `hooks.user_defines.termui_audio.skip_native_build` boolean fast-path in `hook/build.dart` so downstream Flutter apps using only `FlutterAudioEngine` can opt out of running CMake during local debug builds.
+ - **FIX**(termui_audio): strip the 9-byte Ogg-FLAC BOS mapping header and drain buffered frames cleanly on end-of-stream in `FlacDecoderWrapper`.
+ - **CHORE**(termui_audio): upgrade build-hook dependencies (`hooks: ^2.2.0`, `code_assets: ^2.2.0`, `native_toolchain_cmake: ^0.3.4`, `record_use: ^1.1.1`) and add cross-platform CMake 4.x / AppleClang / MSVC hardening.
+
 ## 0.9.1
 
  - **PERF**(fterm,termui_audio): cut desktop release size via arm64-only macOS, link-hook SoLoud pruning, stripped impellerc, and split symbols (#596).

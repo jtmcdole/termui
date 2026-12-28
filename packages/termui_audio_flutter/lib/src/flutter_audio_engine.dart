@@ -85,7 +85,8 @@ class FlutterAudioEngine implements TermuiAudioEngine {
   final Map<int, AudioBus> _voicePitchBuses = {};
   final Set<Timer> _activeTimers = {};
   final Duration _visualizationIdleTimeout;
-  sol.AudioData? _audioData;
+  StreamSubscription<sol.AudioVisualizationData>? _visualizationSub;
+  Float32List? _latestWaveformSamples;
   bool _visualizationEnabled = false;
   Timer? _visualizationIdleTimer;
   Completer<void> _disposeCompleter = Completer<void>();
@@ -131,7 +132,7 @@ class FlutterAudioEngine implements TermuiAudioEngine {
 
   @override
   void seek(AudioVoice voice, Duration position) {
-    _engine.seek(sol.SoundHandle(voice.id), position);
+    unawaited(_engine.seek(sol.SoundHandle(voice.id), position));
   }
 
   @override
@@ -189,7 +190,7 @@ class FlutterAudioEngine implements TermuiAudioEngine {
     if (_inited && _engine.isInitialized) {
       for (final solBus in _buses.values) {
         try {
-          solBus.dispose();
+          await solBus.dispose();
         } catch (_) {}
       }
     }
@@ -197,7 +198,7 @@ class FlutterAudioEngine implements TermuiAudioEngine {
 
     disposeEngineAudioData();
     if (_inited && _engine.isInitialized) {
-      _engine.deinit();
+      await _engine.deinitAsync();
     }
     _inited = false;
     if (!_disposeCompleter.isCompleted) {
@@ -426,7 +427,7 @@ class FlutterAudioEngine implements TermuiAudioEngine {
   @protected
   @visibleForTesting
   void stopEngineVoice(int voiceId) {
-    _engine.stop(sol.SoundHandle(voiceId));
+    unawaited(_engine.stop(sol.SoundHandle(voiceId)));
   }
 
   @override
@@ -779,9 +780,9 @@ class FlutterAudioEngine implements TermuiAudioEngine {
     final solBus = _buses.remove(bus.id);
     if (!isInitialized) return;
     if (solBus != null) {
-      solBus.dispose();
+      unawaited(solBus.dispose());
     } else if (bus case FlutterAudioBus b) {
-      b._bus.dispose();
+      unawaited(b._bus.dispose());
     }
   }
 
@@ -791,25 +792,37 @@ class FlutterAudioEngine implements TermuiAudioEngine {
   @protected
   @visibleForTesting
   void setEngineVisualizationEnabled(bool enabled) {
-    _engine.setVisualizationEnabled(enabled);
+    if (enabled) {
+      _visualizationSub ??= _engine.audioVisualizationEvents.listen((data) {
+        _latestWaveformSamples = data.waveData;
+      });
+      _engine.setVisualizationEnabled(
+        true,
+        windowSize: 256,
+        kind: sol.VisualizationKind.wave,
+        channel: sol.VisualizationChannel.merged,
+      );
+    } else {
+      _engine.setVisualizationEnabled(false);
+    }
   }
 
-  /// Lazily allocates SoLoud wave [sol.AudioData] and reads current samples.
+  /// Returns the latest SoLoud wave samples pushed by `audioVisualizationEvents`.
   @protected
   @visibleForTesting
-  Float32List? readEngineWaveformSamples() {
-    final data = _audioData ??= sol.AudioData(sol.GetSamplesKind.wave);
-    data.updateSamples();
-    return data.getAudioData(alwaysReturnData: true);
-  }
+  Float32List? readEngineWaveformSamples() => _latestWaveformSamples;
   // coverage:ignore-end
 
-  /// Disposes any allocated SoLoud wave [sol.AudioData] instance.
+  /// Cancels any active SoLoud visualization subscription and clears cached wave samples.
   @protected
   @visibleForTesting
   void disposeEngineAudioData() {
-    _audioData?.dispose();
-    _audioData = null;
+    final sub = _visualizationSub;
+    _visualizationSub = null;
+    _latestWaveformSamples = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
   }
 
   void _resetVisualizationIdleTimer() {
@@ -875,7 +888,7 @@ void _activateBusFilter(sol.Bus solBus, FilterType filter) {
   final f = solBus.filters;
   switch (filter) {
     case FilterType.biquadResonant:
-      f.biquadFilter.activate();
+      f.biquadResonantFilter.activate();
     case FilterType.echo:
       f.echoFilter.activate();
     case FilterType.lofi:
@@ -902,7 +915,7 @@ void _activateBusFilter(sol.Bus solBus, FilterType filter) {
 }
 
 _FilterParamOps? _biquadParamOps(sol.Bus bus, int paramId) {
-  final f = bus.filters.biquadFilter;
+  final f = bus.filters.biquadResonantFilter;
   final p = switch (paramId) {
     0 => f.wet(),
     1 => f.type(),
