@@ -121,12 +121,37 @@ _MacosShmBindings? _loadMacosBindings() {
 /// name must be scoped to Kitty Graphics Protocol clients via
 /// [isAllowedKittyShmName]).
 String? normalizeMacosShmName(String decoded) {
-  if (!isAllowedKittyShmName(decoded)) return null;
-  final clean = decoded.startsWith('/') ? decoded.substring(1) : decoded;
+  final clean = normalizeKittyShmLeafName(decoded);
+  if (clean == null) return null;
   if (clean.contains(_pathSeparatorRegex)) return null;
   final normalized = '/$clean';
   if (utf8.encode(normalized).length > _macosMaxShmNameBytes) return null;
   return normalized;
+}
+
+Pointer<Uint8> _allocMacosCString(_MacosShmBindings lib, String value) {
+  final bytes = utf8.encode(value);
+  final ptr = lib.malloc(bytes.length + 1);
+  if (ptr == nullptr) return nullptr;
+  ptr.asTypedList(bytes.length).setAll(0, bytes);
+  ptr[bytes.length] = 0;
+  return ptr;
+}
+
+KittyMediumReadResult? _validateMacosShmRange(
+  int fileLen, {
+  required int offset,
+  required int? size,
+  required int minBytes,
+  required int maxBytes,
+}) {
+  if (fileLen < 0 || offset > fileLen) return const KittyMediumReadInvalid();
+  final available = fileLen - offset;
+  final effectiveSize = (size != null && size > 0) ? size : available;
+  final readLen = math.min(effectiveSize, available);
+  if (readLen > maxBytes) return const KittyMediumReadTooLarge();
+  if (readLen < minBytes) return const KittyMediumReadInvalid();
+  return null;
 }
 
 int? _readMacosOwnedFdSize(_MacosShmBindings lib, int fd) {
@@ -290,5 +315,107 @@ bool unlinkMacosPosixShm(
     return lib.shmUnlink(namePtr) == 0;
   } finally {
     lib.free(namePtr);
+  }
+}
+
+/// Closes a macOS POSIX shared-memory descriptor [fd] when non-negative.
+void closeMacosShmFd(int fd) {
+  if (fd < 0) return;
+  _loadMacosBindings()?.close(fd);
+}
+
+/// Synchronously opens, checks ownership of, and unlinks a macOS POSIX
+/// shared-memory object (`t=s`), keeping its descriptor open for off-thread
+/// reading via [readPreopenedMacosShmFd].
+PreopenedKittyShmResult openAndUnlinkMacosPosixShm(
+  String decodedName, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  int minBytes = 0,
+}) {
+  if (offset < 0 || (size ?? 0) < 0 || minBytes < 0 || maxBytes < 0) {
+    return const PreopenedKittyShmError(KittyMediumReadInvalid());
+  }
+  final lib = _loadMacosBindings();
+  if (lib == null) {
+    return const PreopenedKittyShmError(KittyMediumReadUnsupported());
+  }
+  final normalized = normalizeMacosShmName(decodedName);
+  if (normalized == null) {
+    return const PreopenedKittyShmError(KittyMediumReadInvalid());
+  }
+
+  final namePtr = _allocMacosCString(lib, normalized);
+  if (namePtr == nullptr) {
+    return const PreopenedKittyShmError(KittyMediumReadInvalid());
+  }
+  try {
+    final (:fd, :errno) = runPosixOpenWithErrno(
+      lib.errnoPtr,
+      () => lib.shmOpen(namePtr, _oRdOnly, 0),
+    );
+    if (fd < 0) {
+      return PreopenedKittyShmError(
+        errno == _enoent
+            ? const KittyMediumReadNotFound()
+            : const KittyMediumReadInvalid(),
+      );
+    }
+    var transferred = false;
+    try {
+      final fileLen = _readMacosOwnedFdSize(lib, fd);
+      if (fileLen == null) {
+        return const PreopenedKittyShmError(KittyMediumReadInvalid());
+      }
+      final rangeError = _validateMacosShmRange(
+        fileLen,
+        offset: offset,
+        size: size,
+        minBytes: minBytes,
+        maxBytes: maxBytes,
+      );
+      if (rangeError != null) {
+        return PreopenedKittyShmError(rangeError);
+      }
+      lib.shmUnlink(namePtr);
+      transferred = true;
+      return PreopenedKittyShmOk(fd);
+    } finally {
+      if (!transferred) {
+        lib.close(fd);
+      }
+    }
+  } finally {
+    lib.free(namePtr);
+  }
+}
+
+/// Reads bytes from a pre-opened macOS POSIX shared-memory descriptor [fd] via
+/// `mmap` and always closes [fd].
+KittyMediumReadResult readPreopenedMacosShmFd(
+  int fd, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+}) {
+  final lib = _loadMacosBindings();
+  if (lib == null) return const KittyMediumReadUnsupported();
+  try {
+    if (offset < 0 || maxBytes < 0 || (size ?? 0) < 0) {
+      return const KittyMediumReadInvalid();
+    }
+    final fileLen = _readMacosOwnedFdSize(lib, fd);
+    if (fileLen == null) return const KittyMediumReadInvalid();
+    return _mmapReadSlice(
+      lib,
+      fd,
+      fileLen: fileLen,
+      maxBytes: maxBytes,
+      offset: offset,
+      size: size,
+    );
+  } finally {
+    if (fd >= 0) lib.close(fd);
   }
 }

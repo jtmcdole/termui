@@ -148,10 +148,9 @@ _ResolvedKittyTarget _resolveTempTarget(String decoded) {
 }
 
 _ResolvedKittyTarget _resolveShmTarget(String decoded) {
-  if (!Platform.isLinux || !isAllowedKittyShmName(decoded)) {
-    return _invalidTarget;
-  }
-  final clean = decoded.startsWith('/') ? decoded.substring(1) : decoded;
+  if (!Platform.isLinux) return _invalidTarget;
+  final clean = normalizeKittyShmLeafName(decoded);
+  if (clean == null) return _invalidTarget;
   return (
     rootDir: '/dev/shm',
     relativeSegments: const <String>[],
@@ -1032,6 +1031,88 @@ void shutdownKittyMediaWorker() => _mediaWorkerClient._shutdownIfIdle();
 /// still queued and `false` if it was already dispatched to the worker.
 bool claimQueuedPlatformKittyMediumRead(Object claimKey) =>
     _mediaWorkerClient.claimQueued(claimKey);
+
+/// Synchronously opens, checks ownership of, and unlinks a POSIX `t=s`
+/// shared-memory object on Linux or macOS, returning its open descriptor.
+///
+/// Returns [PreopenedKittyShmSkipped] on platforms without POSIX `t=s` pre-open
+/// support (such as Windows).
+PreopenedKittyShmResult openAndUnlinkPlatformKittyShm(
+  Uint8List encodedPathBytes, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+  int minBytes = 0,
+}) {
+  if (!Platform.isLinux && !Platform.isMacOS) {
+    return const PreopenedKittyShmSkipped();
+  }
+  if (encodedPathBytes.length > _KittyMediaWorkerClient._maxEncodedPathBytes) {
+    return const PreopenedKittyShmError(KittyMediumReadInvalid());
+  }
+  final decoded = _decodePosixMediumPath(encodedPathBytes);
+  if (decoded == null) {
+    return const PreopenedKittyShmError(KittyMediumReadInvalid());
+  }
+  if (Platform.isMacOS) {
+    return openAndUnlinkMacosPosixShm(
+      decoded,
+      maxBytes: maxBytes,
+      offset: offset,
+      size: size,
+      minBytes: minBytes,
+    );
+  }
+  final leafName = _resolveShmTarget(decoded).leafName;
+  if (leafName == null) {
+    return const PreopenedKittyShmError(KittyMediumReadInvalid());
+  }
+  return openAndUnlinkPosixKittyShm(
+    leafName: leafName,
+    maxBytes: maxBytes,
+    offset: offset,
+    size: size,
+    minBytes: minBytes,
+  );
+}
+
+/// Reads bytes from a pre-opened POSIX `t=s` descriptor [fd] and closes it.
+KittyMediumReadResult readPreopenedPlatformKittyShm(
+  int fd, {
+  required int maxBytes,
+  int offset = 0,
+  int? size,
+}) {
+  if (Platform.isMacOS) {
+    return readPreopenedMacosShmFd(
+      fd,
+      maxBytes: maxBytes,
+      offset: offset,
+      size: size,
+    );
+  }
+  if (Platform.isLinux) {
+    return readPreopenedPosixFd(
+      fd: fd,
+      maxBytes: maxBytes,
+      offset: offset,
+      size: size,
+    );
+  }
+  return const KittyMediumReadUnsupported();
+}
+
+/// Closes an unused pre-opened POSIX `t=s` descriptor [fd].
+void closePreopenedPlatformKittyShm(int fd) {
+  if (fd < 0) return;
+  if (Platform.isMacOS) {
+    closeMacosShmFd(fd);
+    return;
+  }
+  if (Platform.isLinux) {
+    closePosixFd(fd);
+  }
+}
 
 /// Asynchronously reads, validates, unlinks (when [unlink] is true), and
 /// optionally inflates/normalizes a local Kitty medium payload on a persistent
