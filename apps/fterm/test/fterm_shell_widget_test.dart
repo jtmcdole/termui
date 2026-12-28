@@ -1495,7 +1495,27 @@ void main() {
             '\x1b[0m',
           );
         pty!.emitRawAnsi('$wire');
-        await settleCastApp(tester, cycles: 10);
+        expect(
+          await settleCastAppUntil(tester, () {
+            final focused = workspace?.focusedPane;
+            if (focused == null) return false;
+            final buf = focused.displayBuffer;
+            if (buf.lookupKittyImage(0, 0, idRaw) == null ||
+                buf.lookupKittyImage(0, 1, idMsb) == null ||
+                buf.lookupKittyImage(0, 2, idPng) == null) {
+              return false;
+            }
+            final surfaces = find.byType(TerminalSurface);
+            if (surfaces.evaluate().isEmpty) return false;
+            return tester
+                    .widget<TerminalSurface>(surfaces.first)
+                    .atlasController
+                    ?.atlas !=
+                null;
+          }),
+          isTrue,
+          reason: 'Expected remote Kitty images and glyph atlas to hydrate',
+        );
 
         // Global registry stays completely untouched across the remote connection.
         expect(tui.KittyImageRegistry.global.lookupImage(idRaw), isNull);
@@ -1508,7 +1528,8 @@ void main() {
         expect(display.lookupKittyImage(0, 1, idMsb), isNotNull);
         expect(display.lookupKittyImage(0, 2, idPng), isNotNull);
 
-        // Verify actual GPU pixels painted on TerminalSurface for all 3 tiles.
+        // Verify actual GPU pixels painted on TerminalSurface for all 3 tiles,
+        // waiting deterministically for native dart:ui RGBA/PNG decodes.
         final surfaceFinder = find.byType(TerminalSurface).first;
         final atlas = tester
             .widget<TerminalSurface>(surfaceFinder)
@@ -1522,47 +1543,67 @@ void main() {
               )
               .first,
         );
-        final screenshot = await tester.runAsync(
-          () => boundary.toImage(pixelRatio: 1.0),
-        );
-        addTearDown(() => screenshot?.dispose());
-        final rgba = await tester.runAsync(
-          () => screenshot!.toByteData(format: ui.ImageByteFormat.rawRgba),
-        );
         final cw = atlas.cellWidth;
         final ch = atlas.cellHeight;
-        expect(
-          _sampleRgbaAt(
-            rgba!,
-            screenshot!.width,
-            (cw * 0.5).floor(),
-            (ch * 0.5).floor(),
-          ),
-          equals((0, 220, 255)),
-        );
-        expect(
-          _sampleRgbaAt(
-            rgba,
-            screenshot.width,
-            (cw * 0.5).floor(),
-            (ch * 1.5).floor(),
-          ),
-          equals((0, 240, 80)),
-        );
-        expect(
-          _sampleRgbaAt(
-            rgba,
-            screenshot.width,
-            (cw * 0.5).floor(),
-            (ch * 2.5).floor(),
-          ),
-          equals((255, 40, 20)),
-        );
+        (int, int, int) rawSample = (-1, -1, -1);
+        (int, int, int) msbSample = (-1, -1, -1);
+        (int, int, int) pngSample = (-1, -1, -1);
+        final decodeDeadline = Stopwatch()..start();
+        while (decodeDeadline.elapsed < const Duration(seconds: 5)) {
+          final screenshot = await tester.runAsync(
+            () => boundary.toImage(pixelRatio: 1.0),
+          );
+          try {
+            final rgba = await tester.runAsync(
+              () => screenshot!.toByteData(format: ui.ImageByteFormat.rawRgba),
+            );
+            rawSample = _sampleRgbaAt(
+              rgba!,
+              screenshot!.width,
+              (cw * 0.5).floor(),
+              (ch * 0.5).floor(),
+            );
+            msbSample = _sampleRgbaAt(
+              rgba,
+              screenshot.width,
+              (cw * 0.5).floor(),
+              (ch * 1.5).floor(),
+            );
+            pngSample = _sampleRgbaAt(
+              rgba,
+              screenshot.width,
+              (cw * 0.5).floor(),
+              (ch * 2.5).floor(),
+            );
+          } finally {
+            screenshot?.dispose();
+          }
+          if (rawSample == (0, 220, 255) &&
+              msbSample == (0, 240, 80) &&
+              pngSample == (255, 40, 20)) {
+            break;
+          }
+          await tester.runAsync(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+            await pumpEventQueue(times: 4);
+          });
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(rawSample, equals((0, 220, 255)));
+        expect(msbSample, equals((0, 240, 80)));
+        expect(pngSample, equals((255, 40, 20)));
 
         // Push lines into primary scrollback and scroll up 1 row: scoped registry persists.
         final rows = pane.port.rows;
         pty.emitRawAnsi('\x1b[$rows;1H\n\n\n');
-        await settleCastApp(tester, cycles: 5);
+        expect(
+          await settleCastAppUntil(
+            tester,
+            () => pane.retainedScrollbackLines > 0,
+          ),
+          isTrue,
+          reason: 'Expected primary scrollback lines after emitting newlines',
+        );
         pane.scrollLines(1);
         await tester.pump();
         expect(pane.scrollOffsetLines, equals(1));

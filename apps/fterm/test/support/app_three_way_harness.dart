@@ -199,12 +199,13 @@ final class AppThreeWayWsHarness {
   }
 }
 
-/// Pumps both real async (`GlyphAtlasGenerator` `toImage` + stream timers) and Flutter frames.
+/// Pumps both real async (`GlyphAtlasGenerator` `toImage`, native `dart:ui`
+/// image decoders, and stream timers) and Flutter frames.
 Future<void> settleCastApp(WidgetTester tester, {int cycles = 6}) async {
   for (var i = 0; i < cycles; i++) {
     await tester.runAsync(() async {
-      await Future<void>.delayed(Duration.zero);
-      await pumpEventQueue(times: 2);
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+      await pumpEventQueue(times: 4);
     });
     await tester.pump(const Duration(milliseconds: 20));
   }
@@ -212,6 +213,10 @@ Future<void> settleCastApp(WidgetTester tester, {int cycles = 6}) async {
 
 /// Pumps real async work and Flutter frames until [condition] returns `true`
 /// or wall-clock [timeout] elapses.
+///
+/// Iteration 0 flushes the Dart event queue without sleeping so ready
+/// pure-Dart state resolves immediately; subsequent iterations yield real CPU
+/// time so native C++ `dart:ui` worker threads get scheduled cleanly.
 ///
 /// Returns `true` if [condition] became `true` before [timeout].
 Future<bool> settleCastAppUntil(
@@ -221,12 +226,16 @@ Future<bool> settleCastAppUntil(
   Duration step = const Duration(milliseconds: 20),
 }) async {
   final deadline = Stopwatch()..start();
+  var iter = 0;
   while (!condition() && deadline.elapsed < timeout) {
     await tester.runAsync(() async {
-      await Future<void>.delayed(Duration.zero);
-      await pumpEventQueue(times: 2);
+      await Future<void>.delayed(
+        iter == 0 ? Duration.zero : const Duration(milliseconds: 5),
+      );
+      await pumpEventQueue(times: 4);
     });
     await tester.pump(step);
+    iter++;
   }
   return condition();
 }

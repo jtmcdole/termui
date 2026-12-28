@@ -17,8 +17,9 @@ import '../test/portability/settings_transfer_dialog_test.dart' as t8;
 import '../test/settings_descriptors_test.dart' as t9;
 import '../test/settings_font_picker_test.dart' as t10;
 import '../test/settings_theme_picker_test.dart' as t11;
-import '../test/tab_shader_shell_test.dart' as t12;
-import '../test/theme_catalog_controller_test.dart' as t13;
+import '../test/startup_command_test.dart' as t12;
+import '../test/system_font_service_test.dart' as t13;
+import '../test/tab_shader_shell_test.dart' as t14;
 
 void main() {
   group('test/cast_ktty_differential_parity_test.dart', () => t0.main());
@@ -33,6 +34,7 @@ void main() {
   group('test/settings_descriptors_test.dart', () => t9.main());
   group('test/settings_font_picker_test.dart', () => t10.main());
   group('test/settings_theme_picker_test.dart', () => t11.main());
-  group('test/tab_shader_shell_test.dart', () => t12.main());
-  group('test/theme_catalog_controller_test.dart', () => t13.main());
+  group('test/startup_command_test.dart', () => t12.main());
+  group('test/system_font_service_test.dart', () => t13.main());
+  group('test/tab_shader_shell_test.dart', () => t14.main());
 }

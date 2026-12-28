@@ -178,8 +178,7 @@ List<String> resolveCastFontFallbackChain(
   ]);
 }
 
-Future<void>? _loadFontsFuture;
-Future<void>? _loadRuntimeFontsFuture;
+final Map<String, Future<void>> _loadedFontFutures = <String, Future<void>>{};
 bool _bundledLicensesRegistered = false;
 
 Future<String?> _tryLoadAssetText(String assetPath) async {
@@ -210,21 +209,38 @@ Future<void> _loadSingleFont(String family, String assetPath) async {
   await loader.load();
 }
 
+Future<void> _loadSingleFontOnce(String family, String assetPath) {
+  final key = '$family|$assetPath';
+  return _loadedFontFutures.putIfAbsent(key, () async {
+    try {
+      await _loadSingleFont(family, assetPath);
+    } on Object {
+      final _ = _loadedFontFutures.remove(key);
+      rethrow;
+    }
+  });
+}
+
 Future<void> _registerFonts(
   List<({String family, String assetPath})> fonts,
 ) async {
   if (fonts.isEmpty) return;
   await [
     for (final (:family, :assetPath) in fonts)
-      _loadSingleFont(family, assetPath),
+      _loadSingleFontOnce(family, assetPath),
   ].wait;
 }
 
-/// Registers all bundled `.ttf` assets once (for `flutter_tester` runs that do
-/// not auto-load `FontManifest.json`) and awaits platform font readiness.
+/// Registers all bundled `.ttf` assets once per isolate (for `flutter_tester`
+/// runs that do not auto-load `FontManifest.json`) and awaits platform font
+/// readiness.
+///
+/// Memoizes per `(family, assetPath)` so bundled widget shards never re-parse
+/// the 5.7 MB TTF set while still loading optional platform-conditional fonts
+/// (such as `NotoColorEmoji-COLRv1.ttf`) if requested later in the same isolate.
 Future<void> loadCastFonts() async {
   ensureFtermLicensesRegistered();
-  await (_loadFontsFuture ??= _registerFonts(resolveBundledFontsToLoad()));
+  await _registerFonts(resolveBundledFontsToLoad());
   await waitForFontsToLoad();
 }
 
@@ -240,10 +256,6 @@ Future<void> loadRuntimeOnlyCastFonts({
     platform: platform,
     isWeb: isWeb,
   );
-  if (platform != null || isWeb != null) {
-    await _registerFonts(fonts);
-  } else {
-    await (_loadRuntimeFontsFuture ??= _registerFonts(fonts));
-  }
+  await _registerFonts(fonts);
   await waitForFontsToLoad();
 }
