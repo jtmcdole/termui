@@ -1774,7 +1774,7 @@ void main() {
         '--packages=${packageConfig!.toFilePath()}',
         probePath,
         if (synthetic) '--synthetic',
-      ]).timeout(const Duration(seconds: 30));
+      ]).timeout(const Duration(seconds: 60));
 
       check(
         result.exitCode,

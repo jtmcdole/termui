@@ -91,6 +91,7 @@ Core testing utilities (`TerminalTester`, `MockTerminalBackend`, `find`) are loc
 * **Golden Tests**: Uses `fake_async` and mock recorders to output Golden ANSI files under `test/goldens/` and verifies pixel-perfect compliance.
 * **User-Observable Assertions**: Assert rendered `Buffer` cells, keyboard event routing, pointer drag or resize positions, and lifecycle callbacks rather than internal flags alone.
 * **Diff Coverage Gate**: Maintain at least 90% LCOV line coverage on modified production lines (`dart test --coverage=coverage` followed by `dart run coverage:format_coverage --lcov`). Remove temporary `coverage/` directories before committing.
+* **`apps/fterm` Bundled Test Shards**: CI runs `apps/fterm` via generated shards in `apps/fterm/test_bundles/` instead of spawning one `flutter_tester` isolate per file. Never edit `test_bundles/` by hand; whenever you add, rename, delete, or substantially modify a `*_test.dart` file under `apps/fterm/test/`, run `dart run tool/generate_test_bundles.dart` (enforced by `dart run tool/generate_test_bundles.dart --check` in CI). Keep tests isolate-safe by resetting global overrides/method channels in `addTearDown` and injecting mock audio (`PtyApcAudioEngine` or a fake `TermuiAudioEngine`) into `FtermApp` widget tests; if a test requires its own pristine isolate (like `test/emoji_rendering_test.dart`), list it in `isolatedTestPaths` in `tool/generate_test_bundles.dart`.
 
 ### Commands
 Run the following commands inside `packages/termui` (or at the workspace root):

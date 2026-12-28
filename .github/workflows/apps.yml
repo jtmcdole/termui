@@ -44,6 +44,7 @@ jobs:
             .github/actions/setup-soloud/
             .github/workflows/apps.yml
             .github/workflows/release-fterm.yml
+            tool/generate_test_bundles.dart
             tool/stage_flutter_soloud_prebuilds.dart
             utils/install_flutter_linux_arm64.sh
             utils/package_fterm_web.sh
@@ -167,7 +168,7 @@ jobs:
           if [ "${UPDATE_GOLDENS:-false}" = "true" ]; then
             extra_args+=(--update-goldens)
           fi
-          flutter test --no-pub --concurrency=4 ${extra_args[@]+"${extra_args[@]}"}
+          flutter test --no-pub --concurrency=4 ${extra_args[@]+"${extra_args[@]}"} test_bundles
 
       - name: Test fterm Linux runner helpers
         if: runner.os == 'Linux' && matrix.suite == 'fterm'

@@ -45,7 +45,12 @@ jobs:
             .github/workflows/dart.yml
             .github/workflows/macos.yml
             tool/stage_flutter_soloud_prebuilds.dart
-            packages/
+            packages/pty2/
+            packages/termui/
+            packages/termui_audio/
+            packages/termui_audio_flutter/
+            packages/termui_flutter/
+            packages/termui_pty/
 
       - name: Check app-relevant paths
         id: apps
@@ -61,6 +66,7 @@ jobs:
             .github/workflows/apps.yml
             .github/workflows/macos.yml
             .github/workflows/release-fterm.yml
+            tool/generate_test_bundles.dart
             tool/stage_flutter_soloud_prebuilds.dart
             apps/
             packages/pty2/
@@ -69,8 +75,6 @@ jobs:
             packages/termui_audio_flutter/
             packages/termui_flutter/
             packages/termui_pty/
-            packages/termui_recorder/
-            packages/termui_test/
 
   macos:
     name: macOS (packages & apps)
@@ -171,7 +175,7 @@ jobs:
       - name: Test termui_caster_cli
         if: needs.changes.outputs.apps == 'true'
         working-directory: apps/termui_cast/caster_cli
-        run: dart test -j 3
+        run: dart test
 
       - name: Test termui_cast_client_core (full sweep)
         if: needs.changes.outputs.apps == 'true' && github.event_name != 'pull_request'
@@ -197,7 +201,7 @@ jobs:
         working-directory: apps/fterm
         # GitHub's macos-latest runners expose 3 physical M1 cores, so Flutter's
         # default (processors - 2 = 1) runs test files serially. Saturate all 3.
-        run: flutter test --no-pub --concurrency=3
+        run: flutter test --no-pub --concurrency=3 test_bundles
 
       - name: Restore pubspec.yaml
         if: always()
