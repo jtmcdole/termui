@@ -1,3 +1,7 @@
+## 0.7.1
+
+ - **FIX**(termui_cast): restore Linux process names via /proc/self/comm (#720).
+
 ## 0.7.0
 
 > Note: This release has breaking changes.

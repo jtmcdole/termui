@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 /// pair of this constant against the bumped `apps/fterm/pubspec.yaml` version
 /// and adds a refresh reminder to the release PR whenever a minor or major
 /// release advances ahead of these cards.
-const String whatsNewContentVersion = '0.13.0';
+const String whatsNewContentVersion = '0.14.0';
 
 /// Optional interactive footer rendered at the bottom of a [WhatsNewHighlight]
 /// card inside the What's New modal.
@@ -56,6 +56,32 @@ final class WhatsNewHighlight {
 /// [whatsNewContentVersion].
 const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
   .new(
+    id: 'settings-export-import',
+    icon: Icons.import_export,
+    title: 'Export & Import Settings & Shader Bundles',
+    description:
+        'Move preferences, custom GLSL shaders, user themes, wallpapers, and '
+        'v2 relay profiles between desktop and Web as portable .fterm.zip '
+        'bundles from Settings or the Command Palette. Auth tokens and private '
+        'CA certs stay excluded by default behind opt-in switches and a secret '
+        'canary; imports stage in memory with a side-by-side diff viewer and '
+        'conflict resolver before writing to disk.',
+    action: .openSettings,
+  ),
+  .new(
+    id: 'multi-relay-connections',
+    icon: Icons.cloud_outlined,
+    title: 'Multi-Relay Connections & Tab Emoji Badges',
+    description:
+        'Manage multiple named relay profiles under Settings > Connections '
+        'with per-connection tokens, custom TLS CA bundles, Cloud Run IAP '
+        'settings, and searchable tab emoji badges. Sessions & Shells '
+        r'(Ctrl+\ c) groups remote sessions by relay, Share Pane (Ctrl+\ b) '
+        'prompts for a target relay when multiple are configured, and '
+        'Disconnect All Relays pauses active connections without losing '
+        'saved profiles.',
+  ),
+  .new(
     id: 'color-themes-catalog',
     icon: Icons.palette_outlined,
     title: 'Color Theme Catalog, Live Picker & Ghostty Themes',
@@ -66,7 +92,6 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
         'or live-preview themes inline from the Command Palette '
         '(Theme: Choose Color Theme...) with immediate indexed-color updates '
         'on local shells.',
-    action: .openSettings,
   ),
   .new(
     id: 'desktop-window-decorations',
@@ -91,27 +116,6 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
         'settings, shaders, and themes.',
   ),
   .new(
-    id: 'relay-disable-toggle',
-    icon: Icons.cloud_off_outlined,
-    title: 'Persistent Disable & Enable Relay Toggle',
-    description:
-        'Pause relay connections and suppress startup auto-reconnect without '
-        'losing saved server URLs, tokens, IAP config, or custom CA bundles. '
-        'Toggle Disable Relay or Enable Relay from Connect to Relay, '
-        r'Sessions & Shells (Ctrl+\ c), or the Command Palette.',
-  ),
-  .new(
-    id: 'configurable-scrollback-length',
-    icon: Icons.history,
-    title: 'Configurable Scrollback Length',
-    description:
-        'Adjust primary-screen scrollback retention (0 to 100,000 lines, '
-        'default 5,000) with a live slider and inline numeric input under '
-        'Settings > System or in the Command Palette, override per session '
-        'via --scrollback-lines, and propagate overrides to new remote '
-        'shells over authenticated wss:// relays (protocol v12).',
-  ),
-  .new(
     id: 'command-palette',
     icon: Icons.terminal,
     title: 'VS Code-Style Command Palette',
@@ -125,13 +129,14 @@ const List<WhatsNewHighlight> whatsNewHighlights = <WhatsNewHighlight>[
   .new(
     id: 'shader-editor-estop',
     icon: Icons.code,
-    title: 'GLSL Shader Editor, Clipboard Shortcuts & Watchdog Budgets',
+    title: 'GLSL Shader Editor, Resize Bypass & Watchdog Budgets',
     description:
         r'Edit custom .glsl shaders in a split tab (Ctrl+\ e) with '
         'copy/cut/paste (Cmd/Ctrl+C/X/V), undo/redo, a Save As prompt, '
-        r'instant Emergency Stop (Ctrl+Shift+F6 / Ctrl+\ 0), and per-shader '
-        'watchdog frame budgets (1ms to 2000ms or Unlimited in Settings or '
-        '// @fterm-frame-budget:).',
+        r'instant Emergency Stop (Ctrl+Shift+F6 / Ctrl+\ 0), per-shader '
+        'watchdog frame budgets (1ms to 2000ms or Unlimited via Settings or '
+        '// @fterm-frame-budget:), and automatic shader bypass while resizing '
+        'windows or splits.',
   ),
   .new(
     id: 'ghostty-shaders',

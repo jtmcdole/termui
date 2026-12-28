@@ -1,3 +1,7 @@
+## 0.8.2
+
+ - Update a dependency to the latest release.
+
 ## 0.8.1
 
  - **FEAT**(fterm): add persistent disable and enable relay toggle (#682).
