@@ -922,6 +922,15 @@ final class KittyAnimationState {
   }
 }
 
+/// Describes an image evicted from [KittyImageRegistry] to satisfy
+/// [KittyImageRegistry.maxImageBytes].
+///
+/// `hadDirectPlacement` is `true` only when a removed placement is non-virtual,
+/// non-relative, and has `zIndex == 0`, matching the placements that write
+/// `U+10EEEE` grid cells. Overlays and underlays with non-zero `zIndex` report
+/// `false`.
+typedef KittyImageEviction = ({int imageId, bool hadDirectPlacement});
+
 /// In-memory registry mapping 32-bit Kitty `imageId`s to [KittyImageData],
 /// [KittyPlacement] metadata, and [KittyAnimationState] sequences.
 ///
@@ -935,26 +944,65 @@ class KittyImageRegistry {
   /// Maximum aggregate pixel bytes across all animation frames in one registry.
   static const int maxAnimationBytes = 32 * 1024 * 1024;
 
+  /// Default maximum aggregate image bytes retained in one registry (`320 MiB`).
+  static const int defaultMaxImageBytes = 320 * 1024 * 1024;
+
   /// Default per-frame delay in milliseconds when `gapMs == 0`.
   static const int defaultFrameGapMs = 40;
 
   /// Process-wide default registry used by host [KittyImage] widgets.
   static final KittyImageRegistry global = KittyImageRegistry();
 
+  /// Maximum aggregate image bytes retained before LRU eviction runs.
+  ///
+  /// Zero-byte placeholder entries are exempt from eviction so in-flight async
+  /// uploads stay registered until their pixel data arrives. Entry count for
+  /// zero-byte placeholders is not capped by this limit.
+  final int maxImageBytes;
+
+  /// Optional callback invoked after [registerImage] evicts one or more images
+  /// to satisfy [maxImageBytes].
+  ///
+  /// Each entry reports the evicted 32-bit `imageId` and whether a removed
+  /// placement was cell-backed (non-virtual, non-relative, and `zIndex == 0`).
+  /// This lets terminal hosts clear stale `U+10EEEE` grid cells without
+  /// scanning buffers for overlay or underlay placements. The callback fires
+  /// after the incoming image is committed and [revision] is incremented, and
+  /// does not fire on explicit [unregisterImage] or [clearImages] calls.
+  final void Function(List<KittyImageEviction> evictions)? onImagesEvicted;
+
   final Map<int, KittyImageData> _images = {};
+  final Set<int> _imageAccessOrder = {};
   final Map<(int imageId, int placementId), KittyPlacement> _placements = {};
   final Map<int, KittyAnimationState> _animations = {};
+  int _totalImageBytes = 0;
   int _totalAnimationBytes = 0;
   bool _activeAltScreen = false;
   int _viewportScrollOffset = 0;
   int _revision = 0;
 
-  /// Creates an empty [KittyImageRegistry].
-  KittyImageRegistry();
+  /// Creates an empty [KittyImageRegistry] bounded by [maxImageBytes].
+  ///
+  /// Throws a [RangeError] if [maxImageBytes] is not strictly positive.
+  KittyImageRegistry({
+    this.maxImageBytes = defaultMaxImageBytes,
+    this.onImagesEvicted,
+  }) {
+    if (maxImageBytes <= 0) {
+      throw RangeError.value(
+        maxImageBytes,
+        'maxImageBytes',
+        'Must be positive',
+      );
+    }
+  }
 
   /// Monotonically increasing revision counter incremented whenever images,
   /// placements, screen/scroll state, or animation frames change.
   int get revision => _revision;
+
+  /// Total pixel/PNG bytes currently retained across registered images.
+  int get totalImageBytes => _totalImageBytes;
 
   /// Total RGBA/PNG bytes currently retained across animation frames.
   int get totalAnimationBytes => _totalAnimationBytes;
@@ -977,23 +1025,205 @@ class KittyImageRegistry {
     _revision++;
   }
 
+  void _touchImage(int maskedKey) {
+    _imageAccessOrder
+      ..remove(maskedKey)
+      ..add(maskedKey);
+  }
+
+  void _touchImageIfPresent(int maskedKey) {
+    if (_images.containsKey(maskedKey)) {
+      _touchImage(maskedKey);
+    }
+  }
+
+  bool _removeImageAndAnimation(int maskedKey) {
+    final removed = _images.remove(maskedKey);
+    _imageAccessOrder.remove(maskedKey);
+    if (removed != null) {
+      _totalImageBytes -= removed.rgbaPixels.length;
+      assert(_totalImageBytes >= 0);
+    }
+    final animRemoved = _removeAnimationInternal(maskedKey);
+    return removed != null || animRemoved;
+  }
+
+  ({bool removedAny, Set<int> directImageIds}) _removePlacementsForImages(
+    Set<int> maskedKeys,
+  ) {
+    final removedPlacements = <(int, int)>{};
+    final directImageIds = <int>{};
+    _placements.removeWhere((key, placement) {
+      if (!maskedKeys.contains(key.$1)) return false;
+      removedPlacements.add(key);
+      if (!placement.isVirtual &&
+          !placement.isRelative &&
+          placement.zIndex == 0) {
+        directImageIds.add(key.$1);
+      }
+      return true;
+    });
+    if (removedPlacements.isNotEmpty) {
+      _cascadeRemoveRelativeChildren(removedPlacements);
+    }
+    return (
+      removedAny: removedPlacements.isNotEmpty,
+      directImageIds: directImageIds,
+    );
+  }
+
+  List<int> _selectEvictionCandidates({
+    required int incomingKey,
+    required int neededBytes,
+    required Set<int> referenced,
+    required bool wantReferenced,
+  }) {
+    final selected = <int>[];
+    var freed = 0;
+    for (final key in _imageAccessOrder) {
+      if (key == incomingKey) continue;
+      if (referenced.contains(key) != wantReferenced) continue;
+      final bytes = _images[key]?.rgbaPixels.length ?? 0;
+      if (bytes == 0) continue;
+      selected.add(key);
+      freed += bytes;
+      if (freed >= neededBytes) break;
+    }
+    return selected;
+  }
+
+  void _evictWithRelativeCascades({
+    required int incomingKey,
+    required int targetBytes,
+    required List<KittyImageEviction>? evictions,
+  }) {
+    while (_totalImageBytes > targetBytes) {
+      final referenced = {for (final (imageId, _) in _placements.keys) imageId};
+      final nextId = _nextEvictionCandidate(incomingKey, referenced);
+      if (nextId == null) break;
+      _removeImageAndAnimation(nextId);
+      final (:directImageIds, removedAny: _) = _removePlacementsForImages({
+        nextId,
+      });
+      evictions?.add((
+        imageId: nextId,
+        hadDirectPlacement: directImageIds.contains(nextId),
+      ));
+    }
+  }
+
+  int? _nextEvictionCandidate(int incomingKey, Set<int> referenced) {
+    int? oldestReferenced;
+    for (final key in _imageAccessOrder) {
+      if (key == incomingKey) continue;
+      if ((_images[key]?.rgbaPixels.length ?? 0) == 0) continue;
+      if (!referenced.contains(key)) return key;
+      oldestReferenced ??= key;
+    }
+    return oldestReferenced;
+  }
+
+  List<KittyImageEviction>? _evictForIncomingBytes({
+    required int incomingKey,
+    required int incomingBytes,
+    required int replacingBytes,
+    required bool collectEvictions,
+  }) {
+    if (incomingBytes <= replacingBytes) return null;
+    final targetBytes = maxImageBytes + replacingBytes - incomingBytes;
+    if (_totalImageBytes <= targetBytes) return null;
+
+    final referenced = <int>{};
+    var hasRelative = false;
+    for (final placement in _placements.values) {
+      referenced.add(placement.imageId & 0xFFFFFFFF);
+      if (placement.isRelative) hasRelative = true;
+    }
+    final evictions = collectEvictions ? <KittyImageEviction>[] : null;
+    final unref = _selectEvictionCandidates(
+      incomingKey: incomingKey,
+      neededBytes: _totalImageBytes - targetBytes,
+      referenced: referenced,
+      wantReferenced: false,
+    );
+    for (final id in unref) {
+      _removeImageAndAnimation(id);
+      evictions?.add((imageId: id, hadDirectPlacement: false));
+    }
+    if (_totalImageBytes <= targetBytes || referenced.isEmpty) return evictions;
+    if (hasRelative) {
+      _evictWithRelativeCascades(
+        incomingKey: incomingKey,
+        targetBytes: targetBytes,
+        evictions: evictions,
+      );
+      return evictions;
+    }
+    final placed = _selectEvictionCandidates(
+      incomingKey: incomingKey,
+      neededBytes: _totalImageBytes - targetBytes,
+      referenced: referenced,
+      wantReferenced: true,
+    );
+    for (final id in placed) {
+      _removeImageAndAnimation(id);
+    }
+    final (:directImageIds, removedAny: _) = _removePlacementsForImages({
+      ...placed,
+    });
+    for (final id in placed) {
+      evictions?.add((
+        imageId: id,
+        hadDirectPlacement: directImageIds.contains(id),
+      ));
+    }
+    return evictions;
+  }
+
   /// Registers or updates [data] in this registry under its 32-bit `imageId`.
   ///
-  /// If an entry with identical dimensions, version, format, and [Uint8List]
-  /// pixel reference is already registered, the existing [KittyImageData]
-  /// instance is retained so downstream GPU texture caches stay warm.
+  /// If an entry with matching dimensions, version, format, and [Uint8List]
+  /// pixel reference already exists, this method keeps it so GPU texture caches
+  /// stay warm.
+  ///
+  /// When inserting or replacing [data] would exceed [maxImageBytes], older
+  /// non-empty images are evicted (unreferenced images first, then least
+  /// recently used). Zero-byte placeholder entries are kept so in-flight async
+  /// uploads are not evicted before completion.
   void registerImage(KittyImageData data) {
     final key = data.imageId & 0xFFFFFFFF;
     final existing = _images[key];
     if (existing != null && existing.isSameContentAs(data)) {
+      _touchImage(key);
       return;
     }
+    final oldBytes = existing?.rgbaPixels.length ?? 0;
+    final newBytes = data.rgbaPixels.length;
+    final evictions = _evictForIncomingBytes(
+      incomingKey: key,
+      incomingBytes: newBytes,
+      replacingBytes: oldBytes,
+      collectEvictions: onImagesEvicted != null,
+    );
     _images[key] = data;
+    _totalImageBytes = _totalImageBytes - oldBytes + newBytes;
+    assert(_totalImageBytes >= 0);
+    _touchImage(key);
     _revision++;
+    if (evictions case final batch?) {
+      onImagesEvicted?.call(batch);
+    }
   }
 
   /// Looks up the [KittyImageData] for [imageId] in this registry, or `null`.
+  ///
+  /// Does not update LRU recency; call [touchImage] to refresh recency on use.
   KittyImageData? lookupImage(int imageId) => _images[imageId & 0xFFFFFFFF];
+
+  /// Marks [imageId] as recently used for LRU eviction if it is registered.
+  void touchImage(int imageId) {
+    _touchImageIfPresent(imageId & 0xFFFFFFFF);
+  }
 
   /// Returns the currently active [KittyImageData] for [imageId].
   ///
@@ -1009,14 +1239,14 @@ class KittyImageRegistry {
     return _images[key];
   }
 
-  /// Removes the registered [KittyImageData] (plus any placements and animation
-  /// frames) for [imageId] from this registry.
+  /// Removes the registered [KittyImageData] for [imageId], along with its
+  /// placements, animation frames, and any relative child placements anchored
+  /// to those placements.
   void unregisterImage(int imageId) {
     final key = imageId & 0xFFFFFFFF;
-    var changed = _images.remove(key) != null;
-    if (_removePlacementsForImage(key)) changed = true;
-    if (_removeAnimationInternal(key)) changed = true;
-    if (changed) {
+    final removedImage = _removeImageAndAnimation(key);
+    final (:removedAny, directImageIds: _) = _removePlacementsForImages({key});
+    if (removedImage || removedAny) {
       _revision++;
     }
   }
@@ -1024,8 +1254,10 @@ class KittyImageRegistry {
   /// Removes all images, placements, and animations from this registry.
   void clearImages() {
     _images.clear();
+    _imageAccessOrder.clear();
     _placements.clear();
     _animations.clear();
+    _totalImageBytes = 0;
     _totalAnimationBytes = 0;
     _revision++;
   }
@@ -1038,11 +1270,10 @@ class KittyImageRegistry {
 
   /// Registers or updates a [KittyPlacement] keyed by `(imageId, placementId)`.
   void registerPlacement(KittyPlacement placement) {
-    final key = (
-      placement.imageId & 0xFFFFFFFF,
-      placement.placementId & 0xFFFFFFFF,
-    );
+    final maskedImageId = placement.imageId & 0xFFFFFFFF;
+    final key = (maskedImageId, placement.placementId & 0xFFFFFFFF);
     _placements[key] = placement;
+    _touchImageIfPresent(maskedImageId);
     _revision++;
   }
 
@@ -1197,6 +1428,7 @@ class KittyImageRegistry {
       existing.frames[existingIdx] = frame;
       existing._chargedBytesByFrame[frame.frameNumber] = newBytes;
       _totalAnimationBytes += delta;
+      _touchImageIfPresent(key);
       _revision++;
       return true;
     }
@@ -1217,6 +1449,7 @@ class KittyImageRegistry {
     }
     target._chargedBytesByFrame[frame.frameNumber] = newBytes;
     _totalAnimationBytes += newBytes;
+    _touchImageIfPresent(key);
     _revision++;
     return true;
   }
@@ -1302,6 +1535,7 @@ class KittyImageRegistry {
       frameGapNumber: frameGapNumber,
       frameGapMs: frameGapMs,
     );
+    _touchImageIfPresent(key);
     _revision++;
     return true;
   }
@@ -1425,6 +1659,7 @@ class KittyImageRegistry {
     state.frames[dstIdx] = dstFrame.copyWith(imageData: updatedData);
     state._chargedBytesByFrame[destFrameNumber] = newCharged;
     _totalAnimationBytes += byteDelta;
+    _touchImageIfPresent(key);
     _revision++;
     return true;
   }
