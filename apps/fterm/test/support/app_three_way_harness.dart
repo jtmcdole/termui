@@ -137,6 +137,7 @@ final class AppThreeWayWsHarness {
     Duration initialBackoff = const Duration(seconds: 5),
     bool allowSpawn = false,
     Future<void> Function()? onSpawnRequested,
+    Duration frameCoalesceInterval = Duration.zero,
   }) async {
     final pty = AppFakePtySession(
       label: title,
@@ -157,7 +158,7 @@ final class AppThreeWayWsHarness {
       ),
       pty: pty,
       onSpawnRequested: onSpawnRequested,
-      frameCoalesceInterval: const Duration(milliseconds: 5),
+      frameCoalesceInterval: frameCoalesceInterval,
       baseReconnectDelay: initialBackoff,
       channelOpener: () async {
         final pipe = StreamChannelController<Uint8List>();
@@ -202,7 +203,8 @@ final class AppThreeWayWsHarness {
 Future<void> settleCastApp(WidgetTester tester, {int cycles = 6}) async {
   for (var i = 0; i < cycles; i++) {
     await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(Duration.zero);
+      await pumpEventQueue(times: 2);
     });
     await tester.pump(const Duration(milliseconds: 20));
   }
@@ -221,7 +223,8 @@ Future<bool> settleCastAppUntil(
   final deadline = Stopwatch()..start();
   while (!condition() && deadline.elapsed < timeout) {
     await tester.runAsync(() async {
-      await Future<void>.delayed(step);
+      await Future<void>.delayed(Duration.zero);
+      await pumpEventQueue(times: 2);
     });
     await tester.pump(step);
   }

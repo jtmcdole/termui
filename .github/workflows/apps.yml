@@ -20,7 +20,8 @@ jobs:
     permissions:
       contents: read
     outputs:
-      run: ${{ steps.filter.outputs.run }}
+      run: ${{ steps.filter.outputs.run_apps_ci }}
+      matrix: ${{ steps.filter.outputs.apps_matrix }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,33 +30,11 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - name: Check app-relevant paths
+      - name: Compute affected apps
         id: filter
         uses: ./.github/actions/detect-changes
         with:
           label: Apps CI
-          paths: |
-            pubspec.yaml
-            pubspec.lock
-            analysis_options.yaml
-            .github/actions/detect-changes/
-            .github/actions/provide-windows-unzip/
-            .github/actions/setup-flutter-linux-arm64/
-            .github/actions/setup-soloud/
-            .github/workflows/apps.yml
-            .github/workflows/release-fterm.yml
-            tool/stage_flutter_soloud_prebuilds.dart
-            utils/install_flutter_linux_arm64.sh
-            utils/package_fterm_web.sh
-            apps/
-            packages/pty2/
-            packages/termui/
-            packages/termui_audio/
-            packages/termui_audio_flutter/
-            packages/termui_flutter/
-            packages/termui_pty/
-            packages/termui_recorder/
-            packages/termui_test/
 
   test-apps:
     name: Apps (${{ matrix.suite }}, ${{ matrix.os }})
@@ -70,13 +49,7 @@ jobs:
       matrix:
         # macos-latest runs in the non-blocking macos.yml workflow so macOS
         # runner queue outages do not stall the required Apps gate.
-        os: [ubuntu-latest, windows-latest]
-        suite: [cast, fterm]
-        include:
-          - os: ubuntu-latest
-            suite: web
-          - os: windows-latest
-            suite: fterm-windows-build
+        include: ${{ fromJson(needs.changes.outputs.matrix) }}
 
     steps:
       - name: Checkout repository
@@ -138,36 +111,35 @@ jobs:
           path: ~/AppData/Local/pty2/conpty
           key: ${{ runner.os }}-conpty-${{ hashFiles('packages/pty2/lib/src/impl/conpty_bundle.dart') }}
 
-      - name: Test termui_cast_protocol
+      - name: Test affected cast packages
         if: matrix.suite == 'cast'
-        working-directory: apps/termui_cast/protocol
-        run: dart test
-
-      - name: Test termui_cast_server
-        if: matrix.suite == 'cast'
-        working-directory: apps/termui_cast/server
-        run: dart test
-
-      - name: Test termui_caster_cli
-        if: matrix.suite == 'cast'
-        working-directory: apps/termui_cast/caster_cli
-        run: dart test
-
-      - name: Test termui_cast_client_core
-        if: matrix.suite == 'cast'
-        working-directory: apps/termui_cast/client_core
-        run: dart test
-
-      - name: Test fterm
-        if: matrix.suite == 'fterm'
-        working-directory: apps/fterm
         shell: bash
+        env:
+          AFFECTED_PACKAGES: ${{ matrix.packages }}
+          WORKER_CONCURRENCY: ${{ matrix.worker_concurrency }}
         run: |
+          set -euo pipefail
+          dart tool/run_affected_tests.dart \
+            --mode cast \
+            --packages "$AFFECTED_PACKAGES" \
+            --concurrency "$WORKER_CONCURRENCY"
+
+      - name: Test fterm (bundled shards)
+        if: matrix.suite == 'fterm'
+        shell: bash
+        env:
+          WORKER_CONCURRENCY: ${{ matrix.worker_concurrency }}
+        run: |
+          set -euo pipefail
           extra_args=()
           if [ "${UPDATE_GOLDENS:-false}" = "true" ]; then
             extra_args+=(--update-goldens)
           fi
-          flutter test --no-pub --concurrency=4 ${extra_args[@]+"${extra_args[@]}"}
+          dart tool/run_affected_tests.dart \
+            --mode flutter \
+            --packages fterm \
+            --concurrency "$WORKER_CONCURRENCY" \
+            ${extra_args[@]+"${extra_args[@]}"}
 
       - name: Test fterm Linux runner helpers
         if: runner.os == 'Linux' && matrix.suite == 'fterm'

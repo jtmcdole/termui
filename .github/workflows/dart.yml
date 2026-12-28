@@ -20,7 +20,8 @@ jobs:
     permissions:
       contents: read
     outputs:
-      run: ${{ steps.filter.outputs.run }}
+      run: ${{ steps.filter.outputs.run_packages_ci }}
+      matrix: ${{ steps.filter.outputs.packages_matrix }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,21 +30,11 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - name: Check package-relevant paths
+      - name: Compute affected packages
         id: filter
         uses: ./.github/actions/detect-changes
         with:
           label: Build and Test CI
-          paths: |
-            pubspec.yaml
-            pubspec.lock
-            analysis_options.yaml
-            .github/actions/detect-changes/
-            .github/actions/provide-windows-unzip/
-            .github/actions/setup-soloud/
-            .github/workflows/dart.yml
-            tool/stage_flutter_soloud_prebuilds.dart
-            packages/
 
   test:
     name: Build and Test (${{ matrix.os }}, ${{ matrix.suite }})
@@ -58,8 +49,7 @@ jobs:
       matrix:
         # macos-latest runs in the non-blocking macos.yml workflow so macOS
         # runner queue outages do not stall the required Build and Test gate.
-        os: [ubuntu-latest, windows-latest]
-        suite: [dart, flutter]
+        include: ${{ fromJson(needs.changes.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,21 +130,29 @@ jobs:
 
       - name: Run ${{ matrix.suite }} unit tests
         shell: pwsh
-        run: |
-          if ($env:SUITE -eq 'flutter' -and $env:UPDATE_GOLDENS -eq 'true') {
-            dart run melos exec -c 1 --flutter --dir-exists=test --ignore=fterm -- "flutter test --no-pub --reporter=expanded --update-goldens"
-          } else {
-            dart run melos run "test:$env:SUITE" --no-select
-          }
         env:
           SUITE: ${{ matrix.suite }}
+          AFFECTED_PACKAGES: ${{ matrix.packages }}
+          WORKER_CONCURRENCY: ${{ matrix.worker_concurrency }}
+        run: |
+          $argsList = @(
+            "tool/run_affected_tests.dart",
+            "--mode", $env:SUITE,
+            "--packages", $env:AFFECTED_PACKAGES,
+            "--concurrency", $env:WORKER_CONCURRENCY
+          )
+          if ($env:SUITE -eq 'flutter' -and $env:UPDATE_GOLDENS -eq 'true') {
+            $argsList += "--update-goldens"
+          }
+          dart @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Restore pubspec.yaml
         if: always() && matrix.suite == 'flutter'
         run: git checkout -- pubspec.yaml
 
       - name: Verify Linux libtermui_soloud.so static Xiph & symbol isolation
-        if: matrix.suite == 'dart' && runner.os == 'Linux'
+        if: matrix.suite == 'dart' && runner.os == 'Linux' && matrix.termui_audio_needed == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -186,7 +184,7 @@ jobs:
           echo "Linux static Xiph & symbol isolation check passed."
 
       - name: Verify Windows termui_soloud.dll static Xiph & MSVC exports
-        if: matrix.suite == 'dart' && runner.os == 'Windows'
+        if: matrix.suite == 'dart' && runner.os == 'Windows' && matrix.termui_audio_needed == 'true'
         shell: pwsh
         run: |
           $dll = Get-ChildItem -Path ".dart_tool/hooks_runner/shared/termui_audio/build" -Recurse -Filter "termui_soloud.dll" -File | Select-Object -First 1

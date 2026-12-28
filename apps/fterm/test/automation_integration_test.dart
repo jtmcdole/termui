@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/automation/automation_models.dart';
 import 'package:fterm/src/font_loader.dart';
 import 'package:fterm/src/fterm_app.dart';
@@ -16,12 +17,16 @@ import 'package:fterm/src/workspace/local_host_driver.dart';
 import 'package:fterm/src/workspace/split_tree_model.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:termui/termui.dart' as tui;
+import 'package:termui_audio_flutter/termui_audio_flutter.dart';
 import 'package:termui_cast_client_core/termui_cast_client_core.dart'
     show CastWorkspaceSettings, DockPosition, ThemeAppearanceMode;
 import 'package:termui_cast_protocol/termui_cast_protocol.dart'
     show IapTokenProvider, SessionId;
 import 'package:termui_flutter/termui_flutter.dart' show ShaderBackendKind;
 import 'package:termui_pty/termui_pty.dart';
+
+FtermAudioController _mockAudioController() =>
+    FtermAudioController(engineFactory: () => PtyApcAudioEngine((_) {}));
 
 void main() {
   setUpAll(() async {
@@ -51,6 +56,7 @@ void main() {
 
         await tester.pumpWidget(
           FtermApp(
+            audioControllerFactory: _mockAudioController,
             config: CastLaunchConfig(
               automationDriverEnabled: true,
               automationPort: port,
@@ -439,6 +445,7 @@ void main() {
 
         await tester.pumpWidget(
           FtermApp(
+            audioControllerFactory: _mockAudioController,
             config: CastLaunchConfig(
               automationDriverEnabled: true,
               automationPort: port,
@@ -793,6 +800,7 @@ void main() {
 
         await tester.pumpWidget(
           FtermApp(
+            audioControllerFactory: _mockAudioController,
             config: CastLaunchConfig(),
             localHostDriver: hostDriver,
             channelFactory: _neverConnectChannelFactory,
@@ -956,6 +964,7 @@ void main() {
 
         await tester.pumpWidget(
           FtermApp(
+            audioControllerFactory: _mockAudioController,
             config: CastLaunchConfig(
               automationDriverEnabled: true,
               automationAllowPty: true,
@@ -1019,6 +1028,7 @@ void main() {
 
         await tester.pumpWidget(
           FtermApp(
+            audioControllerFactory: _mockAudioController,
             config: CastLaunchConfig(promptForConnection: false),
             isWebOverride: true,
             channelFactory: _neverConnectChannelFactory,
@@ -1078,6 +1088,7 @@ void main() {
 
         await tester.pumpWidget(
           FtermApp(
+            audioControllerFactory: _mockAudioController,
             config: CastLaunchConfig(
               automationDriverEnabled: true,
               automationPort: port,
@@ -1244,6 +1255,7 @@ void main() {
           FtermWorkspaceController? workspace;
           await tester.pumpWidget(
             FtermApp(
+              audioControllerFactory: _mockAudioController,
               config: CastLaunchConfig(
                 automationDriverEnabled: true,
                 automationPort: port,

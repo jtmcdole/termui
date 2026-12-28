@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:yaml/yaml.dart';
 
+import '../../../../tool/affected_packages.dart';
 import 'support/repo_root.dart';
 
 final RegExp _linuxArm64MatrixRe = RegExp(
@@ -487,11 +488,22 @@ jobs:
     );
 
     test(
-      'apps.yml watches setup-flutter-linux-arm64 and install_flutter_linux_arm64.sh and README documents linux-arm64',
+      'apps.yml delegates change detection to affected_packages DAG watching setup-flutter-linux-arm64 and install_flutter_linux_arm64.sh and README documents linux-arm64',
       () {
         final appsYaml = appsWorkflowFile.readAsStringSync();
-        check(appsYaml).contains('.github/actions/setup-flutter-linux-arm64/');
-        check(appsYaml).contains('utils/install_flutter_linux_arm64.sh');
+        check(appsYaml).contains('./.github/actions/detect-changes');
+        final graph = WorkspaceGraph.load(repoRoot);
+        for (final path in const <String>[
+          '.github/actions/setup-flutter-linux-arm64/action.yml',
+          'utils/install_flutter_linux_arm64.sh',
+        ]) {
+          final plan = computeAffectedPlan(graph, <String>[path]);
+          check(plan.runAppsCi, because: path).isTrue;
+          check(
+            plan.castPackages,
+            because: path,
+          ).contains('termui_cast_server');
+        }
 
         final readme = ftermReadmeFile.readAsStringSync();
         check(readme).contains('fterm-linux-arm64.tar.gz');
