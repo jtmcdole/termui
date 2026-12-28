@@ -1,3 +1,9 @@
+## 0.25.0
+
+> Note: This release has breaking changes.
+
+ - **BREAKING** **FEAT**(termui): enforce per-registry image byte quota with LRU eviction in KittyImageRegistry (#722).
+
 ## 0.24.1
 
  - **FEAT**(themes): add theme catalog models, Ghostty parser, and iTerm2 sync tool (#666).

@@ -1,3 +1,9 @@
+## 0.22.0
+
+> Note: This release has breaking changes.
+
+ - **BREAKING** **FIX**(shaders): bypass shaders and suspend watchdog while resizing (#728) (#729).
+
 ## 0.21.3
 
  - **FIX**(termui_flutter): resolve macOS Option-as-Alt keys from logicalKey (#699).

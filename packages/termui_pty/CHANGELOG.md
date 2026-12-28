@@ -1,3 +1,13 @@
+## 0.19.0
+
+> Note: This release has breaking changes.
+
+ - **FIX**(termui_pty): open and unlink t=s shared memory synchronously before async worker reads (#726).
+ - **FIX**(termui_pty): prune handler metadata and direct cells on registry quota eviction (#723).
+ - **FEAT**(termui_pty): evict fully overwritten anonymous direct z=0 Kitty placements (#724).
+ - **BREAKING** **FIX**(termui_pty): ignore m=1 chunking for non-direct Kitty media (#721).
+ - **BREAKING** **FEAT**(termui_pty): add synchronous open-and-unlink helpers for POSIX t=s shared memory (#725).
+
 ## 0.18.3
 
  - Update a dependency to the latest release.
