@@ -1169,6 +1169,7 @@ final class VirtualTerminal implements TerminalHandler {
     final fgArgb = 0xFF00_0000 | (maskedId & 0xFF_FFFF);
     final imageIdMsb = (maskedId >>> 24) & 0xFF;
     final ulArgb = _kittyDirectPlacementTag | (placementId & 0xFF_FFFF);
+    final overwrittenIds = <int>{};
 
     if (!advanceCursor) {
       final startY = cursorY.clamp(0, height - 1);
@@ -1182,12 +1183,16 @@ final class VirtualTerminal implements TerminalHandler {
           fgArgb,
           imageIdMsb,
           ulArgb,
+          newImageId: maskedId,
+          overwrittenIds: overwrittenIds,
         );
       }
+      _evictFullyOverwrittenAnonymousImages(overwrittenIds);
       return;
     }
 
-    var y = cursorY.clamp(0, height - 1);
+    final startY = cursorY.clamp(0, height - 1);
+    var y = startY;
     final usesScrollRegion = y <= _scrollBottom;
     for (var r = 0; r < totalRows; r++) {
       if (r > 0) {
@@ -1206,12 +1211,106 @@ final class VirtualTerminal implements TerminalHandler {
           break;
         }
       }
-      _writeKittyImageRow(startX, y, r, validCols, fgArgb, imageIdMsb, ulArgb);
+      _writeKittyImageRow(
+        startX,
+        y,
+        r,
+        validCols,
+        fgArgb,
+        imageIdMsb,
+        ulArgb,
+        newImageId: maskedId,
+        overwrittenIds: overwrittenIds,
+      );
     }
+
+    _evictFullyOverwrittenAnonymousImages(overwrittenIds);
 
     cursorY = y;
     cursorX = startX;
     _advanceCursorAfterPrint(validCols);
+  }
+
+  void _evictFullyOverwrittenAnonymousImages(Set<int> overwrittenIds) {
+    if (overwrittenIds.isEmpty) return;
+    final handler = _kittyApcHandlerInstance;
+    if (handler == null) return;
+    final hasScrollback = !_usingAltScreen && _scrollback.retainedLines > 0;
+    final (:eligible, :scrolledCandidates) = handler
+        .filterEvictableAnonymousImages(
+          overwrittenIds,
+          hasRetainedScrollback: hasScrollback,
+        );
+    if (eligible.isEmpty) return;
+    _pruneVisibleBufferPlacements(buffer, eligible);
+    if (eligible.isEmpty) return;
+    if (scrolledCandidates.isNotEmpty) {
+      _pruneVisibleScrollbackPlacements(eligible, scrolledCandidates);
+      if (eligible.isEmpty) return;
+    }
+    handler.evictAnonymousImages(eligible);
+  }
+
+  void _pruneVisibleBufferPlacements(Buffer active, Set<int> eligible) {
+    for (var y = 0; y < height; y++) {
+      final rowBase = y * width;
+      for (var x = 0; x < width; x++) {
+        if (_directPlacementKeyAt(active, rowBase + x, x, y) case (
+          final id,
+          _,
+        ) when eligible.remove(id) && eligible.isEmpty) {
+          return;
+        }
+      }
+    }
+  }
+
+  void _pruneVisibleScrollbackPlacements(
+    Set<int> eligible,
+    Set<int> scrolledCandidates,
+  ) {
+    final watch = {
+      for (final id in scrolledCandidates)
+        if (eligible.contains(id)) id,
+    };
+    if (watch.isEmpty) return;
+    final oldest = _scrollback.oldestLine;
+    final total = _scrollback.totalLines;
+    for (var lineIdx = oldest; lineIdx < total; lineIdx++) {
+      final line = _scrollback[lineIdx];
+      if (line == null || !line.hasKittyPlaceholders) continue;
+      final underlineColors = line.underlineColors;
+      if (underlineColors == null) continue;
+      var activeImageId = 0;
+      var activeUnderline = 0;
+      final len = line.characters.length;
+      for (var x = 0; x < len; x++) {
+        final attrIdx = x * 3;
+        if (!Modifier.has(
+          line.attributes[attrIdx + 2],
+          Modifier.kittyPlaceholder,
+        )) {
+          activeImageId = 0;
+          activeUnderline = 0;
+          continue;
+        }
+        final cellUnderline = underlineColors[x];
+        final cellId = _resolveKittyCellImageId(
+          line.characters[x],
+          line.attributes[attrIdx],
+          cellUnderline,
+          activeImageId,
+          activeUnderline,
+        );
+        activeImageId = cellId;
+        activeUnderline = cellUnderline;
+        if ((cellUnderline & 0xFF00_0000) == _kittyDirectPlacementTag &&
+            watch.remove(cellId)) {
+          eligible.remove(cellId);
+          if (watch.isEmpty) return;
+        }
+      }
+    }
   }
 
   static const int _kittyDirectPlacementTag = 0xFE00_0000;
@@ -1594,10 +1693,18 @@ final class VirtualTerminal implements TerminalHandler {
     int validCols,
     int fgArgb,
     int imageIdMsb,
-    int underlineColor,
-  ) {
+    int underlineColor, {
+    required int newImageId,
+    required Set<int> overwrittenIds,
+  }) {
     _clearOverlappingTextSizing(buffer, startX, y, validCols);
+    final rowBase = y * width;
     for (var c = 0; c < validCols; c++) {
+      if (_directPlacementKeyAt(buffer, rowBase + startX + c, startX + c, y)
+          case (final existingId, _)
+          when existingId != 0 && existingId != newImageId) {
+        overwrittenIds.add(existingId);
+      }
       buffer.setAttributes(
         startX + c,
         y,

@@ -387,6 +387,7 @@ final class KittyApcHandler {
 
   final Map<int, _PendingUpload> _pendingUploads = {};
   final Map<int, int> _imageNumberToId = {};
+  final Set<int> _anonymousImageIds = {};
   final Map<int, _AsyncUploadEntry> _pendingAsyncUploads = {};
   final Set<_AsyncUploadEntry> _inFlightAsyncEntries = Set.identity();
   void Function(String reply)? _activeReplySink;
@@ -424,6 +425,7 @@ final class KittyApcHandler {
   void reset() {
     _pendingUploads.clear();
     _imageNumberToId.clear();
+    _anonymousImageIds.clear();
     for (final entry in _inFlightAsyncEntries) {
       entry.abortAllSlots();
     }
@@ -458,6 +460,9 @@ final class KittyApcHandler {
       _imageNumberToId.removeWhere((_, mapped) => evictedIds.contains(mapped));
     }
     _clearInFlightPreviousMappedIds(evictedIds);
+    if (_anonymousImageIds.isNotEmpty) {
+      _anonymousImageIds.removeAll(evictedIds);
+    }
     // Always clear direct cells for all evicted IDs because earlier deletes
     // (such as a=d,d=a or alt-screen a=d,d=i) can remove placement records
     // while leaving orphaned U+10EEEE cells in primary or scrollback buffers.
@@ -629,10 +634,25 @@ final class KittyApcHandler {
     return placementId > 0 ? '$base,p=$placementId' : base;
   }
 
-  int _allocateAutoId() {
+  int _nextHighBitId() {
     final id = _nextAutoId & 0xFFFFFFFF;
     _nextAutoId = ((_nextAutoId + 1) & 0x7FFFFFFF) | 0x80000000;
-    return id == 0 ? 0x80000001 : id;
+    return id;
+  }
+
+  int _allocateAutoId() {
+    // Bit 31 is always set (0x80000000..0xFFFFFFFF), so IDs are never 0.
+    // Probe past every occupied active/pending ID instead of stopping at 64.
+    const maxProbes = 0x80000000;
+    for (var i = 0; i < maxProbes; i++) {
+      final id = _nextHighBitId();
+      if (registry.activeImageData(id) == null &&
+          !_pendingUploads.containsKey(id) &&
+          !_pendingAsyncUploads.containsKey(id)) {
+        return id;
+      }
+    }
+    return _nextHighBitId();
   }
 
   void _emitApcReply(String reply) {
@@ -1068,6 +1088,7 @@ final class KittyApcHandler {
       _removePendingUpload(id);
       _markAsyncUploadDeleted(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
+      _anonymousImageIds.remove(id & 0xFFFFFFFF);
       (evictedIds ??= {}).add(id);
     }
     if (evictedIds != null) {
@@ -1121,6 +1142,7 @@ final class KittyApcHandler {
       }
       _pendingAsyncUploads.clear();
       _imageNumberToId.clear();
+      _anonymousImageIds.clear();
       return;
     }
     final toEvict = {
@@ -1131,6 +1153,7 @@ final class KittyApcHandler {
       registry.unregisterImage(id);
       _markAsyncUploadDeleted(id);
       _imageNumberToId.removeWhere((_, mapped) => mapped == id);
+      _anonymousImageIds.remove(id & 0xFFFFFFFF);
     }
     _clearInFlightPreviousMappedIds(toEvict);
   }
@@ -1598,6 +1621,82 @@ final class KittyApcHandler {
     _finalizeUpload(pending, chunk.effectiveQuiet);
   }
 
+  void _recordAnonymousFlag(_PendingUpload pending) {
+    final key = pending.imageId & 0xFFFFFFFF;
+    if (!pending.hasAddressableId && pending.explicitNumber == 0) {
+      _anonymousImageIds.add(key);
+    } else {
+      _anonymousImageIds.remove(key);
+    }
+  }
+
+  /// Whether [imageId] was allocated anonymously (no explicit `i=` or `I=`).
+  bool isAnonymousImage(int imageId) =>
+      _anonymousImageIds.contains(imageId & 0xFFFFFFFF);
+
+  /// Returns anonymous (auto-ID) candidates from [candidateIds] eligible for
+  /// eviction because all of their placements are direct `z=0` placements on
+  /// the active screen with no relative children.
+  ///
+  /// When [hasRetainedScrollback] is `true` on the primary screen, candidates
+  /// with any placement having `gridRow < 0` are also returned in
+  /// `scrolledCandidates` so the caller can check whether their cells actually
+  /// survive in scrollback.
+  ({Set<int> eligible, Set<int> scrolledCandidates})
+  filterEvictableAnonymousImages(
+    Set<int> candidateIds, {
+    required bool hasRetainedScrollback,
+  }) {
+    if (candidateIds.isEmpty || _anonymousImageIds.isEmpty) {
+      return (eligible: const {}, scrolledCandidates: const {});
+    }
+    final activeAlt = isAltScreen?.call() ?? false;
+    final checkScrollback = !activeAlt && hasRetainedScrollback;
+    final eligible = <int>{
+      for (final id in candidateIds)
+        if (_anonymousImageIds.contains(id & 0xFFFFFFFF)) id & 0xFFFFFFFF,
+    };
+    if (eligible.isEmpty) {
+      return (eligible: const {}, scrolledCandidates: const {});
+    }
+    Set<int>? scrolledCandidates;
+    for (final p in registry.allPlacements) {
+      if (p.isRelative) {
+        final parentId = p.parentImageId & 0xFFFFFFFF;
+        eligible.remove(parentId);
+        scrolledCandidates?.remove(parentId);
+      }
+      final pId = p.imageId & 0xFFFFFFFF;
+      if (!eligible.contains(pId)) continue;
+      if (p.isVirtual ||
+          p.isRelative ||
+          p.zIndex != 0 ||
+          p.isAltScreen != activeAlt) {
+        eligible.remove(pId);
+        scrolledCandidates?.remove(pId);
+        continue;
+      }
+      if (checkScrollback && p.gridRow < 0) {
+        (scrolledCandidates ??= {}).add(pId);
+      }
+    }
+    return (
+      eligible: eligible,
+      scrolledCandidates: scrolledCandidates ?? const {},
+    );
+  }
+
+  /// Evicts anonymous (auto-ID) images already verified to have no surviving
+  /// direct placement cells on screen or in scrollback.
+  void evictAnonymousImages(Iterable<int> imageIds) {
+    for (final imageId in imageIds) {
+      final key = imageId & 0xFFFFFFFF;
+      if (!_anonymousImageIds.remove(key)) continue;
+      _markAsyncUploadDeleted(key);
+      registry.unregisterImage(key);
+    }
+  }
+
   String? _commitUploadedImage(
     _PendingUpload pending,
     KittyImageData imageData,
@@ -1623,6 +1722,7 @@ final class KittyApcHandler {
             )
           : imageData;
       registry.registerImage(finalImage);
+      _recordAnonymousFlag(pending);
       if (pending.explicitNumber > 0) {
         _imageNumberToId[pending.explicitNumber] = pending.imageId;
       }
@@ -1631,6 +1731,7 @@ final class KittyApcHandler {
     }
 
     registry.registerImage(imageData);
+    _recordAnonymousFlag(pending);
     if (pending.explicitNumber > 0) {
       _imageNumberToId[pending.explicitNumber] = pending.imageId;
     }
@@ -1988,6 +2089,7 @@ final class KittyApcHandler {
       onClearPlacements?.call(imageId);
       registry.unregisterImage(imageId);
       _imageNumberToId.removeWhere((_, mapped) => mapped == imageId);
+      _anonymousImageIds.remove(imageId & 0xFFFFFFFF);
       if (ownsNumberMapping) {
         _restoreImageNumberMapping(pending, previousMappedId);
       }
