@@ -25,6 +25,7 @@ KittyMediumReadResult readPlatformKittyMedium(
 /// returns [KittyMediumReadUnsupported] on Web.
 ///
 /// [format] must be `24` (RGB24, expanded to RGBA32) or `32` (RGBA32).
+/// [preopenedFd] is ignored on Web.
 Future<KittyMediumReadResult> readPlatformKittyMediumAsync(
   String medium,
   Uint8List encodedPathBytes, {
@@ -39,11 +40,13 @@ Future<KittyMediumReadResult> readPlatformKittyMediumAsync(
   bool Function()? isStillNeeded,
   bool Function()? isAllowed,
   Object? claimKey,
+  int? preopenedFd,
 }) async => const KittyMediumReadUnsupported();
 
 /// Atomically claims and cancels a queued async read identified by [claimKey]
-/// without scheduling a deferred unlink. Always returns `false` on Web.
-bool claimQueuedPlatformKittyMediumRead(Object claimKey) => false;
+/// without scheduling a deferred unlink. Always returns `null` on Web.
+({int? preopenedFd})? claimQueuedPlatformKittyMediumRead(Object claimKey) =>
+    null;
 
 /// Shuts down the shared background Kitty media worker immediately if idle.
 /// No-op on non-`dart:io` platforms.

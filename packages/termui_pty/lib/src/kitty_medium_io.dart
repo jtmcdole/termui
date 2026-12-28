@@ -370,6 +370,7 @@ typedef _MediaWorkerRequest = ({
   int format,
   int expectedWidth,
   int expectedHeight,
+  int? preopenedFd,
 });
 
 typedef _MediaWorkerUnlinkItem = ({
@@ -522,23 +523,17 @@ String? _decodePosixMediumPath(Uint8List encodedPathBytes) {
   }
 }
 
+void _closePreopenedFd(int? fd) {
+  if (fd != null) closePreopenedPlatformKittyShm(fd);
+}
+
 _MediaWorkerResponse? _tryExecutePosixNativeRequest(
   _MediaWorkerRequest message,
 ) {
   if (!_supportsPosixNativeFastPath(message)) return null;
-  if (message.offset < 0 || (message.size != null && message.size! < 0)) {
-    return _statusResponse(message.id, _WorkerStatus.invalid);
-  }
-  final decoded = _decodePosixMediumPath(message.encodedPathBytes);
-  if (decoded == null) {
-    return _statusResponse(message.id, _WorkerStatus.invalid);
-  }
-  final resolved = _resolveTarget(message.medium, decoded);
-  if (resolved.notFound) {
-    return _statusResponse(message.id, _WorkerStatus.notFound);
-  }
-  if (resolved.fullPath == null) {
-    return _statusResponse(message.id, _WorkerStatus.invalid);
+  if (message.offset < 0 || (message.size ?? 0) < 0) {
+    _closePreopenedFd(message.preopenedFd);
+    return _statusResponse(message.id, .invalid);
   }
   final bpp = message.format == 24 ? 3 : 4;
   final pixelCount = _checkedPixelCount(
@@ -548,7 +543,36 @@ _MediaWorkerResponse? _tryExecutePosixNativeRequest(
     message.maxBytes,
   );
   if (pixelCount == null) {
-    return _statusResponse(message.id, _WorkerStatus.tooLarge);
+    _closePreopenedFd(message.preopenedFd);
+    return _statusResponse(message.id, .tooLarge);
+  }
+  if (message.preopenedFd case final preopenedFd?) {
+    final (:buffer, :error) = readPreopenedPosixFdToNative(
+      fd: preopenedFd,
+      maxBytes: message.maxBytes,
+      offset: message.offset,
+      size: message.size,
+      minBytes: pixelCount * bpp,
+    );
+    if (buffer == null) return _nativeReadErrorResponse(message.id, error);
+    return (
+      id: message.id,
+      status: .okNative,
+      data: null,
+      nativeAddress: buffer.address,
+      nativeLength: buffer.length,
+    );
+  }
+  final decoded = _decodePosixMediumPath(message.encodedPathBytes);
+  if (decoded == null) {
+    return _statusResponse(message.id, .invalid);
+  }
+  final resolved = _resolveTarget(message.medium, decoded);
+  if (resolved.notFound) {
+    return _statusResponse(message.id, .notFound);
+  }
+  if (resolved.fullPath == null) {
+    return _statusResponse(message.id, .invalid);
   }
   final outcome = readPosixKittyFileToNative(
     rootDir: resolved.rootDir!,
@@ -564,7 +588,7 @@ _MediaWorkerResponse? _tryExecutePosixNativeRequest(
   if (buf == null) return _nativeReadErrorResponse(message.id, outcome.error);
   return (
     id: message.id,
-    status: _WorkerStatus.okNative,
+    status: .okNative,
     data: null,
     nativeAddress: buf.address,
     nativeLength: buf.length,
@@ -597,15 +621,23 @@ _MediaWorkerResponse _executeWorkerRequest(_MediaWorkerRequest message) {
     return validatedPixels != null;
   }
 
-  final result = readPlatformKittyMedium(
-    message.medium,
-    message.encodedPathBytes,
-    maxBytes: message.maxBytes,
-    offset: message.offset,
-    size: message.size,
-    unlink: message.unlink,
-    shouldUnlink: message.unlink ? validate : null,
-  );
+  final result = switch (message.preopenedFd) {
+    final fd? => readPreopenedPlatformKittyShm(
+      fd,
+      maxBytes: message.maxBytes,
+      offset: message.offset,
+      size: message.size,
+    ),
+    null => readPlatformKittyMedium(
+      message.medium,
+      message.encodedPathBytes,
+      maxBytes: message.maxBytes,
+      offset: message.offset,
+      size: message.size,
+      unlink: message.unlink,
+      shouldUnlink: message.unlink ? validate : null,
+    ),
+  };
   if (result case KittyMediumReadOk(:final bytes)) {
     if (!normalizedAttempted) validate(bytes);
     return _finalizeOkWorkerResponse(
@@ -844,12 +876,14 @@ final class _KittyMediaWorkerClient {
     _idleTimer?.cancel();
     _shutdownPending = false;
     if (req.encodedPathBytes.length > _maxEncodedPathBytes) {
+      if (req.preopenedFd case final fd?) closePreopenedPlatformKittyShm(fd);
       return Future<KittyMediumReadResult>.value(
         const KittyMediumReadInvalid(),
       );
     }
     _pruneSupersededQueued();
     if (_queued.length >= _maxQueuedJobs) {
+      if (req.preopenedFd case final fd?) closePreopenedPlatformKittyShm(fd);
       return Future<KittyMediumReadResult>.value(
         const KittyMediumReadTooLarge(),
       );
@@ -862,7 +896,7 @@ final class _KittyMediaWorkerClient {
     return completer.future;
   }
 
-  bool claimQueued(Object claimKey) {
+  ({int? preopenedFd})? claimQueued(Object claimKey) {
     for (var i = 0; i < _queued.length; i++) {
       final job = _queued[i];
       if (!identical(job.claimKey, claimKey)) continue;
@@ -870,9 +904,9 @@ final class _KittyMediaWorkerClient {
       if (!job.completer.isCompleted) {
         job.completer.complete(const KittyMediumReadCancelled());
       }
-      return true;
+      return (preopenedFd: job.request.preopenedFd);
     }
-    return false;
+    return null;
   }
 
   void _schedulePump() {
@@ -902,11 +936,19 @@ final class _KittyMediaWorkerClient {
     });
   }
 
+  static void _completeQueuedJob(
+    _QueuedMediaJob job,
+    KittyMediumReadResult result,
+  ) {
+    _closePreopenedFd(job.request.preopenedFd);
+    if (!job.completer.isCompleted) {
+      job.completer.complete(result);
+    }
+  }
+
   void _failAllQueuedUnsupported() {
     for (final job in _queued) {
-      if (!job.completer.isCompleted) {
-        job.completer.complete(const KittyMediumReadUnsupported());
-      }
+      _completeQueuedJob(job, const KittyMediumReadUnsupported());
     }
     _queued.clear();
     _pendingUnlinks.clear();
@@ -925,9 +967,7 @@ final class _KittyMediaWorkerClient {
     for (var i = 0; i < _queued.length; i++) {
       final job = _queued[i];
       if (!(job.isAllowed?.call() ?? true)) {
-        if (!job.completer.isCompleted) {
-          job.completer.complete(const KittyMediumReadUnsupported());
-        }
+        _completeQueuedJob(job, const KittyMediumReadUnsupported());
         continue;
       }
       if (job.isStillNeeded?.call() ?? true) {
@@ -935,7 +975,8 @@ final class _KittyMediaWorkerClient {
         continue;
       }
       final req = job.request;
-      if (req.unlink &&
+      if (req.preopenedFd == null &&
+          req.unlink &&
           !req.compressed &&
           _pendingUnlinks.length < _maxPendingUnlinks) {
         _pendingUnlinks.add((
@@ -947,8 +988,8 @@ final class _KittyMediaWorkerClient {
           maxBytes: req.maxBytes,
         ));
         _pendingCancelled.add(job.completer);
-      } else if (!job.completer.isCompleted) {
-        job.completer.complete(const KittyMediumReadCancelled());
+      } else {
+        _completeQueuedJob(job, const KittyMediumReadCancelled());
       }
     }
     _queued.length = writeIdx;
@@ -1027,9 +1068,9 @@ final _KittyMediaWorkerClient _mediaWorkerClient = _KittyMediaWorkerClient();
 void shutdownKittyMediaWorker() => _mediaWorkerClient._shutdownIfIdle();
 
 /// Atomically claims and cancels a queued async read identified by [claimKey]
-/// without scheduling a deferred unlink, returning `true` when the job was
-/// still queued and `false` if it was already dispatched to the worker.
-bool claimQueuedPlatformKittyMediumRead(Object claimKey) =>
+/// without scheduling a deferred unlink, returning ownership of any pre-opened
+/// `t=s` descriptor or `null` when the job was already dispatched.
+({int? preopenedFd})? claimQueuedPlatformKittyMediumRead(Object claimKey) =>
     _mediaWorkerClient.claimQueued(claimKey);
 
 /// Synchronously opens, checks ownership of, and unlinks a POSIX `t=s`
@@ -1125,6 +1166,9 @@ void closePreopenedPlatformKittyShm(int fd) {
 /// without unlinking. When [isStillNeeded] returns `false` before dispatch, the
 /// worker skips reading and completes with [KittyMediumReadCancelled] after
 /// running any eligible unlink.
+/// When [preopenedFd] is provided, ownership of that descriptor transfers to
+/// this call; the worker client closes it on every completion, rejection, or
+/// failure path unless reclaimed via [claimQueuedPlatformKittyMediumRead].
 Future<KittyMediumReadResult> readPlatformKittyMediumAsync(
   String medium,
   Uint8List encodedPathBytes, {
@@ -1139,6 +1183,7 @@ Future<KittyMediumReadResult> readPlatformKittyMediumAsync(
   bool Function()? isStillNeeded,
   bool Function()? isAllowed,
   Object? claimKey,
+  int? preopenedFd,
 }) => _mediaWorkerClient.read(
   (
     id: _mediaWorkerClient._nextId++,
@@ -1152,6 +1197,7 @@ Future<KittyMediumReadResult> readPlatformKittyMediumAsync(
     format: format,
     expectedWidth: expectedWidth,
     expectedHeight: expectedHeight,
+    preopenedFd: preopenedFd,
   ),
   isStillNeeded: isStillNeeded,
   isAllowed: isAllowed,
