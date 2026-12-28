@@ -1,3 +1,7 @@
+## 0.5.19
+
+ - **FIX**(termui_tinpot): bump image to ^4.15.0 and update gate.main.ansi golden (#774).
+
 ## 0.5.18
 
  - Update a dependency to the latest release.

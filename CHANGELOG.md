@@ -3,6 +3,56 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-28
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`termui` - `v0.25.0`](#termui---v0250)
+ - [`termui_flutter` - `v0.22.0`](#termui_flutter---v0220)
+ - [`termui_pty` - `v0.19.0`](#termui_pty---v0190)
+
+Packages with other changes:
+
+ - [`termui_tinpot` - `v0.5.19`](#termui_tinpot---v0519)
+ - [`termui_recorder` - `v0.10.21`](#termui_recorder---v01021)
+ - [`termui_test` - `v0.4.21`](#termui_test---v0421)
+ - [`termui_hotreload` - `v0.6.47`](#termui_hotreload---v0647)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_recorder` - `v0.10.21`
+ - `termui_test` - `v0.4.21`
+ - `termui_hotreload` - `v0.6.47`
+
+---
+
+#### `termui` - `v0.25.0`
+
+ - **BREAKING** **FEAT**(termui): enforce per-registry image byte quota with LRU eviction in KittyImageRegistry (#722).
+
+#### `termui_flutter` - `v0.22.0`
+
+ - **BREAKING** **FIX**(shaders): bypass shaders and suspend watchdog while resizing (#728) (#729).
+
+#### `termui_pty` - `v0.19.0`
+
+ - **FIX**(termui_pty): open and unlink t=s shared memory synchronously before async worker reads (#726).
+ - **FIX**(termui_pty): prune handler metadata and direct cells on registry quota eviction (#723).
+ - **FEAT**(termui_pty): evict fully overwritten anonymous direct z=0 Kitty placements (#724).
+ - **BREAKING** **FIX**(termui_pty): ignore m=1 chunking for non-direct Kitty media (#721).
+ - **BREAKING** **FEAT**(termui_pty): add synchronous open-and-unlink helpers for POSIX t=s shared memory (#725).
+
+#### `termui_tinpot` - `v0.5.19`
+
+ - **FIX**(termui_tinpot): bump image to ^4.15.0 and update gate.main.ansi golden (#774).
+
+
 ## 2026-12-20
 
 ### Changes
