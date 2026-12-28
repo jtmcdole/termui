@@ -86,7 +86,7 @@ final class AnsiParser {
   final List<int> _intermediates = [];
   final List<int> _oscBuffer = [];
   bool _oscOverflowed = false;
-  final List<int> _apcBuffer = [];
+  final StringBuffer _apcBuffer = StringBuffer();
   bool _apcOverflowed = false;
   final List<int> _dcsBuffer = [];
   bool _dcsOverflowed = false;
@@ -116,15 +116,72 @@ final class AnsiParser {
   /// Parses a chunk of VT100/ANSI string text and updates the bound handler.
   void parse(String chunk) {
     final len = chunk.length;
-    for (var i = 0; i < len; i++) {
+    var i = 0;
+    while (i < len) {
+      if (_state == _ParserState.apcString) {
+        i = _consumeApcChunk(chunk, i, len);
+        continue;
+      }
       final c = chunk.codeUnitAt(i);
       if (c >= 0x00 && c <= 0x1F && !_consumesRawControl(c)) {
         _handleC0Control(c);
+        i++;
         continue;
       }
       _dispatchStateChar(c);
+      i++;
     }
     _flushText();
+  }
+
+  int _consumeApcChunk(String chunk, int start, int len) {
+    var i = start;
+    while (i < len) {
+      final c = chunk.codeUnitAt(i);
+      if (c == 0x1B || c == 0x07 || c == 0x9C || c == 0x18 || c == 0x1A) {
+        break;
+      }
+      i++;
+    }
+    if (i > start && !_apcOverflowed) {
+      final sliceLen = i - start;
+      if (_apcBuffer.isEmpty && i < len) {
+        if (sliceLen > _maxApcLength) {
+          _apcOverflowed = true;
+        } else {
+          final c = chunk.codeUnitAt(i);
+          if (c == 0x07 || c == 0x9C) {
+            handler.apc(chunk.substring(start, i));
+            _resetApc();
+            _state = _ParserState.ground;
+            return i + 1;
+          }
+          if (c == 0x1B && i + 1 < len && chunk.codeUnitAt(i + 1) == 0x5C) {
+            handler.apc(chunk.substring(start, i));
+            _resetApc();
+            _state = _ParserState.ground;
+            return i + 2;
+          }
+          _appendApcSlice(chunk, start, i);
+        }
+      } else {
+        _appendApcSlice(chunk, start, i);
+      }
+    }
+    if (i >= len) return len;
+    _handleApcChar(chunk.codeUnitAt(i));
+    return i + 1;
+  }
+
+  void _appendApcSlice(String chunk, int start, int end) {
+    if (_apcOverflowed || end <= start) return;
+    final sliceLen = end - start;
+    if (_apcBuffer.length + sliceLen > _maxApcLength) {
+      _apcBuffer.clear();
+      _apcOverflowed = true;
+      return;
+    }
+    _apcBuffer.write(chunk.substring(start, end));
   }
 
   void _handleC0Control(int c) {
@@ -472,12 +529,12 @@ final class AnsiParser {
       _apcOverflowed = true;
       return;
     }
-    _apcBuffer.add(c);
+    _apcBuffer.writeCharCode(c);
   }
 
   void _finishApc() {
     if (!_apcOverflowed && _apcBuffer.isNotEmpty) {
-      handler.apc(String.fromCharCodes(_apcBuffer));
+      handler.apc(_apcBuffer.toString());
     }
     _resetApc();
   }
