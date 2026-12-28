@@ -44,7 +44,6 @@ jobs:
             .github/actions/setup-soloud/
             .github/workflows/dart.yml
             .github/workflows/macos.yml
-            tool/ci_skip_termui_audio_native.dart
             tool/stage_flutter_soloud_prebuilds.dart
             packages/
 
@@ -62,9 +61,7 @@ jobs:
             .github/workflows/apps.yml
             .github/workflows/macos.yml
             .github/workflows/release-fterm.yml
-            tool/ci_skip_termui_audio_native.dart
             tool/stage_flutter_soloud_prebuilds.dart
-            tool/test_kernel_cache.dart
             apps/
             packages/pty2/
             packages/termui/
@@ -118,7 +115,7 @@ jobs:
       - name: Test termui_pty (macOS PR)
         if: needs.changes.outputs.packages == 'true' && github.event_name == 'pull_request'
         working-directory: packages/termui_pty
-        run: dart test
+        run: dart test -j 3
 
       - name: Test termui_audio (macOS PR)
         if: needs.changes.outputs.packages == 'true' && github.event_name == 'pull_request'
@@ -161,23 +158,6 @@ jobs:
           fi
           echo "macOS static Xiph & symbol isolation check passed."
 
-      - name: Skip dead termui_audio native build for Flutter steps
-        if: needs.changes.outputs.packages == 'true'
-        run: dart run tool/ci_skip_termui_audio_native.dart --enable
-
-      - name: Test termui_flutter (macOS PR)
-        if: needs.changes.outputs.packages == 'true' && github.event_name == 'pull_request'
-        working-directory: packages/termui_flutter
-        run: flutter test --no-pub --concurrency=2
-
-      - name: Test Flutter packages (full sweep)
-        if: needs.changes.outputs.packages == 'true' && github.event_name != 'pull_request'
-        run: dart run melos run test:flutter --no-select
-
-      - name: Restore pubspec.yaml before non-Flutter app suites
-        if: needs.changes.outputs.packages == 'true' && needs.changes.outputs.apps == 'true'
-        run: dart run tool/ci_skip_termui_audio_native.dart --disable
-
       - name: Test termui_cast_protocol (full sweep)
         if: needs.changes.outputs.apps == 'true' && github.event_name != 'pull_request'
         working-directory: apps/termui_cast/protocol
@@ -191,25 +171,34 @@ jobs:
       - name: Test termui_caster_cli
         if: needs.changes.outputs.apps == 'true'
         working-directory: apps/termui_cast/caster_cli
-        run: dart test
+        run: dart test -j 3
 
       - name: Test termui_cast_client_core (full sweep)
         if: needs.changes.outputs.apps == 'true' && github.event_name != 'pull_request'
         working-directory: apps/termui_cast/client_core
         run: dart test
 
-      - name: Skip dead termui_audio native build for fterm
-        if: needs.changes.outputs.apps == 'true'
-        run: dart run tool/ci_skip_termui_audio_native.dart --enable
+      - name: Skip dead termui_audio native build for Flutter steps
+        shell: bash
+        run: |
+          printf '\nhooks:\n  user_defines:\n    termui_audio:\n      skip_native_build: true\n' >> pubspec.yaml
+
+      - name: Test termui_flutter (macOS PR)
+        if: needs.changes.outputs.packages == 'true' && github.event_name == 'pull_request'
+        working-directory: packages/termui_flutter
+        run: flutter test --no-pub --concurrency=3
+
+      - name: Test Flutter packages (full sweep)
+        if: needs.changes.outputs.packages == 'true' && github.event_name != 'pull_request'
+        run: dart run melos run test:flutter --no-select
 
       - name: Test fterm
         if: needs.changes.outputs.apps == 'true'
         working-directory: apps/fterm
-        # GitHub's macos-latest runners expose 3 vCPUs, so Flutter's default
-        # (vCPUs ~/ 2 = 1) runs all test files serially. Pin to 2 to match
-        # ubuntu-latest/windows-latest while leaving a core for OS overhead.
-        run: flutter test --no-pub --concurrency=2
+        # GitHub's macos-latest runners expose 3 physical M1 cores, so Flutter's
+        # default (processors - 2 = 1) runs test files serially. Saturate all 3.
+        run: flutter test --no-pub --concurrency=3
 
       - name: Restore pubspec.yaml
         if: always()
-        run: dart run tool/ci_skip_termui_audio_native.dart --disable
+        run: git checkout -- pubspec.yaml

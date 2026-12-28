@@ -496,26 +496,18 @@ void main() {
       'Aborted anonymous m=1 uploads evict cleanly without EFBIG, bare a=T does not hijack explicit i=, and single-chunk i=11 preserves i=10 continuation',
       () {
         final replies = <String>[];
-        // Override the pending base64 caps (default ~85.3 MiB / ~170.7 MiB) so
-        // this unit test exercises the exact eviction boundary without pushing
-        // 170 MiB byte-by-byte through VirtualTerminal.writeString.
-        final vt = VirtualTerminal(
-          width: 10,
-          height: 4,
-          onReply: replies.add,
-          maxKittyBase64PerUpload: 32 * 1024,
-          maxKittyTotalPendingBase64: 64 * 1024,
-        );
+        final vt = VirtualTerminal(width: 10, height: 4, onReply: replies.add);
 
-        // Two aborted 32 KiB anonymous m=1 uploads interleaved with explicit i=1
-        // must evict unreachable anonymous bytes so a subsequent >4 KiB upload
-        // does not exceed _maxTotalPendingBase64 (64 KiB) and EFBIG.
-        final chunk4K = 'A' * (4 * 1024);
+        // Two aborted 85 MiB anonymous m=1 uploads interleaved with explicit i=1
+        // must evict unreachable anonymous bytes so a subsequent >2 MiB upload
+        // does not exceed _maxTotalPendingBase64 (~170.7 MiB) and EFBIG.
+        // Each APC frame stays under AnsiParser's 1.4 MB single-frame cap.
+        final chunk1M = 'A' * (1024 * 1024);
         final pxB64 = base64Encode(Uint8List.fromList([11, 22, 33, 255]));
         for (var attempt = 0; attempt < 2; attempt++) {
-          vt.writeString('\x1b_Ga=T,f=32,s=1,v=1,m=1;$chunk4K\x1b\\');
-          for (var i = 1; i < 8; i++) {
-            vt.writeString('\x1b_Gm=1;$chunk4K\x1b\\');
+          vt.writeString('\x1b_Ga=T,f=32,s=1,v=1,m=1;$chunk1M\x1b\\');
+          for (var i = 1; i < 85; i++) {
+            vt.writeString('\x1b_Gm=1;$chunk1M\x1b\\');
           }
           if (attempt == 0) {
             vt.writeString('\x1b_Ga=t,i=1,f=32,s=1,v=1;$pxB64\x1b\\');
@@ -523,16 +515,18 @@ void main() {
         }
 
         final bigRgba = Uint8List(
-          64 * 32 * 4,
-        ); // 8 KiB raw -> ~10.9 KiB b64 (would exceed 64 KiB without eviction)
+          1024 * 1024 * 2,
+        ); // 2 MiB raw -> ~2.67 MiB b64
         final bigB64 = base64Encode(bigRgba);
-        const chunkCap = 4 * 1024;
+        const chunkCap = 1024 * 1024;
         for (var off = 0; off < bigB64.length; off += chunkCap) {
           final end = (off + chunkCap < bigB64.length)
               ? off + chunkCap
               : bigB64.length;
           final more = end < bigB64.length ? 1 : 0;
-          final ctrl = off == 0 ? 'a=t,i=2,f=32,s=64,v=32,m=$more' : 'm=$more';
+          final ctrl = off == 0
+              ? 'a=t,i=2,f=32,s=1024,v=512,m=$more'
+              : 'm=$more';
           vt.writeString('\x1b_G$ctrl;${bigB64.substring(off, end)}\x1b\\');
         }
         expect(replies, contains('\x1b_Gi=2;OK\x1b\\'));
@@ -565,12 +559,7 @@ void main() {
       'Chunked a=q o=z succeeds without touching imageRegistry, I=42 replies I=42 without bumping auto IDs, and o=x replies EINVAL:unsupported compression',
       () {
         final replies = <String>[];
-        final vt = VirtualTerminal(
-          width: 8,
-          height: 3,
-          onReply: replies.add,
-          maxKittyBase64PerUpload: 32 * 1024,
-        );
+        final vt = VirtualTerminal(width: 8, height: 3, onReply: replies.add);
 
         // Chunked a=q with o=z split across m=1 -> m=0 (omitting a= on final chunk).
         final validZlibB64 = base64Encode(zlib.encode(const [5, 6, 7, 8]));
@@ -593,14 +582,14 @@ void main() {
           equals(['\x1b_Gi=51;EINVAL:unsupported compression\x1b\\']),
         );
 
-        // Chunked a=q exceeding maxKittyBase64PerUpload (32 KiB) replies EFBIG on m=0.
+        // Chunked a=q exceeding ~85.3 MiB base64 (64 MiB raw) replies EFBIG on m=0.
         replies.clear();
-        final chunk4K = 'A' * (4 * 1024);
-        vt.writeString('\x1b_Ga=q,t=d,f=32,i=52,m=1;$chunk4K\x1b\\');
-        for (var i = 1; i < 8; i++) {
-          vt.writeString('\x1b_Gm=1;$chunk4K\x1b\\');
+        final chunk1M = 'A' * (1024 * 1024);
+        vt.writeString('\x1b_Ga=q,t=d,f=32,i=52,m=1;$chunk1M\x1b\\');
+        for (var i = 1; i < 85; i++) {
+          vt.writeString('\x1b_Gm=1;$chunk1M\x1b\\');
         }
-        vt.writeString('\x1b_Gm=0;$chunk4K\x1b\\');
+        vt.writeString('\x1b_Gm=0;$chunk1M\x1b\\');
         expect(replies, equals(['\x1b_Gi=52;EFBIG:payload too large\x1b\\']));
 
         // I= image-number query replies I=42 and does NOT consume _nextAutoId.

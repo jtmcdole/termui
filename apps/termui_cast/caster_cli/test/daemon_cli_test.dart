@@ -15,8 +15,6 @@ import 'package:termui_caster_cli/src/caster_cli.dart'
 import 'package:termui_caster_cli/termui_caster_cli.dart';
 import 'package:test/test.dart';
 
-import '../../../../tool/test_kernel_cache.dart';
-
 String _resolveCasterBinPath() {
   final candidates = <String>[
     Platform.script.resolve('../bin/termui_cast.dart').toFilePath(),
@@ -562,18 +560,13 @@ void main() {
 
         final packageConfig = await Isolate.packageConfig;
         check(packageConfig).isNotNull();
-        final casterKernelPath = await compileCachedTestKernel(
-          _resolveCasterBinPath(),
-          packageConfigPath: packageConfig!.toFilePath(),
-          includeNativeAssets: true,
-        );
 
         final ptyOutput = StringBuffer();
         final pty = PseudoTerminal.start(
           Platform.resolvedExecutable,
           <String>[
-            '--packages=${packageConfig.toFilePath()}',
-            casterKernelPath,
+            '--packages=${packageConfig!.toFilePath()}',
+            _resolveCasterBinPath(),
             '--daemon',
             '--server',
             '${server.casterUri}',
@@ -644,17 +637,12 @@ void main() {
 
         final packageConfig = await Isolate.packageConfig;
         check(packageConfig).isNotNull();
-        final casterKernelPath = await compileCachedTestKernel(
-          _resolveCasterBinPath(),
-          packageConfigPath: packageConfig!.toFilePath(),
-          includeNativeAssets: true,
-        );
 
         final proc = await Process.start(
           Platform.resolvedExecutable,
           <String>[
-            '--packages=${packageConfig.toFilePath()}',
-            casterKernelPath,
+            '--packages=${packageConfig!.toFilePath()}',
+            _resolveCasterBinPath(),
             '--server',
             '${server.casterUri}',
             '--keep-alive-on-hup',

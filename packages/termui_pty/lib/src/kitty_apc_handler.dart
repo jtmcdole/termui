@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:meta/meta.dart';
 import 'package:termui/termui.dart';
 
 import 'kitty_medium_stub.dart' if (dart.library.io) 'kitty_medium_io.dart';
@@ -285,10 +284,9 @@ final class _AsyncUploadEntry {
 /// Handles Kitty Graphics `APC` commands (`ESC _ G ... ST`) for [VirtualTerminal].
 final class KittyApcHandler {
   static const int _maxConcurrentUploads = 16;
-  static const int _defaultMaxBase64PerUpload =
+  static const int _maxBase64PerUpload =
       ((KittyImageData.maxRgbaBytes + 2) ~/ 3) * 4;
-  static const int _defaultMaxTotalPendingBase64 =
-      _defaultMaxBase64PerUpload * 2;
+  static const int _maxTotalPendingBase64 = _maxBase64PerUpload * 2;
   static const int _maxInflatedBytes = KittyImageData.maxRgbaBytes;
   static const int _maxDimension = KittyImageData.maxDimension;
   static const int _maxTotalPixels = KittyImageData.maxTotalPixels;
@@ -387,8 +385,6 @@ final class KittyApcHandler {
   /// (`CSI 6 n`, `CSI c`, `APC G`, etc.) stay ordered behind it.
   final KittyAsyncReplyCompleter? Function()? reserveAsyncReplySlot;
 
-  final int _maxBase64PerUpload;
-  final int _maxTotalPendingBase64;
   final Map<int, _PendingUpload> _pendingUploads = {};
   final Map<int, int> _imageNumberToId = {};
   final Set<int> _anonymousImageIds = {};
@@ -422,16 +418,8 @@ final class KittyApcHandler {
     this.asyncLocalMedia = false,
     this.onAsyncImageReady,
     this.reserveAsyncReplySlot,
-    @internal int? maxBase64PerUpload,
-    @internal int? maxTotalPendingBase64,
   }) : _primaryRegistry = registry,
-       allowLocalShm = allowLocalShm ?? allowLocalMedia,
-       _maxBase64PerUpload = maxBase64PerUpload ?? _defaultMaxBase64PerUpload,
-       _maxTotalPendingBase64 =
-           maxTotalPendingBase64 ??
-           (maxBase64PerUpload != null
-               ? maxBase64PerUpload * 2
-               : _defaultMaxTotalPendingBase64);
+       allowLocalShm = allowLocalShm ?? allowLocalMedia;
 
   /// Clears all pending chunked uploads, placements, and wipes [registry].
   void reset() {

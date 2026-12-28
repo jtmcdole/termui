@@ -13,20 +13,6 @@ import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
 import 'package:test/test.dart';
 
-import '../../../../tool/test_kernel_cache.dart';
-
-String _resolveProtocolSupportPath(String fileName) {
-  final candidates = <String>[
-    Platform.script.resolve('support/$fileName').toFilePath(),
-    '${Directory.current.path}/test/support/$fileName',
-    '${Directory.current.path}/apps/termui_cast/protocol/test/support/$fileName',
-  ];
-  return candidates.firstWhere(
-    (p) => File(p).existsSync(),
-    orElse: () => candidates.first,
-  );
-}
-
 void main() {
   group('io_websocket_channel', () {
     test(
@@ -369,14 +355,41 @@ Future<void> _verifyPosixHangupSignals() async {
 
   final packageConfig = await Isolate.packageConfig;
   check(packageConfig).isNotNull();
-  final childKernel = await compileCachedTestKernel(
-    _resolveProtocolSupportPath('child_sighup.dart'),
-    packageConfigPath: packageConfig!.toFilePath(),
+  final tempDir = Directory.systemTemp.createTempSync('watch_sighup_');
+  addTearDown(() => tempDir.deleteSync(recursive: true));
+  final childScript = File('${tempDir.path}/child_sighup.dart')
+    ..writeAsStringSync('''
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
+
+Future<void> main() async {
+  final signals = watchPosixHangupSignals();
+  final stdinLines = StreamIterator(
+    stdin.transform(utf8.decoder).transform(const LineSplitter()),
   );
+  for (var cycle = 1; cycle <= 2; cycle++) {
+    final seen = Completer<ProcessSignal>();
+    final sub = signals.listen((sig) {
+      if (!seen.isCompleted) seen.complete(sig);
+    });
+    stdout.writeln('LISTENING_\$cycle');
+    final sig = await seen.future.timeout(const Duration(seconds: 5));
+    if (sig != ProcessSignal.sighup) exit(2);
+    await sub.cancel();
+    stdout.writeln('CANCELED_\$cycle');
+    if (cycle == 1) {
+      if (!await stdinLines.moveNext()) exit(3);
+      await stdinLines.cancel();
+    }
+  }
+}
+''');
 
   final child = await Process.start(Platform.resolvedExecutable, [
-    '--packages=${packageConfig.toFilePath()}',
-    childKernel,
+    '--packages=${packageConfig!.toFilePath()}',
+    childScript.path,
   ]);
   addTearDown(child.kill);
   final stderrLines = <String>[];
@@ -708,14 +721,115 @@ Future<void> _verifyDelayedDestroyCancelsSdkCloseTimer() async {
 
   final packageConfig = await Isolate.packageConfig;
   check(packageConfig).isNotNull();
-  final childKernel = await compileCachedTestKernel(
-    _resolveProtocolSupportPath('child_delayed_destroy_ws.dart'),
-    packageConfigPath: packageConfig!.toFilePath(),
+  final tempDir = Directory.systemTemp.createTempSync('ws_close_timer_');
+  addTearDown(() => tempDir.deleteSync(recursive: true));
+  final childScript = File('${tempDir.path}/child_delayed_destroy.dart')
+    ..writeAsStringSync('''
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
+
+final class _DelayedDestroySocket extends Stream<Uint8List> implements Socket {
+  final Socket _inner;
+  _DelayedDestroySocket(this._inner);
+
+  @override
+  StreamSubscription<Uint8List> listen(
+    void Function(Uint8List event)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => _inner.listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
   );
 
+  @override
+  void destroy() {
+    Timer(const Duration(milliseconds: 350), _inner.destroy);
+  }
+
+  @override
+  Encoding get encoding => _inner.encoding;
+  @override
+  set encoding(Encoding value) => _inner.encoding = value;
+  @override
+  void add(List<int> data) => _inner.add(data);
+  @override
+  void write(Object? object) => _inner.write(object);
+  @override
+  void writeln([Object? object = '']) => _inner.writeln(object);
+  @override
+  void writeAll(Iterable<Object?> objects, [String separator = '']) =>
+      _inner.writeAll(objects, separator);
+  @override
+  void writeCharCode(int charCode) => _inner.writeCharCode(charCode);
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) =>
+      _inner.addError(error, stackTrace);
+  @override
+  Future<Object?> addStream(Stream<List<int>> stream) =>
+      _inner.addStream(stream);
+  @override
+  Future<Object?> flush() => _inner.flush();
+  @override
+  Future<Object?> close() => _inner.close();
+  @override
+  Future<Object?> get done => _inner.done;
+  @override
+  bool setOption(SocketOption option, bool enabled) =>
+      _inner.setOption(option, enabled);
+  @override
+  Uint8List getRawOption(RawSocketOption option) => _inner.getRawOption(option);
+  @override
+  void setRawOption(RawSocketOption option) => _inner.setRawOption(option);
+  @override
+  int get port => _inner.port;
+  @override
+  int get remotePort => _inner.remotePort;
+  @override
+  InternetAddress get address => _inner.address;
+  @override
+  InternetAddress get remoteAddress => _inner.remoteAddress;
+}
+
+Future<void> main(List<String> args) async {
+  final port = int.parse(args.single);
+  final client = HttpClient();
+  final req = await client.openUrl('GET', Uri.parse('http://127.0.0.1:\$port/ws'));
+  req.headers
+    ..set(HttpHeaders.connectionHeader, 'Upgrade')
+    ..set(HttpHeaders.upgradeHeader, 'websocket')
+    ..set('Sec-WebSocket-Key', 'dGhlIHNhbXBsZSBub25jZQ==')
+    ..set('Sec-WebSocket-Version', '13');
+  final response = await req.close();
+  final rawSocket = await response.detachSocket();
+  client.close();
+
+  final delayedSocket = _DelayedDestroySocket(rawSocket);
+  final ws = WebSocket.fromUpgradedSocket(
+    delayedSocket,
+    serverSide: false,
+    compression: CompressionOptions.compressionOff,
+  );
+  final (:channel, closeWithCode: _) = wrapIoBinaryWebSocket(
+    ws,
+    onCloseTimeout: delayedSocket.destroy,
+  );
+  final sub = channel.stream.listen((_) {}, onError: (Object _) {});
+  stdout.writeln('CLOSING');
+  unawaited(channel.sink.close());
+  unawaited(sub.cancel());
+}
+''');
+
   final child = await Process.start(Platform.resolvedExecutable, [
-    '--packages=${packageConfig.toFilePath()}',
-    childKernel,
+    '--packages=${packageConfig!.toFilePath()}',
+    childScript.path,
     '${server.port}',
   ]);
   final stderrLines = <String>[];

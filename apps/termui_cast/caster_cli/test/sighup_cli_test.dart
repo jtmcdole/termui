@@ -15,8 +15,6 @@ import 'package:termui_cast_server/termui_cast_server.dart';
 import 'package:termui_caster_cli/termui_caster_cli.dart';
 import 'package:test/test.dart';
 
-import '../../../../tool/test_kernel_cache.dart';
-
 String _resolveCasterBinPath() {
   final candidates = [
     Platform.script.resolve('../bin/termui_cast.dart').toFilePath(),
@@ -316,11 +314,6 @@ Future<void> _runSubprocessSighupProxyTest() async {
 
   final packageConfig = await Isolate.packageConfig;
   check(packageConfig).isNotNull();
-  final casterKernelPath = await compileCachedTestKernel(
-    _resolveCasterBinPath(),
-    packageConfigPath: packageConfig!.toFilePath(),
-    includeNativeAssets: true,
-  );
   final proxyCasterUri = Uri(
     scheme: 'ws',
     host: '127.0.0.1',
@@ -342,8 +335,8 @@ Future<void> _runSubprocessSighupProxyTest() async {
   final proc = await Process.start(
     Platform.resolvedExecutable,
     [
-      '--packages=${packageConfig.toFilePath()}',
-      casterKernelPath,
+      '--packages=${packageConfig!.toFilePath()}',
+      _resolveCasterBinPath(),
       '--server',
       '$proxyCasterUri',
       '--token',

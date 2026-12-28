@@ -18,7 +18,6 @@ import 'package:termui_caster_cli/termui_caster_cli.dart';
 import 'package:termui_pty/termui_pty.dart';
 import 'package:test/test.dart';
 
-import '../../../../tool/test_kernel_cache.dart';
 import 'support/backpressure_probe.dart' show probeJsonPrefix;
 
 const String _testCertPem = '''
@@ -1766,19 +1765,14 @@ void main() {
       final probePath = libUri!
           .resolve('../test/support/backpressure_probe.dart')
           .toFilePath();
-      final probeKernel = await compileCachedTestKernel(
-        probePath,
-        packageConfigPath: packageConfig!.toFilePath(),
-        includeNativeAssets: true,
-      );
 
       final result = await Process.run(Platform.resolvedExecutable, [
         '--old_gen_heap_size=64',
         '--new_gen_semi_max_size=4',
         '--enable-vm-service=0',
         '--disable-service-auth-codes',
-        '--packages=${packageConfig.toFilePath()}',
-        probeKernel,
+        '--packages=${packageConfig!.toFilePath()}',
+        probePath,
         if (synthetic) '--synthetic',
       ]).timeout(const Duration(seconds: 30));
 
@@ -1942,11 +1936,6 @@ void main() {
           (p) => File(p).existsSync(),
           orElse: () => candidates.first,
         );
-        final casterKernel = await compileCachedTestKernel(
-          binPath,
-          packageConfigPath: packageConfig!.toFilePath(),
-          includeNativeAssets: true,
-        );
 
         final stderrLines = <String>[];
         final registeredLogged = Completer<void>();
@@ -1955,8 +1944,8 @@ void main() {
         final proc = await Process.start(
           Platform.resolvedExecutable,
           [
-            '--packages=${packageConfig.toFilePath()}',
-            casterKernel,
+            '--packages=${packageConfig!.toFilePath()}',
+            binPath,
             '--server',
             '${server.casterUri}',
             '--token',

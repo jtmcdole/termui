@@ -1,91 +1,9 @@
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:file/memory.dart';
 import 'package:test/test.dart';
 
 import '../bin/termui_play.dart';
-
-String _resolveDartCliExecutable() {
-  final binName = Platform.isWindows ? 'dart.exe' : 'dart';
-  final resolved = Platform.resolvedExecutable;
-  final sep = Platform.pathSeparator;
-  final base = resolved.split(RegExp(r'[/\\]')).last.toLowerCase();
-  if (base == binName) return resolved;
-
-  var dir = File(resolved).parent;
-  for (var i = 0; i < 8; i++) {
-    final sibling = File('${dir.path}$sep$binName');
-    if (sibling.existsSync()) return sibling.path;
-    final parent = dir.parent;
-    if (parent.path == dir.path) break;
-    dir = parent;
-  }
-  return binName;
-}
-
-Future<String> _compileTermuiPlayKernel() async {
-  final script = File('bin/termui_play.dart').absolute;
-  final pkgConfig = (await Isolate.packageConfig)?.toFilePath();
-  final sep = Platform.pathSeparator;
-  final cacheDir = Directory(
-    pkgConfig != null
-        ? '${File(pkgConfig).parent.path}${sep}test_kernels'
-        : '${Directory.current.path}$sep.dart_tool${sep}test_kernels',
-  )..createSync(recursive: true);
-  final dillFile = File('${cacheDir.path}${sep}termui_play.dill');
-  final lockFile = File('${cacheDir.path}${sep}termui_play.lock');
-  if (dillFile.existsSync() &&
-      dillFile.lengthSync() > 0 &&
-      !dillFile.lastModifiedSync().isBefore(script.lastModifiedSync())) {
-    return dillFile.path;
-  }
-  final raf = lockFile.openSync(mode: FileMode.write);
-  try {
-    raf.lockSync(FileLock.exclusive);
-    if (dillFile.existsSync() &&
-        dillFile.lengthSync() > 0 &&
-        !dillFile.lastModifiedSync().isBefore(script.lastModifiedSync())) {
-      return dillFile.path;
-    }
-    final tmp = File(
-      '${dillFile.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
-    );
-    try {
-      final res = await Process.run(_resolveDartCliExecutable(), <String>[
-        'compile',
-        'kernel',
-        '--no-link-platform',
-        if (pkgConfig != null) '--packages=$pkgConfig',
-        '-o',
-        tmp.path,
-        script.path,
-      ]);
-      if (res.exitCode != 0 || !tmp.existsSync()) {
-        throw StateError('Failed to compile termui_play.dart: ${res.stderr}');
-      }
-      try {
-        if (Platform.isWindows && dillFile.existsSync()) dillFile.deleteSync();
-        tmp.renameSync(dillFile.path);
-        return dillFile.path;
-      } on FileSystemException {
-        final fallback =
-            '${dillFile.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.dill';
-        tmp.renameSync(fallback);
-        return fallback;
-      }
-    } finally {
-      if (tmp.existsSync()) tmp.deleteSync();
-    }
-  } finally {
-    try {
-      raf.unlockSync();
-    } on FileSystemException {
-      // Best-effort unlock.
-    }
-    raf.closeSync();
-  }
-}
 
 void main() {
   group('termui_play CLI validation', () {
@@ -167,11 +85,8 @@ void main() {
     test(
       'process entrypoint propagates exitCode and stderr to OS process',
       () async {
-        final pkgConfig = (await Isolate.packageConfig)?.toFilePath();
-        final kernelPath = await _compileTermuiPlayKernel();
         final result = await Process.run(Platform.resolvedExecutable, [
-          if (pkgConfig != null) '--packages=$pkgConfig',
-          kernelPath,
+          'bin/termui_play.dart',
           '--speed',
           '0',
           'demo.cast',

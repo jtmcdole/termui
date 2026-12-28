@@ -42,7 +42,6 @@ jobs:
             .github/actions/provide-windows-unzip/
             .github/actions/setup-soloud/
             .github/workflows/dart.yml
-            tool/ci_skip_termui_audio_native.dart
             tool/stage_flutter_soloud_prebuilds.dart
             packages/
 
@@ -135,7 +134,9 @@ jobs:
 
       - name: Skip dead termui_audio native build
         if: matrix.suite == 'flutter'
-        run: dart run tool/ci_skip_termui_audio_native.dart --enable
+        shell: pwsh
+        run: |
+          Add-Content -Path pubspec.yaml -Value "`nhooks:`n  user_defines:`n    termui_audio:`n      skip_native_build: true`n"
 
       - name: Run ${{ matrix.suite }} unit tests
         shell: pwsh
@@ -150,7 +151,7 @@ jobs:
 
       - name: Restore pubspec.yaml
         if: always() && matrix.suite == 'flutter'
-        run: dart run tool/ci_skip_termui_audio_native.dart --disable
+        run: git checkout -- pubspec.yaml
 
       - name: Verify Linux libtermui_soloud.so static Xiph & symbol isolation
         if: matrix.suite == 'dart' && runner.os == 'Linux'

@@ -10,8 +10,6 @@ import 'package:checks/checks.dart';
 import 'package:termui_cast_server/termui_cast_server.dart';
 import 'package:test/test.dart';
 
-import '../../../../tool/test_kernel_cache.dart';
-
 String _resolveCasterBinPath() {
   final candidates = <String>[
     Platform.script.resolve('../bin/termui_cast.dart').toFilePath(),
@@ -30,15 +28,6 @@ Map<String, String> _sanitizedEnvironment() => <String, String>{
 };
 
 void main() {
-  late String casterKernelPath;
-
-  setUpAll(() async {
-    casterKernelPath = await compileCachedTestKernel(
-      _resolveCasterBinPath(),
-      includeNativeAssets: true,
-    );
-  });
-
   test('termui_cast sets /proc/<pid>/comm on Linux', () async {
     final server = await CastServer.bind(
       ServerConfig(
@@ -57,7 +46,7 @@ void main() {
       Platform.resolvedExecutable,
       <String>[
         '--packages=${packageConfig!.toFilePath()}',
-        casterKernelPath,
+        _resolveCasterBinPath(),
         '--server',
         '${server.casterUri}',
         '--token',

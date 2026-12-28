@@ -611,11 +611,11 @@ void main() {
 
   group('Issue #381 Kitty images over fterm cast', () {
     testWidgets(
-      'casts two 160x120 f=24 o=z kitten icat images instead of rendering blank placeholder rows',
+      'casts two 1200x900 f=24 o=z kitten icat images instead of rendering blank placeholder rows',
       (tester) async {
         final rig = await _runRealAsync(
           tester,
-          () => _CastKittyRig.start(id: 'repro-160x120'),
+          () => _CastKittyRig.start(id: 'repro-1200x900'),
         );
         final atlas = GlyphAtlasController(
           fontSize: 14.0,
@@ -628,12 +628,12 @@ void main() {
         });
         await _mountRemoteSurface(tester, rig, atlas);
 
-        // 1. Send 160x120 f=24,o=z solid green image with i=77.
+        // 1. Send 1200x900 f=24,o=z (~9 KB compressed -> 4.32 MB inflated RGBA) with i=77.
         await _runRealAsync(tester, () async {
           rig.backend.emitText(
             _buildSolidRgbZlibIcat(
-              pixelWidth: 160,
-              pixelHeight: 120,
+              pixelWidth: 1200,
+              pixelHeight: 900,
               r: 20,
               g: 220,
               b: 40,
@@ -678,10 +678,10 @@ void main() {
           greaterThan(50),
         );
 
-        // 2. Send a second 160x120 image; remote must render it rather than adding more blank lines.
+        // 2. Send a second 1200x900 image; remote must render it rather than adding more blank lines.
         await _runRealAsync(tester, () async {
           rig.backend.emitText(
-            '\r\n${_buildSolidRgbZlibIcat(pixelWidth: 160, pixelHeight: 120, r: 30, g: 80, b: 240, gridCols: 12, gridRows: 5)}',
+            '\r\n${_buildSolidRgbZlibIcat(pixelWidth: 1200, pixelHeight: 900, r: 30, g: 80, b: 240, gridCols: 12, gridRows: 5)}',
           );
         });
         await _waitUntilCondition(
@@ -705,12 +705,12 @@ void main() {
           greaterThan(50),
         );
 
-        // 3. ABA delete + re-upload of i=77 (same dims, version=0) in one coalesce window
+        // 3. ABA delete + re-upload of >4 MiB i=77 (same dims, version=0) in one coalesce window
         // must replace the remote green image with yellow rather than silently keeping stale pixels.
         await _runRealAsync(tester, () async {
           rig.backend.emitText(
             '\x1b_Ga=d,d=I,i=77,q=2\x1b\\'
-            '\r\n${_buildSolidRgbZlibIcat(pixelWidth: 160, pixelHeight: 120, r: 240, g: 220, b: 20, gridCols: 12, gridRows: 5, imageId: 77)}',
+            '\r\n${_buildSolidRgbZlibIcat(pixelWidth: 1200, pixelHeight: 900, r: 240, g: 220, b: 20, gridCols: 12, gridRows: 5, imageId: 77)}',
           );
         });
         await _waitUntilCondition(tester, () {
@@ -851,12 +851,12 @@ void main() {
     );
 
     testWidgets(
-      'late-joining remote tab receives pre-existing 160x120 Kitty image via keyframe + KittyImageChunkFrames and renders green pixels on TerminalSurface',
+      'late-joining remote tab receives pre-existing 1200x900 Kitty image via keyframe + KittyImageChunkFrames and renders green pixels on TerminalSurface',
       (tester) async {
         final rig = await _runRealAsync(
           tester,
           () => _CastKittyRig.start(
-            id: 'repro-late-160x120',
+            id: 'repro-late-1200x900',
             connectRemote: false,
           ),
         );
@@ -870,12 +870,12 @@ void main() {
           await _runRealAsync(tester, rig.dispose);
         });
 
-        // Emit 160x120 image locally BEFORE any remote viewer connects.
+        // Emit 1200x900 image locally BEFORE any remote viewer connects.
         await _runRealAsync(tester, () async {
           rig.backend.emitText(
             _buildSolidRgbZlibIcat(
-              pixelWidth: 160,
-              pixelHeight: 120,
+              pixelWidth: 1200,
+              pixelHeight: 900,
               r: 20,
               g: 220,
               b: 40,

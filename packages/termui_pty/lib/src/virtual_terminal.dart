@@ -5,7 +5,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:characters/characters.dart';
-import 'package:meta/meta.dart';
 import 'package:termui/termui.dart';
 
 import 'ansi_parser.dart';
@@ -278,8 +277,6 @@ final class VirtualTerminal implements TerminalHandler {
   int height;
 
   final int _maxKittyImageBytes;
-  final int? _maxKittyBase64PerUpload;
-  final int? _maxKittyTotalPendingBase64;
 
   /// Scoped Kitty Graphics image registry owned by this terminal instance.
   late final KittyImageRegistry imageRegistry = KittyImageRegistry(
@@ -1072,8 +1069,6 @@ final class VirtualTerminal implements TerminalHandler {
         asyncLocalMedia: _asyncLocalKittyMedia,
         onAsyncImageReady: _notifyListeners,
         reserveAsyncReplySlot: _reserveKittyAsyncReplySlot,
-        maxBase64PerUpload: _maxKittyBase64PerUpload,
-        maxTotalPendingBase64: _maxKittyTotalPendingBase64,
       );
 
   late final AudioApcHandler _audioApcHandler = AudioApcHandler(
@@ -1113,15 +1108,11 @@ final class VirtualTerminal implements TerminalHandler {
     this.allowClipboardRead = false,
     this.onClipboardRead,
     this.canReadClipboard,
-    @visibleForTesting int? maxKittyBase64PerUpload,
-    @visibleForTesting int? maxKittyTotalPendingBase64,
   }) : _allowLocalKittyMedia = allowLocalKittyMedia,
        _allowLocalKittyShm = allowLocalKittyShm ?? allowLocalKittyMedia,
        _allowLocalKittyFiles = allowLocalKittyFiles,
        _asyncLocalKittyMedia = asyncLocalKittyMedia,
        _maxKittyImageBytes = maxKittyImageBytes,
-       _maxKittyBase64PerUpload = maxKittyBase64PerUpload,
-       _maxKittyTotalPendingBase64 = maxKittyTotalPendingBase64,
        width = math.max(1, width),
        _colorScheme =
            colorScheme ?? theme?.brightness ?? TerminalBrightness.dark,

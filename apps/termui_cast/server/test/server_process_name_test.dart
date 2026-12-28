@@ -9,8 +9,6 @@ import 'dart:isolate';
 import 'package:checks/checks.dart';
 import 'package:test/test.dart';
 
-import '../../../../tool/test_kernel_cache.dart';
-
 String _resolveServerBinPath() {
   final candidates = <String>[
     Platform.script.resolve('../bin/termui_cast_server.dart').toFilePath(),
@@ -38,12 +36,6 @@ bool _hasPkill() {
 }
 
 void main() {
-  late String serverKernelPath;
-
-  setUpAll(() async {
-    serverKernelPath = await compileCachedTestKernel(_resolveServerBinPath());
-  });
-
   test('termui_cast_server sets /proc/<pid>/comm on Linux', () async {
     final packageConfig = await Isolate.packageConfig;
     check(packageConfig).isNotNull();
@@ -52,7 +44,7 @@ void main() {
       Platform.resolvedExecutable,
       <String>[
         '--packages=${packageConfig!.toFilePath()}',
-        serverKernelPath,
+        _resolveServerBinPath(),
         '--host',
         '127.0.0.1',
         '--port',
@@ -152,7 +144,7 @@ clients:
         Platform.resolvedExecutable,
         <String>[
           '--packages=${packageConfig!.toFilePath()}',
-          serverKernelPath,
+          _resolveServerBinPath(),
           '--host',
           '127.0.0.1',
           '--port',

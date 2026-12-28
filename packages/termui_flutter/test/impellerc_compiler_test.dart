@@ -139,49 +139,6 @@ String _writeExecutableScript(Directory dir, String name, String body) {
   return file.path;
 }
 
-Future<List<T>> _runBoundedPool<I, T>(
-  Iterable<I> items,
-  Future<T> Function(I item) task,
-) async {
-  final list = items.toList(growable: false);
-  if (list.isEmpty) return <T>[];
-  final concurrency = Platform.numberOfProcessors.clamp(2, 8);
-  final results = List<T?>.filled(list.length, null);
-  var nextIndex = 0;
-
-  Future<void> worker() async {
-    while (true) {
-      final index = nextIndex++;
-      if (index >= list.length) return;
-      results[index] = await task(list[index]);
-    }
-  }
-
-  await Future.wait(<Future<void>>[
-    for (var i = 0; i < concurrency && i < list.length; i++) worker(),
-  ]);
-  return <T>[for (final r in results) r as T];
-}
-
-void _assertValidBundle(
-  CompiledShaderBundle compiled,
-  String label, {
-  bool expectFresh = true,
-}) {
-  final bytes = compiled.bytes.buffer.asUint8List(
-    compiled.bytes.offsetInBytes,
-    compiled.bytes.lengthInBytes,
-  );
-  if (expectFresh) expect(compiled.fromCache, isFalse);
-  expect(compiled.cacheKey.length, 64);
-  expect(
-    ImpellercCompiler.isValidShaderBundleBytes(bytes),
-    isTrue,
-    reason: '$label did not produce a valid IPSB FlatBuffer',
-  );
-  expect(bytes.length, greaterThan(1024));
-}
-
 void main() {
   final defaultCompiler = ImpellercCompiler();
   final realImpellercPath = defaultCompiler.resolveImpellercPath();
@@ -863,21 +820,29 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           cacheDirectoryPath: cacheDir.path,
         );
 
-        final corpus = <MapEntry<String, String>>[
+        final corpus = <String, String>{
           for (final entry in BuiltinShaders.allPresets.entries)
-            MapEntry('preset_${entry.key.wireName}', entry.value),
-          ..._ghosttyCommunityShaders.entries,
-        ];
+            'preset_${entry.key.wireName}': entry.value,
+          ..._ghosttyCommunityShaders,
+        };
 
-        final compiledAll = await _runBoundedPool(
-          corpus,
-          (entry) async => (
-            key: entry.key,
-            bundle: await compiler.compile(entry.value, shaderId: entry.key),
-          ),
-        );
-        for (final item in compiledAll) {
-          _assertValidBundle(item.bundle, item.key);
+        for (final entry in corpus.entries) {
+          final compiled = await compiler.compile(
+            entry.value,
+            shaderId: entry.key,
+          );
+          final bytes = compiled.bytes.buffer.asUint8List(
+            compiled.bytes.offsetInBytes,
+            compiled.bytes.lengthInBytes,
+          );
+          expect(compiled.fromCache, isFalse);
+          expect(compiled.cacheKey.length, 64);
+          expect(
+            ImpellercCompiler.isValidShaderBundleBytes(bytes),
+            isTrue,
+            reason: '${entry.key} did not produce a valid IPSB FlatBuffer',
+          );
+          expect(bytes.length, greaterThan(1024));
         }
       },
       skip: realImpellercPath == null
@@ -898,18 +863,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
           cacheDirectoryPath: cacheDir.path,
         );
 
-        final compiledRegions = await _runBoundedPool(
-          ShaderRegionPresets.presetIds,
-          (id) async => (
-            id: id,
-            bundle: await compiler.compile(
-              ShaderRegionPresets.sourceFor(id)!,
-              shaderId: id,
-            ),
-          ),
-        );
-        for (final item in compiledRegions) {
-          _assertValidBundle(item.bundle, 'Region preset ${item.id}');
+        for (final id in ShaderRegionPresets.presetIds) {
+          final compiled = await compiler.compile(
+            ShaderRegionPresets.sourceFor(id)!,
+            shaderId: id,
+          );
+          final bytes = compiled.bytes.buffer.asUint8List(
+            compiled.bytes.offsetInBytes,
+            compiled.bytes.lengthInBytes,
+          );
+          expect(compiled.fromCache, isFalse);
+          expect(
+            ImpellercCompiler.isValidShaderBundleBytes(bytes),
+            isTrue,
+            reason: 'Region preset $id did not produce a valid IPSB FlatBuffer',
+          );
         }
 
         // Changing GLSL for the same shaderId must miss cache with a fresh SHA-256 key.
