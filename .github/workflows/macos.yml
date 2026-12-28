@@ -175,7 +175,7 @@ jobs:
       - name: Test termui_caster_cli
         if: needs.changes.outputs.apps == 'true'
         working-directory: apps/termui_cast/caster_cli
-        run: dart test -j 3
+        run: dart test
 
       - name: Test termui_cast_client_core (full sweep)
         if: needs.changes.outputs.apps == 'true' && github.event_name != 'pull_request'
