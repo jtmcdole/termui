@@ -108,7 +108,7 @@ sequenceDiagram
 
 ### 2.3 PTY Read
 
-The reader isolate waits on the PTY output handle, decodes bytes statefully across multi-byte UTF-8 boundaries, and sends strings back to the main isolate. When `ackProcessed: true`, it pauses after each chunk until the caller acknowledges processing.
+The reader isolate waits on the PTY output handle, decodes bytes statefully across multi-byte UTF-8 boundaries, and sends strings back to the main isolate. When `ackProcessed: true`, it keeps up to 4 unacknowledged chunks in flight and pauses once the credit window is full until the caller acknowledges processed chunks (1:1 per chunk).
 
 ```mermaid
 sequenceDiagram

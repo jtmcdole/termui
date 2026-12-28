@@ -146,7 +146,11 @@ abstract interface class PseudoTerminal {
   /// Acknowledges that a chunk of output has been processed.
   ///
   /// Used in conjunction with `ackProcessed: true` in [start] to manage flow control
-  /// and prevent the terminal from overwhelming the Dart process.
+  /// and prevent the terminal from overwhelming the Dart process. The reader
+  /// keeps up to 4 unacknowledged chunks in flight; callers should invoke
+  /// [ackProcessed] once per received chunk so the credit window stays full
+  /// (coalescing multiple chunks into a single ack collapses pipelining back to
+  /// 1 chunk in flight).
   void ackProcessed();
 
   /// Resizes the pseudo-terminal window size.

@@ -580,24 +580,14 @@ final class PtyCoreUnixWorker implements PtyCoreWorker {
       if (readlen > 0) {
         var total = readlen;
         final rawBuf = buf.cast<Uint8>();
-        while (total < _bufferSize &&
-            !_ptmClosed &&
-            ptm >= 0 &&
-            !_isStopped &&
-            _hasTrailingInput(pfd)) {
+        while (total < _bufferSize && !_isStopped) {
           final more = _pty2Read(
             ptm,
             (rawBuf + total).cast(),
             _bufferSize - total,
           );
-          if (more > 0) {
-            total += more;
-            continue;
-          }
-          if (more == -consts.EAGAIN) {
-            break;
-          }
-          break;
+          if (more <= 0) break;
+          total += more;
         }
         return Uint8List.fromList(rawBuf.asTypedList(total));
       }
