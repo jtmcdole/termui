@@ -11,6 +11,82 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - [`fterm` - `v0.14.0`](#fterm---v0140)
+
+Packages with other changes:
+
+ - [`termui_cast_protocol` - `v0.9.1`](#termui_cast_protocol---v091)
+ - [`termui_cast_server` - `v0.7.1`](#termui_cast_server---v071)
+ - [`termui_caster_cli` - `v0.8.1`](#termui_caster_cli---v081)
+ - [`termui_cast_client_core` - `v0.8.2`](#termui_cast_client_core---v082)
+
+Packages with dependency updates only:
+
+> Packages listed below depend on other packages in this workspace that have had changes. Their versions have been incremented to bump the minimum dependency versions of the packages they depend upon in this project.
+
+ - `termui_cast_client_core` - `v0.8.2`
+
+---
+
+#### `fterm` - `v0.14.0`
+
+ - **REFACTOR**(fterm): harden safe filenames, loose theme merges, shader chip dedup, and test storage helper (#756).
+ - **REFACTOR**(fterm): extract shared private file I/O helpers and skip redundant Windows icacls (#755).
+ - **REFACTOR**(fterm): use BlenderIconButton in overlay header and centralize button dimming (#710).
+ - **REFACTOR**(fterm): use composite RemoteSessionRef across panes, overlays, and palette (#738).
+ - **FIX**(fterm): update Windows runner theme refresh, min size, focus guard, and JSON escapes (#717).
+ - **FEAT**(fterm): add in-memory settings bundle stager coordinator (#767).
+ - **FEAT**(fterm): add settings bundle exporter coordinator (#766).
+ - **FEAT**(fterm): add fs_shim staged diff engine and relay persistence reload (#765).
+ - **FEAT**(fterm): add secret canary scanner, PEM guard, and TLS CA store (#764).
+ - **FEAT**(fterm): add closed settings field policy and v2 relay merge rules (#763).
+ - **FEAT**(fterm): add JsonSerializable settings DTO and 5-site shader remapper (#762).
+ - **FEAT**(fterm): add portability models, manifest schema, and bounded ZIP codec (#761).
+ - **FEAT**(fterm): wire export/import into Settings, Command Palette, and workspace (#772).
+ - **FEAT**(fterm): add line-numbered side-by-side staged diff viewer widget (#770).
+ - **FEAT**(fterm): add multi-relay tab badges, grouped pickers, and share target modal (#740).
+ - **FEAT**(fterm): add remote connection chrome formatting and grouping helpers (#750).
+ - **FEAT**(fterm): wire searchable tab emoji picker and unsaved-changes guard (#739).
+ - **FEAT**(fterm): add multi-relay profile CRUD and share-target resolution APIs (#746).
+ - **FEAT**(fterm): wire FtermConnectionsSettingsTab into Settings -> Connections (#742).
+ - **FEAT**(fterm): add ConnectionFormFields controller and Web origin view (#749).
+ - **FEAT**(fterm): add stateless Connections editor section widgets (#748).
+ - **FEAT**(fterm): add stateless Connections master-list widgets (#747).
+ - **FEAT**(fterm): add transfer HSM, ViewModel, and platform file adapters (#769).
+ - **FEAT**(fterm): back FtermWorkspaceController and FtermApp with RelayConnectionManager (#745).
+ - **FEAT**(fterm): add bundle importer, portability service facade, and tests (#768).
+ - **FEAT**(fterm): add ConnectionEmojiCatalog, ConnectionEmojiPickerPanel, and draft controller (#737).
+ - **FEAT**(fterm): add pure-Dart RelayConnectionManager (#736).
+ - **FEAT**(fterm): add pure-Dart relay connection models and v2 storage (#735).
+ - **FEAT**(fterm): use BlenderButton in What's New overlay (#711).
+ - **FEAT**(fterm): migrate remaining buttons and chips to Blender controls (#714).
+ - **FEAT**(fterm): add export/import panels, conflict resolvers, and transfer dialog (#771).
+ - **FEAT**(fterm): add BlenderCheckbox and migrate all Material checkboxes (#715).
+ - **BREAKING** **REFACTOR**(fterm): parse desktop CLI arguments with package:args (#719).
+ - **BREAKING** **FIX**(shaders): bypass shaders and suspend watchdog while resizing (#728) (#729).
+ - **BREAKING** **FEAT**(fterm): remove legacy Connect modal and switch to Settings -> Connections (#743).
+
+#### `termui_cast_protocol` - `v0.9.1`
+
+ - **FIX**(termui_cast): restore Linux process names via /proc/self/comm (#720).
+
+#### `termui_cast_server` - `v0.7.1`
+
+ - **FIX**(termui_cast): restore Linux process names via /proc/self/comm (#720).
+
+#### `termui_caster_cli` - `v0.8.1`
+
+ - **FIX**(termui_cast): restore Linux process names via /proc/self/comm (#720).
+
+
+## 2026-12-28
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - [`termui` - `v0.25.0`](#termui---v0250)
  - [`termui_flutter` - `v0.22.0`](#termui_flutter---v0220)
  - [`termui_pty` - `v0.19.0`](#termui_pty---v0190)

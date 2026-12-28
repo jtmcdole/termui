@@ -1,3 +1,43 @@
+## 0.14.0
+
+> Note: This release has breaking changes.
+
+ - **REFACTOR**(fterm): harden safe filenames, loose theme merges, shader chip dedup, and test storage helper (#756).
+ - **REFACTOR**(fterm): extract shared private file I/O helpers and skip redundant Windows icacls (#755).
+ - **REFACTOR**(fterm): use BlenderIconButton in overlay header and centralize button dimming (#710).
+ - **REFACTOR**(fterm): use composite RemoteSessionRef across panes, overlays, and palette (#738).
+ - **FIX**(fterm): update Windows runner theme refresh, min size, focus guard, and JSON escapes (#717).
+ - **FEAT**(fterm): add in-memory settings bundle stager coordinator (#767).
+ - **FEAT**(fterm): add settings bundle exporter coordinator (#766).
+ - **FEAT**(fterm): add fs_shim staged diff engine and relay persistence reload (#765).
+ - **FEAT**(fterm): add secret canary scanner, PEM guard, and TLS CA store (#764).
+ - **FEAT**(fterm): add closed settings field policy and v2 relay merge rules (#763).
+ - **FEAT**(fterm): add JsonSerializable settings DTO and 5-site shader remapper (#762).
+ - **FEAT**(fterm): add portability models, manifest schema, and bounded ZIP codec (#761).
+ - **FEAT**(fterm): wire export/import into Settings, Command Palette, and workspace (#772).
+ - **FEAT**(fterm): add line-numbered side-by-side staged diff viewer widget (#770).
+ - **FEAT**(fterm): add multi-relay tab badges, grouped pickers, and share target modal (#740).
+ - **FEAT**(fterm): add remote connection chrome formatting and grouping helpers (#750).
+ - **FEAT**(fterm): wire searchable tab emoji picker and unsaved-changes guard (#739).
+ - **FEAT**(fterm): add multi-relay profile CRUD and share-target resolution APIs (#746).
+ - **FEAT**(fterm): wire FtermConnectionsSettingsTab into Settings -> Connections (#742).
+ - **FEAT**(fterm): add ConnectionFormFields controller and Web origin view (#749).
+ - **FEAT**(fterm): add stateless Connections editor section widgets (#748).
+ - **FEAT**(fterm): add stateless Connections master-list widgets (#747).
+ - **FEAT**(fterm): add transfer HSM, ViewModel, and platform file adapters (#769).
+ - **FEAT**(fterm): back FtermWorkspaceController and FtermApp with RelayConnectionManager (#745).
+ - **FEAT**(fterm): add bundle importer, portability service facade, and tests (#768).
+ - **FEAT**(fterm): add ConnectionEmojiCatalog, ConnectionEmojiPickerPanel, and draft controller (#737).
+ - **FEAT**(fterm): add pure-Dart RelayConnectionManager (#736).
+ - **FEAT**(fterm): add pure-Dart relay connection models and v2 storage (#735).
+ - **FEAT**(fterm): use BlenderButton in What's New overlay (#711).
+ - **FEAT**(fterm): migrate remaining buttons and chips to Blender controls (#714).
+ - **FEAT**(fterm): add export/import panels, conflict resolvers, and transfer dialog (#771).
+ - **FEAT**(fterm): add BlenderCheckbox and migrate all Material checkboxes (#715).
+ - **BREAKING** **REFACTOR**(fterm): parse desktop CLI arguments with package:args (#719).
+ - **BREAKING** **FIX**(shaders): bypass shaders and suspend watchdog while resizing (#728) (#729).
+ - **BREAKING** **FEAT**(fterm): remove legacy Connect modal and switch to Settings -> Connections (#743).
+
 ## 0.13.0
 
 > Note: This release has breaking changes.
