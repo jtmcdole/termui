@@ -11,7 +11,6 @@ import 'package:termui_flutter/src/rendering/gpu_frame_watchdog.dart';
 import 'package:termui_flutter/src/rendering/shader_backend.dart';
 import 'package:termui_flutter/src/rendering/shader_controller.dart';
 import 'package:termui_flutter/src/rendering/shader_diagnostic_parser.dart';
-import 'package:termui_flutter/src/rendering/shader_region_painter.dart';
 import 'package:termui_flutter/src/rendering/shader_spec.dart';
 import 'package:termui_flutter/src/rendering/shadertoy_glsl_shim.dart';
 
@@ -667,59 +666,70 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     final impellerc = _findImpellerc();
 
     test(
-      'compiles all built-in full-pane presets, region presets, and Ghostty community shaders through impellerc --shader-bundle',
-      () {
+      'compiles Ghostty community corpus shaders through impellerc --shader-bundle in parallel',
+      () async {
+        // Built-in full-pane presets and ShaderRegionPresets are compiled via
+        // ImpellercCompiler in impellerc_compiler_test.dart; this test covers
+        // the distinct Ghostty/Kitty community corpus through raw impellerc.
         final tmpDir = Directory.systemTemp.createTempSync('termui_shim_test_');
         final incDir = Directory('${tmpDir.path}/inc')..createSync();
         try {
           final vertFile = File('${tmpDir.path}/vertex.glsl')
             ..writeAsStringSync(ShadertoyGlslShim.impellerVertexShaderSource);
 
-          final cases = <String, String>{
-            for (final entry in BuiltinShaders.allPresets.entries)
-              'preset_${entry.key.wireName}': entry.value,
-            for (final id in ShaderRegionPresets.presetIds)
-              'region_$id': ShaderRegionPresets.sourceFor(id)!,
-            ..._ghosttyCommunityCorpus,
-          };
+          final entries = _ghosttyCommunityCorpus.entries.toList(
+            growable: false,
+          );
+          final concurrency = Platform.numberOfProcessors.clamp(2, 8);
+          var nextIndex = 0;
 
-          for (final entry in cases.entries) {
-            final shimmed = ShadertoyGlslShim.shim(
-              entry.value,
-              shaderId: entry.key,
-            );
-            final fragFile = File('${tmpDir.path}/${entry.key}.frag.glsl')
-              ..writeAsStringSync(shimmed.impellerFragmentGlsl);
-            final outFile = File('${tmpDir.path}/${entry.key}.shaderbundle');
+          Future<void> worker() async {
+            while (true) {
+              final idx = nextIndex++;
+              if (idx >= entries.length) return;
+              final entry = entries[idx];
+              final shimmed = ShadertoyGlslShim.shim(
+                entry.value,
+                shaderId: entry.key,
+              );
+              final fragFile = File('${tmpDir.path}/${entry.key}.frag.glsl')
+                ..writeAsStringSync(shimmed.impellerFragmentGlsl);
+              final outFile = File('${tmpDir.path}/${entry.key}.shaderbundle');
 
-            final bundleSpec = jsonEncode(<String, Object?>{
-              ShadertoyGlslShim.vertexShaderName: <String, Object?>{
-                'type': 'vertex',
-                'file': vertFile.path,
-              },
-              ShadertoyGlslShim.fragmentShaderName: <String, Object?>{
-                'type': 'fragment',
-                'file': fragFile.path,
-              },
-            });
+              final bundleSpec = jsonEncode(<String, Object?>{
+                ShadertoyGlslShim.vertexShaderName: <String, Object?>{
+                  'type': 'vertex',
+                  'file': vertFile.path,
+                },
+                ShadertoyGlslShim.fragmentShaderName: <String, Object?>{
+                  'type': 'fragment',
+                  'file': fragFile.path,
+                },
+              });
 
-            final result = Process.runSync(impellerc!, <String>[
-              '--shader-bundle=$bundleSpec',
-              '--sl=${outFile.path}',
-              '--include=${incDir.path}',
-              '--verbose',
-            ]);
+              final result = await Process.run(impellerc!, <String>[
+                '--shader-bundle=$bundleSpec',
+                '--sl=${outFile.path}',
+                '--include=${incDir.path}',
+                '--verbose',
+              ]);
 
-            expect(
-              result.exitCode,
-              0,
-              reason:
-                  'impellerc failed for ${entry.key}:\n'
-                  'STDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}',
-            );
-            expect(outFile.existsSync(), isTrue);
-            expect(outFile.lengthSync(), greaterThan(1024));
+              expect(
+                result.exitCode,
+                0,
+                reason:
+                    'impellerc failed for ${entry.key}:\n'
+                    'STDOUT:\n${result.stdout}\nSTDERR:\n${result.stderr}',
+              );
+              expect(outFile.existsSync(), isTrue);
+              expect(outFile.lengthSync(), greaterThan(1024));
+            }
           }
+
+          await Future.wait(<Future<void>>[
+            for (var i = 0; i < concurrency && i < entries.length; i++)
+              worker(),
+          ]);
         } finally {
           tmpDir.deleteSync(recursive: true);
         }

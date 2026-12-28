@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:checks/checks.dart';
@@ -12,6 +13,58 @@ import 'package:crypto/crypto.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol_io.dart';
 import 'package:test/test.dart';
+
+import '../../../../tool/test_kernel_cache.dart';
+
+String _resolveIapFixturePath() {
+  final candidates = <String>[
+    Platform.script.resolve('support/iap_child_fixtures.dart').toFilePath(),
+    '${Directory.current.path}/test/support/iap_child_fixtures.dart',
+    '${Directory.current.path}/apps/termui_cast/protocol/test/support/iap_child_fixtures.dart',
+  ];
+  return candidates.firstWhere(
+    (p) => File(p).existsSync(),
+    orElse: () => candidates.first,
+  );
+}
+
+Future<({String kernelPath, String packageConfigPath})>
+_compileIapFixture() async {
+  final pkgConfig = (await Isolate.packageConfig)?.toFilePath();
+  check(pkgConfig).isNotNull();
+  final kernelPath = await compileCachedTestKernel(
+    _resolveIapFixturePath(),
+    packageConfigPath: pkgConfig,
+  );
+  return (kernelPath: kernelPath, packageConfigPath: pkgConfig!);
+}
+
+String _writeFixtureWrapper({
+  required Directory dir,
+  required String baseName,
+  required String kernelPath,
+  required String packageConfigPath,
+  required List<String> leadingArgs,
+}) {
+  final quotedArgs = leadingArgs.map((a) => '"$a"').join(' ');
+  if (Platform.isWindows) {
+    final path = '${dir.path}\\$baseName.cmd';
+    File(path).writeAsStringSync(
+      '@echo off\r\n'
+      '"${Platform.resolvedExecutable}" "--packages=$packageConfigPath" '
+      '"$kernelPath" $quotedArgs %*\r\n',
+    );
+    return path;
+  }
+  final path = '${dir.path}/$baseName';
+  File(path).writeAsStringSync(
+    '#!/bin/sh\n'
+    'exec "${Platform.resolvedExecutable}" "--packages=$packageConfigPath" '
+    '"$kernelPath" $quotedArgs "\$@"\n',
+  );
+  Process.runSync('chmod', ['+x', path]);
+  return path;
+}
 
 const String _ecKeyPem = '''
 -----BEGIN PRIVATE KEY-----
@@ -233,31 +286,14 @@ void main() {
           }
         });
 
-        final sleeperDart = File('${sandbox.path}/sleeper.dart')
-          ..writeAsStringSync(
-            'import "dart:async";\n'
-            'import "dart:io";\n'
-            'Future<void> main(List<String> args) async {\n'
-            '  final lockHandle = File(args.last).openSync(mode: FileMode.write);\n'
-            '  lockHandle.writeStringSync("locked");\n'
-            '  await Future<void>.delayed(const Duration(seconds: 30));\n'
-            '  lockHandle.closeSync();\n'
-            '}\n',
-          );
-
-        final String wrapperPath;
-        if (Platform.isWindows) {
-          wrapperPath = '${sandbox.path}\\fake_gcloud.cmd';
-          File(wrapperPath).writeAsStringSync(
-            '@echo off\r\n"${Platform.resolvedExecutable}" "${sleeperDart.path}" %*\r\n',
-          );
-        } else {
-          wrapperPath = '${sandbox.path}/fake_gcloud.sh';
-          File(wrapperPath).writeAsStringSync(
-            '#!/bin/sh\nexec "${Platform.resolvedExecutable}" "${sleeperDart.path}" "\$@"\n',
-          );
-          Process.runSync('chmod', ['+x', wrapperPath]);
-        }
+        final fixture = await _compileIapFixture();
+        final wrapperPath = _writeFixtureWrapper(
+          dir: sandbox,
+          baseName: Platform.isWindows ? 'fake_gcloud' : 'fake_gcloud.sh',
+          kernelPath: fixture.kernelPath,
+          packageConfigPath: fixture.packageConfigPath,
+          leadingArgs: const <String>['sleeper'],
+        );
 
         final existingTempDirs = Directory.systemTemp
             .listSync()
@@ -342,26 +378,14 @@ void main() {
             await sandbox.delete(recursive: true);
           }
         });
-        final writerDart = File('${sandbox.path}/writer.dart')
-          ..writeAsStringSync(
-            'import "dart:io";\n'
-            'void main(List<String> args) {\n'
-            '  File(args.last).writeAsStringSync("real-subproc-jwt\\n");\n'
-            '}\n',
-          );
-        final String wrapperPath;
-        if (Platform.isWindows) {
-          wrapperPath = '${sandbox.path}\\custom_gcloud.cmd';
-          File(wrapperPath).writeAsStringSync(
-            '@echo off\r\n"${Platform.resolvedExecutable}" "${writerDart.path}" %*\r\n',
-          );
-        } else {
-          wrapperPath = '${sandbox.path}/custom_gcloud.sh';
-          File(wrapperPath).writeAsStringSync(
-            '#!/bin/sh\nexec "${Platform.resolvedExecutable}" "${writerDart.path}" "\$@"\n',
-          );
-          Process.runSync('chmod', ['+x', wrapperPath]);
-        }
+        final fixture = await _compileIapFixture();
+        final wrapperPath = _writeFixtureWrapper(
+          dir: sandbox,
+          baseName: Platform.isWindows ? 'custom_gcloud' : 'custom_gcloud.sh',
+          kernelPath: fixture.kernelPath,
+          packageConfigPath: fixture.packageConfigPath,
+          leadingArgs: const <String>['writer', 'real-subproc-jwt'],
+        );
         final realSigner = IapJwtSigner(
           serviceAccount: 'viewer@proj.iam.gserviceaccount.com',
           targetAudienceUrl: 'https://relay.run.app/v1/client',
@@ -401,33 +425,14 @@ void main() {
           '${sandbox.path}${Platform.pathSeparator}John Doe${Platform.pathSeparator}Temp',
         )..createSync(recursive: true);
 
-        final writerDart =
-            File('${spacedSdkBin.path}${Platform.pathSeparator}writer.dart')
-              ..writeAsStringSync(
-                'import "dart:io";\n'
-                'void main(List<String> args) {\n'
-                '  final claim = File(args[args.length - 2]);\n'
-                '  if (!claim.existsSync()) {\n'
-                '    stderr.writeln("missing claim: \${claim.path}");\n'
-                '    exit(2);\n'
-                '  }\n'
-                '  File(args.last).writeAsStringSync("spaced-path-jwt\\n");\n'
-                '}\n',
-              );
-
-        final String wrapperPath;
-        if (Platform.isWindows) {
-          wrapperPath = '${spacedSdkBin.path}\\gcloud.cmd';
-          File(wrapperPath).writeAsStringSync(
-            '@echo off\r\n"${Platform.resolvedExecutable}" "${writerDart.path}" %*\r\n',
-          );
-        } else {
-          wrapperPath = '${spacedSdkBin.path}/gcloud';
-          File(wrapperPath).writeAsStringSync(
-            '#!/bin/sh\nexec "${Platform.resolvedExecutable}" "${writerDart.path}" "\$@"\n',
-          );
-          Process.runSync('chmod', ['+x', wrapperPath]);
-        }
+        final fixture = await _compileIapFixture();
+        final wrapperPath = _writeFixtureWrapper(
+          dir: spacedSdkBin,
+          baseName: 'gcloud',
+          kernelPath: fixture.kernelPath,
+          packageConfigPath: fixture.packageConfigPath,
+          leadingArgs: const <String>['writer-check-claim', 'spaced-path-jwt'],
+        );
 
         // 1. Direct invocation with spaced gcloud executable path.
         final directSigner = IapJwtSigner(
@@ -439,25 +444,6 @@ void main() {
 
         // 2. Child Dart VM whose system TEMP/TMP contains spaces ("John Doe")
         // AND whose gcloud executable path contains spaces ("Google Cloud SDK").
-        final probeScript =
-            File(
-              '${sandbox.path}${Platform.pathSeparator}run_signer.dart',
-            )..writeAsStringSync(
-              'import "dart:io";\n'
-              'import "package:termui_cast_protocol/termui_cast_protocol_io.dart";\n'
-              'Future<void> main(List<String> args) async {\n'
-              '  final signer = IapJwtSigner(\n'
-              '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
-              '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
-              '    gcloudExecutable: args.first,\n'
-              '  );\n'
-              '  stdout.write(await signer.getBearerToken());\n'
-              '}\n',
-            );
-
-        final packageConfigPath = Uri.parse(
-          Platform.packageConfig!,
-        ).toFilePath();
         final childEnv = Map<String, String>.of(Platform.environment)
           ..['TEMP'] = spacedTempDir.path
           ..['TMP'] = spacedTempDir.path
@@ -465,9 +451,9 @@ void main() {
         final childResult = await Process.run(
           Platform.resolvedExecutable,
           <String>[
-            'run',
-            '--packages=$packageConfigPath',
-            probeScript.path,
+            '--packages=${fixture.packageConfigPath}',
+            fixture.kernelPath,
+            'probe-spaced',
             wrapperPath,
           ],
           workingDirectory: Directory.current.path,
@@ -516,35 +502,14 @@ void main() {
         final sdkBin = Directory(
           '${sandbox.path}${Platform.pathSeparator}sdk${Platform.pathSeparator}bin',
         )..createSync(recursive: true);
-        final checkerDart =
-            File(
-              '${sdkBin.path}${Platform.pathSeparator}checker.dart',
-            )..writeAsStringSync(
-              'import "dart:io";\n'
-              'void main(List<String> args) {\n'
-              '  final env = Platform.environment;\n'
-              '  if (env["CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE"] != "true" ||\n'
-              '      env["CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH"] != "/etc/certificate_config.json") {\n'
-              '    stderr.writeln("ERROR: (gcloud.iam.service-accounts.sign-jwt) Access was blocked by Context Aware Access.");\n'
-              '    exit(1);\n'
-              '  }\n'
-              '  File(args.last).writeAsStringSync("signed-env-jwt\\n");\n'
-              '}\n',
-            );
-
-        final String fakeGcloudPath;
-        if (Platform.isWindows) {
-          fakeGcloudPath = '${sdkBin.path}\\gcloud.cmd';
-          File(fakeGcloudPath).writeAsStringSync(
-            '@echo off\r\n"${Platform.resolvedExecutable}" "${checkerDart.path}" %*\r\n',
-          );
-        } else {
-          fakeGcloudPath = '${sdkBin.path}/gcloud';
-          File(fakeGcloudPath).writeAsStringSync(
-            '#!/bin/sh\nexec "${Platform.resolvedExecutable}" "${checkerDart.path}" "\$@"\n',
-          );
-          Process.runSync('chmod', ['+x', fakeGcloudPath]);
-        }
+        final fixture = await _compileIapFixture();
+        final fakeGcloudPath = _writeFixtureWrapper(
+          dir: sdkBin,
+          baseName: 'gcloud',
+          kernelPath: fixture.kernelPath,
+          packageConfigPath: fixture.packageConfigPath,
+          leadingArgs: const <String>['checker'],
+        );
 
         // In-process run with explicit gcloudEnvironment covers both
         // validation/immutability, ~/ expansion via overridden HOME/USERPROFILE,
@@ -578,51 +543,6 @@ void main() {
         // Without gcloudEnvironment in a stripped env, gcloud fails with CAA error.
         // With gcloudEnvironment, mixed-case parent collisions on Windows are
         // deduplicated and overridden cleanly.
-        final probeScript =
-            File(
-              '${sandbox.path}${Platform.pathSeparator}run_env_signer.dart',
-            )..writeAsStringSync(
-              'import "dart:io";\n'
-              'import "package:termui_cast_protocol/termui_cast_protocol_io.dart";\n'
-              'Future<void> main(List<String> args) async {\n'
-              '  final explicitPath = args[0];\n'
-              '  final sdkBin = args[1];\n'
-              '  final pathSep = Platform.isWindows ? ";" : ":";\n'
-              '  final envMap = <String, String>{\n'
-              '    "CLOUDSDK_CONTEXT_AWARE_USE_CLIENT_CERTIFICATE": "true",\n'
-              '    "CLOUDSDK_CONTEXT_AWARE_CERTIFICATE_CONFIG_FILE_PATH": "/etc/certificate_config.json",\n'
-              '    "PATH": "\$sdkBin\$pathSep\${Platform.environment["PATH"] ?? ""}",\n'
-              '  };\n'
-              '  final withoutEnvSigner = IapJwtSigner(\n'
-              '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
-              '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
-              '    gcloudExecutable: explicitPath,\n'
-              '  );\n'
-              '  try {\n'
-              '    await withoutEnvSigner.getBearerToken();\n'
-              '    stderr.writeln("Expected failure without gcloudEnvironment");\n'
-              '    exit(1);\n'
-              '  } on ProcessException catch (_) {}\n'
-              '  final explicitSigner = IapJwtSigner(\n'
-              '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
-              '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
-              '    gcloudExecutable: explicitPath,\n'
-              '    gcloudEnvironment: envMap,\n'
-              '  );\n'
-              '  final t1 = await explicitSigner.getBearerToken();\n'
-              '  final autoSigner = IapJwtSigner(\n'
-              '    serviceAccount: "viewer@proj.iam.gserviceaccount.com",\n'
-              '    targetAudienceUrl: "https://relay.run.app/v1/client",\n'
-              '    gcloudEnvironment: envMap,\n'
-              '  );\n'
-              '  final t2 = await autoSigner.getBearerToken();\n'
-              '  stdout.write("\$t1|\$t2");\n'
-              '}\n',
-            );
-
-        final packageConfigPath = Uri.parse(
-          Platform.packageConfig!,
-        ).toFilePath();
         final childEnv = Platform.isWindows
             ? <String, String>{
                 for (final MapEntry(:key, :value)
@@ -640,9 +560,9 @@ void main() {
         final childResult = await Process.run(
           Platform.resolvedExecutable,
           <String>[
-            'run',
-            '--packages=$packageConfigPath',
-            probeScript.path,
+            '--packages=${fixture.packageConfigPath}',
+            fixture.kernelPath,
+            'probe-env',
             fakeGcloudPath,
             sdkBin.path,
           ],

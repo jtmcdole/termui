@@ -10,68 +10,20 @@ import 'package:pty2/pty2.dart';
 import 'package:pty2/src/impl/unix.dart';
 import 'package:test/test.dart';
 
-String _writeWinsizeHelper(Directory dir) {
-  final helper = File('${dir.path}/winsize_helper.dart');
-  helper.writeAsStringSync('''
-import 'dart:ffi';
-import 'dart:io';
+import 'support/test_kernel_compiler.dart';
 
-final class _Winsize extends Struct {
-  @Uint16()
-  external int ws_row;
-  @Uint16()
-  external int ws_col;
-  @Uint16()
-  external int ws_xpixel;
-  @Uint16()
-  external int ws_ypixel;
-}
+Future<String>? _winsizeKernelFuture;
 
-typedef _IoctlNative =
-    Int32 Function(Int32 fd, Uint64 request, VarArgs<(Pointer<Void>,)>);
-typedef _IoctlDart = int Function(int fd, int request, Pointer<Void> arg);
-typedef _CallocNative = Pointer<Void> Function(Size count, Size size);
-typedef _CallocDart = Pointer<Void> Function(int count, int size);
-typedef _FreeNative = Void Function(Pointer<Void> ptr);
-typedef _FreeDart = void Function(Pointer<Void> ptr);
-
-void main(List<String> args) async {
-  final targetCols = int.parse(args[0]);
-  final targetRows = int.parse(args[1]);
-  final libc = DynamicLibrary.process();
-  final ioctl = libc.lookupFunction<_IoctlNative, _IoctlDart>('ioctl');
-  final calloc = libc.lookupFunction<_CallocNative, _CallocDart>('calloc');
-  final free = libc.lookupFunction<_FreeNative, _FreeDart>('free');
-  final tiocgwinsz = Platform.isMacOS ? 0x40087468 : 0x5413;
-  print('READY');
-
-  final sw = Stopwatch()..start();
-  final wsPtr = calloc(1, sizeOf<_Winsize>()).cast<_Winsize>();
-  try {
-    while (sw.elapsedMilliseconds < 5000) {
-      wsPtr.ref
-        ..ws_row = 0
-        ..ws_col = 0
-        ..ws_xpixel = 0
-        ..ws_ypixel = 0;
-      if (ioctl(1, tiocgwinsz, wsPtr.cast()) == 0 &&
-          wsPtr.ref.ws_col == targetCols &&
-          wsPtr.ref.ws_row == targetRows) {
-        break;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 25));
-    }
-    print(
-      'WINSIZE:\${wsPtr.ref.ws_col}x\${wsPtr.ref.ws_row}:'
-      '\${wsPtr.ref.ws_xpixel}x\${wsPtr.ref.ws_ypixel}',
-    );
-  } finally {
-    free(wsPtr.cast());
-  }
-}
-''');
-  return helper.path;
-}
+Future<String> _resolveWinsizeKernel() => _winsizeKernelFuture ??= () async {
+  final libUri = await Isolate.resolvePackageUri(
+    Uri.parse('package:pty2/pty2.dart'),
+  );
+  expect(libUri, isNotNull);
+  final helperPath = libUri!
+      .resolve('../test/fixtures/winsize_helper.dart')
+      .toFilePath();
+  return compilePty2TestKernel(helperPath);
+}();
 
 Future<String> _runPixelResizeProbe({
   required int cols,
@@ -79,47 +31,39 @@ Future<String> _runPixelResizeProbe({
   required int pixelWidth,
   required int pixelHeight,
 }) async {
-  final tempDir = Directory.systemTemp.createTempSync('pty2_pixel_winsz_');
-  try {
-    final helperPath = _writeWinsizeHelper(tempDir);
-    final pty = PseudoTerminal.start(Platform.executable, [
-      helperPath,
-      '$cols',
-      '$rows',
-    ]);
-    addTearDown(() => pty.kill(ProcessSignal.sigkill));
+  final helperKernel = await _resolveWinsizeKernel();
+  final pty = PseudoTerminal.start(Platform.resolvedExecutable, [
+    helperKernel,
+    '$cols',
+    '$rows',
+  ]);
+  addTearDown(() => pty.kill(ProcessSignal.sigkill));
 
-    final output = StringBuffer();
-    final readyCompleter = Completer<void>();
-    final doneCompleter = Completer<void>();
+  final output = StringBuffer();
+  final readyCompleter = Completer<void>();
+  final doneCompleter = Completer<void>();
 
-    final sub = pty.out.listen(
-      (chunk) {
-        output.write(chunk);
-        if (output.toString().contains('READY') &&
-            !readyCompleter.isCompleted) {
-          readyCompleter.complete();
-        }
-      },
-      onDone: () {
-        if (!readyCompleter.isCompleted) readyCompleter.complete();
-        if (!doneCompleter.isCompleted) doneCompleter.complete();
-      },
-    );
-    addTearDown(sub.cancel);
+  final sub = pty.out.listen(
+    (chunk) {
+      output.write(chunk);
+      if (output.toString().contains('READY') && !readyCompleter.isCompleted) {
+        readyCompleter.complete();
+      }
+    },
+    onDone: () {
+      if (!readyCompleter.isCompleted) readyCompleter.complete();
+      if (!doneCompleter.isCompleted) doneCompleter.complete();
+    },
+  );
+  addTearDown(sub.cancel);
 
-    await readyCompleter.future.timeout(const Duration(seconds: 10));
-    pty.resize(cols, rows, pixelWidth: pixelWidth, pixelHeight: pixelHeight);
+  await readyCompleter.future.timeout(const Duration(seconds: 10));
+  pty.resize(cols, rows, pixelWidth: pixelWidth, pixelHeight: pixelHeight);
 
-    await doneCompleter.future.timeout(const Duration(seconds: 10));
-    expect(await pty.exitCode.timeout(const Duration(seconds: 5)), equals(0));
-    await sub.cancel();
-    return output.toString();
-  } finally {
-    if (tempDir.existsSync()) {
-      tempDir.deleteSync(recursive: true);
-    }
-  }
+  await doneCompleter.future.timeout(const Duration(seconds: 10));
+  expect(await pty.exitCode.timeout(const Duration(seconds: 5)), equals(0));
+  await sub.cancel();
+  return output.toString();
 }
 
 Future<void> _runTrackedPtyAndAssertCode(int expectedCode) async {
@@ -346,42 +290,22 @@ Future<void> _testReaperShimSurvivesSignalsAndSeparatePgid() async {
 }
 
 Future<void> _testCancellingOutBeforeEofExitsDartVm() async {
-  final tempDir = Directory.systemTemp.createTempSync('pty2_cancel_exit_');
-  addTearDown(() => tempDir.deleteSync(recursive: true));
-
   final pkgConfig = (await Isolate.packageConfig)?.toFilePath();
-  final driver = File('${tempDir.path}/cancel_exit_driver.dart');
-  driver.writeAsStringSync('''
-import 'dart:async';
-import 'dart:io';
-
-import 'package:pty2/pty2.dart';
-
-Future<void> main() async {
-  final pty = PseudoTerminal.start(
-    '/bin/sh',
-    const ['-c', 'trap "" TERM; printf "HELLO\\n"; sleep 30'],
-    ackProcessed: true,
+  final libUri = await Isolate.resolvePackageUri(
+    Uri.parse('package:pty2/pty2.dart'),
   );
-  final sawHello = Completer<void>();
-  late StreamSubscription<String> sub;
-  sub = pty.out.listen((chunk) {
-    if (chunk.contains('HELLO') && !sawHello.isCompleted) {
-      sawHello.complete();
-    }
-    pty.ackProcessed();
-  });
-  await sawHello.future.timeout(const Duration(seconds: 5));
-  await sub.cancel();
-  pty.kill(ProcessSignal.sigkill);
-  await pty.exitCode.timeout(const Duration(seconds: 5));
-}
-''');
+  expect(libUri, isNotNull);
+  final driverPath = libUri!
+      .resolve('../test/fixtures/cancel_exit_driver.dart')
+      .toFilePath();
+  final driverKernel = await compilePty2TestKernel(
+    driverPath,
+    includeNativeAssets: true,
+  );
 
   final result = await Process.run(Platform.resolvedExecutable, [
-    'run',
     if (pkgConfig != null) '--packages=$pkgConfig',
-    driver.path,
+    driverKernel,
   ]).timeout(const Duration(seconds: 15));
 
   expect(result.exitCode, equals(0), reason: '${result.stderr}');

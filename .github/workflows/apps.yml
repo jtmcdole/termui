@@ -44,7 +44,9 @@ jobs:
             .github/actions/setup-soloud/
             .github/workflows/apps.yml
             .github/workflows/release-fterm.yml
+            tool/ci_skip_termui_audio_native.dart
             tool/stage_flutter_soloud_prebuilds.dart
+            tool/test_kernel_cache.dart
             utils/install_flutter_linux_arm64.sh
             utils/package_fterm_web.sh
             apps/
@@ -75,6 +77,8 @@ jobs:
         include:
           - os: ubuntu-latest
             suite: web
+          - os: windows-latest
+            suite: fterm-windows-build
 
     steps:
       - name: Checkout repository
@@ -86,7 +90,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Add-MpPreference -ExclusionPath "D:\"
+          $paths = @("D:\", $env:GITHUB_WORKSPACE, $env:TEMP, $env:RUNNER_TEMP, $env:LOCALAPPDATA, $env:PUB_CACHE) | Where-Object { $_ }
+          Add-MpPreference -ExclusionPath $paths
           Add-MpPreference -ExclusionProcess "7z.exe", "tar.exe", "unzip.exe", "zstd.exe", "dart.exe", "flutter_tester.exe", "cl.exe", "link.exe", "OpenConsole.exe"
 
       - name: Install ALSA library (Linux)
@@ -113,12 +118,18 @@ jobs:
         run: flutter pub get
 
       - name: Set up SoLoud CMake cache
-        if: matrix.suite == 'fterm'
+        if: matrix.suite == 'fterm' || matrix.suite == 'fterm-windows-build'
         uses: ./.github/actions/setup-soloud
+        with:
+          scope: ${{ matrix.suite == 'fterm-windows-build' && 'windows-build' || 'flutter' }}
 
       - name: Stage flutter_soloud prebuilds
-        if: matrix.suite == 'fterm'
+        if: matrix.suite == 'fterm' || matrix.suite == 'fterm-windows-build'
         run: dart run tool/stage_flutter_soloud_prebuilds.dart
+
+      - name: Skip dead termui_audio native build
+        if: matrix.suite == 'fterm' || matrix.suite == 'fterm-windows-build'
+        run: dart run tool/ci_skip_termui_audio_native.dart --enable
 
       - name: Cache Windows ConPTY sidecar
         if: runner.os == 'Windows' && (matrix.suite == 'cast' || matrix.suite == 'fterm')
@@ -170,7 +181,7 @@ jobs:
           "$out"
 
       - name: Test fterm Windows runner helpers
-        if: runner.os == 'Windows' && matrix.suite == 'fterm'
+        if: matrix.suite == 'fterm-windows-build'
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
@@ -183,7 +194,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build fterm Windows runner (debug)
-        if: runner.os == 'Windows' && matrix.suite == 'fterm'
+        if: matrix.suite == 'fterm-windows-build'
         working-directory: apps/fterm
         shell: pwsh
         run: |
@@ -192,6 +203,10 @@ jobs:
           if (-not (Test-Path "build/windows/x64/runner/Debug/fterm.exe")) {
             throw "Missing built Windows runner binary at build/windows/x64/runner/Debug/fterm.exe"
           }
+
+      - name: Restore pubspec.yaml
+        if: always() && (matrix.suite == 'fterm' || matrix.suite == 'fterm-windows-build')
+        run: dart run tool/ci_skip_termui_audio_native.dart --disable
 
       - name: Upload Golden Failures
         if: failure() && runner.os == 'Linux' && matrix.suite == 'fterm'

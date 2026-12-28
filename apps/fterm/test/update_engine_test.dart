@@ -27,6 +27,16 @@ import 'package:stream_channel/stream_channel.dart';
 import 'package:termui_cast_protocol/termui_cast_protocol.dart';
 import 'package:termui_pty/termui_pty.dart';
 
+import '../../../tool/test_kernel_cache.dart';
+
+Future<String> _compileLockProbeKernel() {
+  final ftermRoot = _locateFtermPubspec().parent.path;
+  return compileCachedTestKernel(
+    p.join(ftermRoot, 'test', 'support', 'lock_probe_fixture.dart'),
+    dartExecutable: _resolveDartCliExecutable(),
+  );
+}
+
 void main() {
   _defineSemVerAndPubspecSyncTests();
   _definePreferencesAndCliHygieneTests();
@@ -901,17 +911,7 @@ void _definePortableLockAndSwapperTests() {
       final dir = await Directory.systemTemp.createTemp('fterm_inst_lock_');
       addTearDown(() => dir.delete(recursive: true));
 
-      final helperScript = File(p.join(dir.path, 'hold_shared_lock.dart'))
-        ..writeAsStringSync('''
-import 'dart:io';
-Future<void> main(List<String> args) async {
-  final raf = File(args.first).openSync(mode: FileMode.append);
-  raf.lockSync(FileLock.shared);
-  stdout.writeln('LOCKED');
-  await stdin.first;
-  raf.closeSync();
-}
-''');
+      final lockProbeKernel = await _compileLockProbeKernel();
 
       final primary = PortableInstanceLock.tryAcquireShared(dir.path);
       expect(primary, isNotNull);
@@ -921,7 +921,8 @@ Future<void> main(List<String> args) async {
 
       final lockFilePath = p.join(dir.path, kFtermInstanceLockFileName);
       final child = await Process.start(_resolveDartCliExecutable(), [
-        helperScript.path,
+        lockProbeKernel,
+        'hold-shared',
         lockFilePath,
       ]);
       await child.stdout
@@ -1863,23 +1864,10 @@ void _defineUnixServiceAndEdgeCaseTests() {
       final upLock1 = PortableUpdateLock.tryAcquire(dir.path);
       expect(upLock1, isNotNull);
       addTearDown(upLock1!.release);
-      final probeScript = File(p.join(dir.path, 'probe_update_lock.dart'))
-        ..writeAsStringSync('''
-import 'dart:io';
-void main(List<String> args) {
-  final raf = File(args.first).openSync(mode: FileMode.append);
-  try {
-    raf.lockSync(FileLock.exclusive);
-    exit(1);
-  } on FileSystemException {
-    exit(0);
-  } finally {
-    raf.closeSync();
-  }
-}
-''');
+      final lockProbeKernel = await _compileLockProbeKernel();
       final childCheck = await Process.run(_resolveDartCliExecutable(), [
-        probeScript.path,
+        lockProbeKernel,
+        'probe-exclusive',
         p.join(dir.path, kFtermUpdateLockFileName),
       ]);
       expect(childCheck.exitCode, equals(0));

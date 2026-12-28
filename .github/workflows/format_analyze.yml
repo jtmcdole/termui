@@ -30,16 +30,8 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Install ALSA library
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev
-
       - name: Install dependencies
         run: flutter pub get
-
-      - name: Bootstrap workspace
-        run: dart run melos bootstrap
 
       - name: Verify formatting
         run: dart format --output=none --set-exit-if-changed .

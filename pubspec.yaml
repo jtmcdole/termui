@@ -65,8 +65,30 @@ melos:
       run: dart run melos exec -c 1 -- "dart analyze"
       description: Run static analysis on all packages.
 
-    test:dart:
-      description: Run unit tests for pure Dart packages.
+    test:dart:pure:
+      description: Run unit tests for pure Dart packages without native build hooks.
+      exec:
+        concurrency: 2
+        command: dart test --reporter=expanded
+        failFast: true
+      packageFilters:
+        dirExists: test
+        flutter: false
+        ignore:
+          - pty2
+          - termui_audio
+          - termui_pty
+          - termui_shared_examples
+          - termui_cast_protocol
+          - termui_cast_server
+          - termui_caster_cli
+          - termui_cast_client_core
+
+    test:dart:native:
+      description: >-
+        Run unit tests for pure Dart packages using native build hooks serially
+        so concurrent dart test runs never clobber the shared workspace
+        .dart_tool/native_assets.yaml.
       exec:
         concurrency: 1
         command: dart test --reporter=expanded
@@ -74,11 +96,17 @@ melos:
       packageFilters:
         dirExists: test
         flutter: false
-        ignore:
-          - termui_cast_protocol
-          - termui_cast_server
-          - termui_caster_cli
-          - termui_cast_client_core
+        scope:
+          - pty2
+          - termui_audio
+          - termui_pty
+          - termui_shared_examples
+
+    test:dart:
+      description: Run unit tests for pure Dart packages.
+      steps:
+        - test:dart:pure
+        - test:dart:native
 
     test:flutter:
       description: Run unit tests for all Flutter packages.
