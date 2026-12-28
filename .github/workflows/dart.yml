@@ -70,7 +70,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Add-MpPreference -ExclusionPath "D:\"
+          $paths = @("D:\", $env:GITHUB_WORKSPACE, $env:TEMP, $env:RUNNER_TEMP, $env:LOCALAPPDATA, $env:PUB_CACHE) | Where-Object { $_ }
+          Add-MpPreference -ExclusionPath $paths
           Add-MpPreference -ExclusionProcess "7z.exe", "tar.exe", "unzip.exe", "zstd.exe", "dart.exe", "flutter_tester.exe", "cl.exe", "link.exe"
 
       - name: Install ALSA library (Linux)
@@ -124,10 +125,18 @@ jobs:
 
       - name: Set up SoLoud CMake cache
         uses: ./.github/actions/setup-soloud
+        with:
+          scope: ${{ matrix.suite }}
 
       - name: Stage flutter_soloud prebuilds
         if: matrix.suite == 'flutter'
         run: dart run tool/stage_flutter_soloud_prebuilds.dart
+
+      - name: Skip dead termui_audio native build
+        if: matrix.suite == 'flutter'
+        shell: pwsh
+        run: |
+          Add-Content -Path pubspec.yaml -Value "`nhooks:`n  user_defines:`n    termui_audio:`n      skip_native_build: true`n"
 
       - name: Run ${{ matrix.suite }} unit tests
         shell: pwsh
@@ -139,6 +148,10 @@ jobs:
           }
         env:
           SUITE: ${{ matrix.suite }}
+
+      - name: Restore pubspec.yaml
+        if: always() && matrix.suite == 'flutter'
+        run: git checkout -- pubspec.yaml
 
       - name: Verify Linux libtermui_soloud.so static Xiph & symbol isolation
         if: matrix.suite == 'dart' && runner.os == 'Linux'

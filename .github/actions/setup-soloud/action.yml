@@ -1,10 +1,16 @@
 name: Setup SoLoud CMake Cache
-description: Configure ccache, normalize SoLoud source timestamps, and cache CMake and prebuild artifacts
+description: Configure ccache, normalize hook environment and timestamps, and cache Dart native hooks and prebuilds
+
+inputs:
+  scope:
+    description: Cache namespace distinguishing incompatible hook graphs (e.g. dart, flutter, windows-build, macos)
+    required: false
+    default: default
 
 runs:
   using: composite
   steps:
-    - name: Configure ccache (Linux/macOS)
+    - name: Configure ccache and deterministic TMPDIR (Linux/macOS)
       if: runner.os == 'Linux' || runner.os == 'macOS'
       shell: bash
       run: |
@@ -18,8 +24,10 @@ runs:
           fi
         fi
         ccache_dir="${HOME}/.ccache"
-        mkdir -p "$ccache_dir"
+        hooks_tmp="${RUNNER_TEMP}/hooks_tmp"
+        mkdir -p "$ccache_dir" "$hooks_tmp"
         {
+          echo "TMPDIR=${hooks_tmp}"
           echo "CCACHE_DIR=${ccache_dir}"
           echo "CCACHE_BASEDIR=${GITHUB_WORKSPACE}"
           echo "CCACHE_MAXSIZE=500M"
@@ -30,7 +38,7 @@ runs:
         } >> "$GITHUB_ENV"
         ccache --version | head -n 1
 
-    - name: Normalize SoLoud source timestamps for CMake cache
+    - name: Normalize SoLoud source timestamps and resolve cache metadata
       id: normalize
       shell: pwsh
       run: |
@@ -43,6 +51,14 @@ runs:
           Join-Path $HOME ".pub-cache"
         }
         "pub_cache=$($pubCache -replace '\\', '/')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+        $sdkRaw = if (Get-Command flutter -ErrorAction SilentlyContinue) {
+          (flutter --version 2>$null | Select-Object -First 2) -join "-"
+        } else {
+          (dart --version 2>&1) -join "-"
+        }
+        $sdkClean = (($sdkRaw -replace '[^A-Za-z0-9._-]+', '-').Trim('-'))
+        if ($sdkClean.Length -gt 64) { $sdkClean = $sdkClean.Substring(0, 64) }
+        "sdk_version=$sdkClean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
         $epoch = [datetime]'2020-01-01T00:00:00Z'
         @(Get-Item packages/termui_audio/CMakeLists.txt) + @(
           Get-ChildItem -Path packages/termui_audio/src -Recurse -File
@@ -64,8 +80,19 @@ runs:
         path: ${{ steps.normalize.outputs.pub_cache }}/hosted/pub.dev/flutter_soloud-*/.dart_tool/flutter_soloud
         key: ${{ runner.os }}-${{ runner.arch }}-flutter-soloud-prebuilds-${{ hashFiles('pubspec.lock', 'tool/stage_flutter_soloud_prebuilds.dart') }}
 
-    - name: Cache SoLoud CMake native assets
+    - name: Cache Dart native hook metadata and shared outputs
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
-        path: .dart_tool/hooks_runner/shared/termui_audio/build
-        key: ${{ runner.os }}-${{ steps.normalize.outputs.image_version }}-soloud-cmake-${{ hashFiles('pubspec.lock', 'packages/termui_audio/pubspec.yaml', 'packages/termui_audio/CMakeLists.txt', 'packages/termui_audio/src/**', 'packages/termui_audio/hook/**') }}
+        path: |
+          .dart_tool/hooks_runner/flutter_soloud
+          .dart_tool/hooks_runner/shared/flutter_soloud
+          .dart_tool/hooks_runner/termui_audio
+          .dart_tool/hooks_runner/shared/termui_audio
+          .dart_tool/hooks_runner/pty2
+          .dart_tool/hooks_runner/shared/pty2
+          .dart_tool/hooks_runner/objective_c
+          .dart_tool/hooks_runner/shared/objective_c
+        key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ steps.normalize.outputs.image_version }}-${{ steps.normalize.outputs.sdk_version }}-hooks-${{ hashFiles('pubspec.lock', 'packages/termui_audio/CMakeLists.txt', 'packages/termui_audio/src/**', 'packages/termui_audio/hook/**', 'packages/pty2/src/**', 'packages/pty2/hook/**') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ steps.normalize.outputs.image_version }}-${{ steps.normalize.outputs.sdk_version }}-hooks-
+          ${{ runner.os }}-${{ runner.arch }}-flutter-${{ steps.normalize.outputs.image_version }}-${{ steps.normalize.outputs.sdk_version }}-hooks-
