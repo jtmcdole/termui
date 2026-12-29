@@ -343,6 +343,7 @@ final class Pty2Session implements PtySession {
 
   void _onDone() {
     _done = true;
+    _pendingAcks = 0;
     _waitingForResumeToAck = false;
     _outSub = null;
     if (!_controller.isClosed) {
