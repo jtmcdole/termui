@@ -281,5 +281,49 @@ void main() {
       // so exceeding 4096 confirms the non-blocking drain loop coalesced reads.
       expect(maxChunkSize, greaterThan(4096));
     }, testOn: 'linux');
+
+    test(
+      'accepts configurable readBufferSize and defaults to 128 KiB',
+      () async {
+        expect(PseudoTerminal.defaultReadBufferSize, equals(128 * 1024));
+        const totalBytes = 64 * 4096;
+        final scriptPath = await _writeBurstScript('''
+import 'dart:io';
+import 'dart:typed_data';
+
+void main() {
+  final bytes = Uint8List($totalBytes)..fillRange(0, $totalBytes, 0x43);
+  stdout.add(bytes);
+  stdout.flush();
+}
+''');
+        final pty = PseudoTerminal.start(
+          Platform.executable,
+          [scriptPath],
+          ackProcessed: true,
+          readBufferSize: 256 * 1024,
+        );
+        addTearDown(() => pty.kill(ProcessSignal.sigkill));
+
+        var totalChars = 0;
+        final done = Completer<void>();
+        final sub = pty.out.listen(
+          (chunk) {
+            totalChars += chunk.length;
+            pty.ackProcessed();
+          },
+          onDone: done.complete,
+          onError: done.completeError,
+        );
+        addTearDown(sub.cancel);
+
+        await done.future.timeout(const Duration(seconds: 15));
+        expect(
+          await pty.exitCode.timeout(const Duration(seconds: 5)),
+          equals(0),
+        );
+        expect(totalChars, equals(totalBytes));
+      },
+    );
   }, testOn: 'posix');
 }
