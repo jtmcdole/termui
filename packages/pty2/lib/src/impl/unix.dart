@@ -188,6 +188,7 @@ final class PtyCoreUnix implements PtyCore, Finalizable {
     String? workingDirectory,
     Map<String, String>? environment,
     bool raw = false,
+    int readBufferSize = PtyCoreUnixWorker.defaultBufferSize,
   }) {
     final effectiveEnv = _buildUnixEnvironment(environment);
     final resolvedExecutable = _resolveExecutablePath(
@@ -255,6 +256,7 @@ final class PtyCoreUnix implements PtyCore, Finalizable {
         mainPtm: ptm,
         workerPtm: workerPtm,
         statusFd: statusFd,
+        readBufferSize: readBufferSize,
       );
     });
   }
@@ -265,6 +267,7 @@ final class PtyCoreUnix implements PtyCore, Finalizable {
     required int mainPtm,
     required int workerPtm,
     required int statusFd,
+    int readBufferSize = PtyCoreUnixWorker.defaultBufferSize,
   }) {
     final nativeMem = _pty2AllocMainState(
       0,
@@ -290,6 +293,7 @@ final class PtyCoreUnix implements PtyCore, Finalizable {
     _worker = PtyCoreUnixWorker(
       ptm: workerPtm,
       mainStateAddress: nativeMem.address,
+      readBufferSize: readBufferSize,
     );
 
     _finalizer.attach(this, _nativeMem, detach: this);
@@ -545,13 +549,28 @@ final class _PtyCoreUnixWriter implements PtyCoreWriter {
 final class PtyCoreUnixWorker implements PtyCoreWorker {
   final int ptm;
   final int mainStateAddress;
-  static const _bufferSize = 81920;
+
+  /// Default Unix reader buffer size in bytes (`128 KiB`).
+  static const int defaultBufferSize = 128 * 1024;
+
+  /// Minimum clamped Unix reader buffer size in bytes (`64 KiB`).
+  static const int minBufferSize = 64 * 1024;
+
+  /// Maximum clamped Unix reader buffer size in bytes (`1024 KiB`).
+  static const int maxBufferSize = 1024 * 1024;
+
+  /// Effective clamped native reader buffer capacity in bytes.
+  final int bufferSize;
 
   bool _ptmClosed = false;
-  Pointer<Int8>? _buffer;
+  Pointer<Uint8>? _buffer;
   Pointer<pollfd>? _pPollFd;
 
-  PtyCoreUnixWorker({required this.ptm, required this.mainStateAddress});
+  PtyCoreUnixWorker({
+    required this.ptm,
+    required this.mainStateAddress,
+    int readBufferSize = defaultBufferSize,
+  }) : bufferSize = readBufferSize.clamp(minBufferSize, maxBufferSize);
 
   Pointer<Void> get _mainState => Pointer<Void>.fromAddress(mainStateAddress);
 
@@ -571,19 +590,22 @@ final class PtyCoreUnixWorker implements PtyCoreWorker {
   @override
   Uint8List? read() {
     if (_ptmClosed || ptm < 0 || _isStopped) return null;
-    final buf = _buffer ??= calloc<Int8>(_bufferSize + 1);
+    final buf = _buffer ??= calloc<Uint8>(bufferSize);
     final pfd = _pPollFd ??= calloc<pollfd>();
-    while (!_ptmClosed && ptm >= 0 && !_isStopped) {
+    while (!_isStopped) {
       if (!_waitForReadable(pfd)) return null;
 
-      final readlen = _pty2Read(ptm, buf.cast(), _bufferSize);
-      if (readlen > 0) {
-        return Uint8List.fromList(buf.cast<Uint8>().asTypedList(readlen));
+      final readlen = _pty2Read(ptm, buf.cast(), bufferSize);
+      if (readlen == -consts.EAGAIN) continue;
+      if (readlen <= 0) return null;
+
+      var total = readlen;
+      while (total < bufferSize && !_isStopped) {
+        final more = _pty2Read(ptm, (buf + total).cast(), bufferSize - total);
+        if (more <= 0) break;
+        total += more;
       }
-      if (readlen == -consts.EAGAIN) {
-        continue;
-      }
-      return null;
+      return Uint8List.fromList(buf.asTypedList(total));
     }
     return null;
   }

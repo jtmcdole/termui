@@ -64,6 +64,15 @@ abstract interface class PseudoTerminal {
     return path;
   }
 
+  /// Default Unix PTY reader buffer size in bytes (`128 KiB`).
+  static const int defaultReadBufferSize = 128 * 1024;
+
+  /// Minimum supported Unix PTY reader buffer size in bytes (`64 KiB`).
+  static const int minReadBufferSize = 64 * 1024;
+
+  /// Maximum supported Unix PTY reader buffer size in bytes (`1024 KiB`).
+  static const int maxReadBufferSize = 1024 * 1024;
+
   /// Starts a new process attached to a pseudo-terminal.
   ///
   /// Uses a dedicated reader isolate, exit-waiter isolate, and writer isolate
@@ -74,6 +83,10 @@ abstract interface class PseudoTerminal {
   /// the kernel buffers input line-by-line and physically echoes characters back.
   /// If you are transferring binary data, streaming high-throughput buffers, or
   /// do not want the kernel to mangle line endings and echo data, set [raw] to true.
+  ///
+  /// [readBufferSize] configures the native Unix reader buffer size in bytes
+  /// (clamped to `[minReadBufferSize, maxReadBufferSize]`, defaulting to
+  /// [defaultReadBufferSize]). Ignored on Windows.
   static PseudoTerminal start(
     String executable,
     List<String> arguments, {
@@ -81,6 +94,7 @@ abstract interface class PseudoTerminal {
     Map<String, String>? environment,
     bool ackProcessed = false,
     bool raw = false,
+    int readBufferSize = defaultReadBufferSize,
     // bool includeParentEnvironment = true,
     // bool runInShell = false,
     // ProcessStartMode mode = ProcessStartMode.normal,
@@ -101,6 +115,10 @@ abstract interface class PseudoTerminal {
         workingDirectory: workingDirectory,
         environment: environment,
         raw: raw,
+        readBufferSize: readBufferSize.clamp(
+          minReadBufferSize,
+          maxReadBufferSize,
+        ),
       );
     }
 
@@ -146,7 +164,11 @@ abstract interface class PseudoTerminal {
   /// Acknowledges that a chunk of output has been processed.
   ///
   /// Used in conjunction with `ackProcessed: true` in [start] to manage flow control
-  /// and prevent the terminal from overwhelming the Dart process.
+  /// and prevent the terminal from overwhelming the Dart process. The reader
+  /// keeps up to 4 unacknowledged chunks in flight; callers should invoke
+  /// [ackProcessed] once per received chunk so the credit window stays full
+  /// (coalescing multiple chunks into a single ack collapses pipelining back to
+  /// 1 chunk in flight).
   void ackProcessed();
 
   /// Resizes the pseudo-terminal window size.
