@@ -1147,6 +1147,7 @@ final class AutomationRouter {
       workingDirectory: req.cwd,
       colorScheme: _workspace.activeTerminalTheme.brightness,
       maxScrollbackLines: _workspace.effectiveScrollbackLines,
+      readBufferSize: prefs.effectivePtyReadBufferBytes,
       allowLocalKittyMedia: prefs.kittyTempFileMedium,
       allowLocalKittyFiles: prefs.kittyFileMedium,
       allowLocalKittyShm: prefs.kittySharedMemoryMedium,

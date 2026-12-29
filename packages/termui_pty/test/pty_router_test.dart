@@ -785,5 +785,26 @@ void main() {
         );
       },
     );
+
+    test('Pty2RoutedBackend.start forwards custom readBufferSize', () async {
+      final backend = Pty2RoutedBackend.start('/bin/sh', const [
+        '-c',
+        'printf ok-buf',
+      ], readBufferSize: 256 * 1024);
+      addTearDown(backend.dispose);
+
+      final received = StringBuffer();
+      final done = Completer<void>();
+      final sub = backend.output.listen(
+        (bytes) => received.write(utf8.decode(bytes)),
+        onDone: done.complete,
+        onError: done.completeError,
+      );
+      addTearDown(sub.cancel);
+
+      await done.future.timeout(const Duration(seconds: 5));
+      expect(await backend.exitCode.timeout(const Duration(seconds: 5)), 0);
+      expect(received.toString(), contains('ok-buf'));
+    }, skip: Platform.isWindows);
   });
 }

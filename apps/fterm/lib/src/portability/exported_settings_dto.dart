@@ -706,7 +706,7 @@ final class ExportedPreferencesDto {
       ],
       kittyGpuCacheImages: prefs.effectiveKittyGpuCacheImages,
       kittyGpuCacheMiB: prefs.kittyGpuCacheMiB,
-      ptyReadBufferKiB: prefs.ptyReadBufferKiB,
+      ptyReadBufferKiB: prefs.effectivePtyReadBufferBytes ~/ 1024,
       scrollbackLines: prefs.effectiveScrollbackLines,
       tabColorPalette: prefs.tabColorPalette.toJsonMap(),
       tabColorOpacity: prefs.tabColorOpacity,

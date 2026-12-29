@@ -95,14 +95,12 @@ final class IoLocalHostDriver implements LocalHostDriver {
   IoLocalHostDriver({
     PtyRouter? router,
     Random? random,
-    @visibleForTesting LocalPtyBackendFactory? backendFactory,
+    @visibleForTesting this._backendFactory,
     @visibleForTesting ConPtyReadyEnsurer? ensureConPtyReady,
     @visibleForTesting bool? isWindows,
     @visibleForTesting bool? downloadConPty,
   }) : _router = router ?? PtyRouter(),
        _random = random ?? Random.secure(),
-       // ignore: prefer_initializing_formals
-       _backendFactory = backendFactory,
        _ensureConPtyReady =
            ensureConPtyReady ?? Pty2RoutedBackend.ensureConPtyReady,
        _isWindows = isWindows ?? Platform.isWindows,
@@ -118,7 +116,7 @@ final class IoLocalHostDriver implements LocalHostDriver {
     required int pixelHeight,
     String? workingDirectory,
     Map<String, String>? environment,
-    int readBufferSize = 128 * 1024,
+    required int readBufferSize,
   }) => Pty2RoutedBackend.start(
     executable,
     arguments,
