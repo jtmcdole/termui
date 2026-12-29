@@ -36,6 +36,7 @@ final class Pty2RoutedBackend
     Map<String, String>? environment,
     bool ackProcessed = true,
     bool raw = false,
+    int readBufferSize = 128 * 1024,
   }) => throw UnsupportedError(
     'Spawning local OS shells requires dart:io and is unsupported on Web.',
   );

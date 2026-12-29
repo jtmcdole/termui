@@ -521,6 +521,9 @@ final class ExportedPreferencesDto {
   /// Kitty graphics GPU texture cache memory budget in MiB.
   final int? kittyGpuCacheMiB;
 
+  /// Native Unix PTY reader buffer size in KiB for newly opened shells.
+  final int? ptyReadBufferKiB;
+
   /// Terminal scrollback line limit.
   final int? scrollbackLines;
 
@@ -636,6 +639,7 @@ final class ExportedPreferencesDto {
     this.passthroughShortcuts,
     this.kittyGpuCacheImages,
     this.kittyGpuCacheMiB,
+    this.ptyReadBufferKiB,
     this.scrollbackLines,
     this.tabColorPalette,
     this.tabColorOpacity,
@@ -702,6 +706,7 @@ final class ExportedPreferencesDto {
       ],
       kittyGpuCacheImages: prefs.effectiveKittyGpuCacheImages,
       kittyGpuCacheMiB: prefs.kittyGpuCacheMiB,
+      ptyReadBufferKiB: prefs.ptyReadBufferKiB,
       scrollbackLines: prefs.effectiveScrollbackLines,
       tabColorPalette: prefs.tabColorPalette.toJsonMap(),
       tabColorOpacity: prefs.tabColorOpacity,
@@ -796,6 +801,7 @@ final class ExportedPreferencesDto {
     passthroughShortcuts: passthroughShortcuts,
     kittyGpuCacheImages: kittyGpuCacheImages,
     kittyGpuCacheMiB: kittyGpuCacheMiB,
+    ptyReadBufferKiB: ptyReadBufferKiB,
     scrollbackLines: scrollbackLines,
     tabColorPalette: tabColorPalette,
     tabColorOpacity: tabColorOpacity,

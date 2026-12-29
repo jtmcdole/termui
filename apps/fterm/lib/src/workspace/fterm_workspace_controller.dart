@@ -6555,6 +6555,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     workingDirectory: workingDirectory,
     colorScheme: _platformBrightness,
     maxScrollbackLines: effectiveScrollbackLines,
+    readBufferSize: _preferences.effectivePtyReadBufferBytes,
     allowLocalKittyMedia: _preferences.kittyTempFileMedium,
     allowLocalKittyFiles: _preferences.kittyFileMedium,
     allowLocalKittyShm: _preferences.kittySharedMemoryMedium,

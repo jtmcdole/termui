@@ -133,6 +133,7 @@ final class Pty2RoutedBackend
     Map<String, String>? environment,
     bool ackProcessed = true,
     bool raw = false,
+    int readBufferSize = PseudoTerminal.defaultReadBufferSize,
   }) {
     final mergedEnv = buildChildEnvironment(
       baseEnvironment: Platform.environment,
@@ -145,6 +146,7 @@ final class Pty2RoutedBackend
       environment: mergedEnv,
       ackProcessed: ackProcessed,
       raw: raw,
+      readBufferSize: readBufferSize,
     );
     try {
       pty.resize(
