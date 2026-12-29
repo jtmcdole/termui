@@ -70,8 +70,8 @@ abstract interface class PseudoTerminal {
   /// Minimum supported Unix PTY reader buffer size in bytes (`64 KiB`).
   static const int minReadBufferSize = 64 * 1024;
 
-  /// Maximum supported Unix PTY reader buffer size in bytes (`512 KiB`).
-  static const int maxReadBufferSize = 512 * 1024;
+  /// Maximum supported Unix PTY reader buffer size in bytes (`1024 KiB`).
+  static const int maxReadBufferSize = 1024 * 1024;
 
   /// Starts a new process attached to a pseudo-terminal.
   ///

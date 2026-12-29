@@ -90,7 +90,7 @@ Future<String> _writeBurstScript(String contents) async {
 void main() {
   group('Credit window (deterministic fake worker)', () {
     test(
-      'stalls at exactly 4 in-flight chunks, resumes on ack, and clamps underflow',
+      'stalls at exactly 4 in-flight chunks and resumes 1:1 on ack',
       () async {
         final chunks = [for (var i = 0; i < 12; i++) utf8.encode('chunk-$i;')];
         final readPort = ReceivePort();
@@ -142,8 +142,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(reads, equals([0, 1, 2, 3, 4]));
 
-        // Ack the remaining 7 chunks 1:1 after sending 10 spurious extra acks
-        // while inFlight is already 4 (wait for EOF and confirm full delivery).
+        // Ack 4 more chunks to release indices 5..8.
         for (var i = 0; i < 4; i++) {
           pty.ackProcessed();
         }
@@ -199,6 +198,51 @@ void main() {
       await pty.exitCode.timeout(const Duration(seconds: 5));
       expect(received.toString(), equals('🎯' * 5));
     });
+
+    test(
+      'zero-emission incomplete UTF-8 prefix does not consume a credit',
+      () async {
+        final chunks = <List<int>>[
+          const [0xF0, 0x9F],
+          const [0x8E, 0xAF],
+          for (var i = 0; i < 10; i++) utf8.encode('c$i;'),
+        ];
+        final readPort = ReceivePort();
+        final reads = <int>[];
+        final fourthRead = Completer<void>();
+        final readSub = readPort.listen((msg) {
+          final idx = msg as int;
+          reads.add(idx);
+          if (idx == 4 && !fourthRead.isCompleted) {
+            fourthRead.complete();
+          }
+        });
+        addTearDown(() async {
+          await readSub.cancel();
+          readPort.close();
+        });
+
+        final pty = BlockingPseudoTerminal(
+          _FakeCore(readIndexPort: readPort.sendPort, chunks: chunks),
+          true,
+        )..init();
+
+        final done = Completer<void>();
+        final sub = pty.out.listen((_) {}, onDone: done.complete);
+        addTearDown(sub.cancel);
+
+        // Chunk 0 emits nothing, so 4 emitted chunks = reads 0, 1, 2, 3, 4.
+        await fourthRead.future.timeout(const Duration(seconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(reads, equals([0, 1, 2, 3, 4]));
+
+        for (var i = 0; i < 12; i++) {
+          pty.ackProcessed();
+        }
+        await done.future.timeout(const Duration(seconds: 5));
+        await pty.exitCode.timeout(const Duration(seconds: 5));
+      },
+    );
   });
 
   group('Unix PTY read coalescing', () {

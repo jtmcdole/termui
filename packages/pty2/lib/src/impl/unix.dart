@@ -556,8 +556,8 @@ final class PtyCoreUnixWorker implements PtyCoreWorker {
   /// Minimum clamped Unix reader buffer size in bytes (`64 KiB`).
   static const int minBufferSize = 64 * 1024;
 
-  /// Maximum clamped Unix reader buffer size in bytes (`512 KiB`).
-  static const int maxBufferSize = 512 * 1024;
+  /// Maximum clamped Unix reader buffer size in bytes (`1024 KiB`).
+  static const int maxBufferSize = 1024 * 1024;
 
   /// Effective clamped native reader buffer capacity in bytes.
   final int bufferSize;
