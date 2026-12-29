@@ -64,7 +64,9 @@ abstract interface class RoutedPtyBackend {
 /// Optional extension implemented by [RoutedPtyBackend] instances that can
 /// deliver already-decoded UTF-8 strings directly, avoiding redundant
 /// `utf8.encode` / `utf8.decode` round-trips when no raw byte sinks are active.
-abstract interface class StringOutputPtyBackend {
+///
+/// [outputStrings] is a single-subscription stream matching [output].
+abstract interface class StringOutputPtyBackend implements RoutedPtyBackend {
   /// Pre-decoded ANSI / UTF-8 output chunks emitted by the child process.
   Stream<String> get outputStrings;
 }

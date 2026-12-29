@@ -65,6 +65,7 @@ final class Pty2RoutedBackend
   int _ackBurstBytes = 0;
   bool _ackScheduled = false;
   bool _waitingForResumeToAck = false;
+  bool _outSubPaused = false;
   bool _cancelled = false;
   bool _done = false;
   bool _exited = false;
@@ -159,7 +160,14 @@ final class Pty2RoutedBackend
   factory Pty2RoutedBackend.wrap(
     PseudoTerminal pty, {
     bool ackProcessed = true,
-    int Function()? nowUs,
+  }) => Pty2RoutedBackend._(pty, ackProcessed: ackProcessed);
+
+  /// Test-only factory allowing injection of a monotonic microsecond clock
+  /// ([nowUs]) to deterministically exercise ack burst time-budget logic.
+  factory Pty2RoutedBackend.wrapForTesting(
+    PseudoTerminal pty, {
+    bool ackProcessed = true,
+    required int Function() nowUs,
   }) => Pty2RoutedBackend._(pty, ackProcessed: ackProcessed, nowUs: nowUs);
 
   @override
@@ -178,8 +186,23 @@ final class Pty2RoutedBackend
   }
 
   void _onListen() {
-    if (_outSub != null) return;
-    _outSub = _pty.out.listen(_onChunk, onError: _onError, onDone: _onDone);
+    if (_done) return;
+    _cancelled = false;
+    _outSub ??= _pty.out.listen(_onChunk, onError: _onError, onDone: _onDone);
+    _syncOutSubPaused();
+  }
+
+  void _syncOutSubPaused() {
+    final sub = _outSub;
+    if (sub == null) return;
+    final shouldPause = _areAllListenersPaused;
+    if (shouldPause && !_outSubPaused) {
+      _outSubPaused = true;
+      sub.pause();
+    } else if (!shouldPause && _outSubPaused) {
+      _outSubPaused = false;
+      sub.resume();
+    }
   }
 
   void _onChunk(String chunk) {
@@ -187,6 +210,7 @@ final class Pty2RoutedBackend
       _ackIfEnabled();
       return;
     }
+    final chunkStartUs = _readNowUs();
     try {
       if (_stringController.hasListener && !_stringController.isClosed) {
         _stringController.add(chunk);
@@ -200,7 +224,7 @@ final class Pty2RoutedBackend
       } else if (_areAllListenersPaused) {
         _waitingForResumeToAck = true;
       } else {
-        _ackOrYield(chunk.length);
+        _ackOrYield(chunk.length, chunkStartUs);
       }
     }
   }
@@ -233,19 +257,19 @@ final class Pty2RoutedBackend
     }
   }
 
-  void _ackOrYield(int chunkChars) {
+  void _ackOrYield(int chunkChars, int chunkStartUs) {
     if (!_ackProcessed || _ackScheduled || _done) return;
-    final now = _readNowUs();
     final last = _lastChunkUs;
-    // Start a fresh burst window after an idle gap so the first chunk after
-    // pausing/typing always acks synchronously.
-    if (last == null || now - last >= _ackYieldTimeBudgetUs) {
+    // Start a fresh burst window after an idle gap (measured before listener
+    // work) so a single slow chunk taking >= 8 ms still triggers a yield.
+    if (last == null || chunkStartUs - last >= _ackYieldTimeBudgetUs) {
       _ackBurstBytes = 0;
-      _burstStartUs = now;
+      _burstStartUs = chunkStartUs;
     }
+    final now = _readNowUs();
     _lastChunkUs = now;
     _ackBurstBytes += chunkChars;
-    final start = _burstStartUs ?? now;
+    final start = _burstStartUs ?? chunkStartUs;
     if (_ackBurstBytes >= _ackYieldByteBudget ||
         now - start >= _ackYieldTimeBudgetUs) {
       _resetAckBurst();
@@ -277,15 +301,11 @@ final class Pty2RoutedBackend
   }
 
   void _onPause() {
-    if (_areAllListenersPaused) {
-      _outSub?.pause();
-    }
+    _syncOutSubPaused();
   }
 
   void _onResume() {
-    if (!_areAllListenersPaused) {
-      _outSub?.resume();
-    }
+    _syncOutSubPaused();
     if (_waitingForResumeToAck && !_areAllListenersPaused) {
       _waitingForResumeToAck = false;
       _scheduleAck();
@@ -294,17 +314,18 @@ final class Pty2RoutedBackend
 
   void _onCancel() {
     if (_hasActiveListener) {
-      if (!_areAllListenersPaused) {
-        _outSub?.resume();
-        if (_waitingForResumeToAck) {
-          _waitingForResumeToAck = false;
-          _scheduleAck();
-        }
+      _syncOutSubPaused();
+      if (_waitingForResumeToAck && !_areAllListenersPaused) {
+        _waitingForResumeToAck = false;
+        _scheduleAck();
       }
       return;
     }
     _cancelled = true;
-    _outSub?.resume();
+    if (_outSubPaused) {
+      _outSubPaused = false;
+      _outSub?.resume();
+    }
     if (_waitingForResumeToAck) {
       _waitingForResumeToAck = false;
       if (!_done) _ackIfEnabled();
@@ -373,7 +394,12 @@ final class Pty2RoutedBackend
     }
     await _outSub?.cancel();
     _outSub = null;
-    if (!_done) {
+    _outSubPaused = false;
+    final ackOnDispose = !_done;
+    _done = true;
+    _waitingForResumeToAck = false;
+    _resetAckBurst();
+    if (ackOnDispose) {
       _ackIfEnabled();
     }
     if (!_exited) {
