@@ -489,21 +489,21 @@ void main() {
         );
         expect(
           defaults.copyWith(ptyReadBufferKiB: 4096).ptyReadBufferKiB,
-          equals(512),
+          equals(1024),
         );
 
         final exported = projectPreferencesDtoForExport(
           const FtermPreferences(ptyReadBufferKiB: 9999),
           ExportOptions(),
         );
-        expect(exported.dto.ptyReadBufferKiB, equals(512));
+        expect(exported.dto.ptyReadBufferKiB, equals(1024));
 
         final merged = mergeImportedPreferencesDto(
           existing: defaults,
           imported: exported.dto,
           options: const ImportOptions(),
         );
-        expect(merged.merged.ptyReadBufferKiB, equals(512));
+        expect(merged.merged.ptyReadBufferKiB, equals(1024));
       },
     );
   });

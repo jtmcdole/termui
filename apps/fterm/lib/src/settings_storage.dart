@@ -531,8 +531,8 @@ final class FtermPreferences {
   /// Minimum user-configurable native Unix PTY reader buffer size in KiB (`64`).
   static const int minPtyReadBufferKiB = 64;
 
-  /// Maximum user-configurable native Unix PTY reader buffer size in KiB (`512`).
-  static const int maxPtyReadBufferKiB = 512;
+  /// Maximum user-configurable native Unix PTY reader buffer size in KiB (`1024`).
+  static const int maxPtyReadBufferKiB = 1024;
 
   /// Default primary-screen scrollback line capacity (`5000`).
   static const int defaultScrollbackLines = 5000;
