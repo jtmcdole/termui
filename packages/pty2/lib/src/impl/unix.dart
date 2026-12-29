@@ -548,7 +548,7 @@ final class PtyCoreUnixWorker implements PtyCoreWorker {
   static const _bufferSize = 262144;
 
   bool _ptmClosed = false;
-  Pointer<Int8>? _buffer;
+  Pointer<Uint8>? _buffer;
   Pointer<pollfd>? _pPollFd;
 
   PtyCoreUnixWorker({required this.ptm, required this.mainStateAddress});
@@ -571,30 +571,22 @@ final class PtyCoreUnixWorker implements PtyCoreWorker {
   @override
   Uint8List? read() {
     if (_ptmClosed || ptm < 0 || _isStopped) return null;
-    final buf = _buffer ??= calloc<Int8>(_bufferSize + 1);
+    final buf = _buffer ??= calloc<Uint8>(_bufferSize);
     final pfd = _pPollFd ??= calloc<pollfd>();
-    while (!_ptmClosed && ptm >= 0 && !_isStopped) {
+    while (!_isStopped) {
       if (!_waitForReadable(pfd)) return null;
 
       final readlen = _pty2Read(ptm, buf.cast(), _bufferSize);
-      if (readlen > 0) {
-        var total = readlen;
-        final rawBuf = buf.cast<Uint8>();
-        while (total < _bufferSize && !_isStopped) {
-          final more = _pty2Read(
-            ptm,
-            (rawBuf + total).cast(),
-            _bufferSize - total,
-          );
-          if (more <= 0) break;
-          total += more;
-        }
-        return Uint8List.fromList(rawBuf.asTypedList(total));
+      if (readlen == -consts.EAGAIN) continue;
+      if (readlen <= 0) return null;
+
+      var total = readlen;
+      while (total < _bufferSize && !_isStopped) {
+        final more = _pty2Read(ptm, (buf + total).cast(), _bufferSize - total);
+        if (more <= 0) break;
+        total += more;
       }
-      if (readlen == -consts.EAGAIN) {
-        continue;
-      }
-      return null;
+      return Uint8List.fromList(buf.asTypedList(total));
     }
     return null;
   }

@@ -298,23 +298,27 @@ void _readUntilExit(_IsolateArgs<PtyCoreWorker> ctx) async {
   // set [sync] to true because PtyCore.read() is blocking and prevents the
   // event loop from working.
   final input = StreamController<List<int>>(sync: true);
-
   final utf8corrupt = Utf8Codec(allowMalformed: true);
-  input.stream.transform(utf8corrupt.decoder).listen(ctx.sendPort.send);
-
   final loopController = StreamController<bool>();
   const maxInFlight = 4;
   var inFlight = 0;
   var waitingForCredit = false;
 
+  input.stream.transform(utf8corrupt.decoder).listen((chunk) {
+    // Count credits per decoded emitted string rather than per raw read() so
+    // incomplete UTF-8 or leading-BOM reads that emit nothing cannot leak
+    // credits and deadlock the reader isolate.
+    if (ctx.syncProcessed) inFlight++;
+    ctx.sendPort.send(chunk);
+  });
+
   if (ctx.syncProcessed) {
     rp.listen((message) {
-      if (message is bool) {
-        if (inFlight > 0) inFlight--;
-        if (waitingForCredit && inFlight < maxInFlight) {
-          waitingForCredit = false;
-          loopController.sink.add(true);
-        }
+      if (message is! bool) return;
+      if (inFlight > 0) inFlight--;
+      if (waitingForCredit && inFlight < maxInFlight) {
+        waitingForCredit = false;
+        loopController.sink.add(true);
       }
     });
   }
@@ -331,19 +335,12 @@ void _readUntilExit(_IsolateArgs<PtyCoreWorker> ctx) async {
 
       input.sink.add(data);
 
-      // when we don't sync with the data processing then just schedule the next loop
-      // iteration
-      // Otherwise keep up to [maxInFlight] chunks pipelined so the reader and
-      // main isolates overlap while preserving bounded backpressure.
-      if (!ctx.syncProcessed) {
+      // Keep up to [maxInFlight] emitted chunks pipelined when syncing so the
+      // reader and main isolates overlap while preserving bounded backpressure.
+      if (!ctx.syncProcessed || inFlight < maxInFlight) {
         loopController.sink.add(true);
       } else {
-        inFlight++;
-        if (inFlight < maxInFlight) {
-          loopController.sink.add(true);
-        } else {
-          waitingForCredit = true;
-        }
+        waitingForCredit = true;
       }
     }
   } finally {
