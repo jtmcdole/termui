@@ -168,5 +168,57 @@ void main() {
 
       expect(handler.apcs, equals([sample, sample]));
     });
+
+    test('buffers single-chunk APC ending with split ESC \\ terminator', () {
+      final handler = _RecordingHandler();
+      final parser = AnsiParser(handler);
+
+      // First chunk has empty _apcBuffer and ends at ESC (split ST candidate).
+      parser.parse('\x1b_Gsplit\x1b');
+      parser.parse('\\after');
+
+      expect(handler.apcs, equals(['Gsplit']));
+      expect(handler.texts, equals(['after']));
+    });
+
+    test('discards non-delimiter tail bytes after cross-chunk overflow', () {
+      final handler = _RecordingHandler();
+      final parser = AnsiParser(handler);
+
+      parser.parse('\x1b_${'A' * 1_400_005}');
+      parser.parse('TAIL_JUNK\x07ok\x1b_Gvalid\x07');
+
+      expect(handler.apcs, equals(['Gvalid']));
+      expect(handler.texts, equals(['ok']));
+    });
+
+    test(
+      'resets APC state before dispatching slow-path _finishApc (re-entry & throw)',
+      () {
+        final reentrant = _RecordingHandler();
+        final reentrantParser = AnsiParser(reentrant);
+        var depth = 0;
+        reentrant.onApc = (_) {
+          if (depth == 0) {
+            depth++;
+            // Re-enter with an unterminated APC; trailing reset must not wipe it.
+            reentrantParser.parse('\x1b_Ginner');
+          }
+        };
+        reentrantParser.parse('\x1b_Gouter\x1b');
+        reentrantParser.parse('\\');
+        reentrantParser.parse('-tail\x07');
+        expect(reentrant.apcs, equals(['Gouter', 'Ginner-tail']));
+
+        final throwing = _RecordingHandler();
+        final throwingParser = AnsiParser(throwing);
+        throwing.onApc = (_) => throw StateError('boom');
+        throwingParser.parse('\x1b_Gbad\x1b');
+        expect(() => throwingParser.parse('\\'), throwsStateError);
+        throwing.onApc = null;
+        throwingParser.parse('\x1b_Gnext\x07');
+        expect(throwing.apcs, equals(['Gbad', 'Gnext']));
+      },
+    );
   });
 }

@@ -110,7 +110,6 @@ final class AnsiParser {
   bool _consumesRawControl(int c) =>
       _state == .oscString ||
       _state == .dcsString ||
-      _state == .apcString ||
       (_state == .dcsEscape && c == 0x1B && _dcsPrefixLen >= _tmuxHeaderLength);
 
   /// Parses a chunk of VT100/ANSI string text and updates the bound handler.
@@ -511,21 +510,19 @@ final class AnsiParser {
   void _handleApcChar(int c) {
     switch (c) {
       case 0x07 || 0x9C:
-        _state = _ParserState.ground;
+        _state = .ground;
         _finishApc();
       case 0x1B:
-        _state = _ParserState.apcEscape;
+        _state = .apcEscape;
       case 0x18 || 0x1A:
         _resetApc();
-        _state = _ParserState.ground;
-      default:
-        _appendApcChar(c);
+        _state = .ground;
     }
   }
 
   void _handleApcEscape(int c) {
     if (c == 0x5C) {
-      _state = _ParserState.ground;
+      _state = .ground;
       _finishApc();
       return;
     }
@@ -545,10 +542,13 @@ final class AnsiParser {
   }
 
   void _finishApc() {
-    if (!_apcOverflowed && _apcBuffer.isNotEmpty) {
-      handler.apc(_apcBuffer.toString());
-    }
+    final payload = (!_apcOverflowed && _apcBuffer.isNotEmpty)
+        ? _apcBuffer.toString()
+        : null;
     _resetApc();
+    if (payload != null) {
+      handler.apc(payload);
+    }
   }
 
   void _resetApc() {
