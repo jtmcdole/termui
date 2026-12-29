@@ -10,6 +10,8 @@ final class _FakeAckPty implements PseudoTerminal {
   int _targetAckCount = 0;
   int ackCount = 0;
 
+  bool get isOutPaused => _out.isPaused;
+
   Future<void> waitForAcks(int target) {
     if (ackCount >= target) return Future.value();
     _targetAckCount = target;
@@ -90,6 +92,7 @@ void main() {
       addTearDown(sub.cancel);
 
       sub.pause();
+      expect(fakePty.isOutPaused, isTrue);
       fakePty.emit('p1');
       fakePty.emit('p2');
       // Wait a timer turn while paused to prove acks are genuinely held.
@@ -98,6 +101,7 @@ void main() {
 
       sub.resume();
       await fakePty.waitForAcks(2);
+      expect(fakePty.isOutPaused, isFalse);
       expect(received, equals(['p1', 'p2']));
       expect(fakePty.ackCount, equals(2));
     });
@@ -176,6 +180,7 @@ void main() {
         addTearDown(byteSub.cancel);
 
         textSub.pause();
+        expect(fakePty.isOutPaused, isTrue);
         fakePty.emit('d1');
         fakePty.emit('d2');
         await Future<void>.delayed(.zero);
@@ -184,6 +189,7 @@ void main() {
         // Cancelling the paused listener releases the unpaused survivor.
         await textSub.cancel();
         await fakePty.waitForAcks(2);
+        expect(fakePty.isOutPaused, isFalse);
         expect(fakePty.ackCount, equals(2));
       },
     );
