@@ -12,6 +12,8 @@ final class _FakeAckPty implements PseudoTerminal {
   int _targetAckCount = 0;
   int ackCount = 0;
 
+  bool get isOutPaused => _out.isPaused;
+
   Future<void> waitForAcks(int target) {
     if (ackCount >= target) return Future.value();
     _targetAckCount = target;
@@ -265,27 +267,146 @@ void main() {
 
         // Pause outputStrings, subscribe to byte stream (H2: must unpause).
         strSub.pause();
+        expect(fakePty.isOutPaused, isTrue);
         final byteSeen = <int>[];
         final byteSub = backend.output.listen(byteSeen.addAll);
+        expect(fakePty.isOutPaused, isFalse);
         fakePty.emit('active-byte');
         expect(utf8.decode(byteSeen), equals('active-byte'));
+        expect(fakePty.ackCount, equals(1));
 
         // Cancelling active byte stream while outputStrings is paused must
-        // pause _outSub again (H3).
+        // pause _outSub again (H3) and withhold acks.
         await byteSub.cancel();
+        expect(fakePty.isOutPaused, isTrue);
         fakePty.emit('held-while-paused');
         await Future<void>.delayed(.zero);
         expect(strSeen, isEmpty);
+        expect(fakePty.ackCount, equals(1));
 
         // Resuming delivers buffered data and flushes deferred ack.
         strSub.resume();
         await Future<void>.delayed(.zero);
+        expect(fakePty.isOutPaused, isFalse);
         expect(strSeen, equals(['active-byte', 'held-while-paused']));
+        expect(fakePty.ackCount, equals(2));
 
         await backend.dispose();
         await strDone.future.timeout(const Duration(seconds: 2));
         await strSub.cancel();
         await fakePty.close();
+      },
+    );
+
+    test(
+      'late unpaused subscribe flushes held ack from paused sibling',
+      () async {
+        var nowUs = 0;
+        final fakePty = _FakeAckPty();
+        final backend = Pty2RoutedBackend.wrapForTesting(
+          fakePty,
+          ackProcessed: true,
+          nowUs: () => nowUs,
+        );
+        addTearDown(() async {
+          await backend.dispose();
+          await fakePty.close();
+        });
+
+        final strSub = backend.outputStrings.listen((_) => nowUs += 9000);
+        addTearDown(strSub.cancel);
+
+        // Emit a slow chunk, then pause before the deferred timer fires so
+        // _flushScheduledAck sets _waitingForResumeToAck = true.
+        fakePty.emit('slow');
+        strSub.pause();
+        await Future<void>.delayed(.zero);
+        expect(fakePty.ackCount, equals(0));
+        expect(fakePty.isOutPaused, isTrue);
+
+        // A late unpaused subscriber must resume _outSub and flush the ack.
+        final byteSub = backend.output.listen((_) {});
+        addTearDown(byteSub.cancel);
+        expect(fakePty.isOutPaused, isFalse);
+        await fakePty.waitForAcks(1);
+        expect(fakePty.ackCount, equals(1));
+      },
+    );
+
+    test('resume flushes held ack after timer fires while paused', () async {
+      var nowUs = 0;
+      final fakePty = _FakeAckPty();
+      final backend = Pty2RoutedBackend.wrapForTesting(
+        fakePty,
+        ackProcessed: true,
+        nowUs: () => nowUs,
+      );
+      addTearDown(() async {
+        await backend.dispose();
+        await fakePty.close();
+      });
+
+      final strSub = backend.outputStrings.listen((_) => nowUs += 9000);
+      addTearDown(strSub.cancel);
+
+      fakePty.emit('slow');
+      strSub.pause();
+      await Future<void>.delayed(.zero);
+      expect(fakePty.ackCount, equals(0));
+
+      strSub.resume();
+      await fakePty.waitForAcks(1);
+      expect(fakePty.ackCount, equals(1));
+    });
+
+    test(
+      'kill() before listen keeps _cancelled draining immediately',
+      () async {
+        final fakePty = _FakeAckPty();
+        final backend = Pty2RoutedBackend.wrapForTesting(
+          fakePty,
+          ackProcessed: true,
+          nowUs: () => 0,
+        );
+        addTearDown(() async {
+          await backend.dispose();
+          await fakePty.close();
+        });
+
+        backend.kill();
+        final big = 'X' * (600 * 1024);
+        fakePty.emit(big);
+        fakePty.emit(big);
+        expect(fakePty.ackCount, equals(2));
+      },
+    );
+
+    test(
+      'propagates errors to both active output and outputStrings listeners',
+      () async {
+        final fakePty = _FakeAckPty();
+        final backend = Pty2RoutedBackend.wrap(fakePty, ackProcessed: true);
+        addTearDown(() async {
+          await backend.dispose();
+          await fakePty.close();
+        });
+
+        final strErrors = <Object>[];
+        final byteErrors = <Object>[];
+        final strSub = backend.outputStrings.listen(
+          (_) {},
+          onError: strErrors.add,
+        );
+        final byteSub = backend.output.listen((_) {}, onError: byteErrors.add);
+        addTearDown(() async {
+          await strSub.cancel();
+          await byteSub.cancel();
+        });
+
+        fakePty.emitError(StateError('both'));
+        expect(strErrors, hasLength(1));
+        expect(byteErrors, hasLength(1));
+        expect(fakePty.ackCount, equals(1));
       },
     );
 

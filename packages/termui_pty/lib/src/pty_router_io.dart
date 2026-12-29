@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
 import 'package:pty2/pty2.dart';
 
 import 'pty_router.dart';
@@ -164,6 +165,7 @@ final class Pty2RoutedBackend
 
   /// Test-only factory allowing injection of a monotonic microsecond clock
   /// ([nowUs]) to deterministically exercise ack burst time-budget logic.
+  @visibleForTesting
   factory Pty2RoutedBackend.wrapForTesting(
     PseudoTerminal pty, {
     bool ackProcessed = true,
@@ -187,9 +189,15 @@ final class Pty2RoutedBackend
 
   void _onListen() {
     if (_done) return;
-    _cancelled = false;
+    if (_hasActiveListener && !_disposed) {
+      _cancelled = false;
+    }
     _outSub ??= _pty.out.listen(_onChunk, onError: _onError, onDone: _onDone);
     _syncOutSubPaused();
+    if (_waitingForResumeToAck && !_areAllListenersPaused) {
+      _waitingForResumeToAck = false;
+      _scheduleAck();
+    }
   }
 
   void _syncOutSubPaused() {
@@ -315,10 +323,6 @@ final class Pty2RoutedBackend
   void _onCancel() {
     if (_hasActiveListener) {
       _syncOutSubPaused();
-      if (_waitingForResumeToAck && !_areAllListenersPaused) {
-        _waitingForResumeToAck = false;
-        _scheduleAck();
-      }
       return;
     }
     _cancelled = true;

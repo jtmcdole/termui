@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import 'pty_router.dart';
 
 /// Web/non-`dart:io` stub for [Pty2RoutedBackend] throwing [UnsupportedError]
@@ -45,6 +47,7 @@ final class Pty2RoutedBackend
       );
 
   /// Test-only stub matching `Pty2RoutedBackend.wrapForTesting`.
+  @visibleForTesting
   factory Pty2RoutedBackend.wrapForTesting(
     Object pty, {
     bool ackProcessed = true,
