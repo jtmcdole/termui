@@ -86,7 +86,7 @@ final class AnsiParser {
   final List<int> _intermediates = [];
   final List<int> _oscBuffer = [];
   bool _oscOverflowed = false;
-  final List<int> _apcBuffer = [];
+  final StringBuffer _apcBuffer = StringBuffer();
   bool _apcOverflowed = false;
   final List<int> _dcsBuffer = [];
   bool _dcsOverflowed = false;
@@ -110,21 +110,89 @@ final class AnsiParser {
   bool _consumesRawControl(int c) =>
       _state == .oscString ||
       _state == .dcsString ||
-      _state == .apcString ||
       (_state == .dcsEscape && c == 0x1B && _dcsPrefixLen >= _tmuxHeaderLength);
 
   /// Parses a chunk of VT100/ANSI string text and updates the bound handler.
   void parse(String chunk) {
     final len = chunk.length;
-    for (var i = 0; i < len; i++) {
+    var i = 0;
+    while (i < len) {
+      if (_state == .apcString) {
+        i = _consumeApcChunk(chunk, i, len);
+        continue;
+      }
       final c = chunk.codeUnitAt(i);
       if (c >= 0x00 && c <= 0x1F && !_consumesRawControl(c)) {
         _handleC0Control(c);
+        i++;
         continue;
       }
       _dispatchStateChar(c);
+      i++;
     }
     _flushText();
+  }
+
+  int _consumeApcChunk(String chunk, int start, int len) {
+    var i = start;
+    while (i < len && !_isApcDelimiter(chunk.codeUnitAt(i))) {
+      i++;
+    }
+    if (i > start && !_apcOverflowed) {
+      if (_apcBuffer.isEmpty && i < len) {
+        final consumed = _tryDispatchSingleChunkApc(chunk, start, i, len);
+        if (consumed != null) return consumed;
+      } else {
+        _appendApcSlice(chunk, start, i);
+      }
+    }
+    if (i >= len) return len;
+    _handleApcChar(chunk.codeUnitAt(i));
+    return i + 1;
+  }
+
+  static bool _isApcDelimiter(int c) =>
+      c == 0x1B || c == 0x07 || c == 0x9C || c == 0x18 || c == 0x1A;
+
+  int? _tryDispatchSingleChunkApc(String chunk, int start, int end, int len) {
+    final sliceLen = end - start;
+    if (sliceLen > _maxApcLength) {
+      _apcOverflowed = true;
+      return null;
+    }
+    final c = chunk.codeUnitAt(end);
+    if (c == 0x07 || c == 0x9C) {
+      _emitFastPathApc(chunk, start, end);
+      return end + 1;
+    }
+    if (c == 0x1B && end + 1 < len && chunk.codeUnitAt(end + 1) == 0x5C) {
+      _emitFastPathApc(chunk, start, end);
+      return end + 2;
+    }
+    // Only buffer a single-chunk slice when ESC lands at the chunk boundary
+    // (possible split ST). CAN/SUB/non-ST ESC will abort immediately.
+    if (c == 0x1B && end + 1 == len) {
+      _appendApcSlice(chunk, start, end);
+    }
+    return null;
+  }
+
+  void _emitFastPathApc(String chunk, int start, int end) {
+    final payload = chunk.substring(start, end);
+    _resetApc();
+    _state = .ground;
+    handler.apc(payload);
+  }
+
+  void _appendApcSlice(String chunk, int start, int end) {
+    if (_apcOverflowed || end <= start) return;
+    final sliceLen = end - start;
+    if (_apcBuffer.length + sliceLen > _maxApcLength) {
+      _apcBuffer.clear();
+      _apcOverflowed = true;
+      return;
+    }
+    _apcBuffer.write(chunk.substring(start, end));
   }
 
   void _handleC0Control(int c) {
@@ -442,21 +510,19 @@ final class AnsiParser {
   void _handleApcChar(int c) {
     switch (c) {
       case 0x07 || 0x9C:
-        _state = _ParserState.ground;
+        _state = .ground;
         _finishApc();
       case 0x1B:
-        _state = _ParserState.apcEscape;
+        _state = .apcEscape;
       case 0x18 || 0x1A:
         _resetApc();
-        _state = _ParserState.ground;
-      default:
-        _appendApcChar(c);
+        _state = .ground;
     }
   }
 
   void _handleApcEscape(int c) {
     if (c == 0x5C) {
-      _state = _ParserState.ground;
+      _state = .ground;
       _finishApc();
       return;
     }
@@ -472,14 +538,17 @@ final class AnsiParser {
       _apcOverflowed = true;
       return;
     }
-    _apcBuffer.add(c);
+    _apcBuffer.writeCharCode(c);
   }
 
   void _finishApc() {
-    if (!_apcOverflowed && _apcBuffer.isNotEmpty) {
-      handler.apc(String.fromCharCodes(_apcBuffer));
-    }
+    final payload = (!_apcOverflowed && _apcBuffer.isNotEmpty)
+        ? _apcBuffer.toString()
+        : null;
     _resetApc();
+    if (payload != null) {
+      handler.apc(payload);
+    }
   }
 
   void _resetApc() {
