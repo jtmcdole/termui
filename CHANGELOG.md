@@ -11,6 +11,50 @@ See [Conventional Commits](https://conventionalcommits.org) for commit guideline
 
 Packages with breaking changes:
 
+ - [`fterm` - `v0.15.0`](#fterm---v0150)
+ - [`termui_cast_client_core` - `v0.9.0`](#termui_cast_client_core---v090)
+ - [`termui_cast_protocol` - `v0.10.0`](#termui_cast_protocol---v0100)
+ - [`termui_cast_server` - `v0.8.0`](#termui_cast_server---v080)
+ - [`termui_caster_cli` - `v0.9.0`](#termui_caster_cli---v090)
+
+Packages with other changes:
+
+ - There are no other changes in this release.
+
+---
+
+#### `fterm` - `v0.15.0`
+
+ - **PERF**(ci): bundle fterm Flutter tests, speed up settleCastApp, and narrow macOS paths (#783).
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_cast_client_core` - `v0.9.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_cast_protocol` - `v0.10.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_cast_server` - `v0.8.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_caster_cli` - `v0.9.0`
+
+ - **PERF**(ci): bundle fterm Flutter tests, speed up settleCastApp, and narrow macOS paths (#783).
+ - **FIX**(termui_cast): send 1:1 ackProcessed per chunk in Pty2Session (#784).
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+
+## 2026-12-30
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
  - [`pty2` - `v0.11.0`](#pty2---v0110)
  - [`termui` - `v0.26.0`](#termui---v0260)
  - [`termui_audio` - `v0.11.0`](#termui_audio---v0110)

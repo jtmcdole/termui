@@ -1,3 +1,10 @@
+## 0.15.0
+
+> Note: This release has breaking changes.
+
+ - **PERF**(ci): bundle fterm Flutter tests, speed up settleCastApp, and narrow macOS paths (#783).
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
 ## 0.14.0
 
 > Note: This release has breaking changes.

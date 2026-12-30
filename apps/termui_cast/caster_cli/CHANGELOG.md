@@ -1,3 +1,11 @@
+## 0.9.0
+
+> Note: This release has breaking changes.
+
+ - **PERF**(ci): bundle fterm Flutter tests, speed up settleCastApp, and narrow macOS paths (#783).
+ - **FIX**(termui_cast): send 1:1 ackProcessed per chunk in Pty2Session (#784).
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
 ## 0.8.1
 
  - **FIX**(termui_cast): restore Linux process names via /proc/self/comm (#720).
