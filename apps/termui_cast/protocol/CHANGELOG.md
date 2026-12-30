@@ -1,3 +1,9 @@
+## 0.10.0
+
+> Note: This release has breaking changes.
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
 ## 0.9.1
 
  - **FIX**(termui_cast): restore Linux process names via /proc/self/comm (#720).
