@@ -83,6 +83,7 @@ final class Pty2Session implements PtySession {
   late final StreamController<String> _textController;
   StreamSubscription<String>? _outSub;
   bool _ackScheduled = false;
+  int _pendingAcks = 0;
   bool _waitingForResumeToAck = false;
   bool _cancelled = false;
   bool _done = false;
@@ -253,35 +254,45 @@ final class Pty2Session implements PtySession {
       if (_done || _cancelled) {
         _pty.ackProcessed();
       } else if (_anyPaused) {
+        _pendingAcks++;
         _waitingForResumeToAck = true;
       } else {
+        _pendingAcks++;
         _scheduleAck();
       }
     }
   }
 
   void _scheduleAck() {
-    if (_ackScheduled || _done) return;
+    if (_ackScheduled || _done || _pendingAcks == 0) return;
     _ackScheduled = true;
     Timer.run(_flushScheduledAck);
+  }
+
+  void _flushPendingAcks() {
+    final count = _pendingAcks;
+    _pendingAcks = 0;
+    for (var i = 0; i < count && !_done; i++) {
+      _pty.ackProcessed();
+    }
   }
 
   void _flushScheduledAck() {
     _ackScheduled = false;
     if (_done) return;
     if (_cancelled) {
-      _pty.ackProcessed();
+      _flushPendingAcks();
       return;
     }
     if (_anyPaused) {
       _waitingForResumeToAck = true;
       return;
     }
-    _pty.ackProcessed();
+    _flushPendingAcks();
   }
 
   void _onPause() {
-    if (_anyPaused) {
+    if (_anyPaused && !(_outSub?.isPaused ?? false)) {
       _outSub?.pause();
     }
   }
@@ -314,7 +325,7 @@ final class Pty2Session implements PtySession {
     _outSub?.resume();
     if (_waitingForResumeToAck) {
       _waitingForResumeToAck = false;
-      if (!_done) _pty.ackProcessed();
+      if (!_done) _flushPendingAcks();
     }
   }
 
@@ -332,6 +343,7 @@ final class Pty2Session implements PtySession {
 
   void _onDone() {
     _done = true;
+    _pendingAcks = 0;
     _waitingForResumeToAck = false;
     _outSub = null;
     if (!_controller.isClosed) {
