@@ -27,13 +27,13 @@ dependencies:
   path: ^1.9.1
   source_span: ^1.10.2
   stream_channel: ^2.1.4
-  termui: ^0.25.0
-  termui_audio_flutter: ^0.6.0
+  termui: ^0.26.0
+  termui_audio_flutter: ^0.7.0
   termui_cast_client_core: ^0.8.2
   termui_cast_protocol: ^0.9.1
   termui_caster_cli: ^0.8.1
-  termui_flutter: ^0.22.0
-  termui_pty: ^0.19.0
+  termui_flutter: ^0.23.0
+  termui_pty: ^0.20.0
   web: ^1.1.2
 
 dev_dependencies:
@@ -45,7 +45,7 @@ dev_dependencies:
   json_serializable: ^6.15.2
   termui_cast_server: ^0.7.1
   termui_shared_examples: any
-  termui_test: ^0.4.21
+  termui_test: ^0.5.0
   xml: ^7.4.0
   yaml: ^3.1.4
 
