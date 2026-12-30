@@ -37,6 +37,17 @@ final class Pty2RoutedBackend
     bool ackProcessed = true,
     bool raw = false,
     int readBufferSize = 128 * 1024,
+    @visibleForTesting
+    Object Function(
+      String executable,
+      List<String> arguments, {
+      String? workingDirectory,
+      Map<String, String>? environment,
+      bool ackProcessed,
+      bool raw,
+      int readBufferSize,
+    })?
+    startPty,
   }) => throw UnsupportedError(
     'Spawning local OS shells requires dart:io and is unsupported on Web.',
   );

@@ -249,6 +249,7 @@ void _defineParallelShutdownTests() {
           required pixelHeight,
           workingDirectory,
           environment,
+          required readBufferSize,
         }) => spawnedBackend = _FakeRoutedPtyBackend(),
       );
 
@@ -295,6 +296,7 @@ void _defineParallelShutdownTests() {
             required pixelHeight,
             workingDirectory,
             environment,
+            required readBufferSize,
           }) => _FakeRoutedPtyBackend(),
         );
         addTearDown(driver.dispose);

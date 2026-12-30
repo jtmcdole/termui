@@ -211,6 +211,7 @@ void main() {
             required pixelHeight,
             workingDirectory,
             environment,
+            required readBufferSize,
           }) => _FakeRoutedBackend(),
           ensureConPtyReady: ({
             bool download = false,
@@ -369,6 +370,7 @@ void main() {
                 required pixelHeight,
                 workingDirectory,
                 environment,
+                required readBufferSize,
               }) {
                 final b = _FakeRoutedBackend();
                 backends.add(b);
@@ -547,6 +549,7 @@ void main() {
                 required pixelHeight,
                 workingDirectory,
                 environment,
+                required readBufferSize,
               }) {
                 final b = _FakeRoutedBackend();
                 backends.add(b);
@@ -705,6 +708,7 @@ void main() {
               required pixelHeight,
               workingDirectory,
               environment,
+              required readBufferSize,
             }) {
               final b = _FakeRoutedBackend();
               backends.add(b);
@@ -826,6 +830,7 @@ void main() {
             required pixelHeight,
             workingDirectory,
             environment,
+            required readBufferSize,
           }) => _FakeRoutedBackend(),
           ensureConPtyReady: ({
             bool download = false,
@@ -915,6 +920,7 @@ void main() {
           required pixelHeight,
           workingDirectory,
           environment,
+          required readBufferSize,
         }) => _FakeRoutedBackend(),
         ensureConPtyReady: ({
           bool download = false,

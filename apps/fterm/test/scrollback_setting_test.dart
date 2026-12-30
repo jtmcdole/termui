@@ -523,6 +523,7 @@ void main() {
               required pixelHeight,
               workingDirectory,
               environment,
+              required readBufferSize,
             }) {
               final backend = _FakeRoutedBackend();
               backends.add(backend);

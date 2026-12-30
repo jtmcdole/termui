@@ -26,6 +26,7 @@ typedef LocalPtyBackendFactory = RoutedPtyBackend Function({
   required int pixelHeight,
   String? workingDirectory,
   Map<String, String>? environment,
+  required int readBufferSize,
 });
 
 /// Callback staging Windows ConPTY binaries before opening a local shell.
@@ -82,7 +83,7 @@ final class IoLocalHostDriver implements LocalHostDriver {
   final PtyRouter _router;
   final Map<String, _IoLocalPaneHost> _hosts = {};
   final Random _random;
-  final LocalPtyBackendFactory? _backendFactory;
+  final LocalPtyBackendFactory _backendFactory;
   final ConPtyReadyEnsurer _ensureConPtyReady;
   final bool _isWindows;
   final bool _downloadConPty;
@@ -95,12 +96,13 @@ final class IoLocalHostDriver implements LocalHostDriver {
   IoLocalHostDriver({
     PtyRouter? router,
     Random? random,
-    @visibleForTesting this._backendFactory,
+    @visibleForTesting LocalPtyBackendFactory? backendFactory,
     @visibleForTesting ConPtyReadyEnsurer? ensureConPtyReady,
     @visibleForTesting bool? isWindows,
     @visibleForTesting bool? downloadConPty,
   }) : _router = router ?? PtyRouter(),
        _random = random ?? Random.secure(),
+       _backendFactory = backendFactory ?? _startDefaultBackend,
        _ensureConPtyReady =
            ensureConPtyReady ?? Pty2RoutedBackend.ensureConPtyReady,
        _isWindows = isWindows ?? Platform.isWindows,
@@ -187,31 +189,17 @@ final class IoLocalHostDriver implements LocalHostDriver {
       isWindows: _isWindows,
     );
     final envOverrides = resolveChildEnvironmentOverrides(Platform.environment);
-    final customFactory = _backendFactory;
-    final workingDir = resolveInitialWorkingDirectory(config.workingDirectory);
-    final effectiveEnv = envOverrides.isEmpty ? null : envOverrides;
-    final backend = customFactory != null
-        ? customFactory(
-            executable: executable,
-            arguments: arguments,
-            initialCols: config.initialCols,
-            initialRows: config.initialRows,
-            pixelWidth: config.initialCols * config.cellPixelWidth,
-            pixelHeight: config.initialRows * config.cellPixelHeight,
-            workingDirectory: workingDir,
-            environment: effectiveEnv,
-          )
-        : _startDefaultBackend(
-            executable: executable,
-            arguments: arguments,
-            initialCols: config.initialCols,
-            initialRows: config.initialRows,
-            pixelWidth: config.initialCols * config.cellPixelWidth,
-            pixelHeight: config.initialRows * config.cellPixelHeight,
-            workingDirectory: workingDir,
-            environment: effectiveEnv,
-            readBufferSize: config.readBufferSize,
-          );
+    final backend = _backendFactory(
+      executable: executable,
+      arguments: arguments,
+      initialCols: config.initialCols,
+      initialRows: config.initialRows,
+      pixelWidth: config.initialCols * config.cellPixelWidth,
+      pixelHeight: config.initialRows * config.cellPixelHeight,
+      workingDirectory: resolveInitialWorkingDirectory(config.workingDirectory),
+      environment: envOverrides.isEmpty ? null : envOverrides,
+      readBufferSize: config.readBufferSize,
+    );
     final session = _router.createSession(
       backend: backend,
       initialCols: config.initialCols,

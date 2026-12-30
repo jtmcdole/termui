@@ -134,12 +134,23 @@ final class Pty2RoutedBackend
     bool ackProcessed = true,
     bool raw = false,
     int readBufferSize = PseudoTerminal.defaultReadBufferSize,
+    @visibleForTesting
+    PseudoTerminal Function(
+      String executable,
+      List<String> arguments, {
+      String? workingDirectory,
+      Map<String, String>? environment,
+      bool ackProcessed,
+      bool raw,
+      int readBufferSize,
+    })?
+    startPty,
   }) {
     final mergedEnv = buildChildEnvironment(
       baseEnvironment: Platform.environment,
       overrides: environment,
     );
-    final pty = PseudoTerminal.start(
+    final pty = (startPty ?? PseudoTerminal.start)(
       executable,
       arguments,
       workingDirectory: workingDirectory,

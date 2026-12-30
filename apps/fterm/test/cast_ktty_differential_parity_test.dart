@@ -159,6 +159,7 @@ final class _DualParityRig {
         required pixelHeight,
         workingDirectory,
         environment,
+        required readBufferSize,
       }) => rig.localBackend,
       isWindows: false,
     );

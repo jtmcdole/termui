@@ -514,6 +514,7 @@ void main() {
             required pixelHeight,
             workingDirectory,
             environment,
+            required readBufferSize,
           }) => _FakeRoutedBackend(),
           downloadConPty: false,
         );

@@ -2259,6 +2259,7 @@ void _defineHardeningRegressionTests() {
               required pixelHeight,
               workingDirectory,
               environment,
+              required readBufferSize,
             }) {
               final b = _TestRoutedPtyBackend();
               backends.add(b);
@@ -3408,6 +3409,7 @@ void _defineHardeningRegressionTests() {
               required pixelHeight,
               workingDirectory,
               environment,
+              required readBufferSize,
             }) {
               final b = _TestRoutedPtyBackend();
               startedBackends.add(b);
@@ -3478,6 +3480,7 @@ void _defineHardeningRegressionTests() {
           required pixelHeight,
           workingDirectory,
           environment,
+          required readBufferSize,
         }) => _TestRoutedPtyBackend(),
       );
       addTearDown(driver.dispose);
@@ -5162,6 +5165,7 @@ void _defineWave2HardeningTests() {
               required pixelHeight,
               workingDirectory,
               environment,
+              required readBufferSize,
             }) {
               backendCalls += 1;
               return _TestRoutedPtyBackend();
@@ -5225,6 +5229,7 @@ void _defineWave2HardeningTests() {
           required pixelHeight,
           workingDirectory,
           environment,
+          required readBufferSize,
         }) => _TestRoutedPtyBackend(),
       );
       addTearDown(driver.dispose);
