@@ -503,6 +503,9 @@ Future<void> main() async {
           },
         );
 
+        // Mutate the native buffer before asserting to verify chunk is an
+        // independent copy rather than an aliased view over native memory.
+        buf.asTypedList(10).fillRange(0, 10, 0xFF);
         expect(
           chunk,
           equals(Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])),

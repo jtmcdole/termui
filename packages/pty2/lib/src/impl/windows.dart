@@ -195,13 +195,14 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     Pointer<NativeFunction<_ClosePseudoConsoleNative>>? closePtyPtr,
   ) {
     if (pHPty.address == 0) return;
-    _withLock(pPtyLock, () {
-      final hPty = pHPty.value;
-      if (hPty != 0) {
-        pHPty.value = 0;
-        _closePseudoConsole(win32.HPCON(hPty), closePtyPtr);
-      }
+    final hPty = _withLock(pPtyLock, () {
+      final current = pHPty.value;
+      if (current != 0) pHPty.value = 0;
+      return current;
     });
+    if (hPty != 0) {
+      _closePseudoConsole(win32.HPCON(hPty), closePtyPtr);
+    }
   }
 
   static void _closeReadSideOnce(
@@ -1265,37 +1266,29 @@ final class PtyCoreWindowsWorker implements PtyCoreWorker {
 
   @override
   void free() {
+    if (_freed) return;
     _freed = true;
-    if (_buffer case final buf? when buf != nullptr) {
+    if (_buffer case final buf?) {
       calloc.free(buf);
       _buffer = null;
     }
-    if (_pReadlen case final ptr? when ptr != nullptr) {
+    if (_pReadlen case final ptr?) {
       calloc.free(ptr);
       _pReadlen = null;
     }
-    if (_pAvail case final ptr? when ptr != nullptr) {
+    if (_pAvail case final ptr?) {
       calloc.free(ptr);
       _pAvail = null;
     }
 
-    if (pLock != nullptr) {
-      final pOutput = pOutputReadSide;
-      if (pOutput != null) {
-        PtyCoreWindows._closeReadSideOnce(pLock, pOutput);
-      }
-
-      final pProc = pHProcess;
-      if (pProc != null) {
-        PtyCoreWindows._closeProcessOnce(pLock, pProc);
-      }
+    if (pOutputReadSide case final pOutput? when pLock != nullptr) {
+      PtyCoreWindows._closeReadSideOnce(pLock, pOutput);
     }
-
-    if (pPtyLock != nullptr) {
-      final pPty = pHPty;
-      if (pPty != null) {
-        PtyCoreWindows._closePseudoConsoleOnce(pPtyLock, pPty, closePtyPtr);
-      }
+    if (pHProcess case final pProc? when pLock != nullptr) {
+      PtyCoreWindows._closeProcessOnce(pLock, pProc);
+    }
+    if (pHPty case final pPty? when pPtyLock != nullptr) {
+      PtyCoreWindows._closePseudoConsoleOnce(pPtyLock, pPty, closePtyPtr);
     }
   }
 }
