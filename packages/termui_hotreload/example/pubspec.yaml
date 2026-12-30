@@ -9,5 +9,5 @@ environment:
 resolution: workspace
 
 dependencies:
-  termui: ^0.25.0
-  termui_hotreload: ^0.6.47
+  termui: ^0.26.0
+  termui_hotreload: ^0.7.0

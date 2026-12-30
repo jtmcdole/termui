@@ -1,3 +1,10 @@
+## 0.11.0
+
+> Note: This release has breaking changes.
+
+ - **PERF**(pty2): coalesce readable Unix PTY chunks and pipeline acks (#780).
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
 ## 0.10.3
 
  - **REFACTOR**(api): apply API review mitigations for pty2 writer ownership and contracts.

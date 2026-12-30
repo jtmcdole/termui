@@ -3,6 +3,75 @@
 All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
+## 2026-12-30
+
+### Changes
+
+---
+
+Packages with breaking changes:
+
+ - [`pty2` - `v0.11.0`](#pty2---v0110)
+ - [`termui` - `v0.26.0`](#termui---v0260)
+ - [`termui_audio` - `v0.11.0`](#termui_audio---v0110)
+ - [`termui_audio_flutter` - `v0.7.0`](#termui_audio_flutter---v070)
+ - [`termui_flutter` - `v0.23.0`](#termui_flutter---v0230)
+ - [`termui_hotreload` - `v0.7.0`](#termui_hotreload---v070)
+ - [`termui_pty` - `v0.20.0`](#termui_pty---v0200)
+ - [`termui_recorder` - `v0.11.0`](#termui_recorder---v0110)
+ - [`termui_test` - `v0.5.0`](#termui_test---v050)
+ - [`termui_tinpot` - `v0.6.0`](#termui_tinpot---v060)
+
+Packages with other changes:
+
+ - There are no other changes in this release.
+
+---
+
+#### `pty2` - `v0.11.0`
+
+ - **PERF**(pty2): coalesce readable Unix PTY chunks and pipeline acks (#780).
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui` - `v0.26.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_audio` - `v0.11.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_audio_flutter` - `v0.7.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_flutter` - `v0.23.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_hotreload` - `v0.7.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_pty` - `v0.20.0`
+
+ - **PERF**(termui_pty): budget ack yields and bypass redundant UTF-8 transcoding (#782).
+ - **PERF**(termui_pty): fast-path APC payload scanning in AnsiParser (#781).
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_recorder` - `v0.11.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_test` - `v0.5.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+#### `termui_tinpot` - `v0.6.0`
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
+
 ## 2026-12-28
 
 ### Changes

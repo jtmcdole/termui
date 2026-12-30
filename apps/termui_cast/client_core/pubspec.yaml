@@ -14,9 +14,9 @@ dependencies:
   hierarchical_state_machine: ^4.1.0
   meta: ^1.19.0
   stream_channel: ^2.1.4
-  termui: ^0.25.0
+  termui: ^0.26.0
   termui_cast_protocol: ^0.9.1
-  termui_pty: ^0.19.0
+  termui_pty: ^0.20.0
   web_socket_channel: ^3.0.3
 
 dev_dependencies:

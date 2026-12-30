@@ -1,3 +1,9 @@
+## 0.6.0
+
+> Note: This release has breaking changes.
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
 ## 0.5.19
 
  - **FIX**(termui_tinpot): bump image to ^4.15.0 and update gate.main.ansi golden (#774).

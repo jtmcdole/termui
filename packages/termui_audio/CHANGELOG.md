@@ -1,3 +1,9 @@
+## 0.11.0
+
+> Note: This release has breaking changes.
+
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
 ## 0.10.0
 
  - **FEAT**(termui_audio): statically link official Xiph codecs (`ogg`, `vorbis`, `vorbisfile`, `opus`, `FLAC`) with hidden symbol visibility into a single uniquely named `termui_soloud` shared library (`libtermui_soloud.so`, `libtermui_soloud.dylib`, `termui_soloud.dll`), eliminating shared-library filename and symbol collisions with `flutter_soloud` 5.x build hooks while keeping full CLI codec support.

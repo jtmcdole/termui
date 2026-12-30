@@ -1,3 +1,11 @@
+## 0.20.0
+
+> Note: This release has breaking changes.
+
+ - **PERF**(termui_pty): budget ack yields and bypass redundant UTF-8 transcoding (#782).
+ - **PERF**(termui_pty): fast-path APC payload scanning in AnsiParser (#781).
+ - **BREAKING** **FEAT**(termui_audio): static-link Xiph into termui_soloud and upgrade workspace deps (#778).
+
 ## 0.19.0
 
 > Note: This release has breaking changes.

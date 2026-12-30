@@ -13,10 +13,10 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.14.0
-  termui: ^0.25.0
-  termui_flutter: ^0.22.0
-  termui_audio: ^0.10.0
-  termui_audio_flutter: ^0.6.0
+  termui: ^0.26.0
+  termui_flutter: ^0.23.0
+  termui_audio: ^0.11.0
+  termui_audio_flutter: ^0.7.0
 
 dev_dependencies:
   flutter_test:
