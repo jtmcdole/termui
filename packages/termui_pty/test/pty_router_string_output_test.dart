@@ -256,7 +256,11 @@ void main() {
       'late subscribe to output unpauses while sibling cancel re-pauses (H2/H3)',
       () async {
         final fakePty = _FakeAckPty();
-        final backend = Pty2RoutedBackend.wrap(fakePty, ackProcessed: true);
+        final backend = Pty2RoutedBackend.wrapForTesting(
+          fakePty,
+          ackProcessed: true,
+          nowUs: () => 0,
+        );
 
         final strSeen = <String>[];
         final strDone = Completer<void>();
@@ -286,7 +290,7 @@ void main() {
 
         // Resuming delivers buffered data and flushes deferred ack.
         strSub.resume();
-        await Future<void>.delayed(.zero);
+        await fakePty.waitForAcks(2);
         expect(fakePty.isOutPaused, isFalse);
         expect(strSeen, equals(['active-byte', 'held-while-paused']));
         expect(fakePty.ackCount, equals(2));
