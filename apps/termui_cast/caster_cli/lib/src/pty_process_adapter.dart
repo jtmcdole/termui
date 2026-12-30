@@ -272,7 +272,7 @@ final class Pty2Session implements PtySession {
   void _flushPendingAcks() {
     final count = _pendingAcks;
     _pendingAcks = 0;
-    for (var i = 0; i < count; i++) {
+    for (var i = 0; i < count && !_done; i++) {
       _pty.ackProcessed();
     }
   }
@@ -292,7 +292,7 @@ final class Pty2Session implements PtySession {
   }
 
   void _onPause() {
-    if (_anyPaused) {
+    if (_anyPaused && !(_outSub?.isPaused ?? false)) {
       _outSub?.pause();
     }
   }

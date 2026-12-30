@@ -9,6 +9,7 @@ final class _FakeAckPty implements PseudoTerminal {
   Completer<void>? _ackCompleter;
   int _targetAckCount = 0;
   int ackCount = 0;
+  void Function(int ackNumber)? onAck;
 
   bool get isOutPaused => _out.isPaused;
 
@@ -33,6 +34,7 @@ final class _FakeAckPty implements PseudoTerminal {
   @override
   void ackProcessed() {
     ackCount++;
+    onAck?.call(ackCount);
     if (ackCount >= _targetAckCount) {
       if (_ackCompleter case final completer? when !completer.isCompleted) {
         completer.complete();
@@ -88,13 +90,16 @@ void main() {
       addTearDown(fakePty.close);
 
       final received = <String>[];
-      final sub = session.textOutput.listen(received.add);
+      late StreamSubscription<String> sub;
+      sub = session.textOutput.listen((chunk) {
+        received.add(chunk);
+        if (chunk == 'p2') sub.pause();
+      });
       addTearDown(sub.cancel);
 
-      sub.pause();
-      expect(fakePty.isOutPaused, isTrue);
       fakePty.emit('p1');
       fakePty.emit('p2');
+      expect(fakePty.isOutPaused, isTrue);
       // Wait a timer turn while paused to prove acks are genuinely held.
       await Future<void>.delayed(.zero);
       expect(fakePty.ackCount, equals(0));
@@ -114,16 +119,17 @@ void main() {
         addTearDown(fakePty.close);
 
         final sub = session.textOutput.listen((_) {});
-        sub.pause();
         fakePty.emit('x1');
         fakePty.emit('x2');
         fakePty.emit('x3');
-        // Wait a timer turn while paused to prove acks are genuinely held.
+        sub.pause();
+        // Wait a timer turn so _flushScheduledAck holds pending acks.
         await Future<void>.delayed(.zero);
         expect(fakePty.ackCount, equals(0));
 
         await sub.cancel();
-        await fakePty.waitForAcks(3);
+        expect(fakePty.ackCount, equals(3));
+        await Future<void>.delayed(.zero);
         expect(fakePty.ackCount, equals(3));
       },
     );
@@ -174,15 +180,20 @@ void main() {
         final session = Pty2Session.wrap(fakePty);
         addTearDown(fakePty.close);
 
-        final textSub = session.textOutput.listen((_) {});
-        final byteSub = session.output.listen((_) {});
+        final textReceived = <String>[];
+        final byteReceived = <List<int>>[];
+        final textSub = session.textOutput.listen(textReceived.add);
+        final byteSub = session.output.listen(byteReceived.add);
         addTearDown(textSub.cancel);
         addTearDown(byteSub.cancel);
 
-        textSub.pause();
-        expect(fakePty.isOutPaused, isTrue);
         fakePty.emit('d1');
         fakePty.emit('d2');
+        expect(textReceived, equals(['d1', 'd2']));
+        expect(byteReceived, hasLength(2));
+
+        textSub.pause();
+        expect(fakePty.isOutPaused, isTrue);
         await Future<void>.delayed(.zero);
         expect(fakePty.ackCount, equals(0));
 
@@ -191,6 +202,56 @@ void main() {
         await fakePty.waitForAcks(2);
         expect(fakePty.isOutPaused, isFalse);
         expect(fakePty.ackCount, equals(2));
+      },
+    );
+
+    test(
+      'does not double-pause upstream when both listeners pause simultaneously',
+      () async {
+        final fakePty = _FakeAckPty();
+        final session = Pty2Session.wrap(fakePty);
+        addTearDown(fakePty.close);
+
+        final textSub = session.textOutput.listen((_) {});
+        final byteSub = session.output.listen((_) {});
+        addTearDown(textSub.cancel);
+        addTearDown(byteSub.cancel);
+
+        textSub.pause();
+        byteSub.pause();
+        expect(fakePty.isOutPaused, isTrue);
+
+        textSub.resume();
+        byteSub.resume();
+        fakePty.emit('after-dual-resume');
+        await fakePty.waitForAcks(1);
+        expect(fakePty.isOutPaused, isFalse);
+      },
+    );
+
+    test(
+      'stops flushing pending acks if wrapped PTY closes mid-loop',
+      () async {
+        final fakePty = _FakeAckPty();
+        final session = Pty2Session.wrap(fakePty);
+        var doneReceived = false;
+
+        final sub = session.textOutput.listen(
+          (_) {},
+          onDone: () => doneReceived = true,
+        );
+        addTearDown(sub.cancel);
+
+        fakePty.onAck = (n) {
+          if (n == 1) unawaited(fakePty.close());
+        };
+
+        fakePty.emit('r1');
+        fakePty.emit('r2');
+        fakePty.emit('r3');
+        await Future<void>.delayed(.zero);
+        expect(doneReceived, isTrue);
+        expect(fakePty.ackCount, equals(1));
       },
     );
 
