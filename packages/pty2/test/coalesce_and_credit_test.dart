@@ -340,10 +340,10 @@ void main() {
 import 'dart:io';
 import 'dart:typed_data';
 
-void main() {
+Future<void> main() async {
   final bytes = Uint8List($totalBytes)..fillRange(0, $totalBytes, 0x43);
   stdout.add(bytes);
-  stdout.flush();
+  await stdout.flush();
 }
 ''');
         final pty = PseudoTerminal.start(
@@ -404,9 +404,11 @@ void main() {
         PtyCoreWindowsWorker makeWinWorker(
           int requested, {
           bool failed = false,
+          Pointer<IntPtr>? pOutputReadSide,
         }) => PtyCoreWindowsWorker(
           pLock: nullptr,
-          pOutputReadSide: null,
+          pPtyLock: nullptr,
+          pOutputReadSide: pOutputReadSide,
           pHProcess: null,
           pHPty: null,
           pStopEvent: null,
@@ -424,6 +426,17 @@ void main() {
         expect(failedWorker.read(), isNull);
         failedWorker.free();
         failedWorker.free();
+
+        // Calling read() after free() returns null before touching locks or
+        // lazily allocating native buffers, even with a non-null output slot.
+        final dummyOutput = calloc<IntPtr>()..value = 1;
+        addTearDown(() => calloc.free(dummyOutput));
+        final freedWorker = makeWinWorker(
+          256 * 1024,
+          pOutputReadSide: dummyOutput,
+        );
+        freedWorker.free();
+        expect(freedWorker.read(), isNull);
       },
     );
 
@@ -599,10 +612,10 @@ void main() {
 import 'dart:io';
 import 'dart:typed_data';
 
-void main() {
+Future<void> main() async {
   final bytes = Uint8List($totalBytes)..fillRange(0, $totalBytes, 0x43);
   stdout.add(bytes);
-  stdout.flush();
+  await stdout.flush();
 }
 ''');
         final pty = PseudoTerminal.start(
@@ -643,11 +656,13 @@ void main() {
         final scriptPath = await _writeBurstScript('''
 import 'dart:io';
 
-void main() {
-  stdout.write('WIN-BUF-START:');
+Future<void> main() async {
+  stdout.writeln('HAS_TERMINAL=\${stdout.hasTerminal}');
+  stdout.writeln('WIN-BUF-START:');
   stdout.write('X' * 16384);
+  stdout.writeln();
   stdout.writeln(':WIN-BUF-END');
-  stdout.flush();
+  await stdout.flush();
 }
 ''');
         final pty = PseudoTerminal.start(
@@ -676,8 +691,54 @@ void main() {
           equals(0),
         );
         final text = received.toString();
+        expect(text, contains('HAS_TERMINAL=true'));
         expect(text, contains('WIN-BUF-START:'));
         expect(text, contains(':WIN-BUF-END'));
+      },
+    );
+
+    test(
+      'ConPTY exits cleanly without deadlock when a 512 KiB burst exceeds a 64 KiB readBufferSize',
+      () async {
+        final scriptPath = await _writeBurstScript('''
+import 'dart:io';
+
+Future<void> main() async {
+  stdout.writeln('HAS_TERMINAL=\${stdout.hasTerminal}');
+  stdout.write('Y' * (512 * 1024));
+  stdout.writeln();
+  stdout.writeln('BURST-EXIT-DONE');
+  await stdout.flush();
+}
+''');
+        final pty = PseudoTerminal.start(
+          Platform.executable,
+          [scriptPath],
+          ackProcessed: true,
+          readBufferSize: 64 * 1024,
+        );
+        addTearDown(() => pty.kill(ProcessSignal.sigkill));
+
+        final received = StringBuffer();
+        final done = Completer<void>();
+        final sub = pty.out.listen(
+          (chunk) {
+            received.write(chunk);
+            pty.ackProcessed();
+          },
+          onDone: done.complete,
+          onError: done.completeError,
+        );
+        addTearDown(sub.cancel);
+
+        await done.future.timeout(const Duration(seconds: 15));
+        expect(
+          await pty.exitCode.timeout(const Duration(seconds: 5)),
+          equals(0),
+        );
+        final text = received.toString();
+        expect(text, contains('HAS_TERMINAL=true'));
+        expect(text, contains('BURST-EXIT-DONE'));
       },
     );
   }, testOn: 'windows');
