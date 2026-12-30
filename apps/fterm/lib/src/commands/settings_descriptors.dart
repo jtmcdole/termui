@@ -1645,6 +1645,7 @@ final FtermSliderSettingDescriptor _systemPtyReadBufferKiB =
       paletteCategory: 'System',
       keywords: 'pty read buffer memory kib throughput kitty video new shells',
       icon: Icons.memory_outlined,
+      visibility: .localDesktopShell,
       min: FtermPreferences.minPtyReadBufferKiB.toDouble(),
       max: FtermPreferences.maxPtyReadBufferKiB.toDouble(),
       step: 64.0,

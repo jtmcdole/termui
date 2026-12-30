@@ -5,10 +5,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fterm/src/audio/fterm_audio_controller.dart';
 import 'package:fterm/src/automation/automation_models.dart';
 import 'package:fterm/src/automation/automation_router.dart';
+import 'package:fterm/src/commands/fterm_capability_context.dart';
 import 'package:fterm/src/commands/settings_descriptors.dart';
 import 'package:fterm/src/launch_config.dart';
 import 'package:fterm/src/settings_storage.dart';
 import 'package:fterm/src/ui/fterm_overlays.dart';
+import 'package:fterm/src/ui/settings/settings_catalog.dart';
 import 'package:fterm/src/ui/settings/settings_sections.dart';
 import 'package:fterm/src/workspace/fterm_workspace_controller.dart';
 import 'package:fterm/src/workspace/local_host_driver_io.dart';
@@ -210,6 +212,101 @@ void main() {
 
         expect(ws.preferences.ptyReadBufferKiB, equals(512));
         expect(find.text('512 KiB'), findsOneWidget);
+      },
+    );
+
+    test('system-pty-read-buffer-kib descriptor and SettingsCatalog gate visibility to localDesktopShell', () {
+      final descriptor = settingDescriptorById('system-pty-read-buffer-kib');
+      expect(descriptor, isNotNull);
+
+      const linuxDesktop = FtermCapabilityContext(
+        isWeb: false,
+        platform: .linux,
+        isDesktopHost: true,
+        supportsUpdates: true,
+      );
+      const macDesktop = FtermCapabilityContext(
+        isWeb: false,
+        platform: .macOS,
+        isDesktopHost: true,
+        supportsUpdates: true,
+      );
+      const windowsDesktop = FtermCapabilityContext(
+        isWeb: false,
+        platform: .windows,
+        isDesktopHost: true,
+        supportsUpdates: true,
+      );
+      const webContext = FtermCapabilityContext(
+        isWeb: true,
+        platform: .linux,
+        isDesktopHost: false,
+        supportsUpdates: false,
+      );
+      const desktopWithoutLocalShell = FtermCapabilityContext(
+        isWeb: false,
+        platform: .linux,
+        isDesktopHost: false,
+        supportsUpdates: false,
+      );
+
+      Set<String> searchIds(FtermCapabilityContext ctx) => <String>{
+        for (final panel in SettingsCatalog.search(
+          'pty read buffer',
+          capabilities: ctx,
+        ).panelMatches)
+          ...panel.matchedItemIds,
+      };
+
+      for (final ctx in [linuxDesktop, macDesktop, windowsDesktop]) {
+        expect(descriptor!.isVisibleFor(ctx), isTrue);
+        expect(searchIds(ctx), contains('system-pty-read-buffer-kib'));
+      }
+
+      for (final ctx in [webContext, desktopWithoutLocalShell]) {
+        expect(descriptor!.isVisibleFor(ctx), isFalse);
+        expect(searchIds(ctx), isNot(contains('system-pty-read-buffer-kib')));
+      }
+    });
+
+    testWidgets(
+      'SettingsSystemSection hides PTY read buffer slider and caption on Web',
+      (tester) async {
+        final driver = _recordingDriver(<int>[]);
+        final ws = _createWorkspace(storage: _MemStorage(), driver: driver);
+        addTearDown(() async {
+          await ws.dispose();
+          await driver.dispose();
+        });
+
+        final palette = FtermOverlayPalette.fromTerminalTheme(
+          ws.activeTerminalTheme,
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(platform: .linux),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: SettingsSystemSection(
+                  workspace: ws,
+                  palette: palette,
+                  isWeb: true,
+                  platformOverride: .linux,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('settings-pty-read-buffer-kib-slider')),
+          findsNothing,
+        );
+        expect(
+          find.textContaining('PTY reader buffer size per pane'),
+          findsNothing,
+        );
       },
     );
   });

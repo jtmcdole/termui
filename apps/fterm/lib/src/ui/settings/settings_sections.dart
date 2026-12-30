@@ -1827,7 +1827,9 @@ final class SettingsSystemSection extends StatelessWidget {
       'system-kitty-gpu-cache-images',
     );
     final showKittyGpuCacheMiB = filter.showItem('system-kitty-gpu-cache-mib');
-    final showPtyReadBufferKiB = filter.showItem('system-pty-read-buffer-kib');
+    final showPtyReadBufferKiB =
+        resolvedCapabilities.hasLocalDesktopShell &&
+        filter.showItem('system-pty-read-buffer-kib');
     final showScrollbackLines = filter.showItem('system-scrollback-lines');
 
     return SettingsSpacedColumn(
