@@ -1,10 +1,13 @@
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import 'pty_router.dart';
 
 /// Web/non-`dart:io` stub for [Pty2RoutedBackend] throwing [UnsupportedError]
 /// when attempting to spawn local OS shells on browser targets.
-final class Pty2RoutedBackend implements RoutedPtyBackend {
+final class Pty2RoutedBackend
+    implements RoutedPtyBackend, StringOutputPtyBackend {
   /// Throws [UnsupportedError] on non-`dart:io` platforms such as Web WASM.
   static Map<String, String> buildChildEnvironment({
     required Map<String, String> baseEnvironment,
@@ -43,8 +46,22 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
         'Local PTY backends require dart:io and are unsupported on Web.',
       );
 
+  /// Test-only stub matching `Pty2RoutedBackend.wrapForTesting`.
+  @visibleForTesting
+  factory Pty2RoutedBackend.wrapForTesting(
+    Object pty, {
+    bool ackProcessed = true,
+    required int Function() nowUs,
+  }) => throw UnsupportedError(
+    'Local PTY backends require dart:io and are unsupported on Web.',
+  );
+
   @override
   Stream<Uint8List> get output => throw UnsupportedError('Pty2RoutedBackend');
+
+  @override
+  Stream<String> get outputStrings =>
+      throw UnsupportedError('Pty2RoutedBackend');
 
   @override
   Future<int> get exitCode => throw UnsupportedError('Pty2RoutedBackend');

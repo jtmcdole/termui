@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
 import 'package:pty2/pty2.dart';
 
 import 'pty_router.dart';
@@ -46,29 +47,51 @@ final class _ImmediateTextSink extends StringConversionSinkBase {
 }
 
 /// `dart:io` [RoutedPtyBackend] backed by `package:pty2`'s [PseudoTerminal].
-final class Pty2RoutedBackend implements RoutedPtyBackend {
+final class Pty2RoutedBackend
+    implements RoutedPtyBackend, StringOutputPtyBackend {
   final PseudoTerminal _pty;
   final bool _ackProcessed;
   final _Utf8InputDecoder _inputDecoder;
   late final StreamController<Uint8List> _controller;
+  late final StreamController<String> _stringController;
+
+  static const int _ackYieldByteBudget = 1024 * 1024;
+  static const int _ackYieldTimeBudgetUs = 8000;
 
   StreamSubscription<String>? _outSub;
+  final Stopwatch _ackBurstClock = Stopwatch();
+  final int Function()? _nowUs;
+  int? _burstStartUs;
+  int? _lastChunkUs;
+  int _ackBurstBytes = 0;
   bool _ackScheduled = false;
   bool _waitingForResumeToAck = false;
+  bool _outSubPaused = false;
   bool _cancelled = false;
   bool _done = false;
   bool _exited = false;
   bool _disposed = false;
 
-  Pty2RoutedBackend._(this._pty, {required bool ackProcessed})
-    : _ackProcessed = ackProcessed,
-      _inputDecoder = _Utf8InputDecoder(_pty.write) {
+  Pty2RoutedBackend._(
+    this._pty, {
+    required bool ackProcessed,
+    int Function()? nowUs,
+  }) : _ackProcessed = ackProcessed,
+       _nowUs = nowUs,
+       _inputDecoder = _Utf8InputDecoder(_pty.write) {
     unawaited(
       _pty.exitCode.whenComplete(() {
         _exited = true;
       }),
     );
     _controller = StreamController<Uint8List>(
+      sync: true,
+      onListen: _onListen,
+      onPause: _onPause,
+      onResume: _onResume,
+      onCancel: _onCancel,
+    );
+    _stringController = StreamController<String>(
       sync: true,
       onListen: _onListen,
       onPause: _onPause,
@@ -140,8 +163,20 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
     bool ackProcessed = true,
   }) => Pty2RoutedBackend._(pty, ackProcessed: ackProcessed);
 
+  /// Test-only factory allowing injection of a monotonic microsecond clock
+  /// ([nowUs]) to deterministically exercise ack burst time-budget logic.
+  @visibleForTesting
+  factory Pty2RoutedBackend.wrapForTesting(
+    PseudoTerminal pty, {
+    bool ackProcessed = true,
+    required int Function() nowUs,
+  }) => Pty2RoutedBackend._(pty, ackProcessed: ackProcessed, nowUs: nowUs);
+
   @override
   Stream<Uint8List> get output => _controller.stream;
+
+  @override
+  Stream<String> get outputStrings => _stringController.stream;
 
   @override
   Future<int> get exitCode => _pty.exitCode;
@@ -153,8 +188,29 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
   }
 
   void _onListen() {
-    if (_outSub != null) return;
-    _outSub = _pty.out.listen(_onChunk, onError: _onError, onDone: _onDone);
+    if (_done) return;
+    if (_hasActiveListener && !_disposed) {
+      _cancelled = false;
+    }
+    _outSub ??= _pty.out.listen(_onChunk, onError: _onError, onDone: _onDone);
+    _syncOutSubPaused();
+    if (_waitingForResumeToAck && !_areAllListenersPaused) {
+      _waitingForResumeToAck = false;
+      _scheduleAck();
+    }
+  }
+
+  void _syncOutSubPaused() {
+    final sub = _outSub;
+    if (sub == null) return;
+    final shouldPause = _areAllListenersPaused;
+    if (shouldPause && !_outSubPaused) {
+      _outSubPaused = true;
+      sub.pause();
+    } else if (!shouldPause && _outSubPaused) {
+      _outSubPaused = false;
+      sub.resume();
+    }
   }
 
   void _onChunk(String chunk) {
@@ -162,17 +218,73 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
       _ackIfEnabled();
       return;
     }
+    final chunkStartUs = _readNowUs();
     try {
-      _controller.add(utf8.encode(chunk));
+      if (_stringController.hasListener && !_stringController.isClosed) {
+        _stringController.add(chunk);
+      }
+      if (_controller.hasListener && !_controller.isClosed) {
+        _controller.add(utf8.encode(chunk));
+      }
     } finally {
       if (_done || _cancelled) {
         _ackIfEnabled();
-      } else if (_controller.isPaused) {
+      } else if (_areAllListenersPaused) {
         _waitingForResumeToAck = true;
       } else {
-        _scheduleAck();
+        _ackOrYield(chunk.length, chunkStartUs);
       }
     }
+  }
+
+  bool get _hasActiveListener =>
+      _controller.hasListener || _stringController.hasListener;
+
+  bool get _areAllListenersPaused =>
+      _hasActiveListener &&
+      (!_controller.hasListener || _controller.isPaused) &&
+      (!_stringController.hasListener || _stringController.isPaused);
+
+  int _readNowUs() {
+    final override = _nowUs;
+    if (override != null) return override();
+    if (!_ackBurstClock.isRunning) {
+      _ackBurstClock.start();
+    }
+    return _ackBurstClock.elapsedMicroseconds;
+  }
+
+  void _resetAckBurst() {
+    _ackBurstBytes = 0;
+    _burstStartUs = null;
+    _lastChunkUs = null;
+    if (_nowUs == null) {
+      _ackBurstClock
+        ..stop()
+        ..reset();
+    }
+  }
+
+  void _ackOrYield(int chunkChars, int chunkStartUs) {
+    if (!_ackProcessed || _ackScheduled || _done) return;
+    final last = _lastChunkUs;
+    // Start a fresh burst window after an idle gap (measured before listener
+    // work) so a single slow chunk taking >= 8 ms still triggers a yield.
+    if (last == null || chunkStartUs - last >= _ackYieldTimeBudgetUs) {
+      _ackBurstBytes = 0;
+      _burstStartUs = chunkStartUs;
+    }
+    final now = _readNowUs();
+    _lastChunkUs = now;
+    _ackBurstBytes += chunkChars;
+    final start = _burstStartUs ?? chunkStartUs;
+    if (_ackBurstBytes >= _ackYieldByteBudget ||
+        now - start >= _ackYieldTimeBudgetUs) {
+      _resetAckBurst();
+      _scheduleAck();
+      return;
+    }
+    _ackIfEnabled();
   }
 
   void _scheduleAck() {
@@ -183,12 +295,13 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
 
   void _flushScheduledAck() {
     _ackScheduled = false;
+    _resetAckBurst();
     if (_done) return;
     if (_cancelled) {
       _ackIfEnabled();
       return;
     }
-    if (_controller.isPaused) {
+    if (_areAllListenersPaused) {
       _waitingForResumeToAck = true;
       return;
     }
@@ -196,20 +309,27 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
   }
 
   void _onPause() {
-    _outSub?.pause();
+    _syncOutSubPaused();
   }
 
   void _onResume() {
-    _outSub?.resume();
-    if (_waitingForResumeToAck) {
+    _syncOutSubPaused();
+    if (_waitingForResumeToAck && !_areAllListenersPaused) {
       _waitingForResumeToAck = false;
       _scheduleAck();
     }
   }
 
   void _onCancel() {
+    if (_hasActiveListener) {
+      _syncOutSubPaused();
+      return;
+    }
     _cancelled = true;
-    _outSub?.resume();
+    if (_outSubPaused) {
+      _outSubPaused = false;
+      _outSub?.resume();
+    }
     if (_waitingForResumeToAck) {
       _waitingForResumeToAck = false;
       if (!_done) _ackIfEnabled();
@@ -217,8 +337,13 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
   }
 
   void _onError(Object error, StackTrace stackTrace) {
-    if (!_cancelled && !_controller.isClosed) {
+    if (!_cancelled && _controller.hasListener && !_controller.isClosed) {
       _controller.addError(error, stackTrace);
+    }
+    if (!_cancelled &&
+        _stringController.hasListener &&
+        !_stringController.isClosed) {
+      _stringController.addError(error, stackTrace);
     }
     if (!_done) _ackIfEnabled();
   }
@@ -229,6 +354,9 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
     _outSub = null;
     if (!_controller.isClosed) {
       unawaited(_controller.close());
+    }
+    if (!_stringController.isClosed) {
+      unawaited(_stringController.close());
     }
   }
 
@@ -270,7 +398,12 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
     }
     await _outSub?.cancel();
     _outSub = null;
-    if (!_done) {
+    _outSubPaused = false;
+    final ackOnDispose = !_done;
+    _done = true;
+    _waitingForResumeToAck = false;
+    _resetAckBurst();
+    if (ackOnDispose) {
       _ackIfEnabled();
     }
     if (!_exited) {
@@ -284,10 +417,15 @@ final class Pty2RoutedBackend implements RoutedPtyBackend {
           .then<void>((_) {}, onError: (Object _) {})
           .timeout(const Duration(milliseconds: 500), onTimeout: () {});
     }
-    if (!_controller.isClosed) {
-      final closeFuture = _controller.close();
-      if (_controller.hasListener && !_controller.isPaused) {
-        await closeFuture;
+    for (final controller in <StreamController<Object?>>[
+      _controller,
+      _stringController,
+    ]) {
+      if (!controller.isClosed) {
+        final closeFuture = controller.close();
+        if (controller.hasListener && !controller.isPaused) {
+          await closeFuture;
+        }
       }
     }
   }
