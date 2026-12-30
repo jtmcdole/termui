@@ -551,13 +551,13 @@ final class PtyCoreUnixWorker implements PtyCoreWorker {
   final int mainStateAddress;
 
   /// Default Unix reader buffer size in bytes (`128 KiB`).
-  static const int defaultBufferSize = 128 * 1024;
+  static const int defaultBufferSize = defaultPtyReadBufferSize;
 
   /// Minimum clamped Unix reader buffer size in bytes (`64 KiB`).
-  static const int minBufferSize = 64 * 1024;
+  static const int minBufferSize = minPtyReadBufferSize;
 
   /// Maximum clamped Unix reader buffer size in bytes (`1024 KiB`).
-  static const int maxBufferSize = 1024 * 1024;
+  static const int maxBufferSize = maxPtyReadBufferSize;
 
   /// Effective clamped native reader buffer capacity in bytes.
   final int bufferSize;
@@ -570,7 +570,7 @@ final class PtyCoreUnixWorker implements PtyCoreWorker {
     required this.ptm,
     required this.mainStateAddress,
     int readBufferSize = defaultBufferSize,
-  }) : bufferSize = readBufferSize.clamp(minBufferSize, maxBufferSize);
+  }) : bufferSize = clampPtyReadBufferSize(readBufferSize);
 
   Pointer<Void> get _mainState => Pointer<Void>.fromAddress(mainStateAddress);
 
