@@ -4322,7 +4322,7 @@ final class _KittyGpuImageCache {
         return;
       }
       if (!kIsWeb &&
-          defaultTargetPlatform == TargetPlatform.windows &&
+          defaultUsePixelUploadForPlatform(defaultTargetPlatform) &&
           data.format == KittyImageData.formatRgb24) {
         expandedRgba = rgbaBytes;
       }
@@ -4388,7 +4388,7 @@ final class _KittyGpuImageCache {
   ) {
     if (decodedRgba != null) return decodedRgba;
     if (data.format == KittyImageData.formatRgb24 &&
-        (kIsWeb || defaultTargetPlatform != TargetPlatform.windows)) {
+        (kIsWeb || !defaultUsePixelUploadForPlatform(defaultTargetPlatform))) {
       return null;
     }
     return data.toRgba32Bytes();
@@ -4430,11 +4430,13 @@ final class _KittyGpuImageCache {
       _decoding.remove(data);
       return;
     }
-    // Only Windows requires CPU-decoded straight RGBA buffers for host-visible
-    // flutter_gpu texture uploads. Linux, macOS, and Web wrap ui.Image directly
-    // (or upload from WebGL2), so decode via native C++ instantiateImageCodec
-    // to avoid Isolate.run overhead and duplicate decodedRgbaPixels retention.
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+    // Windows and Linux require CPU-decoded straight RGBA buffers for
+    // host-visible flutter_gpu texture uploads (Linux avoids
+    // gpu.Texture.fromImage due to flutter/flutter#199665). macOS and Web wrap
+    // ui.Image directly (or upload from WebGL2), so decode via native C++
+    // instantiateImageCodec to avoid Isolate.run overhead and duplicate
+    // decodedRgbaPixels retention.
+    if (!kIsWeb && defaultUsePixelUploadForPlatform(defaultTargetPlatform)) {
       final cpuDecoded = await decodeKittyPngToRgbaAsync(data.rgbaPixels);
       if (_disposed) {
         _decoding.remove(data);

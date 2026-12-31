@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:termui_flutter/src/rendering/builtin_shaders.dart';
@@ -998,42 +999,104 @@ void main() {
     });
 
     test('defaultUsePixelUploadForImages enables pixel upload on Windows and Linux', () {
-      expect(
-        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
-          TargetPlatform.windows,
-        ),
-        isTrue,
+      for (final platform in TargetPlatform.values) {
+        final expected =
+            platform == TargetPlatform.windows ||
+            platform == TargetPlatform.linux;
+        expect(
+          defaultUsePixelUploadForPlatform(platform),
+          expected,
+          reason: 'defaultUsePixelUploadForPlatform($platform)',
+        );
+        expect(
+          FlutterGpuShaderBackend.defaultUsePixelUploadForImages(platform),
+          expected,
+          reason: 'defaultUsePixelUploadForImages($platform)',
+        );
+      }
+    });
+
+    test('default FlutterGpuShaderBackend enforces pixel-upload priming on Windows and Linux', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tempCache = Directory.systemTemp.createTempSync(
+        'termui_gpu_pixel_upload_default_',
       );
-      expect(
-        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
-          TargetPlatform.linux,
-        ),
-        isTrue,
+      addTearDown(() => tempCache.deleteSync(recursive: true));
+
+      final compiler = gpu_compiler.ImpellercCompiler(
+        cacheDirectoryPath: tempCache.path,
       );
-      expect(
-        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
-          TargetPlatform.macOS,
-        ),
-        isFalse,
+      if (!compiler.isAvailable) {
+        markTestSkipped('impellerc is unavailable');
+        return;
+      }
+      final backend = FlutterGpuShaderBackend.tryCreate(compiler: compiler);
+      if (backend == null) {
+        markTestSkipped('Requires --enable-impeller --enable-flutter-gpu');
+        return;
+      }
+      addTearDown(backend.dispose);
+
+      final atlas1 = await _createSoftwareImage(width: 16, height: 16);
+      final atlas2 = await _createSoftwareImage(width: 16, height: 16);
+      addTearDown(atlas1.dispose);
+      addTearDown(atlas2.dispose);
+
+      expect(await backend.prepareDirectResources(atlasImage: atlas1), isTrue);
+
+      final instanceData = Float32List.fromList(<double>[
+        0.0, 0.0, 32.0, 32.0, // dstRect
+        0.0, 0.0, 1.0, 1.0, // uvRect
+        0.2, 0.6, 0.4, 1.0, // color (RGBA)
+        0.0, 0.0, GpuAtlasQuadBatch.modeSolid, 0.0, // extra
+      ]);
+      final batch = GpuAtlasQuadBatch(
+        instanceData: instanceData,
+        instanceCount: 1,
+        bgEndInstanceIndex: 1,
+        italicStartInstanceIndex: 1,
+        kittyInsertInstanceIndex: 1,
+        generation: 1,
+        defaultBackgroundArgb: 0xFF339966,
+        kittyQuads: const <GpuKittyQuad>[],
+        hasCanvasOnlyContent: false,
+        paneKey: 'pane-pixel-upload-default',
       );
-      expect(
-        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
-          TargetPlatform.iOS,
-        ),
-        isFalse,
+
+      final unprimedFrame = backend.renderTerminalFrameSync(
+        backgroundPasses: const <ShaderPassInvocation>[],
+        foregroundPasses: const <ShaderPassInvocation>[],
+        physicalSize: const ui.Size(32, 32),
+        atlasImage: atlas2,
+        batch: batch,
       );
-      expect(
-        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
-          TargetPlatform.android,
-        ),
-        isFalse,
-      );
-      expect(
-        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
-          TargetPlatform.fuchsia,
-        ),
-        isFalse,
-      );
+      if (FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
+        defaultTargetPlatform,
+      )) {
+        expect(
+          unprimedFrame,
+          isNull,
+          reason:
+              'When pixel upload is active by default, unprimed atlases must '
+              'not fall back to gpu.Texture.fromImage.',
+        );
+        expect(
+          await backend.prepareDirectResources(atlasImage: atlas2),
+          isTrue,
+        );
+        final primedFrame = backend.renderTerminalFrameSync(
+          backgroundPasses: const <ShaderPassInvocation>[],
+          foregroundPasses: const <ShaderPassInvocation>[],
+          physicalSize: const ui.Size(32, 32),
+          atlasImage: atlas2,
+          batch: batch,
+        );
+        addTearDown(() => primedFrame?.dispose());
+        expect(primedFrame, isNotNull);
+      } else {
+        addTearDown(() => unprimedFrame?.dispose());
+        expect(unprimedFrame, isNotNull);
+      }
     });
 
     test('default FlutterGpuShaderBackend uses texture ring and bounds backing textures across repeated frames', () async {

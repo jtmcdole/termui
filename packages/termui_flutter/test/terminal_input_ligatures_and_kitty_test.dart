@@ -1191,7 +1191,7 @@ void main() {
     );
 
     testWidgets(
-      'skips CPU decodedRgbaPixels retention for f=100 PNGs on Linux while keeping it on Windows',
+      'skips CPU decodedRgbaPixels retention for f=100 PNGs on macOS while keeping it on Windows and Linux',
       (tester) async {
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
         late Uint8List pngBytes;
@@ -1205,8 +1205,9 @@ void main() {
 
         Future<TuiAtlasPainter> decodeOnPlatform(
           TargetPlatform platform,
-          KittyImageData data,
-        ) async {
+          KittyImageData data, {
+          bool triggerFallbackPromotion = false,
+        }) async {
           debugDefaultTargetPlatformOverride = platform;
           final registry = KittyImageRegistry()..registerImage(data);
           final terminal = FlutterTerminal();
@@ -1216,7 +1217,7 @@ void main() {
           await tester.pumpWidget(
             _testApp(
               home: SizedBox(
-                key: ValueKey<TargetPlatform>(platform),
+                key: ValueKey<String>('$platform:${data.imageId}'),
                 width: 300,
                 height: 200,
                 child: Terminal(
@@ -1259,6 +1260,37 @@ void main() {
           }
           await tester.pumpAndSettle();
 
+          if (triggerFallbackPromotion) {
+            // Register a pending placeholder replacement so the settled
+            // decoded image is promoted via _rgbaBytesForFallback.
+            final pendingId = data.imageId + 100;
+            registry
+              ..unregisterImage(data.imageId)
+              ..registerImage(
+                KittyImageData(
+                  imageId: pendingId,
+                  pixelWidth: 4,
+                  pixelHeight: 4,
+                  rgbaPixels: Uint8List(0),
+                  gridCols: 1,
+                  gridRows: 1,
+                  format: data.format,
+                ),
+              );
+            final nextBuf = Buffer(4, 2)
+              ..registerKittyRegistry(const tui_geom.Rect(0, 0, 4, 2), registry)
+              ..setAttributes(
+                0,
+                0,
+                char: kittyPlaceholderCell(0, 0),
+                fg: 0xFF000000 | pendingId,
+                bg: 0xFF000000,
+                modifiers: Modifier.kittyPlaceholder,
+              );
+            drawFrame(nextBuf);
+            await tester.pump();
+          }
+
           final paintWidget = tester.widget<CustomPaint>(
             find.descendant(
               of: find.byType(PrivateTuiView),
@@ -1267,6 +1299,27 @@ void main() {
           );
           return paintWidget.painter! as TuiAtlasPainter;
         }
+
+        final macosData = KittyImageData.fromPng(
+          imageId: 10,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          pngBytes: pngBytes,
+          gridCols: 1,
+          gridRows: 1,
+        );
+        final macosPainter = await decodeOnPlatform(
+          TargetPlatform.macOS,
+          macosData,
+        );
+        expect(macosPainter.kittyImages[macosData], isNotNull);
+        expect(
+          macosPainter.kittyDecodedRgba,
+          isEmpty,
+          reason:
+              'macOS uses zero-copy ui.Image wrapping and must not retain '
+              'duplicate CPU RGBA buffers via decodeKittyPngToRgbaAsync.',
+        );
 
         final linuxData = KittyImageData.fromPng(
           imageId: 11,
@@ -1281,13 +1334,7 @@ void main() {
           linuxData,
         );
         expect(linuxPainter.kittyImages[linuxData], isNotNull);
-        expect(
-          linuxPainter.kittyDecodedRgba,
-          isEmpty,
-          reason:
-              'Linux uses zero-copy ui.Image wrapping and must not retain '
-              'duplicate CPU RGBA buffers via decodeKittyPngToRgbaAsync.',
-        );
+        expect(linuxPainter.kittyDecodedRgba[linuxData], hasLength(64));
 
         final windowsData = KittyImageData.fromPng(
           imageId: 12,
@@ -1304,12 +1351,30 @@ void main() {
         expect(windowsPainter.kittyImages[windowsData], isNotNull);
         expect(windowsPainter.kittyDecodedRgba[windowsData], hasLength(64));
 
-        // Same platform policy applies to formatRgb24 raw decoding: Linux
-        // skips retaining expandedRgba while Windows keeps it for host-visible
-        // GPU texture uploads.
+        // Same platform policy applies to formatRgb24 raw decoding: macOS skips
+        // retaining expandedRgba while Linux and Windows keep it for
+        // host-visible GPU texture uploads.
         final rgbBytes = Uint8List.fromList(
           List<int>.generate(4 * 4 * 3, (i) => (i * 17) & 0xFF),
         );
+        final macosRgb = KittyImageData(
+          imageId: 20,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: rgbBytes,
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        final macosRgbPainter = await decodeOnPlatform(
+          TargetPlatform.macOS,
+          macosRgb,
+          triggerFallbackPromotion: true,
+        );
+        expect(macosRgbPainter.kittyFallbackImages, isNotEmpty);
+        expect(macosRgbPainter.kittyFallbackRgba, isEmpty);
+        expect(macosRgbPainter.kittyDecodedRgba, isEmpty);
+
         final linuxRgb = KittyImageData(
           imageId: 21,
           pixelWidth: 4,
@@ -1322,9 +1387,10 @@ void main() {
         final linuxRgbPainter = await decodeOnPlatform(
           TargetPlatform.linux,
           linuxRgb,
+          triggerFallbackPromotion: true,
         );
-        expect(linuxRgbPainter.kittyImages[linuxRgb], isNotNull);
-        expect(linuxRgbPainter.kittyDecodedRgba, isEmpty);
+        expect(linuxRgbPainter.kittyFallbackImages, isNotEmpty);
+        expect(linuxRgbPainter.kittyFallbackRgba.values.single, hasLength(64));
 
         final windowsRgb = KittyImageData(
           imageId: 22,
