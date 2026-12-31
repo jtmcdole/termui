@@ -919,7 +919,8 @@ final class FlutterGpuShaderBackend
   /// `GpuSubmissionTracker` completion is deferred into `ReactorGLES`'s
   /// per-thread queue for the UI thread, which never reacts. That freezes
   /// `GpuSubmissionTracker::CompletedThrough()` and causes `HostBuffer::Reset`
-  /// to leak a ~1 MiB buffer on every subsequent frame.
+  /// to leak a ~1 MiB buffer on every subsequent frame (see
+  /// https://github.com/flutter/flutter/issues/199665).
   static bool defaultUsePixelUploadForImages(TargetPlatform platform) =>
       switch (platform) {
         TargetPlatform.windows || TargetPlatform.linux => true,
