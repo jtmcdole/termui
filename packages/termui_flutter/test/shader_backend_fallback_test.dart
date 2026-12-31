@@ -997,6 +997,45 @@ void main() {
       expect(FlutterGpuShaderBackend.defaultUseTextureRingSurface, isTrue);
     });
 
+    test('defaultUsePixelUploadForImages enables pixel upload on Windows and Linux', () {
+      expect(
+        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
+          TargetPlatform.windows,
+        ),
+        isTrue,
+      );
+      expect(
+        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
+          TargetPlatform.linux,
+        ),
+        isTrue,
+      );
+      expect(
+        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
+          TargetPlatform.macOS,
+        ),
+        isFalse,
+      );
+      expect(
+        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
+          TargetPlatform.iOS,
+        ),
+        isFalse,
+      );
+      expect(
+        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
+          TargetPlatform.android,
+        ),
+        isFalse,
+      );
+      expect(
+        FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
+          TargetPlatform.fuchsia,
+        ),
+        isFalse,
+      );
+    });
+
     test('default FlutterGpuShaderBackend uses texture ring and bounds backing textures across repeated frames', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       final tempCache = Directory.systemTemp.createTempSync(

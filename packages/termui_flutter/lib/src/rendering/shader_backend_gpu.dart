@@ -908,6 +908,27 @@ final class FlutterGpuShaderBackend
   /// (see https://github.com/flutter/flutter/issues/197643).
   static const bool defaultUseTextureRingSurface = true;
 
+  /// Returns whether [FlutterGpuShaderBackend] defaults to uploading `ui.Image`
+  /// pixels via `Texture.overwrite` instead of wrapping with
+  /// `gpu.Texture.fromImage` on [platform].
+  ///
+  /// Defaults to `true` on Windows and Linux. On Linux (Impeller OpenGLES),
+  /// Flutter 3.50's `flutter::gpu::GetTextureFromImage`
+  /// (`flutter/lib/gpu/texture.cc`) creates a temporary `AiksContext` and
+  /// `ContentContext` on the Dart UI thread and submits a command buffer whose
+  /// `GpuSubmissionTracker` completion is deferred into `ReactorGLES`'s
+  /// per-thread queue for the UI thread, which never reacts. That freezes
+  /// `GpuSubmissionTracker::CompletedThrough()` and causes `HostBuffer::Reset`
+  /// to leak a ~1 MiB buffer on every subsequent frame.
+  static bool defaultUsePixelUploadForImages(TargetPlatform platform) =>
+      switch (platform) {
+        TargetPlatform.windows || TargetPlatform.linux => true,
+        TargetPlatform.android ||
+        TargetPlatform.fuchsia ||
+        TargetPlatform.iOS ||
+        TargetPlatform.macOS => false,
+      };
+
   /// Creates a Desktop `flutter_gpu` shader backend.
   FlutterGpuShaderBackend({
     ImpellercCompiler? compiler,
@@ -918,7 +939,7 @@ final class FlutterGpuShaderBackend
        _context = context ?? gpu.gpuContext,
        _usePixelUploadForImages =
            usePixelUploadForImages ??
-           (defaultTargetPlatform == TargetPlatform.windows),
+           defaultUsePixelUploadForImages(defaultTargetPlatform),
        _useTextureRingSurface =
            useTextureRingSurface ?? defaultUseTextureRingSurface;
 
