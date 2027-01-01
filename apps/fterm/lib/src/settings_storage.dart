@@ -1511,11 +1511,8 @@ final class FtermPreferences {
           minKittyGpuCacheMiB,
           maxKittyGpuCacheMiB,
         ),
-      if (ptyReadBufferKiB != defaultPtyReadBufferKiB)
-        'ptyReadBufferKiB': ptyReadBufferKiB.clamp(
-          minPtyReadBufferKiB,
-          maxPtyReadBufferKiB,
-        ),
+      if (effectivePtyReadBufferBytes ~/ 1024 != defaultPtyReadBufferKiB)
+        'ptyReadBufferKiB': effectivePtyReadBufferBytes ~/ 1024,
       if (effectiveScrollbackLines != defaultScrollbackLines)
         'scrollbackLines': effectiveScrollbackLines,
       'localClipboardWrite': localClipboardWrite,

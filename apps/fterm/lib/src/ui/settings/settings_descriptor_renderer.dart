@@ -94,6 +94,7 @@ Widget _buildSliderWidget(
     value: current,
     min: descriptor.min,
     max: descriptor.max,
+    divisions: descriptor.divisions,
     valueLabel: descriptor.formatValue(current),
     sliderKey: descriptor.sliderKey,
     valueKey: descriptor.valueKey,

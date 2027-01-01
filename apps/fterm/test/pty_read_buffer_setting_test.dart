@@ -207,6 +207,9 @@ void main() {
         expect(find.text('128 KiB'), findsOneWidget);
 
         final slider = tester.widget<Slider>(sliderFinder);
+        expect(slider.min, equals(64.0));
+        expect(slider.max, equals(1024.0));
+        expect(slider.divisions, equals(15));
         slider.onChanged!(512.0);
         await tester.pump();
 
