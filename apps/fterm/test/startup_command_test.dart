@@ -715,6 +715,7 @@ void main() {
               required pixelHeight,
               workingDirectory,
               environment,
+              required readBufferSize,
             }) {
               spawns.add((
                 executable: executable,

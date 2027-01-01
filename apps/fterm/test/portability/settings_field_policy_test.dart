@@ -67,6 +67,7 @@ void main() {
         kittySharedMemoryMedium: false,
         kittyGpuCacheImages: 64,
         kittyGpuCacheMiB: 128,
+        ptyReadBufferKiB: 256,
         scrollbackLines: 20000,
         localClipboardWrite: false,
         localClipboardRead: true,
@@ -462,5 +463,48 @@ void main() {
       );
       expect(legacyMerged.merged.fontSource, equals(FtermFontSource.bundled));
     });
+
+    test(
+      'ptyReadBufferKiB clamps, omits default JSON, and round-trips portably',
+      () {
+        const defaults = FtermPreferences();
+        expect(defaults.ptyReadBufferKiB, equals(128));
+        expect(defaults.effectivePtyReadBufferBytes, equals(128 * 1024));
+        expect(defaults.toJsonString(), isNot(contains('ptyReadBufferKiB')));
+
+        final custom = defaults.copyWith(ptyReadBufferKiB: 256);
+        final encoded = custom.toJsonString();
+        expect(encoded, contains('"ptyReadBufferKiB":256'));
+        expect(custom.effectivePtyReadBufferBytes, equals(256 * 1024));
+        expect(FtermPreferences.fromJsonString(encoded), equals(custom));
+        expect(
+          FtermPreferences.fromJsonString(encoded).hashCode,
+          equals(custom.hashCode),
+        );
+        expect(custom == defaults, isFalse);
+
+        expect(
+          defaults.copyWith(ptyReadBufferKiB: 1).ptyReadBufferKiB,
+          equals(64),
+        );
+        expect(
+          defaults.copyWith(ptyReadBufferKiB: 4096).ptyReadBufferKiB,
+          equals(1024),
+        );
+
+        final exported = projectPreferencesDtoForExport(
+          const FtermPreferences(ptyReadBufferKiB: 9999),
+          ExportOptions(),
+        );
+        expect(exported.dto.ptyReadBufferKiB, equals(1024));
+
+        final merged = mergeImportedPreferencesDto(
+          existing: defaults,
+          imported: exported.dto,
+          options: const ImportOptions(),
+        );
+        expect(merged.merged.ptyReadBufferKiB, equals(1024));
+      },
+    );
   });
 }

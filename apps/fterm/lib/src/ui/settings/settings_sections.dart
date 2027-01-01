@@ -1827,6 +1827,9 @@ final class SettingsSystemSection extends StatelessWidget {
       'system-kitty-gpu-cache-images',
     );
     final showKittyGpuCacheMiB = filter.showItem('system-kitty-gpu-cache-mib');
+    final showPtyReadBufferKiB =
+        resolvedCapabilities.hasLocalDesktopShell &&
+        filter.showItem('system-pty-read-buffer-kib');
     final showScrollbackLines = filter.showItem('system-scrollback-lines');
 
     return SettingsSpacedColumn(
@@ -1836,7 +1839,8 @@ final class SettingsSystemSection extends StatelessWidget {
                 showGpuDriver ||
                 showScrollbackLines ||
                 showKittyGpuCacheImages ||
-                showKittyGpuCacheMiB))
+                showKittyGpuCacheMiB ||
+                showPtyReadBufferKiB))
           _SystemGraphicsPanel(
             workspace: workspace,
             palette: palette,
@@ -1847,6 +1851,7 @@ final class SettingsSystemSection extends StatelessWidget {
             showScrollbackLines: showScrollbackLines,
             showKittyGpuCacheImages: showKittyGpuCacheImages,
             showKittyGpuCacheMiB: showKittyGpuCacheMiB,
+            showPtyReadBufferKiB: showPtyReadBufferKiB,
           ),
         if (filter.showPanel('system-kitty-media') &&
             (showKittyTempFile || showKittyFileMedium || showKittySharedMemory))
@@ -1889,6 +1894,7 @@ final class _SystemGraphicsPanel extends StatelessWidget {
   final bool showScrollbackLines;
   final bool showKittyGpuCacheImages;
   final bool showKittyGpuCacheMiB;
+  final bool showPtyReadBufferKiB;
 
   const _SystemGraphicsPanel({
     required this.workspace,
@@ -1900,6 +1906,7 @@ final class _SystemGraphicsPanel extends StatelessWidget {
     required this.showScrollbackLines,
     required this.showKittyGpuCacheImages,
     required this.showKittyGpuCacheMiB,
+    required this.showPtyReadBufferKiB,
   });
 
   @override
@@ -1963,6 +1970,19 @@ final class _SystemGraphicsPanel extends StatelessWidget {
             'Older images are evicted when either limit is reached.',
             style: TextStyle(color: palette.muted, fontSize: 11),
           ),
+        if (showPtyReadBufferKiB) ...[
+          _renderSettingRow(
+            'system-pty-read-buffer-kib',
+            workspace: workspace,
+            palette: palette,
+            capabilities: capabilities,
+          ),
+          Text(
+            'Native PTY reader buffer size per pane. '
+            'Applies to newly opened shells.',
+            style: TextStyle(color: palette.muted, fontSize: 11),
+          ),
+        ],
       ],
     ),
   );

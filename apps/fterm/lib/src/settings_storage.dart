@@ -525,6 +525,15 @@ final class FtermPreferences {
   /// Maximum user-configurable Kitty GPU image cache memory budget in MiB.
   static const int maxKittyGpuCacheMiB = 1024;
 
+  /// Default native PTY reader buffer size in KiB (`128`).
+  static const int defaultPtyReadBufferKiB = 128;
+
+  /// Minimum user-configurable native PTY reader buffer size in KiB (`64`).
+  static const int minPtyReadBufferKiB = 64;
+
+  /// Maximum user-configurable native PTY reader buffer size in KiB (`1024`).
+  static const int maxPtyReadBufferKiB = 1024;
+
   /// Default primary-screen scrollback line capacity (`5000`).
   static const int defaultScrollbackLines = 5000;
 
@@ -669,6 +678,10 @@ final class FtermPreferences {
   /// MiB, clamped to `[minKittyGpuCacheMiB, maxKittyGpuCacheMiB]`.
   final int kittyGpuCacheMiB;
 
+  /// Native PTY reader buffer size in KiB for newly opened shells,
+  /// clamped to `[minPtyReadBufferKiB, maxPtyReadBufferKiB]`.
+  final int ptyReadBufferKiB;
+
   /// Maximum primary-screen scrollback lines retained by local shells and
   /// remote client page caches, clamped to
   /// `[minScrollbackLines, maxScrollbackLines]`.
@@ -778,6 +791,7 @@ final class FtermPreferences {
     this.kittySharedMemoryMedium = true,
     this.kittyGpuCacheImages = defaultKittyGpuCacheImages,
     this.kittyGpuCacheMiB = defaultKittyGpuCacheMiB,
+    this.ptyReadBufferKiB = defaultPtyReadBufferKiB,
     this.scrollbackLines = defaultScrollbackLines,
     this.localClipboardWrite = true,
     this.localClipboardRead = false,
@@ -816,6 +830,11 @@ final class FtermPreferences {
       kittyGpuCacheMiB.clamp(minKittyGpuCacheMiB, maxKittyGpuCacheMiB) *
       1024 *
       1024;
+
+  /// Effective native PTY reader buffer size in bytes clamped to
+  /// `[minPtyReadBufferKiB, maxPtyReadBufferKiB]` KiB.
+  int get effectivePtyReadBufferBytes =>
+      ptyReadBufferKiB.clamp(minPtyReadBufferKiB, maxPtyReadBufferKiB) * 1024;
 
   /// Effective scrollback line capacity clamped to
   /// `[minScrollbackLines, maxScrollbackLines]`.
@@ -882,6 +901,7 @@ final class FtermPreferences {
     bool? kittySharedMemoryMedium,
     int? kittyGpuCacheImages,
     int? kittyGpuCacheMiB,
+    int? ptyReadBufferKiB,
     int? scrollbackLines,
     bool? localClipboardWrite,
     bool? localClipboardRead,
@@ -1011,6 +1031,10 @@ final class FtermPreferences {
       kittyGpuCacheMiB: (kittyGpuCacheMiB ?? this.kittyGpuCacheMiB).clamp(
         minKittyGpuCacheMiB,
         maxKittyGpuCacheMiB,
+      ),
+      ptyReadBufferKiB: (ptyReadBufferKiB ?? this.ptyReadBufferKiB).clamp(
+        minPtyReadBufferKiB,
+        maxPtyReadBufferKiB,
       ),
       scrollbackLines: (scrollbackLines ?? this.scrollbackLines).clamp(
         minScrollbackLines,
@@ -1174,6 +1198,12 @@ final class FtermPreferences {
         fallback: defaultKittyGpuCacheMiB,
         min: minKittyGpuCacheMiB,
         max: maxKittyGpuCacheMiB,
+      ),
+      ptyReadBufferKiB: _parseClampedInt(
+        decoded['ptyReadBufferKiB'],
+        fallback: defaultPtyReadBufferKiB,
+        min: minPtyReadBufferKiB,
+        max: maxPtyReadBufferKiB,
       ),
       scrollbackLines: _parseClampedInt(
         decoded['scrollbackLines'],
@@ -1481,6 +1511,8 @@ final class FtermPreferences {
           minKittyGpuCacheMiB,
           maxKittyGpuCacheMiB,
         ),
+      if (effectivePtyReadBufferBytes ~/ 1024 != defaultPtyReadBufferKiB)
+        'ptyReadBufferKiB': effectivePtyReadBufferBytes ~/ 1024,
       if (effectiveScrollbackLines != defaultScrollbackLines)
         'scrollbackLines': effectiveScrollbackLines,
       'localClipboardWrite': localClipboardWrite,
@@ -1575,6 +1607,7 @@ final class FtermPreferences {
           other.kittySharedMemoryMedium == kittySharedMemoryMedium &&
           other.kittyGpuCacheImages == kittyGpuCacheImages &&
           other.kittyGpuCacheMiB == kittyGpuCacheMiB &&
+          other.ptyReadBufferKiB == ptyReadBufferKiB &&
           other.scrollbackLines == scrollbackLines &&
           other.localClipboardWrite == localClipboardWrite &&
           other.localClipboardRead == localClipboardRead &&
@@ -1636,6 +1669,7 @@ final class FtermPreferences {
     kittySharedMemoryMedium,
     kittyGpuCacheImages,
     kittyGpuCacheMiB,
+    ptyReadBufferKiB,
     scrollbackLines,
     localClipboardWrite,
     localClipboardRead,

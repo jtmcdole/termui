@@ -785,5 +785,75 @@ void main() {
         );
       },
     );
+
+    test(
+      'Pty2RoutedBackend.start forwards default and custom readBufferSize to PseudoTerminal starter',
+      () async {
+        final capturedReadBufferSizes = <int>[];
+        final createdPtys = <_FakeAckPseudoTerminal>[];
+        PseudoTerminal fakeStart(
+          String executable,
+          List<String> arguments, {
+          String? workingDirectory,
+          Map<String, String>? environment,
+          bool ackProcessed = false,
+          bool raw = false,
+          int readBufferSize = PseudoTerminal.defaultReadBufferSize,
+        }) {
+          capturedReadBufferSizes.add(readBufferSize);
+          final pty = _FakeAckPseudoTerminal();
+          createdPtys.add(pty);
+          return pty;
+        }
+
+        final defaultBackend = Pty2RoutedBackend.start('/bin/sh', const [
+          '-c',
+          'true',
+        ], startPty: fakeStart);
+        final customBackend = Pty2RoutedBackend.start(
+          '/bin/sh',
+          const ['-c', 'true'],
+          readBufferSize: 256 * 1024,
+          startPty: fakeStart,
+        );
+        addTearDown(() async {
+          await defaultBackend.dispose();
+          await customBackend.dispose();
+          for (final pty in createdPtys) {
+            await pty.close();
+          }
+        });
+
+        expect(
+          capturedReadBufferSizes,
+          equals([PseudoTerminal.defaultReadBufferSize, 256 * 1024]),
+        );
+      },
+    );
+
+    test(
+      'Pty2RoutedBackend.start runs shell with custom readBufferSize',
+      () async {
+        final backend = Pty2RoutedBackend.start('/bin/sh', const [
+          '-c',
+          'printf ok-buf',
+        ], readBufferSize: 256 * 1024);
+        addTearDown(backend.dispose);
+
+        final received = StringBuffer();
+        final done = Completer<void>();
+        final sub = backend.output.listen(
+          (bytes) => received.write(utf8.decode(bytes)),
+          onDone: done.complete,
+          onError: done.completeError,
+        );
+        addTearDown(sub.cancel);
+
+        await done.future.timeout(const Duration(seconds: 5));
+        expect(await backend.exitCode.timeout(const Duration(seconds: 5)), 0);
+        expect(received.toString(), contains('ok-buf'));
+      },
+      skip: Platform.isWindows,
+    );
   });
 }

@@ -1633,6 +1633,36 @@ _systemKittyGpuCacheMiB = FtermSliderSettingDescriptor(
   ),
 );
 
+final FtermSliderSettingDescriptor _systemPtyReadBufferKiB =
+    FtermSliderSettingDescriptor(
+      id: 'system-pty-read-buffer-kib',
+      paletteId: 'system.pty_read_buffer_kib',
+      section: .system,
+      panelId: 'system-graphics',
+      panelTitle: 'Graphics & Performance',
+      label: 'PTY Read Buffer (new shells)',
+      searchTitle: 'PTY Read Buffer Size',
+      paletteCategory: 'System',
+      keywords: 'pty read buffer memory kib throughput kitty video new shells',
+      icon: Icons.memory_outlined,
+      visibility: .localDesktopShell,
+      min: FtermPreferences.minPtyReadBufferKiB.toDouble(),
+      max: FtermPreferences.maxPtyReadBufferKiB.toDouble(),
+      step: 64.0,
+      divisions:
+          (FtermPreferences.maxPtyReadBufferKiB -
+              FtermPreferences.minPtyReadBufferKiB) ~/
+          64,
+      sliderKey: const ValueKey('settings-pty-read-buffer-kib-slider'),
+      valueKey: const ValueKey('settings-pty-read-buffer-kib-value'),
+      formatValue: (value) => '${value.round()} KiB',
+      read: (ws) =>
+          (ws.preferences.effectivePtyReadBufferBytes ~/ 1024).toDouble(),
+      write: (ws, value) => ws.updatePreferences(
+        ws.preferences.copyWith(ptyReadBufferKiB: value.round()),
+      ),
+    );
+
 final FtermToggleSettingDescriptor _systemAudioMute =
     FtermToggleSettingDescriptor(
       id: 'system-audio-mute',
@@ -1888,6 +1918,7 @@ final List<FtermDescriptor> allSettingDescriptors =
       _systemKittySharedMemory,
       _systemKittyGpuCacheImages,
       _systemKittyGpuCacheMiB,
+      _systemPtyReadBufferKiB,
       _systemAudioMute,
       _systemAudioVolume,
       _systemBackupTransfer,
@@ -1950,6 +1981,7 @@ final List<FtermDescriptor> paletteSettingsToggleDescriptors =
       _systemKittySharedMemory,
       _systemKittyGpuCacheImages,
       _systemKittyGpuCacheMiB,
+      _systemPtyReadBufferKiB,
       _keyboardMacosOption,
       _keyboardF12Shortcuts,
       _shellLogin,

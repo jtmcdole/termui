@@ -42,6 +42,9 @@ final class LocalShellConfig {
   /// Maximum primary scrollback lines retained in the local [PtyRouter].
   final int maxScrollbackLines;
 
+  /// Native PTY reader buffer size in bytes for newly opened shells.
+  final int readBufferSize;
+
   /// Whether Kitty Graphics Protocol local temp-file transfers (`APC t=t`) are
   /// permitted on the spawned local shell.
   final bool allowLocalKittyMedia;
@@ -74,6 +77,7 @@ final class LocalShellConfig {
     this.cellPixelHeight = 16,
     this.colorScheme = .dark,
     this.maxScrollbackLines = 5000,
+    this.readBufferSize = 128 * 1024,
     this.allowLocalKittyMedia = true,
     this.allowLocalKittyFiles = true,
     this.allowLocalKittyShm = true,

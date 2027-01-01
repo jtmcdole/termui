@@ -704,6 +704,9 @@ final class BlenderSliderRow extends StatelessWidget {
   /// Maximum slider bound.
   final double max;
 
+  /// Optional number of discrete divisions for snapping the [Slider].
+  final int? divisions;
+
   /// Formatted readout displayed to the right of the slider (e.g. `70%`).
   final String valueLabel;
 
@@ -729,6 +732,7 @@ final class BlenderSliderRow extends StatelessWidget {
     required this.palette,
     this.min = 0.0,
     this.max = 1.0,
+    this.divisions,
     this.sliderKey,
     this.valueKey,
   });
@@ -754,17 +758,20 @@ final class BlenderSliderRow extends StatelessWidget {
               value: value.clamp(min, max),
               min: min,
               max: max,
+              divisions: divisions,
               onChanged: onChanged,
             ),
           ),
         ),
         const SizedBox(width: 6),
         SizedBox(
-          width: 42,
+          width: 68,
           child: Text(
             valueLabel,
             key: valueKey,
             textAlign: .right,
+            maxLines: 1,
+            softWrap: false,
             style: TextStyle(
               color: palette.foreground,
               fontSize: 11,

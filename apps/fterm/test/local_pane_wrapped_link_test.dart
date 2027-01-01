@@ -22,6 +22,7 @@ void main() {
         required pixelHeight,
         workingDirectory,
         environment,
+        required readBufferSize,
       }) => backend,
       isWindows: false,
     );
@@ -86,6 +87,7 @@ void main() {
         required pixelHeight,
         workingDirectory,
         environment,
+        required readBufferSize,
       }) => backend,
       isWindows: false,
     );

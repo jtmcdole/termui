@@ -26,6 +26,7 @@ typedef LocalPtyBackendFactory = RoutedPtyBackend Function({
   required int pixelHeight,
   String? workingDirectory,
   Map<String, String>? environment,
+  required int readBufferSize,
 });
 
 /// Callback staging Windows ConPTY binaries before opening a local shell.
@@ -117,6 +118,7 @@ final class IoLocalHostDriver implements LocalHostDriver {
     required int pixelHeight,
     String? workingDirectory,
     Map<String, String>? environment,
+    required int readBufferSize,
   }) => Pty2RoutedBackend.start(
     executable,
     arguments,
@@ -126,6 +128,7 @@ final class IoLocalHostDriver implements LocalHostDriver {
     pixelHeight: pixelHeight,
     workingDirectory: workingDirectory,
     environment: environment,
+    readBufferSize: readBufferSize,
   );
 
   /// Whether any mounted local host currently has an active share status listener.
@@ -195,6 +198,7 @@ final class IoLocalHostDriver implements LocalHostDriver {
       pixelHeight: config.initialRows * config.cellPixelHeight,
       workingDirectory: resolveInitialWorkingDirectory(config.workingDirectory),
       environment: envOverrides.isEmpty ? null : envOverrides,
+      readBufferSize: config.readBufferSize,
     );
     final session = _router.createSession(
       backend: backend,
