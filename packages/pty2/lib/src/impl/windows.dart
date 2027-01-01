@@ -190,18 +190,19 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
   }
 
   static void _closePseudoConsoleOnce(
-    Pointer<IntPtr> pLock,
+    Pointer<IntPtr> pPtyLock,
     Pointer<IntPtr> pHPty,
     Pointer<NativeFunction<_ClosePseudoConsoleNative>>? closePtyPtr,
   ) {
     if (pHPty.address == 0) return;
-    _withLock(pLock, () {
-      final hPty = pHPty.value;
-      if (hPty != 0) {
-        pHPty.value = 0;
-        _closePseudoConsole(win32.HPCON(hPty), closePtyPtr);
-      }
+    final hPty = _withLock(pPtyLock, () {
+      final current = pHPty.value;
+      if (current != 0) pHPty.value = 0;
+      return current;
     });
+    if (hPty != 0) {
+      _closePseudoConsole(win32.HPCON(hPty), closePtyPtr);
+    }
   }
 
   static void _closeReadSideOnce(
@@ -232,7 +233,8 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     });
   }
 
-  static const _pipeBufferSize = 65536;
+  /// Overlapped input pipe buffer size (`64 KiB`); the writer chunks at 16 KiB.
+  static const _inputPipeBufferSize = 65536;
   static final int _isolatePipeNonce = Random.secure().nextInt(0x7fffffff);
   static int _pipeSequence = 0;
 
@@ -279,8 +281,8 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       ),
       win32.NAMED_PIPE_MODE(win32.PIPE_TYPE_BYTE | win32.PIPE_WAIT),
       1,
-      _pipeBufferSize,
-      _pipeBufferSize,
+      _inputPipeBufferSize,
+      _inputPipeBufferSize,
       0,
       null,
     );
@@ -388,8 +390,9 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     Arena arena,
     win32.PWSTR pwstrCommandLine,
     win32.PCWSTR? pwstrCurrentDirectory,
-    Pointer<Utf16>? pEnvironment,
-  ) {
+    Pointer<Utf16>? pEnvironment, {
+    required int readBufferSize,
+  }) {
     final inputPipe = _createOverlappedInputPipe(arena);
     if (inputPipe == null) return null;
     final hInputReadPipe = inputPipe.readHandle;
@@ -401,7 +404,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       hOutReadPipe.cast<win32.HANDLE>(),
       hOutWritePipe.cast<win32.HANDLE>(),
       nullptr,
-      _pipeBufferSize,
+      readBufferSize,
     );
 
     void closeConPtyPipes() {
@@ -477,6 +480,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       hpConPty,
       hProcess,
       conPtyBindings: bindings,
+      readBufferSize: readBufferSize,
     );
   }
 
@@ -484,8 +488,9 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     Arena arena,
     win32.PWSTR pwstrCommandLine,
     win32.PCWSTR? pwstrCurrentDirectory,
-    Pointer<Utf16>? pEnvironment,
-  ) {
+    Pointer<Utf16>? pEnvironment, {
+    required int readBufferSize,
+  }) {
     final saLegacy = arena<win32.SECURITY_ATTRIBUTES>();
     saLegacy.ref
       ..nLength = sizeOf<win32.SECURITY_ATTRIBUTES>()
@@ -508,7 +513,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       hOutReadPipe.cast<win32.HANDLE>(),
       hOutWritePipe.cast<win32.HANDLE>(),
       saLegacy,
-      _pipeBufferSize,
+      readBufferSize,
     );
     if (!outPipeOk.value) {
       _closeRawHandle(hInputReadPipe);
@@ -565,6 +570,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       win32.HANDLE(nullptr),
       null,
       hProcess,
+      readBufferSize: readBufferSize,
     );
   }
 
@@ -574,7 +580,9 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     String? workingDirectory,
     Map<String, String>? environment,
     bool blocking = false,
+    int readBufferSize = PtyCoreWindowsWorker.defaultBufferSize,
   }) {
+    final effectiveReadBufferSize = clampPtyReadBufferSize(readBufferSize);
     return using<PtyCoreWindows>((arena) {
       final pwstrCommandLine = buildWindowsCommandLine(
         executable,
@@ -591,6 +599,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
           pwstrCommandLine,
           pwstrCurrentDirectory,
           pEnvironment,
+          readBufferSize: effectiveReadBufferSize,
         );
         if (conPty != null) return conPty;
       }
@@ -600,6 +609,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
         pwstrCommandLine,
         pwstrCurrentDirectory,
         pEnvironment,
+        readBufferSize: effectiveReadBufferSize,
       );
     });
   }
@@ -612,12 +622,11 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     win32.HPCON? hPty,
     win32.HANDLE hProcess, {
     _PseudoConsoleBindings? conPtyBindings,
+    int readBufferSize = PtyCoreWindowsWorker.defaultBufferSize,
   }) : _conPtyBindings = conPtyBindings,
        _failed = false {
-    final readBuffer = calloc<Uint8>(_bufferSize + 1);
-    final pReadlen = calloc<Uint32>();
-
     final pLock = calloc<IntPtr>();
+    final pPtyLock = calloc<IntPtr>();
     final pHPty = calloc<IntPtr>()..value = hPty ?? 0;
     final pOutputReadSide = calloc<IntPtr>()..value = outputReadSide.address;
     final pInputWriteSide = calloc<IntPtr>()..value = inputWriteSide.address;
@@ -626,6 +635,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       ..value = hStopEvent.isValid ? hStopEvent.address : 0;
     final pHProcess = calloc<IntPtr>()..value = hProcess.address;
     _pLock = pLock;
+    _pPtyLock = pPtyLock;
     _pHPty = pHPty;
     _pOutputReadSide = pOutputReadSide;
     _pInputWriteSide = pInputWriteSide;
@@ -634,18 +644,18 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
 
     _worker = PtyCoreWindowsWorker(
       pLock: pLock,
+      pPtyLock: pPtyLock,
       pOutputReadSide: pOutputReadSide,
       pHProcess: pHProcess,
       pHPty: pHPty,
       pStopEvent: pStopEvent,
       closePtyPtr: conPtyBindings?.closePtr,
-      buffer: readBuffer,
-      pReadlen: pReadlen,
-      bufferSize: _bufferSize,
+      readBufferSize: readBufferSize,
       failed: false,
     );
 
     _finalizer.attach(this, _pLock.cast(), detach: this);
+    _finalizer.attach(this, _pPtyLock.cast(), detach: this);
     _finalizer.attach(this, _pHPty.cast(), detach: this);
     _finalizer.attach(this, _pOutputReadSide.cast(), detach: this);
     _finalizer.attach(this, _pInputWriteSide.cast(), detach: this);
@@ -676,6 +686,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       _conPtyBindings = null,
       _failed = true {
     _pLock = nullptr;
+    _pPtyLock = nullptr;
     _pHPty = nullptr;
     _pOutputReadSide = nullptr;
     _pInputWriteSide = nullptr;
@@ -683,14 +694,13 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
     _pHProcess = nullptr;
     _worker = PtyCoreWindowsWorker(
       pLock: nullptr,
+      pPtyLock: nullptr,
       pOutputReadSide: null,
       pHProcess: null,
       pHPty: null,
       pStopEvent: null,
       closePtyPtr: null,
-      buffer: nullptr,
-      pReadlen: nullptr,
-      bufferSize: 0,
+      readBufferSize: 0,
       failed: true,
     );
   }
@@ -704,13 +714,12 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
   bool _writerTaken = false;
 
   late final Pointer<IntPtr> _pLock;
+  late final Pointer<IntPtr> _pPtyLock;
   late final Pointer<IntPtr> _pHPty;
   late final Pointer<IntPtr> _pOutputReadSide;
   late final Pointer<IntPtr> _pInputWriteSide;
   late final Pointer<IntPtr> _pStopEvent;
   late final Pointer<IntPtr> _pHProcess;
-
-  static const _bufferSize = 4096;
 
   late final PtyCoreWindowsWorker _worker;
 
@@ -813,7 +822,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
             0,
           ).value;
     });
-    _closePseudoConsoleOnce(_pLock, _pHPty, _conPtyBindings?.closePtr);
+    _closePseudoConsoleOnce(_pPtyLock, _pHPty, _conPtyBindings?.closePtr);
     if (!_writerTaken) {
       _closeHandleFinalizer.detach(_inputWriteDetachToken);
       _closeInputWriteOnce(_pLock, _pInputWriteSide);
@@ -840,7 +849,7 @@ final class PtyCoreWindows implements PtyCore, Finalizable {
       final size = arena<win32.COORD>();
       size.ref.X = width;
       size.ref.Y = height;
-      _withLock(_pLock, () {
+      _withLock(_pPtyLock, () {
         final hPty = _pHPty.value;
         if (hPty == 0) return;
         try {
@@ -1085,53 +1094,126 @@ final class _PtyCoreWindowsWriter implements PtyCoreWriter {
   }
 }
 
+/// Result of a single Win32 `ReadFile` call on a PTY output pipe.
+typedef WindowsPipeReadResult = ({bool ok, int error, int bytesRead});
+
+bool _hasWindowsPipeReadBytes(WindowsPipeReadResult result) =>
+    (result.ok || result.error == win32.ERROR_MORE_DATA) &&
+    result.bytesRead > 0;
+
+/// Performs one blocking read into [buffer] and drains any immediately
+/// available bytes queued in the pipe up to [bufferSize].
+Uint8List? coalesceWindowsPipeReads({
+  required Pointer<Uint8> buffer,
+  required int bufferSize,
+  required int Function() currentHandle,
+  required WindowsPipeReadResult Function(
+    int handleAddress,
+    Pointer<Uint8> dst,
+    int maxBytes,
+  )
+  readInto,
+  required WindowsPipeReadResult? Function(Pointer<Uint8> dst, int maxBytes)
+  readAvailable,
+}) {
+  if (bufferSize <= 0) return null;
+  final initialHandle = currentHandle();
+  if (initialHandle == 0) return null;
+
+  final first = readInto(initialHandle, buffer, bufferSize);
+  if (!_hasWindowsPipeReadBytes(first)) return null;
+
+  var total = first.bytesRead;
+  while (total < bufferSize) {
+    final more = readAvailable(buffer + total, bufferSize - total);
+    if (more == null || !_hasWindowsPipeReadBytes(more)) break;
+    total += more.bytesRead;
+  }
+  return Uint8List.fromList(buffer.asTypedList(total));
+}
+
 final class PtyCoreWindowsWorker implements PtyCoreWorker {
+  /// Default Windows reader buffer size in bytes (`128 KiB`).
+  static const int defaultBufferSize = defaultPtyReadBufferSize;
+
+  /// Minimum clamped Windows reader buffer size in bytes (`64 KiB`).
+  static const int minBufferSize = minPtyReadBufferSize;
+
+  /// Maximum clamped Windows reader buffer size in bytes (`1024 KiB`).
+  static const int maxBufferSize = maxPtyReadBufferSize;
+
   final Pointer<IntPtr> pLock;
+  final Pointer<IntPtr> pPtyLock;
   final Pointer<IntPtr>? pHProcess;
   final Pointer<IntPtr>? pOutputReadSide;
   final Pointer<IntPtr>? pHPty;
   final Pointer<IntPtr>? pStopEvent;
   final Pointer<NativeFunction<Void Function(IntPtr)>>? closePtyPtr;
-  final Pointer<Uint8> buffer;
-  final Pointer<Uint32> pReadlen;
+
+  /// Effective clamped native reader buffer capacity in bytes.
   final int bufferSize;
   final bool failed;
 
+  bool _freed = false;
+  Pointer<Uint8>? _buffer;
+  Pointer<Uint32>? _pReadlen;
+  Pointer<Uint32>? _pAvail;
+
   PtyCoreWindowsWorker({
     required this.pLock,
+    required this.pPtyLock,
     required this.pOutputReadSide,
     required this.pHProcess,
     required this.pHPty,
     required this.pStopEvent,
     required this.closePtyPtr,
-    required this.buffer,
-    required this.pReadlen,
-    required this.bufferSize,
+    int readBufferSize = defaultBufferSize,
     required this.failed,
-  });
+  }) : bufferSize = failed ? 0 : clampPtyReadBufferSize(readBufferSize);
 
   @override
   Uint8List? read() {
-    if (failed) return null;
+    if (failed || _freed || bufferSize <= 0) return null;
     final pOutput = pOutputReadSide;
     if (pOutput == null || pOutput.address == 0) return null;
-
-    final handleAddress = PtyCoreWindows._withLock(pLock, () => pOutput.value);
-    if (handleAddress == 0) return null;
-
-    final ret = win32.ReadFile(
-      win32.HANDLE(Pointer.fromAddress(handleAddress)),
-      buffer,
-      bufferSize,
-      pReadlen,
-      nullptr,
-    );
-
-    final readlen = pReadlen.value;
-    if ((ret.value || ret.error == win32.ERROR_MORE_DATA) && readlen > 0) {
-      return Uint8List.fromList(buffer.asTypedList(readlen));
+    if (_buffer == null &&
+        PtyCoreWindows._withLock(pLock, () => pOutput.value) == 0) {
+      return null;
     }
-    return null;
+
+    final buf = _buffer ??= calloc<Uint8>(bufferSize);
+    final pReadlen = _pReadlen ??= calloc<Uint32>();
+    final pAvail = _pAvail ??= calloc<Uint32>();
+
+    return coalesceWindowsPipeReads(
+      buffer: buf,
+      bufferSize: bufferSize,
+      currentHandle: () => PtyCoreWindows._withLock(pLock, () => pOutput.value),
+      readInto: (handleAddress, dst, maxBytes) {
+        pReadlen.value = 0;
+        final ret = win32.ReadFile(
+          win32.HANDLE(Pointer.fromAddress(handleAddress)),
+          dst,
+          maxBytes,
+          pReadlen,
+          nullptr,
+        );
+        return (ok: ret.value, error: ret.error, bytesRead: pReadlen.value);
+      },
+      readAvailable: (dst, maxBytes) => PtyCoreWindows._withLock(pLock, () {
+        final handleAddress = pOutput.value;
+        if (handleAddress == 0) return null;
+        final handle = win32.HANDLE(Pointer.fromAddress(handleAddress));
+        pAvail.value = 0;
+        final peek = win32.PeekNamedPipe(handle, null, 0, null, pAvail, null);
+        final available = peek.value ? pAvail.value : 0;
+        if (available <= 0) return null;
+        final toRead = available < maxBytes ? available : maxBytes;
+        pReadlen.value = 0;
+        final ret = win32.ReadFile(handle, dst, toRead, pReadlen, nullptr);
+        return (ok: ret.value, error: ret.error, bytesRead: pReadlen.value);
+      }),
+    );
   }
 
   @override
@@ -1159,12 +1241,11 @@ final class PtyCoreWindowsWorker implements PtyCoreWorker {
       });
     });
 
-    // Close the pseudoconsole so ConPTY flushes remaining output and
-    // closes the output write pipe. The reader isolate will then read
-    // the flushed data and hit ERROR_BROKEN_PIPE (EOF) naturally.
+    // Close the pseudoconsole under its dedicated pPtyLock so flushing into a
+    // full output pipe never blocks reader isolate reads on pLock.
     final pHPtyPtr = pHPty;
     if (pHPtyPtr != null) {
-      PtyCoreWindows._closePseudoConsoleOnce(pLock, pHPtyPtr, closePtyPtr);
+      PtyCoreWindows._closePseudoConsoleOnce(pPtyLock, pHPtyPtr, closePtyPtr);
     }
 
     // Signal the stop event so any blocked overlapped writer wakes up even
@@ -1179,21 +1260,28 @@ final class PtyCoreWindowsWorker implements PtyCoreWorker {
 
   @override
   void free() {
-    if (buffer != nullptr) calloc.free(buffer);
-    if (pReadlen != nullptr) calloc.free(pReadlen);
+    if (_freed) return;
+    _freed = true;
+    if (_buffer case final buf?) {
+      calloc.free(buf);
+      _buffer = null;
+    }
+    if (_pReadlen case final ptr?) {
+      calloc.free(ptr);
+      _pReadlen = null;
+    }
+    if (_pAvail case final ptr?) {
+      calloc.free(ptr);
+      _pAvail = null;
+    }
 
-    final pOutput = pOutputReadSide;
-    if (pOutput != null) {
+    if (pOutputReadSide case final pOutput? when pLock != nullptr) {
       PtyCoreWindows._closeReadSideOnce(pLock, pOutput);
     }
-
-    final pPty = pHPty;
-    if (pPty != null) {
-      PtyCoreWindows._closePseudoConsoleOnce(pLock, pPty, closePtyPtr);
+    if (pHPty case final pPty? when pPtyLock != nullptr) {
+      PtyCoreWindows._closePseudoConsoleOnce(pPtyLock, pPty, closePtyPtr);
     }
-
-    final pProc = pHProcess;
-    if (pProc != null) {
+    if (pHProcess case final pProc? when pLock != nullptr) {
       PtyCoreWindows._closeProcessOnce(pLock, pProc);
     }
   }

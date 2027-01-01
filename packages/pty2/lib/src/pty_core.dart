@@ -1,6 +1,19 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+/// Default native PTY reader buffer size in bytes (`128 KiB`).
+const int defaultPtyReadBufferSize = 128 * 1024;
+
+/// Minimum supported native PTY reader buffer size in bytes (`64 KiB`).
+const int minPtyReadBufferSize = 64 * 1024;
+
+/// Maximum supported native PTY reader buffer size in bytes (`1024 KiB`).
+const int maxPtyReadBufferSize = 1024 * 1024;
+
+/// Clamps [readBufferSize] to `[minPtyReadBufferSize, maxPtyReadBufferSize]`.
+int clampPtyReadBufferSize(int readBufferSize) =>
+    readBufferSize.clamp(minPtyReadBufferSize, maxPtyReadBufferSize);
+
 /// Result of a synchronous PTY write attempt by [PtyCoreWriter.write].
 enum PtyWriteStatus {
   /// All bytes were written to the underlying PTY or pipe.

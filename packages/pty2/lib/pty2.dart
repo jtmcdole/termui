@@ -64,14 +64,14 @@ abstract interface class PseudoTerminal {
     return path;
   }
 
-  /// Default Unix PTY reader buffer size in bytes (`128 KiB`).
-  static const int defaultReadBufferSize = 128 * 1024;
+  /// Default native PTY reader buffer size in bytes (`128 KiB`).
+  static const int defaultReadBufferSize = defaultPtyReadBufferSize;
 
-  /// Minimum supported Unix PTY reader buffer size in bytes (`64 KiB`).
-  static const int minReadBufferSize = 64 * 1024;
+  /// Minimum supported native PTY reader buffer size in bytes (`64 KiB`).
+  static const int minReadBufferSize = minPtyReadBufferSize;
 
-  /// Maximum supported Unix PTY reader buffer size in bytes (`1024 KiB`).
-  static const int maxReadBufferSize = 1024 * 1024;
+  /// Maximum supported native PTY reader buffer size in bytes (`1024 KiB`).
+  static const int maxReadBufferSize = maxPtyReadBufferSize;
 
   /// Starts a new process attached to a pseudo-terminal.
   ///
@@ -84,9 +84,9 @@ abstract interface class PseudoTerminal {
   /// If you are transferring binary data, streaming high-throughput buffers, or
   /// do not want the kernel to mangle line endings and echo data, set [raw] to true.
   ///
-  /// [readBufferSize] configures the native Unix reader buffer size in bytes
-  /// (clamped to `[minReadBufferSize, maxReadBufferSize]`, defaulting to
-  /// [defaultReadBufferSize]). Ignored on Windows.
+  /// [readBufferSize] configures the native PTY reader buffer size in bytes on
+  /// Unix and Windows (clamped to `[minReadBufferSize, maxReadBufferSize]`,
+  /// defaulting to [defaultReadBufferSize]).
   static PseudoTerminal start(
     String executable,
     List<String> arguments, {
@@ -99,6 +99,7 @@ abstract interface class PseudoTerminal {
     // bool runInShell = false,
     // ProcessStartMode mode = ProcessStartMode.normal,
   }) {
+    final effectiveReadBufferSize = clampPtyReadBufferSize(readBufferSize);
     late PtyCore core;
 
     if (Platform.isWindows) {
@@ -107,6 +108,7 @@ abstract interface class PseudoTerminal {
         arguments,
         workingDirectory: workingDirectory,
         environment: environment,
+        readBufferSize: effectiveReadBufferSize,
       );
     } else {
       core = PtyCoreUnix.start(
@@ -115,10 +117,7 @@ abstract interface class PseudoTerminal {
         workingDirectory: workingDirectory,
         environment: environment,
         raw: raw,
-        readBufferSize: readBufferSize.clamp(
-          minReadBufferSize,
-          maxReadBufferSize,
-        ),
+        readBufferSize: effectiveReadBufferSize,
       );
     }
 
