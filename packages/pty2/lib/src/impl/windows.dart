@@ -1113,7 +1113,8 @@ Uint8List? coalesceWindowsPipeReads({
     int maxBytes,
   )
   readInto,
-  required int Function() peekAvailable,
+  required WindowsPipeReadResult? Function(Pointer<Uint8> dst, int maxBytes)
+  readAvailable,
 }) {
   if (bufferSize <= 0) return null;
   final initialHandle = currentHandle();
@@ -1124,14 +1125,8 @@ Uint8List? coalesceWindowsPipeReads({
 
   var total = first.bytesRead;
   while (total < bufferSize) {
-    final available = peekAvailable();
-    if (available <= 0) break;
-    final handle = currentHandle();
-    if (handle == 0) break;
-    final remaining = bufferSize - total;
-    final toRead = available < remaining ? available : remaining;
-    final more = readInto(handle, buffer + total, toRead);
-    if (!_hasWindowsPipeReadBytes(more)) break;
+    final more = readAvailable(buffer + total, bufferSize - total);
+    if (more == null || !_hasWindowsPipeReadBytes(more)) break;
     total += more.bytesRead;
   }
   return Uint8List.fromList(buffer.asTypedList(total));
@@ -1205,19 +1200,18 @@ final class PtyCoreWindowsWorker implements PtyCoreWorker {
         );
         return (ok: ret.value, error: ret.error, bytesRead: pReadlen.value);
       },
-      peekAvailable: () => PtyCoreWindows._withLock(pLock, () {
+      readAvailable: (dst, maxBytes) => PtyCoreWindows._withLock(pLock, () {
         final handleAddress = pOutput.value;
-        if (handleAddress == 0) return 0;
+        if (handleAddress == 0) return null;
+        final handle = win32.HANDLE(Pointer.fromAddress(handleAddress));
         pAvail.value = 0;
-        final peek = win32.PeekNamedPipe(
-          win32.HANDLE(Pointer.fromAddress(handleAddress)),
-          null,
-          0,
-          null,
-          pAvail,
-          null,
-        );
-        return peek.value ? pAvail.value : 0;
+        final peek = win32.PeekNamedPipe(handle, null, 0, null, pAvail, null);
+        final available = peek.value ? pAvail.value : 0;
+        if (available <= 0) return null;
+        final toRead = available < maxBytes ? available : maxBytes;
+        pReadlen.value = 0;
+        final ret = win32.ReadFile(handle, dst, toRead, pReadlen, nullptr);
+        return (ok: ret.value, error: ret.error, bytesRead: pReadlen.value);
       }),
     );
   }
@@ -1284,11 +1278,11 @@ final class PtyCoreWindowsWorker implements PtyCoreWorker {
     if (pOutputReadSide case final pOutput? when pLock != nullptr) {
       PtyCoreWindows._closeReadSideOnce(pLock, pOutput);
     }
-    if (pHProcess case final pProc? when pLock != nullptr) {
-      PtyCoreWindows._closeProcessOnce(pLock, pProc);
-    }
     if (pHPty case final pPty? when pPtyLock != nullptr) {
       PtyCoreWindows._closePseudoConsoleOnce(pPtyLock, pPty, closePtyPtr);
+    }
+    if (pHProcess case final pProc? when pLock != nullptr) {
+      PtyCoreWindows._closeProcessOnce(pLock, pProc);
     }
   }
 }

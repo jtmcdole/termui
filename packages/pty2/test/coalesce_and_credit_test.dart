@@ -447,7 +447,7 @@ Future<void> main() async {
         addTearDown(() => calloc.free(buf));
 
         var readCalls = 0;
-        var peekCalls = 0;
+        var followUpCalls = 0;
         final chunk = coalesceWindowsPipeReads(
           buffer: buf,
           bufferSize: 32,
@@ -459,15 +459,16 @@ Future<void> main() async {
             dst[0] = 0x61; // 'a'
             return (ok: true, error: 0, bytesRead: 1);
           },
-          peekAvailable: () {
-            peekCalls++;
-            return 0;
+          readAvailable: (dst, maxBytes) {
+            followUpCalls++;
+            expect(maxBytes, equals(31));
+            return null;
           },
         );
 
         expect(chunk, equals(Uint8List.fromList([0x61])));
         expect(readCalls, equals(1));
-        expect(peekCalls, equals(1));
+        expect(followUpCalls, equals(1));
       },
     );
 
@@ -484,7 +485,7 @@ Future<void> main() async {
         ];
         final requestedMaxBytes = <int>[];
         var readIdx = 0;
-        var peekCalls = 0;
+        var followUpCalls = 0;
 
         final chunk = coalesceWindowsPipeReads(
           buffer: buf,
@@ -497,9 +498,14 @@ Future<void> main() async {
             dst.asTypedList(count).setAll(0, src.take(count));
             return (ok: true, error: 0, bytesRead: count);
           },
-          peekAvailable: () {
-            peekCalls++;
-            return readIdx < queued.length ? queued[readIdx].length : 0;
+          readAvailable: (dst, maxBytes) {
+            followUpCalls++;
+            requestedMaxBytes.add(maxBytes);
+            if (readIdx >= queued.length) return null;
+            final src = queued[readIdx++];
+            final count = math.min(src.length, maxBytes);
+            dst.asTypedList(count).setAll(0, src.take(count));
+            return (ok: true, error: 0, bytesRead: count);
           },
         );
 
@@ -510,11 +516,11 @@ Future<void> main() async {
           chunk,
           equals(Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])),
         );
-        // First read asks for full capacity (10), second asks for 3 (avail < 6),
-        // third caps avail (5) to remaining capacity (3).
-        expect(requestedMaxBytes, equals([10, 3, 3]));
-        // Stops once total == bufferSize without an extra peek.
-        expect(peekCalls, equals(2));
+        // First read asks for full capacity (10), second asks for remaining (6)
+        // and reads 3, third asks for remaining (3) and caps 5 bytes to 3.
+        expect(requestedMaxBytes, equals([10, 6, 3]));
+        // Stops once total == bufferSize without an extra follow-up drain.
+        expect(followUpCalls, equals(2));
       },
     );
 
@@ -525,22 +531,22 @@ Future<void> main() async {
         addTearDown(() => calloc.free(buf));
 
         // Case 1: follow-up read hits ERROR_BROKEN_PIPE -> keeps first 5 bytes.
-        var call = 0;
+        var followUpEofCalls = 0;
         final beforeEof = coalesceWindowsPipeReads(
           buffer: buf,
           bufferSize: 16,
           currentHandle: () => 9,
           readInto: (handle, dst, maxBytes) {
-            call++;
-            if (call == 1) {
-              dst.asTypedList(5).setAll(0, [10, 20, 30, 40, 50]);
-              return (ok: false, error: win32.ERROR_MORE_DATA, bytesRead: 5);
-            }
+            dst.asTypedList(5).setAll(0, [10, 20, 30, 40, 50]);
+            return (ok: false, error: win32.ERROR_MORE_DATA, bytesRead: 5);
+          },
+          readAvailable: (_, _) {
+            followUpEofCalls++;
             return (ok: false, error: win32.ERROR_BROKEN_PIPE, bytesRead: 0);
           },
-          peekAvailable: () => 8,
         );
         expect(beforeEof, equals(Uint8List.fromList([10, 20, 30, 40, 50])));
+        expect(followUpEofCalls, equals(1));
 
         // Next read observes EOF cleanly.
         final atEof = coalesceWindowsPipeReads(
@@ -549,26 +555,90 @@ Future<void> main() async {
           currentHandle: () => 9,
           readInto: (_, _, _) =>
               (ok: false, error: win32.ERROR_BROKEN_PIPE, bytesRead: 0),
-          peekAvailable: () => 0,
+          readAvailable: (_, _) => null,
         );
         expect(atEof, isNull);
 
-        // Case 2: handle closes (kill) between peek and follow-up read -> keeps first 3 bytes.
+        // Zero-byte ok/ERROR_MORE_DATA initial reads treat as EOF (null), and
+        // zero-byte follow-up reads break instead of looping forever.
+        expect(
+          coalesceWindowsPipeReads(
+            buffer: buf,
+            bufferSize: 16,
+            currentHandle: () => 9,
+            readInto: (_, _, _) => (ok: true, error: 0, bytesRead: 0),
+            readAvailable: (_, _) => (ok: true, error: 0, bytesRead: 4),
+          ),
+          isNull,
+        );
+        expect(
+          coalesceWindowsPipeReads(
+            buffer: buf,
+            bufferSize: 16,
+            currentHandle: () => 9,
+            readInto: (_, _, _) =>
+                (ok: false, error: win32.ERROR_MORE_DATA, bytesRead: 0),
+            readAvailable: (_, _) => (ok: true, error: 0, bytesRead: 4),
+          ),
+          isNull,
+        );
+        var zeroFollowUpCalls = 0;
+        final afterZeroFollowUp = coalesceWindowsPipeReads(
+          buffer: buf,
+          bufferSize: 16,
+          currentHandle: () => 9,
+          readInto: (_, dst, _) {
+            dst.asTypedList(2).setAll(0, [1, 2]);
+            return (ok: true, error: 0, bytesRead: 2);
+          },
+          readAvailable: (_, _) {
+            zeroFollowUpCalls++;
+            return (ok: true, error: 0, bytesRead: 0);
+          },
+        );
+        expect(afterZeroFollowUp, equals(Uint8List.fromList([1, 2])));
+        expect(zeroFollowUpCalls, equals(1));
+
+        var zeroMoreDataFollowUpCalls = 0;
+        final afterZeroMoreDataFollowUp = coalesceWindowsPipeReads(
+          buffer: buf,
+          bufferSize: 16,
+          currentHandle: () => 9,
+          readInto: (_, dst, _) {
+            dst.asTypedList(2).setAll(0, [3, 4]);
+            return (ok: true, error: 0, bytesRead: 2);
+          },
+          readAvailable: (_, _) {
+            zeroMoreDataFollowUpCalls++;
+            return (ok: false, error: win32.ERROR_MORE_DATA, bytesRead: 0);
+          },
+        );
+        expect(afterZeroMoreDataFollowUp, equals(Uint8List.fromList([3, 4])));
+        expect(zeroMoreDataFollowUpCalls, equals(1));
+
+        // Case 2: handle closes (kill) before follow-up read -> readAvailable
+        // observes handle == 0 under lock and returns null; keeps first 3 bytes.
         var handleCalls = 0;
-        var readsOnKill = 0;
+        var followUpOnKillCalls = 0;
         final beforeKill = coalesceWindowsPipeReads(
           buffer: buf,
           bufferSize: 16,
-          currentHandle: () => ++handleCalls == 1 ? 9 : 0,
+          currentHandle: () {
+            handleCalls++;
+            return 9;
+          },
           readInto: (_, dst, _) {
-            readsOnKill++;
             dst.asTypedList(3).setAll(0, [7, 8, 9]);
             return (ok: true, error: 0, bytesRead: 3);
           },
-          peekAvailable: () => 4,
+          readAvailable: (_, _) {
+            followUpOnKillCalls++;
+            return null;
+          },
         );
         expect(beforeKill, equals(Uint8List.fromList([7, 8, 9])));
-        expect(readsOnKill, equals(1));
+        expect(handleCalls, equals(1));
+        expect(followUpOnKillCalls, equals(1));
 
         // Case 3: zero handle or non-positive bufferSize returns null without reading.
         var unexpectedReads = 0;
@@ -581,7 +651,10 @@ Future<void> main() async {
               unexpectedReads++;
               return (ok: true, error: 0, bytesRead: 1);
             },
-            peekAvailable: () => 0,
+            readAvailable: (_, _) {
+              unexpectedReads++;
+              return null;
+            },
           ),
           isNull,
         );
@@ -594,7 +667,10 @@ Future<void> main() async {
               unexpectedReads++;
               return (ok: true, error: 0, bytesRead: 1);
             },
-            peekAvailable: () => 0,
+            readAvailable: (_, _) {
+              unexpectedReads++;
+              return null;
+            },
           ),
           isNull,
         );
@@ -742,6 +818,60 @@ Future<void> main() async {
         final text = received.toString();
         expect(text, contains('HAS_TERMINAL=true'));
         expect(text, contains('BURST-EXIT-DONE'));
+      },
+    );
+
+    test(
+      'ConPTY kill() completes without deadlock when ackProcessed stalls on a full output pipe',
+      () async {
+        final scriptPath = await _writeBurstScript('''
+import 'dart:io';
+
+Future<void> main() async {
+  stdout.write('Z' * (512 * 1024));
+  await stdout.flush();
+  await Future<void>.delayed(const Duration(seconds: 30));
+}
+''');
+        final pty = PseudoTerminal.start(
+          Platform.executable,
+          [scriptPath],
+          ackProcessed: true,
+          readBufferSize: 64 * 1024,
+        );
+        addTearDown(() {
+          pty.kill(ProcessSignal.sigkill);
+          pty.ackProcessed();
+        });
+
+        var chunksReceived = 0;
+        final stalled = Completer<void>();
+        final done = Completer<void>();
+        final sub = pty.out.listen(
+          (_) {
+            // Deliberately do not call pty.ackProcessed() so the 4-chunk
+            // credit window stalls the reader isolate while the child fills
+            // the 64 KiB output pipe.
+            chunksReceived++;
+            if (chunksReceived >= 4 && !stalled.isCompleted) {
+              stalled.complete();
+            }
+          },
+          onDone: done.complete,
+          onError: done.completeError,
+        );
+        addTearDown(sub.cancel);
+
+        await stalled.future.timeout(const Duration(seconds: 15));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+
+        expect(pty.kill(), isTrue);
+        await pty.exitCode.timeout(const Duration(seconds: 10));
+
+        // Release one credit so the stalled reader isolate observes EOF and
+        // exits cleanly after kill() closes the output read handle.
+        pty.ackProcessed();
+        await done.future.timeout(const Duration(seconds: 5));
       },
     );
   }, testOn: 'windows');
