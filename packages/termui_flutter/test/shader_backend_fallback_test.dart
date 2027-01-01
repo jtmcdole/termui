@@ -3,7 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride, defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:termui_flutter/src/rendering/builtin_shaders.dart';
@@ -1030,19 +1031,17 @@ void main() {
         markTestSkipped('impellerc is unavailable');
         return;
       }
-      final backend = FlutterGpuShaderBackend.tryCreate(compiler: compiler);
-      if (backend == null) {
+      final probe = FlutterGpuShaderBackend.tryCreate(compiler: compiler);
+      if (probe == null) {
         markTestSkipped('Requires --enable-impeller --enable-flutter-gpu');
         return;
       }
-      addTearDown(backend.dispose);
+      probe.dispose();
 
       final atlas1 = await _createSoftwareImage(width: 16, height: 16);
       final atlas2 = await _createSoftwareImage(width: 16, height: 16);
       addTearDown(atlas1.dispose);
       addTearDown(atlas2.dispose);
-
-      expect(await backend.prepareDirectResources(atlasImage: atlas1), isTrue);
 
       final instanceData = Float32List.fromList(<double>[
         0.0, 0.0, 32.0, 32.0, // dstRect
@@ -1063,39 +1062,78 @@ void main() {
         paneKey: 'pane-pixel-upload-default',
       );
 
-      final unprimedFrame = backend.renderTerminalFrameSync(
-        backgroundPasses: const <ShaderPassInvocation>[],
-        foregroundPasses: const <ShaderPassInvocation>[],
-        physicalSize: const ui.Size(32, 32),
-        atlasImage: atlas2,
-        batch: batch,
-      );
-      if (FlutterGpuShaderBackend.defaultUsePixelUploadForImages(
-        defaultTargetPlatform,
-      )) {
-        expect(
-          unprimedFrame,
-          isNull,
-          reason:
-              'When pixel upload is active by default, unprimed atlases must '
-              'not fall back to gpu.Texture.fromImage.',
-        );
-        expect(
-          await backend.prepareDirectResources(atlasImage: atlas2),
-          isTrue,
-        );
-        final primedFrame = backend.renderTerminalFrameSync(
-          backgroundPasses: const <ShaderPassInvocation>[],
-          foregroundPasses: const <ShaderPassInvocation>[],
-          physicalSize: const ui.Size(32, 32),
-          atlasImage: atlas2,
-          batch: batch,
-        );
-        addTearDown(() => primedFrame?.dispose());
-        expect(primedFrame, isNotNull);
-      } else {
-        addTearDown(() => unprimedFrame?.dispose());
-        expect(unprimedFrame, isNotNull);
+      final hostPlatform = defaultTargetPlatform;
+      final platformsToTest = <TargetPlatform>[
+        TargetPlatform.linux,
+        TargetPlatform.windows,
+        if (hostPlatform != TargetPlatform.linux &&
+            hostPlatform != TargetPlatform.windows)
+          hostPlatform,
+      ];
+
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      try {
+        for (final platform in platformsToTest) {
+          debugDefaultTargetPlatformOverride = platform;
+          final backend = FlutterGpuShaderBackend.tryCreate(compiler: compiler);
+          expect(backend, isNotNull, reason: 'tryCreate($platform)');
+          addTearDown(backend!.dispose);
+
+          expect(
+            await backend.prepareDirectResources(atlasImage: atlas1),
+            isTrue,
+            reason: 'prepareDirectResources(atlas1) on $platform',
+          );
+
+          final unprimedFrame = backend.renderTerminalFrameSync(
+            backgroundPasses: const <ShaderPassInvocation>[],
+            foregroundPasses: const <ShaderPassInvocation>[],
+            physicalSize: const ui.Size(32, 32),
+            atlasImage: atlas2,
+            batch: batch,
+          );
+          addTearDown(() => unprimedFrame?.dispose());
+
+          final expectPixelUpload =
+              platform == TargetPlatform.windows ||
+              platform == TargetPlatform.linux;
+          if (expectPixelUpload) {
+            expect(
+              unprimedFrame,
+              isNull,
+              reason:
+                  'When pixel upload is active by default on $platform, '
+                  'unprimed atlases must not fall back to '
+                  'gpu.Texture.fromImage.',
+            );
+            expect(
+              await backend.prepareDirectResources(atlasImage: atlas2),
+              isTrue,
+              reason: 'prepareDirectResources(atlas2) on $platform',
+            );
+            final primedFrame = backend.renderTerminalFrameSync(
+              backgroundPasses: const <ShaderPassInvocation>[],
+              foregroundPasses: const <ShaderPassInvocation>[],
+              physicalSize: const ui.Size(32, 32),
+              atlasImage: atlas2,
+              batch: batch,
+            );
+            addTearDown(() => primedFrame?.dispose());
+            expect(
+              primedFrame,
+              isNotNull,
+              reason: 'primed renderTerminalFrameSync on $platform',
+            );
+          } else {
+            expect(
+              unprimedFrame,
+              isNotNull,
+              reason: 'unprimed renderTerminalFrameSync on $platform',
+            );
+          }
+        }
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
       }
     });
 

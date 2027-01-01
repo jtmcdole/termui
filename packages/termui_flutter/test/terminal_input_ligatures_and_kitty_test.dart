@@ -1387,10 +1387,29 @@ void main() {
         final linuxRgbPainter = await decodeOnPlatform(
           TargetPlatform.linux,
           linuxRgb,
+        );
+        expect(linuxRgbPainter.kittyImages[linuxRgb], isNotNull);
+        expect(linuxRgbPainter.kittyDecodedRgba[linuxRgb], hasLength(64));
+
+        final linuxRgbFallback = KittyImageData(
+          imageId: 23,
+          pixelWidth: 4,
+          pixelHeight: 4,
+          rgbaPixels: rgbBytes,
+          gridCols: 1,
+          gridRows: 1,
+          format: KittyImageData.formatRgb24,
+        );
+        final linuxRgbFallbackPainter = await decodeOnPlatform(
+          TargetPlatform.linux,
+          linuxRgbFallback,
           triggerFallbackPromotion: true,
         );
-        expect(linuxRgbPainter.kittyFallbackImages, isNotEmpty);
-        expect(linuxRgbPainter.kittyFallbackRgba.values.single, hasLength(64));
+        expect(linuxRgbFallbackPainter.kittyFallbackImages, isNotEmpty);
+        expect(
+          linuxRgbFallbackPainter.kittyFallbackRgba.values.single,
+          hasLength(64),
+        );
 
         final windowsRgb = KittyImageData(
           imageId: 22,
