@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:source_span/source_span.dart';
 import 'package:termui/ui/shader_region.dart';
 
@@ -465,6 +466,28 @@ final class RgbaImagePixels {
     required this.height,
   });
 }
+
+/// Returns whether desktop `flutter_gpu` defaults to uploading `ui.Image`
+/// pixels via `Texture.overwrite` instead of wrapping with
+/// `gpu.Texture.fromImage` on [platform].
+///
+/// Defaults to `true` on Windows and Linux. On Linux (Impeller OpenGLES),
+/// Flutter 3.50's `flutter::gpu::GetTextureFromImage`
+/// (`flutter/lib/gpu/texture.cc`) creates a temporary `AiksContext` and
+/// `ContentContext` on the Dart UI thread and submits a command buffer whose
+/// `GpuSubmissionTracker` completion is deferred into `ReactorGLES`'s
+/// per-thread queue for the UI thread, which never reacts. That freezes
+/// `GpuSubmissionTracker::CompletedThrough()` and causes `HostBuffer::Reset`
+/// to leak a ~1 MiB buffer on every subsequent frame (see
+/// https://github.com/flutter/flutter/issues/199665).
+bool defaultUsePixelUploadForPlatform(TargetPlatform platform) =>
+    switch (platform) {
+      TargetPlatform.windows || TargetPlatform.linux => true,
+      TargetPlatform.android ||
+      TargetPlatform.fuchsia ||
+      TargetPlatform.iOS ||
+      TargetPlatform.macOS => false,
+    };
 
 /// Clones [image] synchronously before awaiting `toByteData(rawRgba)` so
 /// callers that dispose the original [ui.Image] mid-readback cannot trigger

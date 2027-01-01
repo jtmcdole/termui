@@ -908,6 +908,16 @@ final class FlutterGpuShaderBackend
   /// (see https://github.com/flutter/flutter/issues/197643).
   static const bool defaultUseTextureRingSurface = true;
 
+  /// Returns whether [FlutterGpuShaderBackend] defaults to uploading `ui.Image`
+  /// pixels via `Texture.overwrite` instead of wrapping with
+  /// `gpu.Texture.fromImage` on [platform].
+  ///
+  /// Delegates to [defaultUsePixelUploadForPlatform] so `FlutterGpuShaderBackend`
+  /// and `_KittyGpuImageCache` share one platform policy (see
+  /// https://github.com/flutter/flutter/issues/199665).
+  static bool defaultUsePixelUploadForImages(TargetPlatform platform) =>
+      defaultUsePixelUploadForPlatform(platform);
+
   /// Creates a Desktop `flutter_gpu` shader backend.
   FlutterGpuShaderBackend({
     ImpellercCompiler? compiler,
@@ -918,7 +928,7 @@ final class FlutterGpuShaderBackend
        _context = context ?? gpu.gpuContext,
        _usePixelUploadForImages =
            usePixelUploadForImages ??
-           (defaultTargetPlatform == TargetPlatform.windows),
+           defaultUsePixelUploadForImages(defaultTargetPlatform),
        _useTextureRingSurface =
            useTextureRingSurface ?? defaultUseTextureRingSurface;
 
