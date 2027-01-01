@@ -1978,7 +1978,7 @@ final class _SystemGraphicsPanel extends StatelessWidget {
             capabilities: capabilities,
           ),
           Text(
-            'Native Unix PTY reader buffer size per pane. '
+            'Native PTY reader buffer size per pane. '
             'Applies to newly opened shells.',
             style: TextStyle(color: palette.muted, fontSize: 11),
           ),

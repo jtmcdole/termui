@@ -42,7 +42,7 @@ final class LocalShellConfig {
   /// Maximum primary scrollback lines retained in the local [PtyRouter].
   final int maxScrollbackLines;
 
-  /// Native Unix PTY reader buffer size in bytes (ignored on Windows).
+  /// Native PTY reader buffer size in bytes for newly opened shells.
   final int readBufferSize;
 
   /// Whether Kitty Graphics Protocol local temp-file transfers (`APC t=t`) are

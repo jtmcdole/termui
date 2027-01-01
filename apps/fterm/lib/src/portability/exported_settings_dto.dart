@@ -521,7 +521,7 @@ final class ExportedPreferencesDto {
   /// Kitty graphics GPU texture cache memory budget in MiB.
   final int? kittyGpuCacheMiB;
 
-  /// Native Unix PTY reader buffer size in KiB for newly opened shells.
+  /// Native PTY reader buffer size in KiB for newly opened shells.
   final int? ptyReadBufferKiB;
 
   /// Terminal scrollback line limit.

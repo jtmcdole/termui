@@ -525,13 +525,13 @@ final class FtermPreferences {
   /// Maximum user-configurable Kitty GPU image cache memory budget in MiB.
   static const int maxKittyGpuCacheMiB = 1024;
 
-  /// Default native Unix PTY reader buffer size in KiB (`128`).
+  /// Default native PTY reader buffer size in KiB (`128`).
   static const int defaultPtyReadBufferKiB = 128;
 
-  /// Minimum user-configurable native Unix PTY reader buffer size in KiB (`64`).
+  /// Minimum user-configurable native PTY reader buffer size in KiB (`64`).
   static const int minPtyReadBufferKiB = 64;
 
-  /// Maximum user-configurable native Unix PTY reader buffer size in KiB (`1024`).
+  /// Maximum user-configurable native PTY reader buffer size in KiB (`1024`).
   static const int maxPtyReadBufferKiB = 1024;
 
   /// Default primary-screen scrollback line capacity (`5000`).
@@ -678,7 +678,7 @@ final class FtermPreferences {
   /// MiB, clamped to `[minKittyGpuCacheMiB, maxKittyGpuCacheMiB]`.
   final int kittyGpuCacheMiB;
 
-  /// Native Unix PTY reader buffer size in KiB for newly opened shells,
+  /// Native PTY reader buffer size in KiB for newly opened shells,
   /// clamped to `[minPtyReadBufferKiB, maxPtyReadBufferKiB]`.
   final int ptyReadBufferKiB;
 
@@ -831,7 +831,7 @@ final class FtermPreferences {
       1024 *
       1024;
 
-  /// Effective Unix PTY reader buffer size in bytes clamped to
+  /// Effective native PTY reader buffer size in bytes clamped to
   /// `[minPtyReadBufferKiB, maxPtyReadBufferKiB]` KiB.
   int get effectivePtyReadBufferBytes =>
       ptyReadBufferKiB.clamp(minPtyReadBufferKiB, maxPtyReadBufferKiB) * 1024;
