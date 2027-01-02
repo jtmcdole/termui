@@ -525,6 +525,15 @@ final class FtermPreferences {
   /// Maximum user-configurable Kitty GPU image cache memory budget in MiB.
   static const int maxKittyGpuCacheMiB = 1024;
 
+  /// Default line height multiplier (`1.0`).
+  static const double defaultLineHeight = 1.0;
+
+  /// Minimum user-configurable line height multiplier (`1.0`).
+  static const double minLineHeight = 1.0;
+
+  /// Maximum user-configurable line height multiplier (`2.0`).
+  static const double maxLineHeight = 2.0;
+
   /// Default primary-screen scrollback line capacity (`5000`).
   static const int defaultScrollbackLines = 5000;
 
@@ -669,6 +678,10 @@ final class FtermPreferences {
   /// MiB, clamped to `[minKittyGpuCacheMiB, maxKittyGpuCacheMiB]`.
   final int kittyGpuCacheMiB;
 
+  /// Line height multiplier applied to the terminal cell height, clamped to
+  /// `[minLineHeight, maxLineHeight]`.
+  final double lineHeight;
+
   /// Maximum primary-screen scrollback lines retained by local shells and
   /// remote client page caches, clamped to
   /// `[minScrollbackLines, maxScrollbackLines]`.
@@ -778,6 +791,7 @@ final class FtermPreferences {
     this.kittySharedMemoryMedium = true,
     this.kittyGpuCacheImages = defaultKittyGpuCacheImages,
     this.kittyGpuCacheMiB = defaultKittyGpuCacheMiB,
+    this.lineHeight = defaultLineHeight,
     this.scrollbackLines = defaultScrollbackLines,
     this.localClipboardWrite = true,
     this.localClipboardRead = false,
@@ -816,6 +830,14 @@ final class FtermPreferences {
       kittyGpuCacheMiB.clamp(minKittyGpuCacheMiB, maxKittyGpuCacheMiB) *
       1024 *
       1024;
+
+  /// Effective line height multiplier clamped to
+  /// `[minLineHeight, maxLineHeight]`.
+  double get effectiveLineHeight =>
+      (lineHeight.isFinite ? lineHeight : defaultLineHeight).clamp(
+        minLineHeight,
+        maxLineHeight,
+      );
 
   /// Effective scrollback line capacity clamped to
   /// `[minScrollbackLines, maxScrollbackLines]`.
@@ -882,6 +904,7 @@ final class FtermPreferences {
     bool? kittySharedMemoryMedium,
     int? kittyGpuCacheImages,
     int? kittyGpuCacheMiB,
+    double? lineHeight,
     int? scrollbackLines,
     bool? localClipboardWrite,
     bool? localClipboardRead,
@@ -1012,6 +1035,7 @@ final class FtermPreferences {
         minKittyGpuCacheMiB,
         maxKittyGpuCacheMiB,
       ),
+      lineHeight: _normalizeLineHeight(lineHeight ?? this.lineHeight),
       scrollbackLines: (scrollbackLines ?? this.scrollbackLines).clamp(
         minScrollbackLines,
         maxScrollbackLines,
@@ -1175,6 +1199,7 @@ final class FtermPreferences {
         min: minKittyGpuCacheMiB,
         max: maxKittyGpuCacheMiB,
       ),
+      lineHeight: _parseLineHeight(decoded['lineHeight']),
       scrollbackLines: _parseClampedInt(
         decoded['scrollbackLines'],
         fallback: defaultScrollbackLines,
@@ -1272,6 +1297,17 @@ final class FtermPreferences {
       value.toDouble().clamp(0.0, 1.0).toDouble(),
     _ => defaultAudioVolume,
   };
+
+  static double _parseLineHeight(Object? raw) => switch (raw) {
+    final num value when value.isFinite => _normalizeLineHeight(
+      value.toDouble(),
+    ),
+    _ => defaultLineHeight,
+  };
+
+  static double _normalizeLineHeight(double value) => value.isFinite
+      ? value.clamp(minLineHeight, maxLineHeight).toDouble()
+      : defaultLineHeight;
 
   static double? _parseFontSize(Object? raw) => switch (raw) {
     final num value when value.isFinite => _normalizeFontSize(value.toDouble()),
@@ -1481,6 +1517,8 @@ final class FtermPreferences {
           minKittyGpuCacheMiB,
           maxKittyGpuCacheMiB,
         ),
+      if (effectiveLineHeight != defaultLineHeight)
+        'lineHeight': effectiveLineHeight,
       if (effectiveScrollbackLines != defaultScrollbackLines)
         'scrollbackLines': effectiveScrollbackLines,
       'localClipboardWrite': localClipboardWrite,
@@ -1575,6 +1613,7 @@ final class FtermPreferences {
           other.kittySharedMemoryMedium == kittySharedMemoryMedium &&
           other.kittyGpuCacheImages == kittyGpuCacheImages &&
           other.kittyGpuCacheMiB == kittyGpuCacheMiB &&
+          other.lineHeight == lineHeight &&
           other.scrollbackLines == scrollbackLines &&
           other.localClipboardWrite == localClipboardWrite &&
           other.localClipboardRead == localClipboardRead &&
@@ -1636,6 +1675,7 @@ final class FtermPreferences {
     kittySharedMemoryMedium,
     kittyGpuCacheImages,
     kittyGpuCacheMiB,
+    lineHeight,
     scrollbackLines,
     localClipboardWrite,
     localClipboardRead,

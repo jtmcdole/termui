@@ -1273,6 +1273,7 @@ final class _TypographyPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final showFontFamily = filter.showItem('typography-font-family');
     final showFontSize = filter.showItem('typography-font-size');
+    final showLineHeight = filter.showItem('typography-line-height');
     return BlenderSettingsPanel(
       id: 'typography-font',
       title: 'Typography',
@@ -1292,6 +1293,13 @@ final class _TypographyPanel extends StatelessWidget {
             ),
           if (showFontSize)
             _FontSizePropertyRow(workspace: workspace, palette: palette),
+          if (showLineHeight)
+            _renderSettingRow(
+              'typography-line-height',
+              workspace: workspace,
+              palette: palette,
+              capabilities: capabilities,
+            ),
           if (showFontFamily)
             SettingsFontFamilyRow(
               workspace: workspace,

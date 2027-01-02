@@ -251,6 +251,7 @@ ExportedPreferencesDto _$ExportedPreferencesDtoFromJson(
       'kittyGpuCacheMiB',
       (v) => (v as num?)?.toInt(),
     ),
+    lineHeight: $checkedConvert('lineHeight', (v) => (v as num?)?.toDouble()),
     scrollbackLines: $checkedConvert(
       'scrollbackLines',
       (v) => (v as num?)?.toInt(),
@@ -399,6 +400,7 @@ Map<String, dynamic> _$ExportedPreferencesDtoToJson(
   'passthroughShortcuts': ?instance.passthroughShortcuts,
   'kittyGpuCacheImages': ?instance.kittyGpuCacheImages,
   'kittyGpuCacheMiB': ?instance.kittyGpuCacheMiB,
+  'lineHeight': ?instance.lineHeight,
   'scrollbackLines': ?instance.scrollbackLines,
   'tabColorPalette': ?instance.tabColorPalette,
   'tabColorOpacity': ?instance.tabColorOpacity,

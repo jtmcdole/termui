@@ -997,6 +997,7 @@ final class _SettingsFontSpecimenPreviewState
     required ResolvedTerminalFont resolved,
     required GlyphStyleVariant variant,
     required double fontSize,
+    required double lineHeight,
     required Color foreground,
     required TargetPlatform platform,
     required bool web,
@@ -1015,7 +1016,7 @@ final class _SettingsFontSpecimenPreviewState
       fontWeight: variant.isBold ? .bold : .normal,
       fontStyle: variant.isItalic ? .italic : .normal,
       color: foreground,
-      height: 1.25,
+      height: 1.25 * lineHeight,
     );
   }
 
@@ -1031,6 +1032,7 @@ final class _SettingsFontSpecimenPreviewState
       builder: (_, _) {
         final resolved = ws.resolvedTerminalFont;
         final fontSize = ws.effectiveFontSize;
+        final lineHeight = ws.preferences.effectiveLineHeight;
         final theme = ws.activeTerminalTheme;
         final bg = Color(theme.background.argb);
         final fg = Color(theme.foreground.argb);
@@ -1039,6 +1041,7 @@ final class _SettingsFontSpecimenPreviewState
           resolved: resolved,
           variant: variant,
           fontSize: fontSize,
+          lineHeight: lineHeight,
           foreground: fg,
           platform: platform,
           web: web,
@@ -1075,7 +1078,6 @@ final class _SettingsFontSpecimenPreviewState
                     ],
                   ),
                 ),
-                const SizedBox(height: 4),
                 Text('AaBbCc 0O1lI != => ┌─┐ ░▒▓ 🚀', style: regularStyle),
               ],
             ),
