@@ -1172,13 +1172,21 @@ Future<void> _testAtlasHasNativeVariantAndRectFor() async {
       equals(atlas.rectFor('─')),
     );
   }
-  // '╭' (0x256D) is prebaked only for regular, not bold/italic/boldItalic.
-  expect(atlas.hasNativeVariant('╭', GlyphStyleVariant.regular), isTrue);
-  expect(atlas.hasNativeVariant('╭', GlyphStyleVariant.bold), isFalse);
-  expect(atlas.hasNativeVariant('╭', GlyphStyleVariant.italic), isFalse);
-  expect(atlas.hasNativeVariant('╭', GlyphStyleVariant.boldItalic), isFalse);
-  expect(atlas.rectFor('╭', isBold: true), equals(atlas.rectFor('╭')));
-  expect(atlas.rectFor('╭', isItalic: true), equals(atlas.rectFor('╭')));
+  // '╭' (0x256D) is now procedural and aliased across all 4 variants.
+  for (final variant in GlyphStyleVariant.values) {
+    expect(atlas.hasNativeVariant('╭', variant), isTrue);
+    expect(
+      atlas.rectFor('╭', isBold: variant.isBold, isItalic: variant.isItalic),
+      equals(atlas.rectFor('╭')),
+    );
+  }
+  // '┄' (0x2504) is prebaked only for regular, not bold/italic/boldItalic.
+  expect(atlas.hasNativeVariant('┄', GlyphStyleVariant.regular), isTrue);
+  expect(atlas.hasNativeVariant('┄', GlyphStyleVariant.bold), isFalse);
+  expect(atlas.hasNativeVariant('┄', GlyphStyleVariant.italic), isFalse);
+  expect(atlas.hasNativeVariant('┄', GlyphStyleVariant.boldItalic), isFalse);
+  expect(atlas.rectFor('┄', isBold: true), equals(atlas.rectFor('┄')));
+  expect(atlas.rectFor('┄', isItalic: true), equals(atlas.rectFor('┄')));
   expect(atlas.hasNativeVariant('Ж', GlyphStyleVariant.regular), isFalse);
   expect(atlas.rectFor('Ж'), isNull);
 }

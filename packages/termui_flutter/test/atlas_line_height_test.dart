@@ -346,16 +346,24 @@ void main() {
       },
     );
 
-    test('matches visual golden across 1.00x, 1.25x, and 1.50x', () async {
-      await [
-        _loadBundledFont(_primaryFont, 'CascadiaMonoPL.ttf'),
-        _loadBundledFont('MesloLGS NF', 'MesloLGS_NF_Regular.ttf'),
-      ].wait;
-      final pngBytes = await _renderLineHeightShowcasePng();
-      await expectLater(
-        pngBytes,
-        matchesGoldenFile('goldens/line_height_procedural_and_decorations.png'),
-      );
-    });
+    test(
+      'matches visual golden across 1.00x, 1.25x, and 1.50x',
+      skip: !Platform.isLinux
+          ? 'Flutter pixel goldens run on Linux only (see apps/fterm/README.md).'
+          : null,
+      () async {
+        await [
+          _loadBundledFont(_primaryFont, 'CascadiaMonoPL.ttf'),
+          _loadBundledFont('MesloLGS NF', 'MesloLGS_NF_Regular.ttf'),
+        ].wait;
+        final pngBytes = await _renderLineHeightShowcasePng();
+        await expectLater(
+          pngBytes,
+          matchesGoldenFile(
+            'goldens/line_height_procedural_and_decorations.png',
+          ),
+        );
+      },
+    );
   });
 }
