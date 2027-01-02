@@ -12,26 +12,42 @@ import 'atlas_quad_table.dart';
 bool isProceduralAtlasCharacter(String char) {
   if (char.length != 1) return false;
   return switch (char.codeUnitAt(0)) {
-    0x2580 ||
-    0x2584 ||
-    (>= 0x2588 && <= 0x2593) ||
+    (>= 0x2580 && <= 0x259F) ||
     0x2500 ||
+    0x2501 ||
     0x2502 ||
+    0x2503 ||
     0x250C ||
+    0x250F ||
     0x2510 ||
+    0x2513 ||
     0x2514 ||
+    0x2517 ||
     0x2518 ||
+    0x251B ||
     0x251C ||
+    0x2523 ||
     0x2524 ||
+    0x252B ||
     0x252C ||
+    0x2533 ||
     0x2534 ||
+    0x253B ||
     0x253C ||
+    0x254B ||
     0x2550 ||
     0x2551 ||
     0x2554 ||
     0x2557 ||
     0x255A ||
-    0x255D => true,
+    0x255D ||
+    0x2560 ||
+    0x2563 ||
+    0x2566 ||
+    0x2569 ||
+    0x256C ||
+    (>= 0x256D && <= 0x2570) ||
+    (>= 0xE0B0 && <= 0xE0BF) => true,
     _ => false,
   };
 }
@@ -104,8 +120,8 @@ bool drawProceduralCharacter(
       paint,
     );
   }
-  if (code >= 0x2500 && code <= 0x253C) {
-    return _drawThinBoxCharacter(
+  if (code >= 0x2594 && code <= 0x259F) {
+    return _drawProceduralQuadrantOrEdgeBlock(
       canvas,
       paintX,
       paintY,
@@ -116,8 +132,44 @@ bool drawProceduralCharacter(
       paint,
     );
   }
-  if (code >= 0x2550 && code <= 0x255D) {
+  if (code >= 0x2500 && code <= 0x254B) {
+    return _drawBoxLineCharacter(
+      canvas,
+      paintX,
+      paintY,
+      w,
+      h,
+      padding,
+      code,
+      paint,
+    );
+  }
+  if (code >= 0x2550 && code <= 0x256C) {
     return _drawDoubleBoxCharacter(
+      canvas,
+      paintX,
+      paintY,
+      w,
+      h,
+      padding,
+      code,
+      paint,
+    );
+  }
+  if (code >= 0x256D && code <= 0x2570) {
+    return _drawRoundedBoxCorner(
+      canvas,
+      paintX,
+      paintY,
+      w,
+      h,
+      padding,
+      code,
+      paint,
+    );
+  }
+  if (code >= 0xE0B0 && code <= 0xE0BF) {
+    return _drawPowerlineSeparator(
       canvas,
       paintX,
       paintY,
@@ -202,11 +254,47 @@ bool _drawProceduralBlock(
       w + 2 * padding,
       h * 0.5 + padding,
     ),
+    0x2581 => Rect.fromLTWH(
+      paintX - padding,
+      paintY + h * 7 / 8,
+      w + 2 * padding,
+      h * 1 / 8 + padding,
+    ),
+    0x2582 => Rect.fromLTWH(
+      paintX - padding,
+      paintY + h * 6 / 8,
+      w + 2 * padding,
+      h * 2 / 8 + padding,
+    ),
+    0x2583 => Rect.fromLTWH(
+      paintX - padding,
+      paintY + h * 5 / 8,
+      w + 2 * padding,
+      h * 3 / 8 + padding,
+    ),
     0x2584 => Rect.fromLTWH(
       paintX - padding,
       paintY + h * 0.5,
       w + 2 * padding,
       h * 0.5 + padding,
+    ),
+    0x2585 => Rect.fromLTWH(
+      paintX - padding,
+      paintY + h * 3 / 8,
+      w + 2 * padding,
+      h * 5 / 8 + padding,
+    ),
+    0x2586 => Rect.fromLTWH(
+      paintX - padding,
+      paintY + h * 2 / 8,
+      w + 2 * padding,
+      h * 6 / 8 + padding,
+    ),
+    0x2587 => Rect.fromLTWH(
+      paintX - padding,
+      paintY + h * 1 / 8,
+      w + 2 * padding,
+      h * 7 / 8 + padding,
     ),
     _ => null,
   };
@@ -247,7 +335,7 @@ bool _drawProceduralShade(
   return true;
 }
 
-bool _drawThinBoxCharacter(
+bool _drawProceduralQuadrantOrEdgeBlock(
   Canvas canvas,
   double paintX,
   double paintY,
@@ -257,9 +345,135 @@ bool _drawThinBoxCharacter(
   int code,
   Paint paint,
 ) {
+  if (code == 0x2594) {
+    canvas.drawRect(
+      Rect.fromLTWH(
+        paintX - padding,
+        paintY - padding,
+        w + 2 * padding,
+        h / 8 + padding,
+      ),
+      paint,
+    );
+    return true;
+  }
+  if (code == 0x2595) {
+    canvas.drawRect(
+      Rect.fromLTWH(
+        paintX + w * 7 / 8,
+        paintY - padding,
+        w / 8 + padding,
+        h + 2 * padding,
+      ),
+      paint,
+    );
+    return true;
+  }
+  // Quadrant bitmask: 1=UL, 2=UR, 4=LL, 8=LR.
+  final int mask = switch (code) {
+    0x2596 => 4, // ▖
+    0x2597 => 8, // ▗
+    0x2598 => 1, // ▘
+    0x2599 => 1 | 4 | 8, // ▙
+    0x259A => 1 | 8, // ▚
+    0x259B => 1 | 2 | 4, // ▛
+    0x259C => 1 | 2 | 8, // ▜
+    0x259D => 2, // ▝
+    0x259E => 2 | 4, // ▞
+    0x259F => 2 | 4 | 8, // ▟
+    _ => 0,
+  };
+  if (mask == 0) return false;
+  final halfW = w * 0.5;
+  final halfH = h * 0.5;
+  if ((mask & 1) != 0) {
+    canvas.drawRect(
+      Rect.fromLTRB(
+        paintX - padding,
+        paintY - padding,
+        paintX + halfW,
+        paintY + halfH,
+      ),
+      paint,
+    );
+  }
+  if ((mask & 2) != 0) {
+    canvas.drawRect(
+      Rect.fromLTRB(
+        paintX + halfW,
+        paintY - padding,
+        paintX + w + padding,
+        paintY + halfH,
+      ),
+      paint,
+    );
+  }
+  if ((mask & 4) != 0) {
+    canvas.drawRect(
+      Rect.fromLTRB(
+        paintX - padding,
+        paintY + halfH,
+        paintX + halfW,
+        paintY + h + padding,
+      ),
+      paint,
+    );
+  }
+  if ((mask & 8) != 0) {
+    canvas.drawRect(
+      Rect.fromLTRB(
+        paintX + halfW,
+        paintY + halfH,
+        paintX + w + padding,
+        paintY + h + padding,
+      ),
+      paint,
+    );
+  }
+  return true;
+}
+
+bool _drawBoxLineCharacter(
+  Canvas canvas,
+  double paintX,
+  double paintY,
+  double w,
+  double h,
+  double padding,
+  int code,
+  Paint paint,
+) {
+  final isHeavy = switch (code) {
+    0x2501 ||
+    0x2503 ||
+    0x250F ||
+    0x2513 ||
+    0x2517 ||
+    0x251B ||
+    0x2523 ||
+    0x252B ||
+    0x2533 ||
+    0x253B ||
+    0x254B => true,
+    _ => false,
+  };
+  final lightCode = switch (code) {
+    0x2501 => 0x2500,
+    0x2503 => 0x2502,
+    0x250F => 0x250C,
+    0x2513 => 0x2510,
+    0x2517 => 0x2514,
+    0x251B => 0x2518,
+    0x2523 => 0x251C,
+    0x252B => 0x2524,
+    0x2533 => 0x252C,
+    0x253B => 0x2534,
+    0x254B => 0x253C,
+    _ => code,
+  };
   final halfW = w / 2;
   final halfH = h / 2;
-  const thickness = 1.2;
+  final thickness = isHeavy ? 2.4 : 1.2;
 
   void drawH(double x0, double x1) => canvas.drawRect(
     Rect.fromLTRB(
@@ -280,23 +494,23 @@ bool _drawThinBoxCharacter(
     paint,
   );
 
-  switch (code) {
+  switch (lightCode) {
     case 0x2500:
       drawH(paintX - padding, paintX + w + padding);
     case 0x2502:
       drawV(paintY - padding, paintY + h + padding);
     case 0x250C:
-      drawH(paintX + halfW, paintX + w + padding);
-      drawV(paintY + halfH, paintY + h + padding);
+      drawH(paintX + halfW - thickness / 2, paintX + w + padding);
+      drawV(paintY + halfH - thickness / 2, paintY + h + padding);
     case 0x2510:
-      drawH(paintX - padding, paintX + halfW);
-      drawV(paintY + halfH, paintY + h + padding);
+      drawH(paintX - padding, paintX + halfW + thickness / 2);
+      drawV(paintY + halfH - thickness / 2, paintY + h + padding);
     case 0x2514:
-      drawH(paintX + halfW, paintX + w + padding);
-      drawV(paintY - padding, paintY + halfH);
+      drawH(paintX + halfW - thickness / 2, paintX + w + padding);
+      drawV(paintY - padding, paintY + halfH + thickness / 2);
     case 0x2518:
-      drawH(paintX - padding, paintX + halfW);
-      drawV(paintY - padding, paintY + halfH);
+      drawH(paintX - padding, paintX + halfW + thickness / 2);
+      drawV(paintY - padding, paintY + halfH + thickness / 2);
     case 0x251C:
       drawH(paintX + halfW, paintX + w + padding);
       drawV(paintY - padding, paintY + h + padding);
@@ -312,6 +526,249 @@ bool _drawThinBoxCharacter(
     case 0x253C:
       drawH(paintX - padding, paintX + w + padding);
       drawV(paintY - padding, paintY + h + padding);
+    default:
+      return false;
+  }
+  return true;
+}
+
+bool _drawRoundedBoxCorner(
+  Canvas canvas,
+  double paintX,
+  double paintY,
+  double w,
+  double h,
+  double padding,
+  int code,
+  Paint paint,
+) {
+  final cx = paintX + w / 2;
+  final cy = paintY + h / 2;
+  final rx = w * 0.5;
+  final ry = math.min(h * 0.5, w * 0.75);
+  const k = 0.5522847498;
+  final path = Path();
+  switch (code) {
+    case 0x256D: // ╭
+      path.moveTo(cx, paintY + h + padding);
+      path.lineTo(cx, cy + ry);
+      path.cubicTo(cx, cy + ry * (1 - k), cx + rx * (1 - k), cy, cx + rx, cy);
+      path.lineTo(paintX + w + padding, cy);
+    case 0x256E: // ╮
+      path.moveTo(paintX - padding, cy);
+      path.lineTo(cx - rx, cy);
+      path.cubicTo(cx - rx * (1 - k), cy, cx, cy + ry * (1 - k), cx, cy + ry);
+      path.lineTo(cx, paintY + h + padding);
+    case 0x256F: // ╯
+      path.moveTo(cx, paintY - padding);
+      path.lineTo(cx, cy - ry);
+      path.cubicTo(cx, cy - ry * (1 - k), cx - rx * (1 - k), cy, cx - rx, cy);
+      path.lineTo(paintX - padding, cy);
+    case 0x2570: // ╰
+      path.moveTo(paintX + w + padding, cy);
+      path.lineTo(cx + rx, cy);
+      path.cubicTo(cx + rx * (1 - k), cy, cx, cy - ry * (1 - k), cx, cy - ry);
+      path.lineTo(cx, paintY - padding);
+    default:
+      return false;
+  }
+  final strokePaint = Paint()
+    ..color = paint.color
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.35
+    ..isAntiAlias = true;
+  canvas.drawPath(path, strokePaint);
+  return true;
+}
+
+bool _drawPowerlineSeparator(
+  Canvas canvas,
+  double paintX,
+  double paintY,
+  double w,
+  double h,
+  double padding,
+  int code,
+  Paint paint,
+) {
+  final left = paintX - padding;
+  final right = paintX + w + padding;
+  final top = paintY;
+  final bottom = paintY + h;
+  final midY = paintY + h * 0.5;
+  final halfH = h * 0.5;
+  const k = 0.5522847498;
+  final strokePaint = Paint()
+    ..color = paint.color
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = math.max(1.0, math.min(w, h) * 0.08)
+    ..isAntiAlias = true;
+
+  switch (code) {
+    case 0xE0B0: //  solid right triangle
+      final path = Path()
+        ..moveTo(left, top)
+        ..lineTo(paintX + w, midY)
+        ..lineTo(left, bottom)
+        ..close();
+      canvas.drawPath(path, paint);
+    case 0xE0B1: //  thin right chevron
+      final path = Path()
+        ..moveTo(paintX, top)
+        ..lineTo(paintX + w, midY)
+        ..lineTo(paintX, bottom);
+      canvas.drawPath(path, strokePaint);
+    case 0xE0B2: //  solid left triangle
+      final path = Path()
+        ..moveTo(right, top)
+        ..lineTo(paintX, midY)
+        ..lineTo(right, bottom)
+        ..close();
+      canvas.drawPath(path, paint);
+    case 0xE0B3: //  thin left chevron
+      final path = Path()
+        ..moveTo(paintX + w, top)
+        ..lineTo(paintX, midY)
+        ..lineTo(paintX + w, bottom);
+      canvas.drawPath(path, strokePaint);
+    case 0xE0B4: //  solid right half-circle
+      final path = Path()
+        ..moveTo(left, top)
+        ..lineTo(paintX, top)
+        ..cubicTo(
+          paintX + w * k,
+          top,
+          paintX + w,
+          midY - halfH * k,
+          paintX + w,
+          midY,
+        )
+        ..cubicTo(
+          paintX + w,
+          midY + halfH * k,
+          paintX + w * k,
+          bottom,
+          paintX,
+          bottom,
+        )
+        ..lineTo(left, bottom)
+        ..close();
+      canvas.drawPath(path, paint);
+    case 0xE0B5: //  thin right arc
+      final path = Path()
+        ..moveTo(paintX, top)
+        ..cubicTo(
+          paintX + w * k,
+          top,
+          paintX + w,
+          midY - halfH * k,
+          paintX + w,
+          midY,
+        )
+        ..cubicTo(
+          paintX + w,
+          midY + halfH * k,
+          paintX + w * k,
+          bottom,
+          paintX,
+          bottom,
+        );
+      canvas.drawPath(path, strokePaint);
+    case 0xE0B6: //  solid left half-circle
+      final path = Path()
+        ..moveTo(right, top)
+        ..lineTo(paintX + w, top)
+        ..cubicTo(
+          paintX + w * (1 - k),
+          top,
+          paintX,
+          midY - halfH * k,
+          paintX,
+          midY,
+        )
+        ..cubicTo(
+          paintX,
+          midY + halfH * k,
+          paintX + w * (1 - k),
+          bottom,
+          paintX + w,
+          bottom,
+        )
+        ..lineTo(right, bottom)
+        ..close();
+      canvas.drawPath(path, paint);
+    case 0xE0B7: //  thin left arc
+      final path = Path()
+        ..moveTo(paintX + w, top)
+        ..cubicTo(
+          paintX + w * (1 - k),
+          top,
+          paintX,
+          midY - halfH * k,
+          paintX,
+          midY,
+        )
+        ..cubicTo(
+          paintX,
+          midY + halfH * k,
+          paintX + w * (1 - k),
+          bottom,
+          paintX + w,
+          bottom,
+        );
+      canvas.drawPath(path, strokePaint);
+    case 0xE0B8: //  lower-left triangle
+      final path = Path()
+        ..moveTo(left, top)
+        ..lineTo(paintX + w, bottom)
+        ..lineTo(left, bottom)
+        ..close();
+      canvas.drawPath(path, paint);
+    case 0xE0B9: //  diagonal top-left to bottom-right
+      canvas.drawLine(
+        Offset(paintX, top),
+        Offset(paintX + w, bottom),
+        strokePaint,
+      );
+    case 0xE0BA: //  lower-right triangle
+      final path = Path()
+        ..moveTo(right, top)
+        ..lineTo(right, bottom)
+        ..lineTo(paintX, bottom)
+        ..close();
+      canvas.drawPath(path, paint);
+    case 0xE0BB: //  diagonal top-right to bottom-left
+      canvas.drawLine(
+        Offset(paintX + w, top),
+        Offset(paintX, bottom),
+        strokePaint,
+      );
+    case 0xE0BC: //  upper-left triangle
+      final path = Path()
+        ..moveTo(left, top)
+        ..lineTo(paintX + w, top)
+        ..lineTo(left, bottom)
+        ..close();
+      canvas.drawPath(path, paint);
+    case 0xE0BD: //  diagonal bottom-left to top-right
+      canvas.drawLine(
+        Offset(paintX, bottom),
+        Offset(paintX + w, top),
+        strokePaint,
+      );
+    case 0xE0BE: //  upper-right triangle
+      final path = Path()
+        ..moveTo(paintX, top)
+        ..lineTo(right, top)
+        ..lineTo(right, bottom)
+        ..close();
+      canvas.drawPath(path, paint);
+    case 0xE0BF: //  diagonal top-left to bottom-right
+      canvas.drawLine(
+        Offset(paintX, top),
+        Offset(paintX + w, bottom),
+        strokePaint,
+      );
     default:
       return false;
   }
@@ -407,6 +864,116 @@ bool _drawDoubleBoxCharacter(
         padding,
         dGap,
         dThickness,
+        paint,
+      );
+    case 0x2560: // ╠
+      _drawDoubleVLine(
+        canvas,
+        paintX,
+        halfW,
+        dGap,
+        dThickness,
+        paintY - padding,
+        paintY + h + padding,
+        paint,
+      );
+      _drawDoubleHLine(
+        canvas,
+        paintX,
+        paintY,
+        halfH,
+        dGap,
+        dThickness,
+        paintX + halfW + dGap / 2,
+        paintX + w + padding,
+        paint,
+      );
+    case 0x2563: // ╣
+      _drawDoubleVLine(
+        canvas,
+        paintX,
+        halfW,
+        dGap,
+        dThickness,
+        paintY - padding,
+        paintY + h + padding,
+        paint,
+      );
+      _drawDoubleHLine(
+        canvas,
+        paintX,
+        paintY,
+        halfH,
+        dGap,
+        dThickness,
+        paintX - padding,
+        paintX + halfW - dGap / 2,
+        paint,
+      );
+    case 0x2566: // ╦
+      _drawDoubleHLine(
+        canvas,
+        paintX,
+        paintY,
+        halfH,
+        dGap,
+        dThickness,
+        paintX - padding,
+        paintX + w + padding,
+        paint,
+      );
+      _drawDoubleVLine(
+        canvas,
+        paintX,
+        halfW,
+        dGap,
+        dThickness,
+        paintY + halfH + dGap / 2,
+        paintY + h + padding,
+        paint,
+      );
+    case 0x2569: // ╩
+      _drawDoubleHLine(
+        canvas,
+        paintX,
+        paintY,
+        halfH,
+        dGap,
+        dThickness,
+        paintX - padding,
+        paintX + w + padding,
+        paint,
+      );
+      _drawDoubleVLine(
+        canvas,
+        paintX,
+        halfW,
+        dGap,
+        dThickness,
+        paintY - padding,
+        paintY + halfH - dGap / 2,
+        paint,
+      );
+    case 0x256C: // ╬
+      _drawDoubleHLine(
+        canvas,
+        paintX,
+        paintY,
+        halfH,
+        dGap,
+        dThickness,
+        paintX - padding,
+        paintX + w + padding,
+        paint,
+      );
+      _drawDoubleVLine(
+        canvas,
+        paintX,
+        halfW,
+        dGap,
+        dThickness,
+        paintY - padding,
+        paintY + h + padding,
         paint,
       );
     default:
@@ -1059,6 +1626,8 @@ Map<(AtlasDecorationKind, bool), Rect> _rasterizeDecorationSprites({
   required double rowHeight,
   required double cellWidth,
   required double cellHeight,
+  required double textTopOffset,
+  required double textHeight,
   required double actualPadding,
   required double devicePixelRatio,
 }) {
@@ -1078,6 +1647,8 @@ Map<(AtlasDecorationKind, bool), Rect> _rasterizeDecorationSprites({
         paintY,
         spriteWidth,
         cellHeight,
+        textTopOffset: textTopOffset,
+        textHeight: textHeight,
         devicePixelRatio: devicePixelRatio,
       );
     } finally {
@@ -1101,31 +1672,35 @@ void _drawDecorationSprite(
   double y,
   double w,
   double h, {
+  required double textTopOffset,
+  required double textHeight,
   required double devicePixelRatio,
 }) {
   final fillPaint = Paint()
     ..color = const ui.Color(0xFFFFFFFF)
     ..style = PaintingStyle.fill
     ..isAntiAlias = false;
+  final textTop = (y + textTopOffset).clamp(y, y + h);
+  final textBottom = (textTop + textHeight).clamp(textTop, y + h);
   switch (kind) {
     case AtlasDecorationKind.overline:
-      canvas.drawRect(Rect.fromLTWH(x, y, w, 1.0), fillPaint);
+      canvas.drawRect(Rect.fromLTWH(x, textTop, w, 1.0), fillPaint);
     case AtlasDecorationKind.strikethrough:
-      final midY = y + (h * 0.5).floorToDouble();
+      final midY = textTop + (textHeight * 0.5).floorToDouble();
       canvas.drawRect(Rect.fromLTWH(x, midY, w, 1.0), fillPaint);
     case AtlasDecorationKind.underlineSingle:
-      canvas.drawRect(Rect.fromLTWH(x, y + h - 2.0, w, 1.0), fillPaint);
+      canvas.drawRect(Rect.fromLTWH(x, textBottom - 2.0, w, 1.0), fillPaint);
     case AtlasDecorationKind.underlineDouble:
-      canvas.drawRect(Rect.fromLTWH(x, y + h - 3.0, w, 1.0), fillPaint);
-      canvas.drawRect(Rect.fromLTWH(x, y + h - 1.0, w, 1.0), fillPaint);
+      canvas.drawRect(Rect.fromLTWH(x, textBottom - 3.0, w, 1.0), fillPaint);
+      canvas.drawRect(Rect.fromLTWH(x, textBottom - 1.0, w, 1.0), fillPaint);
     case AtlasDecorationKind.underlineCurly:
-      _drawCurlyDecorationSprite(canvas, x, y + h - 2.0, w);
+      _drawCurlyDecorationSprite(canvas, x, textBottom - 2.0, w);
     case AtlasDecorationKind.underlineDotted:
       _drawPeriodicSegmentedDecoration(
         canvas,
         fillPaint,
         x,
-        y + h - 2.0,
+        textBottom - 2.0,
         w,
         targetPeriod: 2.5,
         dutyCycle: 1.0 / 2.5,
@@ -1136,7 +1711,7 @@ void _drawDecorationSprite(
         canvas,
         fillPaint,
         x,
-        y + h - 2.0,
+        textBottom - 2.0,
         w,
         targetPeriod: 4.0,
         dutyCycle: 2.5 / 4.0,
@@ -1248,8 +1823,28 @@ final class GlyphAtlas {
   /// Standard alphabetic baseline offset from the top of a cell in logical pixels.
   final double standardBaseline;
 
+  /// Default line height multiplier (`1.0`).
+  static const double defaultLineHeight = 1.0;
+
+  /// Minimum supported line height multiplier (`1.0`).
+  static const double minLineHeight = 1.0;
+
+  /// Maximum supported line height multiplier (`2.0`).
+  static const double maxLineHeight = 2.0;
+
+  /// Clamps [value] to `[minLineHeight, maxLineHeight]`, falling back to
+  /// [defaultLineHeight] for non-finite inputs.
+  static double clampLineHeight(double value) =>
+      (value.isFinite ? value : defaultLineHeight).clamp(
+        minLineHeight,
+        maxLineHeight,
+      );
+
   /// Point size used to measure/render text.
   final double fontSize;
+
+  /// Line height multiplier applied to the measured font cell height.
+  final double lineHeight;
 
   /// Typeface name used for font lookup.
   final String fontFamily;
@@ -1329,13 +1924,15 @@ final class GlyphAtlas {
     required this.cellHeight,
     double? standardBaseline,
     required this.fontSize,
+    double lineHeight = defaultLineHeight,
     required this.fontFamily,
     this.fontFamilyFallback,
     Map<GlyphStyleVariant, String>? fontFamilyByVariant,
     this.devicePixelRatio = 1.0,
     required this.nextGridIndex,
     this.numCols = 64,
-  }) : fontFamilyByVariant = fontFamilyByVariant == null
+  }) : lineHeight = clampLineHeight(lineHeight),
+       fontFamilyByVariant = fontFamilyByVariant == null
            ? null
            : Map<GlyphStyleVariant, String>.unmodifiable(fontFamilyByVariant),
        standardBaseline = standardBaseline ?? cellHeight * 0.8,
@@ -1546,6 +2143,7 @@ final class GlyphAtlas {
       cellHeight: cellHeight,
       standardBaseline: standardBaseline,
       fontSize: fontSize,
+      lineHeight: lineHeight,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
       fontFamilyByVariant: fontFamilyByVariant,
@@ -1745,6 +2343,8 @@ abstract final class GlyphAtlasGenerator {
   static ({
     double cellWidth,
     double cellHeight,
+    double rawCellHeight,
+    double topPadding,
     double standardBaseline,
     double actualPadding,
     double colWidth,
@@ -1752,6 +2352,7 @@ abstract final class GlyphAtlasGenerator {
   })
   _measureFontCellMetrics({
     required double fontSize,
+    required double lineHeight,
     required String fontFamily,
     List<String>? fontFamilyFallback,
     Map<GlyphStyleVariant, String>? fontFamilyByVariant,
@@ -1774,11 +2375,20 @@ abstract final class GlyphAtlasGenerator {
       ),
       [] => testPainter.height,
     };
-    final cellHeight =
+    final safeLineHeight = GlyphAtlas.clampLineHeight(lineHeight);
+    final rawCellHeight =
         (unroundedHeight * devicePixelRatio).ceilToDouble() / devicePixelRatio;
-    final standardBaseline = testPainter.computeDistanceToActualBaseline(
+    final cellHeight =
+        (unroundedHeight * safeLineHeight * devicePixelRatio).ceilToDouble() /
+        devicePixelRatio;
+    final extraHeight = math.max(0.0, cellHeight - rawCellHeight);
+    final topPadding =
+        ((extraHeight / 2) * devicePixelRatio).floorToDouble() /
+        devicePixelRatio;
+    final rawBaseline = testPainter.computeDistanceToActualBaseline(
       TextBaseline.alphabetic,
     );
+    final standardBaseline = rawBaseline + topPadding;
     testPainter.dispose();
 
     final actualPadding =
@@ -1786,6 +2396,8 @@ abstract final class GlyphAtlasGenerator {
     return (
       cellWidth: cellWidth,
       cellHeight: cellHeight,
+      rawCellHeight: rawCellHeight,
+      topPadding: topPadding,
       standardBaseline: standardBaseline,
       actualPadding: actualPadding,
       colWidth: cellWidth + 2 * actualPadding,
@@ -1796,6 +2408,7 @@ abstract final class GlyphAtlasGenerator {
   /// Generates an empty [GlyphAtlas].
   static Future<GlyphAtlas> generateEmpty({
     required double fontSize,
+    double lineHeight = GlyphAtlas.defaultLineHeight,
     required String fontFamily,
     List<String>? fontFamilyFallback,
     Map<GlyphStyleVariant, String>? fontFamilyByVariant,
@@ -1804,6 +2417,7 @@ abstract final class GlyphAtlasGenerator {
     await Future.microtask(() {});
     final m = _measureFontCellMetrics(
       fontSize: fontSize,
+      lineHeight: lineHeight,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
       fontFamilyByVariant: fontFamilyByVariant,
@@ -1849,6 +2463,7 @@ abstract final class GlyphAtlasGenerator {
       cellHeight: m.cellHeight,
       standardBaseline: m.standardBaseline,
       fontSize: fontSize,
+      lineHeight: lineHeight,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
       fontFamilyByVariant: fontFamilyByVariant,
@@ -1891,6 +2506,15 @@ abstract final class GlyphAtlasGenerator {
       measures,
       start: 0x2800,
       end: 0x28FF,
+      fontSize: fontSize,
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFamilyFallback,
+      fontFamilyByVariant: fontFamilyByVariant,
+    );
+    _appendRangeRegularMeasures(
+      measures,
+      start: 0xE0B0,
+      end: 0xE0BF,
       fontSize: fontSize,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
@@ -1958,6 +2582,7 @@ abstract final class GlyphAtlasGenerator {
   /// Generates a new standard [GlyphAtlas] texture by rendering characters.
   static Future<GlyphAtlas> generate({
     required double fontSize,
+    double lineHeight = GlyphAtlas.defaultLineHeight,
     required String fontFamily,
     List<String>? fontFamilyFallback,
     Map<GlyphStyleVariant, String>? fontFamilyByVariant,
@@ -1966,6 +2591,7 @@ abstract final class GlyphAtlasGenerator {
     await Future.microtask(() {});
     final m = _measureFontCellMetrics(
       fontSize: fontSize,
+      lineHeight: lineHeight,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
       fontFamilyByVariant: fontFamilyByVariant,
@@ -2045,6 +2671,8 @@ abstract final class GlyphAtlasGenerator {
       rowHeight: m.rowHeight,
       cellWidth: m.cellWidth,
       cellHeight: m.cellHeight,
+      textTopOffset: m.topPadding,
+      textHeight: m.rawCellHeight,
       actualPadding: m.actualPadding,
       devicePixelRatio: devicePixelRatio,
     );
@@ -2066,6 +2694,7 @@ abstract final class GlyphAtlasGenerator {
       cellHeight: m.cellHeight,
       standardBaseline: m.standardBaseline,
       fontSize: fontSize,
+      lineHeight: lineHeight,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFamilyFallback,
       fontFamilyByVariant: fontFamilyByVariant,

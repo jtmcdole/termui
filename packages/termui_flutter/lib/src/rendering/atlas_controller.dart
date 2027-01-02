@@ -37,6 +37,7 @@ final class GlyphAtlasController extends ChangeNotifier {
   );
 
   double _fontSize;
+  double _lineHeight;
   String _fontFamily;
   List<String>? _fontFamilyFallback;
   Map<GlyphStyleVariant, String>? _fontFamilyByVariant;
@@ -67,11 +68,13 @@ final class GlyphAtlasController extends ChangeNotifier {
   /// Creates a shared [GlyphAtlasController] for the given font metrics.
   GlyphAtlasController({
     double fontSize = 13.0,
+    double lineHeight = GlyphAtlas.defaultLineHeight,
     this._fontFamily = 'Cascadia Mono',
     List<String>? fontFamilyFallback,
     Map<GlyphStyleVariant, String>? fontFamilyByVariant,
     double devicePixelRatio = 1.0,
   }) : _fontSize = _sanitizePositive(fontSize, 13.0),
+       _lineHeight = GlyphAtlas.clampLineHeight(lineHeight),
        _fontFamilyFallback = _freezeFallback(fontFamilyFallback),
        _fontFamilyByVariant = _freezeVariants(fontFamilyByVariant),
        _devicePixelRatio = _sanitizePositive(devicePixelRatio, 1.0) {
@@ -93,6 +96,9 @@ final class GlyphAtlasController extends ChangeNotifier {
 
   /// Current point size used to rasterize glyphs.
   double get fontSize => _fontSize;
+
+  /// Current line height multiplier applied to the measured font cell height.
+  double get lineHeight => _lineHeight;
 
   /// Primary monospaced font family.
   String get fontFamily => _fontFamily;
@@ -184,6 +190,7 @@ final class GlyphAtlasController extends ChangeNotifier {
   /// Updates font configuration or device pixel ratio and regenerates the atlas if changed.
   Future<void> updateConfig({
     double? fontSize,
+    double? lineHeight,
     String? fontFamily,
     List<String>? fontFamilyFallback,
     bool updateFallbackList = false,
@@ -195,6 +202,9 @@ final class GlyphAtlasController extends ChangeNotifier {
     final nextSize = fontSize == null
         ? _fontSize
         : _sanitizePositive(fontSize, _fontSize);
+    final nextLineHeight = lineHeight == null
+        ? _lineHeight
+        : GlyphAtlas.clampLineHeight(lineHeight);
     final nextFamily = fontFamily ?? _fontFamily;
     final nextDpr = devicePixelRatio == null
         ? _devicePixelRatio
@@ -212,6 +222,7 @@ final class GlyphAtlasController extends ChangeNotifier {
         shouldUpdateVariants && !mapEquals(_fontFamilyByVariant, nextVariants);
     final changed =
         _fontSize != nextSize ||
+        _lineHeight != nextLineHeight ||
         familyChanged ||
         fallbackChanged ||
         variantsChanged ||
@@ -219,6 +230,7 @@ final class GlyphAtlasController extends ChangeNotifier {
     if (!changed) return;
 
     _fontSize = nextSize;
+    _lineHeight = nextLineHeight;
     _fontFamily = nextFamily;
     if (fallbackChanged) {
       _fontFamilyFallback = _freezeFallback(fontFamilyFallback);
@@ -251,6 +263,7 @@ final class GlyphAtlasController extends ChangeNotifier {
 
     final newAtlas = await GlyphAtlasGenerator.generate(
       fontSize: _fontSize,
+      lineHeight: _lineHeight,
       fontFamily: _fontFamily,
       fontFamilyFallback: _fontFamilyFallback,
       fontFamilyByVariant: _fontFamilyByVariant,

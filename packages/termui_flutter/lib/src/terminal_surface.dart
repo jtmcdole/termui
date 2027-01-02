@@ -183,6 +183,9 @@ final class TerminalSurface extends StatefulWidget {
   /// Monospace font point size used when [atlasController] is omitted.
   final double fontSize;
 
+  /// Line height multiplier applied when [atlasController] is omitted.
+  final double lineHeight;
+
   /// Primary monospaced font family used when [atlasController] is omitted.
   final String fontFamily;
 
@@ -375,6 +378,7 @@ final class TerminalSurface extends StatefulWidget {
     this.macosOptionAsAlt = false,
     this.metaKeyPolicy = .claimAll,
     this.fontSize = 13.0,
+    this.lineHeight = GlyphAtlas.defaultLineHeight,
     this.fontFamily = 'Cascadia Mono',
     this.fontFamilyFallback,
     this.fontFamilyByVariant,
@@ -1002,6 +1006,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         widget.atlasController ??
         GlyphAtlasController(
           fontSize: widget.fontSize,
+          lineHeight: widget.lineHeight,
           fontFamily: widget.fontFamily,
           fontFamilyFallback: widget.fontFamilyFallback,
           fontFamilyByVariant: widget.fontFamilyByVariant,
@@ -1158,6 +1163,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
           dpr.isFinite && dpr > 0.0 && _atlasController.devicePixelRatio != dpr;
       final configChanged =
           _atlasController.fontSize != widget.fontSize ||
+          _atlasController.lineHeight !=
+              GlyphAtlas.clampLineHeight(widget.lineHeight) ||
           _atlasController.fontFamily != widget.fontFamily ||
           !listEquals(
             _atlasController.fontFamilyFallback,
@@ -1172,6 +1179,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
         unawaited(
           _atlasController.updateConfig(
             fontSize: widget.fontSize,
+            lineHeight: widget.lineHeight,
             fontFamily: widget.fontFamily,
             fontFamilyFallback: widget.fontFamilyFallback,
             updateFallbackList: true,
@@ -1264,6 +1272,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
 
   bool _didDirectBatchStylePropsChange(TerminalSurface oldWidget) =>
       oldWidget.fontSize != widget.fontSize ||
+      oldWidget.lineHeight != widget.lineHeight ||
       oldWidget.fontFamily != widget.fontFamily ||
       !listEquals(oldWidget.fontFamilyFallback, widget.fontFamilyFallback) ||
       !mapEquals(oldWidget.fontFamilyByVariant, widget.fontFamilyByVariant) ||
@@ -1370,6 +1379,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
 
     if (_ownsAtlasController &&
         (oldWidget.fontSize != widget.fontSize ||
+            oldWidget.lineHeight != widget.lineHeight ||
             oldWidget.fontFamily != widget.fontFamily ||
             !listEquals(
               oldWidget.fontFamilyFallback,
@@ -1382,6 +1392,7 @@ final class TerminalSurfaceState extends State<TerminalSurface>
       unawaited(
         _atlasController.updateConfig(
           fontSize: widget.fontSize,
+          lineHeight: widget.lineHeight,
           fontFamily: widget.fontFamily,
           fontFamilyFallback: widget.fontFamilyFallback,
           updateFallbackList: true,

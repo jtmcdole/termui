@@ -243,38 +243,22 @@ void main() {
 
   group('Selective Option A Stage 1 invariants', () {
     test('isProceduralAtlasCharacter matches exact procedural code points', () {
-      const expectedProcedural = <int>[
-        0x2580,
-        0x2584,
-        0x2588,
-        0x2589,
-        0x258A,
-        0x258B,
-        0x258C,
-        0x258D,
-        0x258E,
-        0x258F,
-        0x2590,
-        0x2591,
-        0x2592,
-        0x2593,
-        0x2500,
-        0x2502,
-        0x250C,
-        0x2510,
-        0x2514,
-        0x2518,
-        0x251C,
-        0x2524,
-        0x252C,
-        0x2534,
-        0x253C,
-        0x2550,
-        0x2551,
-        0x2554,
-        0x2557,
-        0x255A,
-        0x255D,
+      final expectedProcedural = <int>[
+        // Block elements & quadrants (U+2580..U+259F).
+        for (var cp = 0x2580; cp <= 0x259F; cp++) cp,
+        // Light & heavy box-drawing.
+        0x2500, 0x2501, 0x2502, 0x2503,
+        0x250C, 0x250F, 0x2510, 0x2513,
+        0x2514, 0x2517, 0x2518, 0x251B,
+        0x251C, 0x2523, 0x2524, 0x252B,
+        0x252C, 0x2533, 0x2534, 0x253B,
+        0x253C, 0x254B,
+        // Double box-drawing.
+        0x2550, 0x2551, 0x2554, 0x2557,
+        0x255A, 0x255D, 0x2560, 0x2563,
+        0x2566, 0x2569, 0x256C,
+        // Rounded box corners.
+        0x256D, 0x256E, 0x256F, 0x2570,
       ];
       final expectedSet = expectedProcedural.toSet();
       for (var cp = 0x2500; cp <= 0x259F; cp++) {
@@ -286,8 +270,16 @@ void main() {
               'Unexpected isProceduralAtlasCharacter for U+${cp.toRadixString(16)}',
         );
       }
-      expect(isProceduralAtlasCharacter('╭'), isFalse); // U+256D
-      expect(isProceduralAtlasCharacter('▁'), isFalse); // U+2581
+      for (var cp = 0xE0B0; cp <= 0xE0BF; cp++) {
+        expect(
+          isProceduralAtlasCharacter(String.fromCharCode(cp)),
+          isTrue,
+          reason: 'Expected Powerline U+${cp.toRadixString(16)} procedural',
+        );
+      }
+      expect(isProceduralAtlasCharacter('╭'), isTrue); // U+256D
+      expect(isProceduralAtlasCharacter('▁'), isTrue); // U+2581
+      expect(isProceduralAtlasCharacter(''), isTrue); // U+E0B0
       expect(isProceduralAtlasCharacter('A'), isFalse);
       expect(isProceduralAtlasCharacter(''), isFalse);
       expect(isProceduralAtlasCharacter('██'), isFalse);
