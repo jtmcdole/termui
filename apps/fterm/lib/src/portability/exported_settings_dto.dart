@@ -521,6 +521,9 @@ final class ExportedPreferencesDto {
   /// Kitty graphics GPU texture cache memory budget in MiB.
   final int? kittyGpuCacheMiB;
 
+  /// Terminal line height multiplier (`1.0` to `2.0`).
+  final double? lineHeight;
+
   /// Terminal scrollback line limit.
   final int? scrollbackLines;
 
@@ -636,6 +639,7 @@ final class ExportedPreferencesDto {
     this.passthroughShortcuts,
     this.kittyGpuCacheImages,
     this.kittyGpuCacheMiB,
+    this.lineHeight,
     this.scrollbackLines,
     this.tabColorPalette,
     this.tabColorOpacity,
@@ -702,6 +706,7 @@ final class ExportedPreferencesDto {
       ],
       kittyGpuCacheImages: prefs.effectiveKittyGpuCacheImages,
       kittyGpuCacheMiB: prefs.kittyGpuCacheMiB,
+      lineHeight: prefs.effectiveLineHeight,
       scrollbackLines: prefs.effectiveScrollbackLines,
       tabColorPalette: prefs.tabColorPalette.toJsonMap(),
       tabColorOpacity: prefs.tabColorOpacity,
@@ -796,6 +801,7 @@ final class ExportedPreferencesDto {
     passthroughShortcuts: passthroughShortcuts,
     kittyGpuCacheImages: kittyGpuCacheImages,
     kittyGpuCacheMiB: kittyGpuCacheMiB,
+    lineHeight: lineHeight,
     scrollbackLines: scrollbackLines,
     tabColorPalette: tabColorPalette,
     tabColorOpacity: tabColorOpacity,

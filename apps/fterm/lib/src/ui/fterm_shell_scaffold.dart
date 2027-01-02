@@ -265,6 +265,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
     unawaited(
       ctrl.updateConfig(
         fontSize: _resolvedFontSize(context),
+        lineHeight: widget.workspace.preferences.effectiveLineHeight,
         fontFamily: font.primaryFontFamily,
         fontFamilyFallback: _fallbackChainFor(font),
         updateFallbackList: true,
@@ -501,6 +502,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       final font = _resolvedTerminalFont;
       final ctrl = GlyphAtlasController(
         fontSize: _resolvedFontSize(context),
+        lineHeight: widget.workspace.preferences.effectiveLineHeight,
         devicePixelRatio: _resolveDevicePixelRatio() ?? 1.0,
         fontFamily: font.primaryFontFamily,
         fontFamilyFallback: _fallbackChainFor(font),
@@ -592,6 +594,7 @@ final class _FtermShellScaffoldState extends State<FtermShellScaffold>
       ws.shouldShowTabBar,
       _hasActiveModal,
       ws.activeTerminalTheme,
+      ws.preferences.effectiveLineHeight,
       ws.workspaceSettings.themeSettings.faintOpacity,
       ws.backgroundOpacity,
       ws.activeShaderConfig,

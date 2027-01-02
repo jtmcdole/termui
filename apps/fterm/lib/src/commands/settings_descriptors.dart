@@ -893,6 +893,33 @@ final FtermSliderSettingDescriptor _typographyFontSize =
       write: (ws, value) => ws.setFontSize(value),
     );
 
+final FtermSliderSettingDescriptor _typographyLineHeight =
+    FtermSliderSettingDescriptor(
+      id: 'typography-line-height',
+      paletteId: 'appearance.line_height',
+      section: .typography,
+      panelId: 'typography-font',
+      panelTitle: 'Typography',
+      label: 'Line Height',
+      paletteCategory: 'Appearance',
+      keywords: 'line height spacing leading cell height typography slider',
+      icon: Icons.format_line_spacing,
+      min: FtermPreferences.minLineHeight,
+      max: FtermPreferences.maxLineHeight,
+      step: 0.05,
+      divisions:
+          ((FtermPreferences.maxLineHeight - FtermPreferences.minLineHeight) /
+                  0.05)
+              .round(),
+      sliderKey: const ValueKey('settings-line-height-slider'),
+      valueKey: const ValueKey('settings-line-height-value'),
+      formatValue: (value) => '${value.toStringAsFixed(2)}x',
+      read: (ws) => ws.preferences.effectiveLineHeight,
+      write: (ws, value) => ws.updatePreferences(
+        ws.preferences.copyWith(lineHeight: (value * 20).round() / 20),
+      ),
+    );
+
 // ---------------------------------------------------------------------------
 // Shaders settings
 // ---------------------------------------------------------------------------
@@ -1847,6 +1874,7 @@ final List<FtermDescriptor> allSettingDescriptors =
       // Typography
       _typographyFontFamily,
       _typographyFontSize,
+      _typographyLineHeight,
       // Shaders
       _shadersBackend,
       _shadersActions,
@@ -1908,6 +1936,7 @@ final List<FtermDescriptor> appearanceSettingDescriptors =
     List<FtermDescriptor>.unmodifiable(<FtermDescriptor>[
       _themesBgOpacity,
       _typographyFontSize,
+      _typographyLineHeight,
       _themesAppearanceMode,
     ]);
 
