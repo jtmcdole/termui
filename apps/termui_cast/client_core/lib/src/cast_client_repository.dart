@@ -76,14 +76,6 @@ final class CastClientRepository {
     () => clock_pkg.clock.now(),
   );
 
-  final StreamController<BellFrame> _bellFrames =
-      StreamController<BellFrame>.broadcast();
-  final StreamController<AudioFrame> _audioFrames =
-      StreamController<AudioFrame>.broadcast();
-  final StreamController<ShaderFrame> _shaderFrames =
-      StreamController<ShaderFrame>.broadcast();
-  final StreamController<ShellTitleFrame> _shellTitleFrames =
-      StreamController<ShellTitleFrame>.broadcast();
   final Map<SessionId, _AttachedPortGroup> _attachedPortGroups =
       <SessionId, _AttachedPortGroup>{};
   final Map<SessionId, SessionSummary> _latestDirectorySummaries =
@@ -139,18 +131,6 @@ final class CastClientRepository {
          0,
          BufferFrameCodec.maxScrollbackLinesLimit,
        );
-
-  /// Broadcast stream of inbound [BellFrame] events across subscribed sessions.
-  Stream<BellFrame> get bellFrames => _bellFrames.stream;
-
-  /// Broadcast stream of inbound [AudioFrame] events across subscribed sessions.
-  Stream<AudioFrame> get audioFrames => _audioFrames.stream;
-
-  /// Broadcast stream of inbound `0x1C` [ShaderFrame] events across subscribed sessions.
-  Stream<ShaderFrame> get shaderFrames => _shaderFrames.stream;
-
-  /// Broadcast stream of inbound [ShellTitleFrame] updates across sessions.
-  Stream<ShellTitleFrame> get shellTitleFrames => _shellTitleFrames.stream;
 
   /// Underlying active binary WebSocket client transport.
   WsClientTransport get transport => _transport;
@@ -369,7 +349,7 @@ final class CastClientRepository {
         onConnectError?.call(ProtocolFormatException(message));
       }
     }
-    _routeStreamsAndAttachedPorts(message);
+    _routeToAttachedPorts(message);
     clientMessageReceivedEvent.post(bus, message);
   }
 
@@ -627,12 +607,6 @@ final class CastClientRepository {
     _detachSubscriptions();
     _disposeAttachedPortGroups();
     await _transport.close();
-    await [
-      _bellFrames.close(),
-      _audioFrames.close(),
-      _shaderFrames.close(),
-      _shellTitleFrames.close(),
-    ].wait;
     if (_ownsBus) {
       await bus.reset();
     }
@@ -784,7 +758,7 @@ final class CastClientRepository {
     }
   }
 
-  void _routeStreamsAndAttachedPorts(CastMessage message) {
+  void _routeToAttachedPorts(CastMessage message) {
     switch (message) {
       case AuthAcceptedFrame():
         _resubscribeAttachedGroups();
@@ -829,9 +803,6 @@ final class CastClientRepository {
   }
 
   void _handleShellTitleFrame(ShellTitleFrame frame) {
-    if (!_shellTitleFrames.isClosed) {
-      _shellTitleFrames.add(frame);
-    }
     final group = _attachedPortGroups[frame.sessionId];
     if (group == null) return;
     final previous = group.slot.effectiveTitle;
@@ -843,9 +814,6 @@ final class CastClientRepository {
   }
 
   void _handleBellFrame(BellFrame frame) {
-    if (!_bellFrames.isClosed) {
-      _bellFrames.add(frame);
-    }
     final group = _attachedPortGroups[frame.sessionId];
     if (group == null) return;
     group.slot.recordBell();
@@ -853,9 +821,6 @@ final class CastClientRepository {
   }
 
   void _handleAudioFrame(AudioFrame frame) {
-    if (!_audioFrames.isClosed) {
-      _audioFrames.add(frame);
-    }
     final group = _attachedPortGroups[frame.sessionId];
     if (group == null) return;
     final event = toTerminalAudioEvent(frame.payload);
@@ -865,9 +830,6 @@ final class CastClientRepository {
   }
 
   void _handleShaderFrame(ShaderFrame frame) {
-    if (!_shaderFrames.isClosed) {
-      _shaderFrames.add(frame);
-    }
     final group = _attachedPortGroups[frame.sessionId];
     if (group == null) return;
     final event = toTerminalShaderApcEvent(frame.payload);

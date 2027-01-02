@@ -743,17 +743,6 @@ void main() {
           final titles = <String>[];
           var bellEvents = 0;
           final audioEvents = <TerminalAudioEvent>[];
-          final streamTitles = <ShellTitleFrame>[];
-          final streamBells = <BellFrame>[];
-          final streamAudios = <AudioFrame>[];
-          final titleSub = repo.shellTitleFrames.listen(streamTitles.add);
-          final bellSub = repo.bellFrames.listen(streamBells.add);
-          final audioSub = repo.audioFrames.listen(streamAudios.add);
-          addTearDown(() async {
-            await titleSub.cancel();
-            await bellSub.cancel();
-            await audioSub.cancel();
-          });
 
           port1 = repo.openTerminalPort(
             sessionId,
@@ -797,9 +786,6 @@ void main() {
           check(port1.shellTitle).equals('Live Signal Shell');
           check(port1.displayTitle).equals('Live Signal Shell');
           check(port2.bellCount).equals(bellEvents);
-          check(streamTitles.last.title).equals('Live Signal Shell');
-          check(streamBells.isNotEmpty).isTrue;
-          check(streamAudios.isNotEmpty).isTrue;
           final audioEvent = audioEvents.single;
           check(audioEvent).isA<TerminalToneAudioEvent>()
             ..has('waveform', (e) => e.waveform).equals('sine')
