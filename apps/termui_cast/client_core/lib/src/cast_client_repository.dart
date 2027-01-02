@@ -349,7 +349,7 @@ final class CastClientRepository {
         onConnectError?.call(ProtocolFormatException(message));
       }
     }
-    _routeStreamsAndAttachedPorts(message);
+    _routeToAttachedPorts(message);
     clientMessageReceivedEvent.post(bus, message);
   }
 
@@ -758,7 +758,7 @@ final class CastClientRepository {
     }
   }
 
-  void _routeStreamsAndAttachedPorts(CastMessage message) {
+  void _routeToAttachedPorts(CastMessage message) {
     switch (message) {
       case AuthAcceptedFrame():
         _resubscribeAttachedGroups();
