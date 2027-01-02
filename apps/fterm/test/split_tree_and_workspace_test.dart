@@ -5909,7 +5909,7 @@ void _defineMultiRelayWorkspaceTests() {
         resizeDebounce: Duration.zero,
       );
       await unusedWs.dispose();
-      expect(await unusedRepo.bellFrames.isEmpty, isTrue);
+      expect(await unusedRepo.transport.messages.isEmpty, isTrue);
 
       // 2. A-H2, A-H3, A-H4, A-M1: Multi-relay isolation & IPv6 ::1 sharing.
       final harnessA = AppThreeWayWsHarness();
