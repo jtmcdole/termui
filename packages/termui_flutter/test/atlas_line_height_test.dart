@@ -262,6 +262,9 @@ void main() {
         nanAtlas.dispose();
       });
 
+      expect(low.lineHeight, equals(GlyphAtlas.minLineHeight));
+      expect(high.lineHeight, equals(GlyphAtlas.maxLineHeight));
+      expect(nanAtlas.lineHeight, equals(GlyphAtlas.defaultLineHeight));
       expect(low.cellHeight, equals(nanAtlas.cellHeight));
       expect(high.cellHeight, equals(maxExpected.cellHeight));
     });

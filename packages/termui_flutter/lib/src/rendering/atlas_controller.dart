@@ -74,18 +74,12 @@ final class GlyphAtlasController extends ChangeNotifier {
     Map<GlyphStyleVariant, String>? fontFamilyByVariant,
     double devicePixelRatio = 1.0,
   }) : _fontSize = _sanitizePositive(fontSize, 13.0),
-       _lineHeight = _sanitizeLineHeight(lineHeight),
+       _lineHeight = GlyphAtlas.clampLineHeight(lineHeight),
        _fontFamilyFallback = _freezeFallback(fontFamilyFallback),
        _fontFamilyByVariant = _freezeVariants(fontFamilyByVariant),
        _devicePixelRatio = _sanitizePositive(devicePixelRatio, 1.0) {
     PaintingBinding.instance.systemFonts.addListener(_handleSystemFontsChange);
   }
-
-  static double _sanitizeLineHeight(double value) =>
-      (value.isFinite ? value : GlyphAtlas.defaultLineHeight).clamp(
-        GlyphAtlas.minLineHeight,
-        GlyphAtlas.maxLineHeight,
-      );
 
   static List<String>? _freezeFallback(List<String>? list) =>
       list == null ? null : List<String>.unmodifiable(list);
@@ -210,7 +204,7 @@ final class GlyphAtlasController extends ChangeNotifier {
         : _sanitizePositive(fontSize, _fontSize);
     final nextLineHeight = lineHeight == null
         ? _lineHeight
-        : _sanitizeLineHeight(lineHeight);
+        : GlyphAtlas.clampLineHeight(lineHeight);
     final nextFamily = fontFamily ?? _fontFamily;
     final nextDpr = devicePixelRatio == null
         ? _devicePixelRatio

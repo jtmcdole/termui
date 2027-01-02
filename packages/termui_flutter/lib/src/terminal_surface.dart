@@ -1163,7 +1163,8 @@ final class TerminalSurfaceState extends State<TerminalSurface>
           dpr.isFinite && dpr > 0.0 && _atlasController.devicePixelRatio != dpr;
       final configChanged =
           _atlasController.fontSize != widget.fontSize ||
-          _atlasController.lineHeight != widget.lineHeight ||
+          _atlasController.lineHeight !=
+              GlyphAtlas.clampLineHeight(widget.lineHeight) ||
           _atlasController.fontFamily != widget.fontFamily ||
           !listEquals(
             _atlasController.fontFamilyFallback,

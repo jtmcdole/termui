@@ -1832,6 +1832,14 @@ final class GlyphAtlas {
   /// Maximum supported line height multiplier (`2.0`).
   static const double maxLineHeight = 2.0;
 
+  /// Clamps [value] to `[minLineHeight, maxLineHeight]`, falling back to
+  /// [defaultLineHeight] for non-finite inputs.
+  static double clampLineHeight(double value) =>
+      (value.isFinite ? value : defaultLineHeight).clamp(
+        minLineHeight,
+        maxLineHeight,
+      );
+
   /// Point size used to measure/render text.
   final double fontSize;
 
@@ -1916,14 +1924,15 @@ final class GlyphAtlas {
     required this.cellHeight,
     double? standardBaseline,
     required this.fontSize,
-    this.lineHeight = defaultLineHeight,
+    double lineHeight = defaultLineHeight,
     required this.fontFamily,
     this.fontFamilyFallback,
     Map<GlyphStyleVariant, String>? fontFamilyByVariant,
     this.devicePixelRatio = 1.0,
     required this.nextGridIndex,
     this.numCols = 64,
-  }) : fontFamilyByVariant = fontFamilyByVariant == null
+  }) : lineHeight = clampLineHeight(lineHeight),
+       fontFamilyByVariant = fontFamilyByVariant == null
            ? null
            : Map<GlyphStyleVariant, String>.unmodifiable(fontFamilyByVariant),
        standardBaseline = standardBaseline ?? cellHeight * 0.8,
@@ -2366,10 +2375,7 @@ abstract final class GlyphAtlasGenerator {
       ),
       [] => testPainter.height,
     };
-    final safeLineHeight = (lineHeight.isFinite ? lineHeight : 1.0).clamp(
-      GlyphAtlas.minLineHeight,
-      GlyphAtlas.maxLineHeight,
-    );
+    final safeLineHeight = GlyphAtlas.clampLineHeight(lineHeight);
     final rawCellHeight =
         (unroundedHeight * devicePixelRatio).ceilToDouble() / devicePixelRatio;
     final cellHeight =
